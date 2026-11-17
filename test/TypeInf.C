@@ -4626,6 +4626,15 @@ TEST(TypeInf, BatchedFieldAndConstructorConstraintsUnqualifyAsTheyDoOneAtATime) 
   ));
   EXPECT_TRUE(batchUnqualifiesAsOneAtATime(c, "HasField", 4, "(\\p q.p.a + q.b + p.c.d + q.b)({a=1, c={d=2}}, {b=3})"));
 
+  // 'fieldValue' applied to what another 'fieldValue' reads, and to that again
+  // (each is rewritten once, and the constraint taken out of what is under them all in one pass)
+  const std::string r0 = "{a:{b:{c:int}}}";
+  const std::string f1 = "(fieldValue(r) :: (" + r0 + "/\"a\" :: {b:{c:int}}) => {b:{c:int}})";
+  const std::string f2 = "(fieldValue(" + f1 + ") :: ({b:{c:int}}/\"b\" :: {c:int}) => {c:int})";
+  const std::string f3 = "(fieldValue(" + f2 + ") :: ({c:int}/\"c\" :: int) => int)";
+  EXPECT_TRUE(batchUnqualifiesAsOneAtATime(c, "HasField", 3, "(\\r.(" + f3 + ", " + f2 + ".c, r.a.b))({a={b={c=7}}})"));
+  EXPECT_EQ(c.compileFn<int()>("(\\r." + f3 + " + " + f2 + ".c)({a={b={c=7}}})")(), 14);
+
   // 'fieldValue' used without being applied, alongside uses that are
   EXPECT_TRUE(batchUnqualifiesAsOneAtATime(c, "HasField", 3,
     "(\\r.((fieldValue :: ({x:int,y:double}/\"x\" :: int) => {x:int,y:double} -> int)(r), (fieldValue :: ({x:int,y:double}/\"y\" :: double) => {x:int,y:double} -> double), r.y, r.x))({x=1, y=2.0})"
