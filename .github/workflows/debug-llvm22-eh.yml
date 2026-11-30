@@ -61,30 +61,41 @@ jobs:
       - name: Build
         run: |
           cmake --build build -j$(nproc)
-          g++ -O1 -g -shared -fPIC -o build/termhook.so .github/debug/termhook.cpp -ldl
-          g++ -O1 -g -shared -fPIC -o build/throwhook.so .github/debug/throwhook.cpp -ldl
+          for h in termhook throwhook reghook; do
+            g++ -O1 -g -shared -fPIC -o build/$h.so .github/debug/$h.cpp -ldl
+          done
+          # a libgcc with the PR119151 fix (14.3), to compare against the runner's 14.2
+          mkdir -p build/libgcc143
+          docker run --rm gcc:14.3.0 sh -c 'cat "$(gcc -print-file-name=libgcc_s.so.1)"' > build/libgcc143/libgcc_s.so.1
+          ls -l build/libgcc143; strings build/libgcc143/libgcc_s.so.1 | grep -E "^GCC_14|GLIBC_2\.[34]" | sort -u | tail -5
       - name: Loop the suite
         run: |
           cd build
-          mkdir -p faillogs
-          end=$((SECONDS + 2700)); i=0; fails=0
+          mkdir -p faillogs reglogs
+          end=$((SECONDS + 2700)); i=0
+          declare -A runs fails
           while [ $SECONDS -lt $end ]; do
             i=$((i + 1))
-            # odd runs carry the diagnostic hooks, even runs are exactly what CI does
-            if [ $((i % 2)) = 1 ]; then pre="$PWD/termhook.so:$PWD/throwhook.so"; else pre=; fi
-            if LD_PRELOAD="$pre" ctest --output-on-failure > run.log 2>&1; then
-              echo "run $i (hooks=${pre:+on}) ok"
+            case $((i % 3)) in
+              1) v=hooks;     pre="$PWD/termhook.so:$PWD/throwhook.so:$PWD/reghook.so"; lib= ;;
+              2) v=plain;     pre=; lib= ;;
+              0) v=libgcc143; pre=; lib="$PWD/libgcc143" ;;
+            esac
+            rm -f reglogs/*
+            runs[$v]=$(( ${runs[$v]:-0} + 1 ))
+            if REGLOG_DIR="$PWD/reglogs" LD_PRELOAD="$pre" LD_LIBRARY_PATH="$lib" ./hobbes-test > run.log 2>&1; then
+              echo "run $i ($v) ok"
             else
-              fails=$((fails + 1))
-              echo "::group::run $i (hooks=${pre:+on}) FAILED"
-              # the passing tests' lines are not interesting; keep from the Storage group on
-              grep -n -m1 "Corrupt compressed\|terminate" run.log || true
-              tail -n 400 run.log
-              echo "::endgroup::"
-              cp run.log "faillogs/run-$i.log"
+              fails[$v]=$(( ${fails[$v]:-0} + 1 ))
+              echo "run $i ($v) FAILED"
+              grep -n -m3 "terminate called\|what()\|error while loading" run.log || true
+              cp run.log "faillogs/run-$i-$v.log"
+              for f in reglogs/*; do [ -f "$f" ] && cp "$f" "faillogs/run-$i-$(basename $f)"; done
             fi
           done
-          echo "job ${{ matrix.id }}: $fails failures in $i runs" | tee -a "$GITHUB_STEP_SUMMARY"
+          for v in hooks plain libgcc143; do
+            echo "job ${{ matrix.id }} $v: ${fails[$v]:-0} failures in ${runs[$v]:-0} runs" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
       - name: Upload failure logs
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
