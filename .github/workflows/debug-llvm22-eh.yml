@@ -1,0 +1,94 @@
+# TEMPORARY: loops the suite on GitHub runners to catch the apt-llvm22-build abort. Not for merging.
+name: Debug LLVM22 EH abort
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  loop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        id: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Runner facts
+        run: |
+          lscpu
+          uname -a
+          cat /proc/sys/kernel/randomize_va_space
+          ulimit -a
+          dpkg -l libgcc-s1 libstdc++6 libc6 | tail -3
+      - name: Install LLVM 22 from apt.llvm.org
+        env:
+          LLVM_SH_COMMIT: 6dc0d1ad7de83d0782731687fd555a7859b4da58
+          LLVM_SH_SHA256: 03878e08f47b66cc95bc4b544b0db3c6d9ce8d60e6cf2492ae357984330a9eae
+          LLVM_APT_KEY_FPR: 6084F3CF814B57C1CF12EFD515CF4D18AF4F7421
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake make python3 \
+            libncurses-dev zlib1g-dev libreadline-dev libzstd-dev \
+            wget gnupg lsb-release software-properties-common
+          gpg --show-keys --with-colons .github/apt.llvm.org.asc \
+            | grep -qx "fpr:::::::::${LLVM_APT_KEY_FPR}:"
+          sudo install -m 0644 .github/apt.llvm.org.asc \
+            /etc/apt/trusted.gpg.d/apt.llvm.org.asc
+          wget -q -O /tmp/llvm.sh \
+            "https://raw.githubusercontent.com/opencollab/llvm-jenkins.debian.net/${LLVM_SH_COMMIT}/llvm.sh"
+          echo "${LLVM_SH_SHA256}  /tmp/llvm.sh" | sha256sum -c -
+          ok=
+          wait=15
+          for i in 1 2 3 4 5 6; do
+            if sudo bash /tmp/llvm.sh 22; then ok=1; break; fi
+            [ "$i" = 6 ] && break
+            sleep "$wait"
+            wait=$((wait * 2))
+          done
+          [ -n "$ok" ]
+          sudo apt-get install -y --no-install-recommends \
+            -o Acquire::Retries=5 \
+            clang-22 llvm-22-dev libclang-22-dev
+      - name: Configure
+        run: |
+          export PATH="/usr/lib/llvm-22/bin:$PATH"
+          CC=clang-22 CXX=clang++-22 cmake -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DLLVM_DIR=/usr/lib/llvm-22/lib/cmake/llvm
+      - name: Build
+        run: |
+          cmake --build build -j$(nproc)
+          g++ -O1 -g -shared -fPIC -o build/termhook.so .github/debug/termhook.cpp -ldl
+          g++ -O1 -g -shared -fPIC -o build/throwhook.so .github/debug/throwhook.cpp -ldl
+      - name: Loop the suite
+        run: |
+          cd build
+          mkdir -p faillogs
+          end=$((SECONDS + 2700)); i=0; fails=0
+          while [ $SECONDS -lt $end ]; do
+            i=$((i + 1))
+            # odd runs carry the diagnostic hooks, even runs are exactly what CI does
+            if [ $((i % 2)) = 1 ]; then pre="$PWD/termhook.so:$PWD/throwhook.so"; else pre=; fi
+            if LD_PRELOAD="$pre" ctest --output-on-failure > run.log 2>&1; then
+              echo "run $i (hooks=${pre:+on}) ok"
+            else
+              fails=$((fails + 1))
+              echo "::group::run $i (hooks=${pre:+on}) FAILED"
+              # the passing tests' lines are not interesting; keep from the Storage group on
+              grep -n -m1 "Corrupt compressed\|terminate" run.log || true
+              tail -n 400 run.log
+              echo "::endgroup::"
+              cp run.log "faillogs/run-$i.log"
+            fi
+          done
+          echo "job ${{ matrix.id }}: $fails failures in $i runs" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Upload failure logs
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: faillogs-${{ matrix.id }}
+          path: build/faillogs/
+          if-no-files-found: ignore
