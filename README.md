@@ -61,6 +61,8 @@ $ make install
 
 Depending on where you've installed LLVM, this might not work until you give cmake the path to LLVM's cmake modules.  In particular, you want the path to LLVM's `LLVMConfig.cmake` file.  If you set the environment variable `LLVM_DIR` to point to that directory, then the previous steps should complete successfully.
 
+That builds and installs the libraries, the `hi` and `hog` programs and the test suite (`hobbes-test`).  To leave the test suite out, which is about a quarter of the build, configure with `cmake -DBUILD_TESTING=OFF .`
+
 ### Development container
 
 The development container includes Nix, but opening a terminal deliberately
@@ -87,7 +89,7 @@ The repository has a [Conan](https://conan.io/) 2 recipe (`conanfile.py`), which
 $ conan create . --version=<version> --build=missing
 ```
 
-(`--build=missing` builds what ConanCenter has no prebuilt package of.  That is always readline, which `hi` uses with ncurses as its terminal library; see below for when it is also LLVM, which is worth avoiding.)  Hobbes has no tagged releases yet, so the version is yours to name; without `--version`, the package is versioned by the commit it was built from (`0.0.0-git.<commit>`).  A project that uses the package asks for it in the usual way, and links the `hobbes::hobbes` target:
+(`--build=missing` builds what ConanCenter has no prebuilt package of.  That is always readline, which `hi` uses with ncurses as its terminal library; see below for when it is also LLVM, which is worth avoiding.)  This recipe packages your checkout rather than a release, so the version is yours to name; without `--version`, the package is versioned by the commit it was built from (`0.0.0-git.<commit>`).  A project that uses the package asks for it in the usual way, and links the `hobbes::hobbes` target:
 
 ```
 # conanfile.txt

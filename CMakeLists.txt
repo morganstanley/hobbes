@@ -30,7 +30,11 @@ find_package(LLVM REQUIRED CONFIG)
 include_directories(SYSTEM ${LLVM_INCLUDE_DIRS})
 add_definitions(${LLVM_DEFINITIONS})
 
-set(CMAKE_CXX_STANDARD 17)
+# unless whoever is building hobbes chose one (a package manager's toolchain
+# file does, to build hobbes with the standard its user builds with)
+if(NOT DEFINED CMAKE_CXX_STANDARD)
+  set(CMAKE_CXX_STANDARD 17)
+endif()
 
 message(STATUS "Found LLVM ${LLVM_PACKAGE_VERSION}")
 message(STATUS "Using LLVMConfig.cmake in: ${LLVM_DIR}")
@@ -171,6 +175,10 @@ if(USE_ASAN_AND_UBSAN)
   message(STATUS "address and undefined sanitizers enabled")
 endif()
 
+# off for a build that only wants the libraries, hi and hog (a package of
+# hobbes, say): the test suite is about a quarter of the build
+option(BUILD_TESTING "Build the test suite (hobbes-test and mock-proc)" ON)
+
 option(BUILD_FUZZERS "Build fuzzing harnesses (libFuzzer with Clang, standalone runners otherwise)" OFF)
 # standalone runners even where libFuzzer is available, with the rest of the
 # build left as it would be without the fuzzers: the harnesses then link
@@ -237,17 +245,20 @@ if(BUILD_FUZZERS)
   add_subdirectory(fuzz)
 endif()
 
-add_executable(mock-proc test/mocks/proc.C)
-add_executable(hobbes-test ${test_files})
-target_link_libraries(hobbes-test PRIVATE hobbes hog-core)
-add_test(hobbes-test hobbes-test)
-add_test(NAME rosetta-examples COMMAND bash ${CMAKE_SOURCE_DIR}/examples/rosetta/run_tests.sh $<TARGET_FILE:hi>)
-find_package(Python COMPONENTS Interpreter)
-message("Python_EXECUTABLE " ${Python_EXECUTABLE})
-set_property(TARGET hobbes-test PROPERTY COMPILE_FLAGS "-DPYTHON_EXECUTABLE=\"${Python_EXECUTABLE}\" -DSCRIPT_DIR=\"${CMAKE_SOURCE_DIR}/scripts/\"")
+if(BUILD_TESTING)
+  add_executable(mock-proc test/mocks/proc.C)
+  add_executable(hobbes-test ${test_files})
+  target_link_libraries(hobbes-test PRIVATE hobbes hog-core)
+  add_test(hobbes-test hobbes-test)
+  add_test(NAME rosetta-examples COMMAND bash ${CMAKE_SOURCE_DIR}/examples/rosetta/run_tests.sh $<TARGET_FILE:hi>)
+  find_package(Python COMPONENTS Interpreter)
+  message("Python_EXECUTABLE " ${Python_EXECUTABLE})
+  set_property(TARGET hobbes-test PROPERTY COMPILE_FLAGS "-DPYTHON_EXECUTABLE=\"${Python_EXECUTABLE}\" -DSCRIPT_DIR=\"${CMAKE_SOURCE_DIR}/scripts/\"")
+  install(TARGETS hobbes-test DESTINATION "bin")
+endif()
 
 install(TARGETS hobbes hobbes-pic DESTINATION "lib")
-install(TARGETS hi hog hobbes-test DESTINATION "bin")
+install(TARGETS hi hog DESTINATION "bin")
 install(DIRECTORY "include/hobbes" DESTINATION "include")
 install(DIRECTORY "scripts" DESTINATION "scripts")
 
