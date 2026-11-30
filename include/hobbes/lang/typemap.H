@@ -44,6 +44,10 @@ template <typename V>
       return this->d.values();
     }
 
+    bool empty() const {
+      return this->d.empty();
+    }
+
     // determines whether at least one type is unifiable with the given type
     bool hasMatch(const TEnvPtr& tenv, const MonoTypes& mts) const {
       MonoTypeUnifier u(tenv);

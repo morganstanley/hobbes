@@ -271,6 +271,21 @@ struct markVisited {
 
 }
 
+unify_type_mismatch::unify_type_mismatch(const char* prefix, MonoTypePtr lhs, MonoTypePtr rhs)
+  : std::runtime_error(prefix), prefix(prefix), lhs(std::move(lhs)), rhs(std::move(rhs)) {
+}
+
+const char* unify_type_mismatch::what() const noexcept {
+  if (this->msg.empty()) {
+    try {
+      this->msg = std::string(this->prefix) + show(this->lhs) + " != " + show(this->rhs);
+    } catch (...) {
+      return std::runtime_error::what();
+    }
+  }
+  return this->msg.c_str();
+}
+
 // specify that two types should be equal
 void MonoTypeUnifier::unify(const MonoTypePtr& lhs, const MonoTypePtr& rhs) {
   inferenceDepthGuard depthGuard("unification");
@@ -305,9 +320,9 @@ void MonoTypeUnifier::unify(const MonoTypePtr& lhs, const MonoTypePtr& rhs) {
           const MonoTypePtr& lr = lp->representation();
           const MonoTypePtr& rr = rp->representation();
           if ((lr || rr) && encodeCtorForm::intrinsicPrimitive(lp->name())) {
-            throw std::runtime_error(
-              "Cannot unify an intrinsic primitive type carrying a representation: " +
-              show(substitute(lhsv)) + " != " + show(substitute(rhsv)));
+            throw unify_type_mismatch(
+              "Cannot unify an intrinsic primitive type carrying a representation: ",
+              substitute(lhsv), substitute(rhsv));
           }
         }
       }
@@ -321,16 +336,16 @@ void MonoTypeUnifier::unify(const MonoTypePtr& lhs, const MonoTypePtr& rhs) {
           const auto& rms = rr->members();
           for (size_t i = 0; i < lms.size() && i < rms.size(); ++i) {
             if (lms[i].offset >= 0 && rms[i].offset >= 0 && lms[i].offset != rms[i].offset) {
-              throw std::runtime_error(
-                "Cannot unify record types with distinct member offsets: " +
-                show(substitute(lhsv)) + " != " + show(substitute(rhsv)));
+              throw unify_type_mismatch(
+                "Cannot unify record types with distinct member offsets: ",
+                substitute(lhsv), substitute(rhsv));
             }
           }
         }
       }
 
       if (lhsts.size() != rhsts.size() || lhscn != rhscn) {
-        throw std::runtime_error("Cannot unify types: " + show(substitute(lhsv)) + " != " + show(substitute(rhsv)));
+        throw unify_type_mismatch("Cannot unify types: ", substitute(lhsv), substitute(rhsv));
       }
 
       suppress(ignvs);
