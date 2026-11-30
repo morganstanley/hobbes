@@ -72,30 +72,21 @@ jobs:
         run: |
           cd build
           mkdir -p faillogs reglogs
-          end=$((SECONDS + 2700)); i=0
-          declare -A runs fails
+          end=$((SECONDS + 2700)); i=0; fails=0; skipped=0
           while [ $SECONDS -lt $end ]; do
             i=$((i + 1))
-            case $((i % 3)) in
-              1) v=hooks;     pre="$PWD/termhook.so:$PWD/throwhook.so:$PWD/reghook.so"; lib= ;;
-              2) v=plain;     pre=; lib= ;;
-              0) v=libgcc143; pre=; lib="$PWD/libgcc143" ;;
-            esac
-            rm -f reglogs/*
-            runs[$v]=$(( ${runs[$v]:-0} + 1 ))
-            if REGLOG_DIR="$PWD/reglogs" LD_PRELOAD="$pre" LD_LIBRARY_PATH="$lib" ./hobbes-test > run.log 2>&1; then
-              echo "run $i ($v) ok"
+            if ./hobbes-test > run.log 2>&1; then
+              n=$(grep -c "script read not checked" run.log || true)
+              [ "$n" != 0 ] && skipped=$((skipped + 1))
+              echo "run $i ok (script reads not checked: $n)"
             else
-              fails[$v]=$(( ${fails[$v]:-0} + 1 ))
-              echo "run $i ($v) FAILED"
-              grep -n -m3 "terminate called\|what()\|error while loading" run.log || true
-              cp run.log "faillogs/run-$i-$v.log"
-              for f in reglogs/*; do [ -f "$f" ] && cp "$f" "faillogs/run-$i-$(basename $f)"; done
+              fails=$((fails + 1))
+              echo "run $i FAILED"
+              grep -n -m3 "terminate called\|what()\|FAIL" run.log || true
+              cp run.log "faillogs/run-$i.log"
             fi
           done
-          for v in hooks plain libgcc143; do
-            echo "job ${{ matrix.id }} $v: ${fails[$v]:-0} failures in ${runs[$v]:-0} runs" | tee -a "$GITHUB_STEP_SUMMARY"
-          done
+          echo "job ${{ matrix.id }} with the test change: $fails failures, $skipped runs with a skipped script read, in $i runs" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Upload failure logs
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

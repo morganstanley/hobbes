@@ -9,9 +9,13 @@
 #include <hobbes/slmap.H>
 #include "test.H"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
+#include <cstring>
 #include <fstream>
+#include <iostream>
 #include <limits>
 #include <memory>
 #include <thread>
@@ -2460,6 +2464,47 @@ template <typename T, typename F>
     closeFile(f);
   }
 
+#if defined(__linux__)
+// can an exception be thrown through the compiled code linked along with 'pc'?
+//
+// libgcc before 13.4/14.3 can lose track of unwind info that is registered at
+// run time, as it is for compiled code (GCC PR119151): once an earlier
+// registration has been removed, a later one whose code spans the address the
+// earlier one started at is found only for addresses below it.  An exception
+// that meets a frame above that address finds no way past it and the process
+// is terminated.  Ubuntu 24.04 ships libgcc 14.2, and there the first script
+// read below (a few pages of code, in memory that earlier compilers have
+// used) is lost in about one run in ten on some machines.
+//
+// LLVM registers the unwind info of everything it links together as one
+// section, so ask the unwinder for the entry point and then for the last byte
+// of code that section describes.
+struct dwarf_eh_bases { void* tbase; void* dbase; void* func; };
+extern "C" const void* _Unwind_Find_FDE(void*, dwarf_eh_bases*);
+
+static bool unwinderFindsCompiledCode(const void* pc) {
+  auto word = [](const uint8_t* p) { uint32_t x; memcpy(&x, p, sizeof(x)); return x; };
+  // an FDE is {length, offset back to its CIE, pc-relative start, size, ...}
+  // (the way LLVM writes them, which the entry point's FDE lets us check)
+  auto begin = [&](const uint8_t* fde) { return fde + 8 + static_cast<int32_t>(word(fde + 8)); };
+
+  dwarf_eh_bases bases{};
+  const auto* fde = static_cast<const uint8_t*>(_Unwind_Find_FDE(const_cast<void*>(pc), &bases));
+  if (fde == nullptr) return false;
+  if (begin(fde) != bases.func) return true; // not a layout we know how to read
+
+  const uint8_t* end = nullptr;
+  for (const uint8_t* e = fde + 4 - word(fde + 4); word(e) != 0 && word(e) != 0xffffffff; e += 4 + word(e)) {
+    if (word(e + 4) != 0) { // (an FDE rather than a CIE)
+      end = std::max(end, begin(e) + word(e + 12));
+    }
+  }
+  return end == nullptr || _Unwind_Find_FDE(const_cast<void*>(static_cast<const void*>(end - 1)), &bases) != nullptr;
+}
+#else
+static bool unwinderFindsCompiledCode(const void*) { return true; }
+#endif
+
 static size_t readCFModelTests(const std::string& fname) {
   hobbes::fregion::creader r(fname);
   auto& xs = r.series<CFModelTest>("xs");
@@ -2569,13 +2614,19 @@ TEST(Storage, CFRegionRejectsCorruptModelFrequencies) {
     // (a compiler per file, since each of these files has the same type)
 #if !defined(__APPLE__)
     // (on macOS an exception can't be thrown through compiled code)
-    auto scriptRead = [](const std::string& path) {
+    auto scriptReadIsRefused = [](const std::string& path) {
       hobbes::cc c;
       c.define("cdb", "inputFile::(LoadFile \"" + path + "\" w)=>w");
-      return c.compileFn<long()>("size(cdb.xs[0:])")();
+      auto read = c.compileFn<long()>("size(cdb.xs[0:])");
+      if (!unwinderFindsCompiledCode(reinterpret_cast<const void*>(read))) {
+        // (the error would end the process rather than reach us, see above)
+        std::cout << "      (script read not checked: the unwinder has lost this compiled code, GCC PR119151)" << std::endl;
+        return;
+      }
+      EXPECT_EXCEPTION_MSG(read(), std::exception, "Corrupt compressed series model");
     };
-    EXPECT_EXCEPTION_MSG(scriptRead(wide), std::exception, "Corrupt compressed series model");
-    EXPECT_EXCEPTION_MSG(scriptRead(late), std::exception, "Corrupt compressed series model");
+    scriptReadIsRefused(wide);
+    scriptReadIsRefused(late);
 #endif
 
     cleanup();
