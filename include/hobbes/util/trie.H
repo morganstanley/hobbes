@@ -33,6 +33,18 @@ template <typename K, typename V, typename KMap>
         c->second->values(vs);
       }
     }
+
+    bool hasValue() const {
+      if (get<V>(this->value) != nullptr) {
+        return true;
+      }
+      for (const auto& c : this->children) {
+        if (c.second->hasValue()) {
+          return true;
+        }
+      }
+      return false;
+    }
   };
 
 template <typename K, typename V, typename KMap>
@@ -114,6 +126,12 @@ template <typename K, typename V, typename KMap>
       ValueSeq vs;
       values(&vs);
       return vs;
+    }
+
+    // true when no key sequence has a value; stops at the first value found
+    // rather than collecting them all as values().empty() would
+    bool empty() const {
+      return !this->root->hasValue();
     }
 
     // support incremental search

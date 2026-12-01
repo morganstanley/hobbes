@@ -4,6 +4,7 @@
 #include <hobbes/db/series.H>
 #include <hobbes/util/codec.H>
 #include <hobbes/util/stream.H>
+#include <hobbes/lang/typemap.H>
 #include <cctype>
 #include <cstring>
 #include <map>
@@ -52,6 +53,55 @@ TEST(TypeInf, UnificationPreservesDecodedLayoutAttributes) {
     Record::make(list(Record::Member("x", tvar("a"), 0))),
     Record::make(list(Record::Member("x", tvar("a"), 8))));
   rejects(Prim::make("int"), Prim::make("int", primty("long")));
+}
+
+// unify_type_mismatch renders its message only when what() is called; it must
+// read as it did when rendered at the throw, with the types substituted as
+// they stood then, even once the unifier has moved on or is gone
+TEST(TypeInf, UnifyMismatchMessageIsRenderedFaithfully) {
+  std::string msg;
+  try {
+    MonoTypeUnifier u(std::make_shared<TEnv>());
+    mgu(tvar("b"), primty("int"), &u);
+    mgu(tvar("a"), arrayty(tvar("b")), &u);
+    try {
+      mgu(tvar("a"), primty("long"), &u);
+    } catch (std::runtime_error&) {
+      mgu(tvar("c"), primty("char"), &u);
+      throw;
+    }
+  } catch (std::exception& ex) {
+    EXPECT_TRUE(dynamic_cast<unify_type_mismatch*>(&ex) != nullptr);
+    msg = ex.what();
+    EXPECT_EQ(std::string(ex.what()), msg);
+  }
+  EXPECT_EQ(msg, std::string("Cannot unify types: [int] != long"));
+
+  try {
+    MonoTypeUnifier u(std::make_shared<TEnv>());
+    mgu(Prim::make("int"), Prim::make("int", primty("long")), &u);
+    EXPECT_TRUE(false);
+  } catch (std::exception& ex) {
+    EXPECT_EQ(std::string(ex.what()),
+              std::string("Cannot unify an intrinsic primitive type carrying a representation: int != int"));
+  }
+}
+
+// type_map::empty is what TClass::satisfiable asks on every constraint, in
+// place of collecting every instance with values()
+TEST(TypeInf, TypeMapEmptyMatchesValues) {
+  type_map<int> m;
+  EXPECT_TRUE(m.empty());
+  m.insert(list(primty("int"), primty("long")), 1);
+  EXPECT_TRUE(!m.empty());
+  EXPECT_EQ(m.values().size(), size_t(1));
+  m.clear();
+  EXPECT_TRUE(m.empty());
+
+  // a value only at a leaf, beneath prefix nodes that hold none
+  m.insert(list(primty("int"), primty("long"), primty("char")), 2);
+  EXPECT_TRUE(!m.empty());
+  EXPECT_TRUE(m.lookup(list(primty("int"))) == nullptr);
 }
 
 TEST(TypeInf, InstantiateRejectsOutOfRangeTGen) {

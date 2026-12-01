@@ -481,7 +481,7 @@ bool TClass::satisfiable(const TEnvPtr& tenv, const ConstraintPtr& c, Definition
   }
 
   // for empty class definitions, assume allow constraint usage before definitions
-  if (this->tcinstdb.values().empty() && this->tcinstancefns.empty()) {
+  if (this->tcinstdb.empty() && this->tcinstancefns.empty()) {
     return true;
   }
 

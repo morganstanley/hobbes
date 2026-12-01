@@ -7,8 +7,29 @@
 #include <hobbes/util/unionfind.H>
 #include <map>
 #include <set>
+#include <stdexcept>
+#include <string>
 
 namespace hobbes {
+
+// raised when two types cannot be unified
+//
+// Type checking unifies speculatively a great deal (matching a constraint
+// against each candidate instance, say), and most of those failures are caught
+// and discarded.  Rendering both types into the message for each one dominated
+// compile time, so the message is built only if what() is actually called.
+// The types are substituted when the failure is raised, so the message is
+// the same as if it had been rendered then.  The prefix is kept by pointer,
+// so it must be a string literal.
+class unify_type_mismatch : public std::runtime_error {
+public:
+  unify_type_mismatch(const char* prefix, MonoTypePtr lhs, MonoTypePtr rhs);
+  const char* what() const noexcept override;
+private:
+  const char*         prefix;
+  MonoTypePtr         lhs, rhs;
+  mutable std::string msg;
+};
 
 // type equivalence data
 struct UTypeRec {

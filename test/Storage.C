@@ -19,6 +19,7 @@
 #include <fstream>
 #include <functional>
 #include <future>
+#include <iostream>
 #include <limits>
 #include <memory>
 #include <sys/resource.h>
@@ -596,6 +597,64 @@ TEST(Storage, StoredTypesWithEmbeddedExpressionsAreRefused) {
       throw;
     }
   }
+}
+
+// Compiling a field access on a file must not cost in proportion to the size
+// of the file's root record. Structured log files can have hundreds of series,
+// and each access also tries generic SLookup instances (an application's
+// shorthand like "pt"/"pa"/"dn"), which fail to unify. The type checker used to
+// render the whole file type into each of those discarded error messages; a
+// large application's start-up spent about a third of its time there.
+static double secondsToCompileFieldAccesses(size_t seriesCount, size_t accesses) {
+  std::string fname = mkFName();
+  try {
+    std::ostringstream fty;
+    fty << "((file _ {";
+    for (size_t i = 0; i < seriesCount; ++i) {
+      fty << (i == 0 ? "" : ", ") << "s" << i << ":[";
+      switch (i % 3) {
+      case 0:  fty << "{time:long, px" << i << ":double, qty" << i << ":long, side:|buy, sell|}"; break;
+      case 1:  fty << "(long * |ok" << i << ":int, err" << i << ":[char]@?|)"; break;
+      default: fty << "([char]@? * byte)"; break;
+      }
+      fty << "]@?";
+    }
+    fty << "}))";
+
+    {
+      cc wc;
+      wc.define("f", "writeFile(\"" + fname + "\") :: " + fty.str());
+    }
+
+    cc rc;
+    rc.define("g", "inputFile :: (LoadFile \"" + fname + "\" w) => w");
+    compile(&rc, rc.readModule(
+      "instance SLookup t \"pt\" () where\n  slookup _ = ()\n"
+      "instance SLookup t \"pa\" () where\n  slookup _ = ()\n"
+      "instance SLookup [(()+t)] \"dn\" [t] where\n  slookup = dropNulls\n"));
+
+    auto t0 = std::chrono::steady_clock::now();
+    for (size_t j = 0; j < accesses; ++j) {
+      rc.define("a" + str::from(j), "g.s" + str::from((j * 7) % seriesCount));
+    }
+    auto t1 = std::chrono::steady_clock::now();
+    unlink(fname.c_str());
+    return std::chrono::duration<double>(t1 - t0).count();
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
+}
+
+TEST(Storage, FieldAccessCompileTimeDoesNotScaleWithFileWidth) {
+  const size_t accesses = 150;
+  double narrow = secondsToCompileFieldAccesses(8, accesses);
+  double wide   = secondsToCompileFieldAccesses(1000, accesses);
+  std::cout << "field accesses: " << accesses << " on 8 series in " << narrow << "s, on 1000 series in " << wide << "s" << std::endl;
+  // the record is 125x wider; allow a little over twice the narrow cost for the
+  // larger types the checker still has to walk, not a cost proportional to the
+  // width (before the fix this ratio was about 5x at 600 series and growing)
+  EXPECT_TRUE(wide < 2.5 * narrow + 0.25);
 }
 
 TEST(Storage, Scripting) {
