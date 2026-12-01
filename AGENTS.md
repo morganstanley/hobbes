@@ -84,6 +84,8 @@ Custom framework in `test/test.H`. Tests use the `TEST(Group, Name)` macro and a
 ./hobbes-test --tests Storage
 ```
 
+`ctest` (and `make test`) runs each group as a test of its own, `hobbes-test-<Group>`, in a separate process (`ctest -R hobbes-test-Storage`), because a process that runs the whole suite under ASan needs more memory than a CI runner has. `CMakeLists.txt` takes the groups from the file names, and the `hobbes-test-groups` test fails if a group is defined that no file is named for. The groups share a `RESOURCE_LOCK`, so `ctest -j` still runs them one at a time.
+
 One test file per group under `test/`; the file name is the group name (`test/Safe.C` holds `TEST(Safe, ...)`), and `hobbes-test --tests <Group>` runs one. Tests for a hardening change go with what they exercise (`Safe`, `Process`, `Arrays`, `Region`, ...) rather than into `Compiler`, so unrelated changes do not collide in one file.
 
 ## Architecture

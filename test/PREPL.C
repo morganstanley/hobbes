@@ -16,6 +16,9 @@ static proc* hiSession() {
         spawn(ep + "/hi-g -z", &p);
       }
     });
+    // one session for the whole group: without this every call launched
+    // another hi and left it running until the test process exited
+    init = true;
   }
   return &p;
 }
