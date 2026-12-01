@@ -91,6 +91,17 @@ let
         "-DBUILD_FUZZERS:BOOL=ON"
       ];
       ninjaFlags = [ "-v" ];
+      # DIAGNOSTIC ONLY (do not merge)
+      checkPhase = ''
+        echo "DIAG mode: $(cat ${./diag-mode}) cores=$NIX_BUILD_CORES CTEST_PARALLEL_LEVEL=''${CTEST_PARALLEL_LEVEL-unset}"
+        ulimit -a || true
+        cat /proc/self/cgroup || true
+        if grep -q alone ${./diag-mode}; then
+          ctest -V -R '^hobbes-test$'
+        else
+          ctest -V
+        fi
+      '';
       UBSAN_OPTIONS="print_stacktrace=1";
       ASAN_OPTIONS="detect_leaks=0:strict_string_checks=1:detect_stack_use_after_return=1:check_initialization_order=1:strict_init_order=1:use_odr_indicator=1";
 

@@ -3,6 +3,47 @@
 #include <getopt.h>
 #include <hobbes/util/perf.H>
 #include <fstream>
+#include <cstdio>
+#include <cstring>
+#if defined(__has_feature)
+#  if __has_feature(address_sanitizer)
+#    include <sanitizer/allocator_interface.h>
+#    define DIAG_ASAN 1
+#  endif
+#endif
+
+// DIAGNOSTIC ONLY (do not merge): one line of memory figures per test
+static void diagMem(const std::string& group, const std::string& test) {
+  long rss=0, hwm=0, anon=0, file=0, shm=0, swap=0, threads=0;
+  if (FILE* f = fopen("/proc/self/status", "r")) {
+    char line[256];
+    while (fgets(line, sizeof(line), f)) {
+      sscanf(line, "VmRSS: %ld", &rss); sscanf(line, "VmHWM: %ld", &hwm);
+      sscanf(line, "RssAnon: %ld", &anon); sscanf(line, "RssFile: %ld", &file);
+      sscanf(line, "RssShmem: %ld", &shm); sscanf(line, "VmSwap: %ld", &swap);
+      sscanf(line, "Threads: %ld", &threads);
+    }
+    fclose(f);
+  }
+  long maps = 0;
+  if (FILE* f = fopen("/proc/self/maps", "r")) {
+    int c; while ((c = fgetc(f)) != EOF) { if (c == '\n') ++maps; }
+    fclose(f);
+  }
+  long alloc=-1, heap=-1, freeb=-1, unmapped=-1;
+#ifdef DIAG_ASAN
+  alloc = static_cast<long>(__sanitizer_get_current_allocated_bytes() >> 20);
+  heap = static_cast<long>(__sanitizer_get_heap_size() >> 20);
+  freeb = static_cast<long>(__sanitizer_get_free_bytes() >> 20);
+  unmapped = static_cast<long>(__sanitizer_get_unmapped_bytes() >> 20);
+#endif
+  std::cout << "MEM " << group << "/" << test
+            << " rssMB=" << rss/1024 << " hwmMB=" << hwm/1024 << " anonMB=" << anon/1024
+            << " fileMB=" << file/1024 << " shmMB=" << shm/1024 << " swapMB=" << swap/1024
+            << " threads=" << threads << " maps=" << maps
+            << " asanAllocMB=" << alloc << " asanHeapMB=" << heap
+            << " asanFreeMB=" << freeb << " asanUnmappedMB=" << unmapped << std::endl;
+}
 
 TestCoord& TestCoord::instance() {
   static TestCoord tc;
@@ -67,6 +108,7 @@ int TestCoord::runTestGroups(const Args& args) {
         result.record(Result::Status::Fail, hobbes::tick() - t0, "[" + gn + "/" + t.first + "]: " + ex.what());
       }
       updateTerminal(t.first, result);
+      diagMem(gn, t.first);
     }
     std::cout << "  ---------------------------------------------------------" << std::endl
               << "  " << hobbes::describeNanoTime(hobbes::tick()-gt0) << std::endl
