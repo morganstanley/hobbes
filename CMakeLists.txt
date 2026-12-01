@@ -240,7 +240,45 @@ endif()
 add_executable(mock-proc test/mocks/proc.C)
 add_executable(hobbes-test ${test_files})
 target_link_libraries(hobbes-test PRIVATE hobbes hog-core)
-add_test(hobbes-test hobbes-test)
+# One ctest test per test group, each in a process of its own, rather than one
+# test that runs every group in a single process.
+#
+# A hobbes-test process only grows: every hobbes::cc a test makes compiles the
+# prelude, the JIT keeps what it compiled, and the type memo is global. Run as
+# one process under ASan the suite reached 8GB against LLVM 18 and 13.5GB
+# against LLVM 16 (whose lazy ORC JIT holds more per compiler), on a CI runner
+# with 16GB of memory and 3GB of swap -- and the kernel's OOM killer then took
+# it, which ctest reports as "Subprocess killed" with nothing else to go on.
+# A group at a time, the peak is that of the largest group.
+#
+# The group names are the file names (test/Safe.C holds TEST(Safe, ...));
+# hobbes-test-groups below fails if a group is ever defined that this misses.
+#
+# The groups hold one RESOURCE_LOCK between them, so they still run one after
+# another however ctest is invoked, as they did inside one process: several of
+# them use fixed ports and fixed names under /tmp. The lock leaves them free to
+# run beside the other tests, as the single hobbes-test did.
+#
+# Running the hobbes-test binary with no arguments still runs every group.
+set(test_groups "")
+foreach(test_file IN LISTS test_files)
+  get_filename_component(test_group "${test_file}" NAME_WE)
+  if(NOT test_group STREQUAL "Main")
+    list(APPEND test_groups "${test_group}")
+  endif()
+endforeach()
+list(SORT test_groups)
+foreach(test_group IN LISTS test_groups)
+  add_test(NAME hobbes-test-${test_group} COMMAND hobbes-test --tests ${test_group})
+  set_tests_properties(hobbes-test-${test_group} PROPERTIES RESOURCE_LOCK hobbes-test)
+endforeach()
+list(JOIN test_groups "," test_groups_arg)
+add_test(
+  NAME hobbes-test-groups
+  COMMAND ${CMAKE_COMMAND}
+          -DHOBBES_TEST=$<TARGET_FILE:hobbes-test>
+          -DGROUPS=${test_groups_arg}
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckTestGroups.cmake)
 add_test(NAME rosetta-examples COMMAND bash ${CMAKE_SOURCE_DIR}/examples/rosetta/run_tests.sh $<TARGET_FILE:hi>)
 find_package(Python COMPONENTS Interpreter)
 message("Python_EXECUTABLE " ${Python_EXECUTABLE})
