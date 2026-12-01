@@ -112,8 +112,9 @@ Networking and RPC assume a trusted network
 
 The networking layer (``hobbes/ipc``, ``hobbes::net``, and ``hi -p``) lets a
 connected peer define and invoke expressions remotely — that is its purpose.
-An authenticated peer -- or any peer of a legacy listener installed without
-authentication -- can execute native code in the server process.
+An authenticated peer -- or any peer that can connect to a listener installed
+without authentication, which is kept to the local host (below) -- can
+execute native code in the server process.
 
 There is no built-in end-user authorization or transport encryption. A
 netREPL listener can require a handshake before it accepts a peer: a shared
@@ -173,10 +174,55 @@ by an authenticated server. ``cc::setRemoteConnectionAuthenticator`` is keyed
 the same way.
 
 The port-only ``installNetREPL`` overload and ``hi -p`` bind to IPv4 loopback
-(``127.0.0.1``) by default. Listening on another interface requires the
-explicit-host overload. The legacy library overload without a shared secret
-or authenticator is for already-trusted peers; prefer an authenticated overload whenever
-local accounts or a fronting proxy are part of the trust boundary.
+(``127.0.0.1``) by default. A listener installed without a shared secret or
+``NetREPLAuthenticator`` accepts every peer that connects, so
+``installNetREPL`` keeps it to the local host:
+
+* The explicit-host overload binds only an IPv4 loopback address
+  (``127.0.0.0/8``). It throws ``std::runtime_error`` for an empty host (which
+  means every interface), for ``0.0.0.0``, for a routable address, and for a
+  name that has no IPv4 loopback address; a name that has both kinds of
+  address is bound on its loopback address only. The address is checked
+  before the socket listens, so a refused address never accepts a connection.
+* The unix-socket overload makes its socket file mode ``0600`` before it
+  listens. It throws for a path too long for ``sockaddr_un`` rather than bind
+  a truncated name.
+
+**Both are breaking changes for embedding applications:**
+
+* An unauthenticated ``installNetREPL(host, port, ...)`` that used to listen
+  on an interface other hosts can reach now throws when it is called.
+* An unauthenticated unix-socket net REPL that an account other than its
+  owner used -- through group or world permission on the socket file -- now
+  refuses that account. The client's ``connect`` fails with ``EACCES``;
+  nothing is reported on the server side.
+
+In both cases install the listener with a shared secret or a
+``NetREPLAuthenticator`` and give its clients the same. Those overloads are
+not restricted: they bind whatever IPv4 address they are given and leave the
+socket file's mode to the umask.
+
+What the restriction does not do:
+
+* Loopback is not an authentication boundary. Every account on the host can
+  connect to a loopback listener, and so can anything on the host that relays
+  connections to it -- an SSH or proxy port forward, or a container or other
+  process that shares the host's network namespace.
+* The socket file's mode keeps other accounts out only because the operating
+  system checks it when a client connects, as Linux and macOS do. It does not
+  keep out root, or a process with equivalent privilege.
+* On Linux the socket file is created with mode ``0600``. On macOS, and on
+  Linux under a umask that removes the owner's read or write permission, it
+  is created under the umask and changed by path before the socket listens.
+  An account that can rename entries in the socket's directory can interfere
+  with that step, and can replace the socket file with its own at any time.
+  Create the socket in a directory only its owner can write to.
+* These listeners are IPv4 only, authenticated or not: ``::1`` and other
+  IPv6 addresses are not supported.
+
+The unauthenticated listener is meant for local development; prefer an
+authenticated overload whenever other local accounts or a fronting proxy are
+part of the trust boundary.
 
 The port-only ``installHTTPD`` overload and ``hi -w`` therefore bind to IPv4
 loopback (``127.0.0.1``) by default. Listening on another interface requires
@@ -336,8 +382,10 @@ Guidance for embedding applications
   process can do.
 * Keep RPC endpoints, ``hi -p``/``hi -w`` and ``hog -s`` on trusted network
   segments. The port-only netREPL and HTTP APIs, ``hi -p`` and ``hi -w`` listen
-  on IPv4 loopback by default; use the explicit-host overload only when remote
-  access is required. Put remotely exposed HTTP and netREPL endpoints behind
+  on IPv4 loopback by default; use an explicit-host overload only when remote
+  access is required. For a netREPL that has to be an overload taking a shared
+  secret or an authenticator: without one, ``installNetREPL`` refuses any
+  address but loopback. Put remotely exposed HTTP and netREPL endpoints behind
   an authenticated, encrypted same-host fronting proxy. Configure the netREPL
   shared secret (or a custom authenticator) on both sides of the local hop;
   neither encrypts it. Wrap other remotely exposed
