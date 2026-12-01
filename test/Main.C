@@ -5,11 +5,14 @@
 #include <fstream>
 #include <cstdio>
 #include <cstring>
-#if defined(__has_feature)
-#  if __has_feature(address_sanitizer)
-#    include <sanitizer/allocator_interface.h>
-#    define DIAG_ASAN 1
-#  endif
+#if defined(__SANITIZE_ADDRESS__)
+extern "C" {
+size_t __sanitizer_get_current_allocated_bytes();
+size_t __sanitizer_get_heap_size();
+size_t __sanitizer_get_free_bytes();
+size_t __sanitizer_get_unmapped_bytes();
+}
+#  define DIAG_ASAN 1
 #endif
 
 // DIAGNOSTIC ONLY (do not merge): one line of memory figures per test
