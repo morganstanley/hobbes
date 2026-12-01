@@ -97,7 +97,7 @@ let
         ulimit -a || true
         cat /proc/self/cgroup || true
         if grep -q alone ${./diag-mode}; then
-          ctest -V -R '^hobbes-test$'
+          ctest -V -R '^hobbes-test'
         else
           ctest -V
         fi
