@@ -91,32 +91,43 @@ size_t storageSizeOf(const MonoTypePtr& mty) {
 }
 
 // the base interface for reading data archives
+//
+// the reader owns the file it is given from here on, so if it can't be made
+// the file is closed: no destructor runs for a constructor that throws, and a
+// file left open would keep its descriptor and its mappings -- and, for a
+// writer that took the file as it opened it, the lock, so that the file could
+// not be written again (or even be refused for the reason it was refused the
+// first time) by any process until this one exited
 reader::reader(imagefile* f) : fdata(f) {
-  // just go ahead and map the whole file in
-  mapFileData(this->fdata, 0, this->fdata->file_size);
+  try {
+    // just go ahead and map the whole file in
+    mapFileData(this->fdata, 0, this->fdata->file_size);
 
-  // and translate bindings
-  for (const auto& b : this->fdata->bindings) {
-    if (!b.first.empty() && b.first[0] != '.') {
-      SBinding sb;
-      sb.type   = decodeBindingByVersion(this->fdata->version, b.second.type);
+    // and translate bindings
+    for (const auto& b : this->fdata->bindings) {
+      if (!b.first.empty() && b.first[0] != '.') {
+        SBinding sb;
+        sb.type   = decodeBindingByVersion(this->fdata->version, b.second.type);
 
-      // the type decoder accepts a type that carries a whole expression, and
-      // a file reference that names its file that way ('T@e') keeps it when a
-      // field is projected (injFileReferences only completes 'T@?', which is
-      // what every writer stores), so that 'load' and the other reference
-      // primitives (db/bindings.C) compile and run an expression that came
-      // out of the file. Nothing a writer stores needs one, so refuse it here
-      // as hog does for the types a producer sends. This is checked after the
-      // version translation, which drops the extra argument of a v0 reference
-      if (embedsExpression(sb.type)) {
-        std::string err = "Not a valid structured data file, the type of '" + b.first + "' carries an embedded expression: " + this->fdata->path;
-        closeFile(this->fdata); // no destructor runs for a constructor that throws
-        throw std::runtime_error(err);
+        // the type decoder accepts a type that carries a whole expression, and
+        // a file reference that names its file that way ('T@e') keeps it when a
+        // field is projected (injFileReferences only completes 'T@?', which is
+        // what every writer stores), so that 'load' and the other reference
+        // primitives (db/bindings.C) compile and run an expression that came
+        // out of the file. Nothing a writer stores needs one, so refuse it here
+        // as hog does for the types a producer sends. This is checked after the
+        // version translation, which drops the extra argument of a v0 reference
+        if (embedsExpression(sb.type)) {
+          throw std::runtime_error("Not a valid structured data file, the type of '" + b.first + "' carries an embedded expression: " + this->fdata->path);
+        }
+        sb.offset = this->fdata->version==0 ? b.second.boffset : b.second.offset;
+        this->sbindings[b.first] = sb;
       }
-      sb.offset = this->fdata->version==0 ? b.second.boffset : b.second.offset;
-      this->sbindings[b.first] = sb;
     }
+  } catch (...) {
+    closeFile(this->fdata);
+    this->fdata = nullptr;
+    throw;
   }
 }
 
@@ -456,7 +467,11 @@ void reader::show(std::ostream& out) const {
 }
 
 // the interface for writing data archives
-writer::writer(const std::string& path) : reader(openFile(path, false, 0, HFREGION_CURRENT_FILE_FORMAT_VERSION)) {
+writer::writer(const std::string& path) : writer(path, WriterAccess::shared) {
+}
+
+writer::writer(const std::string& path, WriterAccess access)
+  : reader(openFile(path, false, 0, HFREGION_CURRENT_FILE_FORMAT_VERSION, fregion::HFREGION_DEFAULT_MMAP_PAGE_MULTIPLE, access == WriterAccess::exclusive)) {
 }
 
 void* writer::unsafeDefine(const std::string& vn, const MonoTypePtr& ty) {
@@ -605,7 +620,7 @@ std::string withUniqueFilenameBy(const std::string& fprefix, const std::string& 
 // generate a new file with a given prefix & suffix
 std::string uniqueFilename(const std::string& fprefix, const std::string& fsuffix) {
   return withUniqueFilenameBy(fprefix, fsuffix, [](const std::string& newpath) {
-    int fd = open(newpath.c_str(), O_CREAT | O_EXCL, S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP | S_IROTH | S_IWOTH);
+    int fd = open(newpath.c_str(), O_CREAT | O_EXCL | O_CLOEXEC, S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP | S_IROTH | S_IWOTH);
     if (fd >= 0) {
       close(fd);
       return true;
