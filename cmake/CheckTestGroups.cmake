@@ -8,6 +8,9 @@
 # Expects HOBBES_TEST (the built executable) and GROUPS (the registered group
 # names, separated by commas).
 
+# a script run with -P starts with no policies set, and IN_LIST needs CMP0057
+cmake_minimum_required(VERSION 3.19)
+
 if(NOT DEFINED HOBBES_TEST OR NOT DEFINED GROUPS)
   message(FATAL_ERROR "CheckTestGroups: both HOBBES_TEST and GROUPS must be defined")
 endif()
