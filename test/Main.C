@@ -46,7 +46,10 @@ int TestCoord::runTestGroups(const Args& args) {
   for (const auto& gn : groups) {
     auto gi = this->tests.find(gn);
     if (gi == this->tests.end()) {
+      // a failure, not just a message: ctest runs each group by name, and a
+      // name that matches nothing would otherwise pass having run nothing
       std::cout << "ERROR: no test group named '" << gn << "' exists" << std::endl;
+      failures.push_back("no test group named '" + gn + "' exists");
       continue;
     }
     const auto& g = gi->second;
