@@ -420,9 +420,23 @@ struct crbitstream {
   // the count of (decompressed) values read from the bitstream
   size_t count;
 
+  // the count of bits taken from this batch's bitstream (lookahead included)
+  size_t bitsRead = 0;
+
+  // the most bits that can be taken from this batch (see bitLimit)
+  size_t   limit         = 0;
+  bool     limitKnown    = false;
+  uint64_t limitTailRef  = 0;
+  size_t   limitFullSegs = 0;
+
   // read bits
   bool getbit() {
+    ++this->bitsRead;
     if (this->bitIndex == csegm::maxBits) {
+      if (this->seg->nextRef == 0) {
+        // past the last segment, read zeroes rather than follow the null link to the file header
+        return false;
+      }
       this->seg      = reinterpret_cast<cbatchseg*>(mapFileDataInFile(this->file, this->seg->nextRef, sizeof(cbatchseg), "compressed series segment"));
       this->bitIndex = 0;
     }
@@ -431,13 +445,142 @@ struct crbitstream {
     return bit;
   }
 
+  // the most bits that a decoder can take out of this batch: the bits written
+  // into its segments, plus the decoder's lookahead
+  //
+  // a decoder takes one bit for each bit that the encoder puts, 'cbits' ahead
+  // of it, so a decoder that has taken more than this is decoding bits that
+  // were never written (a value decoded out of them is not one that was stored)
+  //
+  // the stored 'roll' (bits the encoder owes and will only put later) is left
+  // out on purpose: it comes out of the file, nothing in the file bounds it,
+  // and the values that were coded while it was pending can't be decoded
+  // until those bits are put anyway
+  //
+  // the limit is remembered, with the last segment that the walk reached, and
+  // 'refresh' walks on from there: a writer may still be appending to this
+  // batch, so a limit is only ever stale by being too low, and a reader has to
+  // refresh it before it treats the batch as finished or refuses to read
+  size_t bitLimit(bool refresh = false) {
+    if (refresh || !this->limitKnown) {
+      // a segment is mapped only while its link is read, and is released again
+      // even if the next one can't be mapped
+      struct MappedSeg {
+        imagefile*       f;
+        const cbatchseg* p;
+        MappedSeg(imagefile* f, uint64_t ref) : f(f), p(reinterpret_cast<const cbatchseg*>(mapFileDataInFile(f, ref, sizeof(cbatchseg), "compressed series segment"))) { }
+        ~MappedSeg() { try { unmapFileData(this->f, this->p, sizeof(cbatchseg)); } catch (...) { } }
+        MappedSeg(const MappedSeg&) = delete;
+        MappedSeg& operator=(const MappedSeg&) = delete;
+      };
+
+      if (this->limitTailRef == 0) {
+        this->limitTailRef  = this->buffer->headBitBuffer;
+        this->limitFullSegs = 0;
+      }
+
+      while (true) {
+        MappedSeg s(this->file, this->limitTailRef);
+
+        // (read through volatile: a writer in another process may be changing both)
+        const volatile uint64_t* link     = &s.p->nextRef;
+        const volatile uint32_t* position = &this->buffer->bitIndex;
+
+        uint64_t next = *link;
+        if (next == 0) {
+          // a writer links a new segment before it resets the write position,
+          // so a position read while this segment is still the last one is a
+          // position in this segment (if a segment has been linked since, the
+          // position may already be the new segment's: walk on and read it again)
+          //
+          // this is as much as a reader can do: the writer puts no barrier
+          // between those two stores, so on a machine that can show them to
+          // another process out of order, a limit read just as a segment is
+          // added can still be a segment short until it's next refreshed
+          uint32_t tailBits = *position;
+          next = *link;
+          if (next == 0) {
+            this->limit      = this->limitFullSegs*csegm::maxBits + std::min<size_t>(tailBits, csegm::maxBits) + arithn::cbits;
+            this->limitKnown = true;
+            break;
+          }
+        }
+
+        // (the walk has to end even if the links don't)
+        ensureLinksEndInFile(this->file, this->limitFullSegs + 1, sizeof(cbatchseg), "compressed series segment");
+        this->limitTailRef = next;
+        ++this->limitFullSegs;
+      }
+    }
+    return this->limit;
+  }
+
+  // has the decoder taken more bits than this batch holds?
+  // (asked before each value is decoded: what comes after this is not data)
+  bool pastEnd() {
+    return this->bitsRead > bitLimit() && this->bitsRead > bitLimit(true);
+  }
+
+  // how many more bits can the decoder take out of this batch?
+  size_t bitsLeft(bool refresh = false) {
+    size_t n = bitLimit(refresh);
+    return (this->bitsRead < n) ? (n - this->bitsRead) : 0;
+  }
+
+  // the most symbols that a decoder can decode for each bit that it takes
+  //
+  // when it has taken all of the bits that it can, a decoder's range is wider
+  // than a fourth of its code space and no wider than all of it, and a symbol
+  // that doesn't have its model's whole interval narrows that range by at
+  // least one code
+  static constexpr size_t maxSymbolsPerBit = (static_cast<size_t>(arithn::cmax)+1) - arithn::cfourth;
+
+  // an array length is always accepted up to this, whatever is left to decode
+  // it from: elements of a type with just one value (unit, an enumeration of
+  // one name) are coded in no bits at all, so no number of bits bounds how
+  // many of them an array can hold (this was the limit on every array before
+  // lengths were checked against the bits in their batch)
+  static constexpr size_t maxUnboundedArrayLength = 1000000;
+
+  // the longest array that can be decoded out of what is left of this batch
+  size_t maxArrayLength(bool refresh = false) {
+    return std::max<size_t>(maxUnboundedArrayLength, (bitsLeft(refresh) + 1) * maxSymbolsPerBit);
+  }
+
+  // check an array length that was decoded out of this batch
+  // (refreshing the limit before refusing it, in case a writer has added to the batch)
+  size_t checkedArrayLength(size_t n) {
+    if (n > maxArrayLength() && n > maxArrayLength(true)) {
+      throw std::runtime_error(
+        "Invalid compressed array element count " + hobbes::string::from(n) +
+        " with " + hobbes::string::from(bitsLeft()) + " bits left in its batch"
+      );
+    }
+    return n;
+  }
+
+  // how many elements to make room for before decoding an array of a checked
+  // length 'n': no more than there are bits left in the file to decode them
+  // from, which holds all of an array whose elements take a bit or more (the
+  // rest of one compressed tighter than that is made room for as it's decoded)
+  size_t arrayCapacity(size_t n) {
+    return std::min<size_t>(n, bitsLeft() + 1);
+  }
+
   void reset(const cbatch* b) {
     this->low      = 0;
     this->high     = arithn::cmax;
     this->value    = 0;
     this->count    = 0;
     this->bitIndex = 0;
+    this->bitsRead = 0;
     this->buffer   = b;
+
+    this->limit         = 0;
+    this->limitKnown    = false;
+    this->limitTailRef  = 0;
+    this->limitFullSegs = 0;
+
     this->seg      = reinterpret_cast<cbatchseg*>(mapFileDataInFile(this->file, b->headBitBuffer, sizeof(cbatchseg), "compressed series segment"));
 
     for (arithn::code k = 0; k < arithn::cbits; ++k) {
@@ -906,8 +1049,20 @@ template <typename T, typename CT>
       size_t n;
       compress<size_t>::read(rbits, &pm->first, &cm->first, &n);
 
-      cs->resize(n);
+      // the length is one that the rest of the batch could hold, room is made
+      // for no more elements than there are bits left to decode them from (and
+      // then for more as they're decoded), and decoding stops with the bits
+      n = rbits->checkedArrayLength(n);
+
+      cs->resize(rbits->arrayCapacity(n));
       for (size_t i = 0; i < n; ++i) {
+        if (rbits->pastEnd()) {
+          cs->resize(i);
+          break;
+        }
+        if (i == cs->size()) {
+          cs->resize(std::min<size_t>(n, 2*i + 16));
+        }
         compress<T>::read(rbits, &pm->second, &cm->second, &(*cs)[i]);
       }
     }
@@ -1272,6 +1427,12 @@ template <typename T>
           if (!loadNextNode()) {
             return false;
           }
+        }
+
+        // the stored count says how many values to expect, the bits in the
+        // batch say how many there can be: past them there is nothing to decode
+        if (this->readState.pastEnd()) {
+          return false;
         }
 
         compress<T>::read(&this->readState, &this->scratchModel, &this->scratchModelState, x);

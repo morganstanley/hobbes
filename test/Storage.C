@@ -1,6 +1,7 @@
 
 #include <hobbes/hobbes.H>
 #include <hobbes/db/file.H>
+#include <hobbes/db/cbindings.H>
 #include <hobbes/db/series.H>
 #include <hobbes/db/signals.H>
 #include <hobbes/fregion.H>
@@ -221,11 +222,620 @@ TEST(Storage, CompressedFixedArrayLengthChecksCapacity) {
   EXPECT_EXCEPTION(check(5, 4));
 }
 
-TEST(Storage, CompressedArrayLengthsAreBounded) {
-  auto check = c().compileFn<long(long)>("n", "ucArrayLength(n)");
-  EXPECT_EQ(check(10), 10L);
-  EXPECT_EXCEPTION(check(-1));
-  EXPECT_EXCEPTION(check(1000001));
+static std::string mkFName();
+
+// --- compressed series: counts and lengths taken out of a file are bounded by the bits in the file
+//
+// the checks are called here as C++ functions (declared in hobbes/db/cbindings.H
+// and hobbes/cfregion.H), so every refusal is asserted on every platform and
+// no exception has to unwind through compiled code to be seen
+
+// write a compressed series of 'n' longs (7*i) in a single batch
+// and return the file offset of that batch
+static long writeLongCSeq(const std::string& fname, long n, const std::string& batchSize = "100000") {
+  hobbes::cc wc;
+  wc.define("cdb", "writeFile(\"" + fname + "\")::(UCModel long sm _)=>(file _ {xs:(cseq long sm " + batchSize + ")})");
+  wc.compileFn<void()>("cdb.xs <- initCSeq(cdb)")();
+  wc.compileFn<void(long)>("n", "cseqPut(cdb.xs, [7L*i | i <- [0L..n-1L]])")(n);
+  return wc.compileFn<long()>("match unroll(load(cdb.xs.t)) with | |1=(b,_)| -> unsafeCast(b)::long | _ -> 0L")();
+}
+
+// overwrite a field of the batch at 'batchRef'
+template <typename T>
+  static void patchBatchField(const std::string& fname, long batchRef, size_t fieldOffset, T value) {
+    int fd = open(fname.c_str(), O_WRONLY);
+    EXPECT_TRUE(fd >= 0);
+    FdCloser closer(fd);
+    EXPECT_EQ(pwrite(fd, &value, sizeof(value), batchRef + fieldOffset), static_cast<ssize_t>(sizeof(value)));
+  }
+template <typename T>
+  static T readBatchField(const std::string& fname, long batchRef, size_t fieldOffset) {
+    int fd = open(fname.c_str(), O_RDONLY);
+    EXPECT_TRUE(fd >= 0);
+    FdCloser closer(fd);
+    T value = T();
+    EXPECT_EQ(pread(fd, &value, sizeof(value), batchRef + fieldOffset), static_cast<ssize_t>(sizeof(value)));
+    return value;
+  }
+static void patchBatchCount(const std::string& fname, long batchRef, uint64_t count) {
+  patchBatchField<uint64_t>(fname, batchRef, offsetof(hobbes::fregion::cbatch, count), count);
+}
+
+// the series 'xs' of the file that 'rc' has opened as 'cf', as the reader bindings see it
+struct CSeqRefs {
+  long file;
+  long root;
+  explicit CSeqRefs(hobbes::cc& rc) :
+    file(rc.compileFn<long()>("unsafeCast(cf)::long")()),
+    root(rc.compileFn<long()>("unsafeCast(cf.xs)::long")()) {
+  }
+};
+struct UCReaderOn {
+  hobbes::UCReader* r;
+  explicit UCReaderOn(const CSeqRefs& s) : r(hobbes::makeUCReader(s.file, s.root, 100000)) { }
+  ~UCReaderOn() { hobbes::destroyUCReader(r); }
+  UCReaderOn(const UCReaderOn&) = delete;
+  UCReaderOn& operator=(const UCReaderOn&) = delete;
+};
+
+// the first batch of a compressed series, found as fregion::crseries finds it
+static uint64_t firstCBatchRef(hobbes::fregion::imagefile* f, const std::string& series) {
+  using namespace hobbes::fregion;
+  auto b = f->bindings.find(series);
+  EXPECT_TRUE(b != f->bindings.end());
+  uint64_t root = *reinterpret_cast<uint64_t*>(mapFileDataInFile(f, b->second.offset, sizeof(uint64_t), "test series root"));
+  auto* node = reinterpret_cast<uint64_t*>(mapFileDataInFile(f, root, 3*sizeof(uint64_t), "test series node"));
+  EXPECT_EQ(node[0], uint64_t(1));
+  return node[1];
+}
+static uint64_t firstCBatchRef(const std::string& fname, const std::string& series) {
+  using namespace hobbes::fregion;
+  imagefile* f = openFile(fname, true);
+  uint64_t r = 0;
+  try {
+    r = firstCBatchRef(f, series);
+  } catch (...) {
+    closeFile(f);
+    throw;
+  }
+  closeFile(f);
+  return r;
+}
+
+static const long oneSegmentOfBits = static_cast<long>(hobbes::fregion::csegm::maxBits + hobbes::fregion::arithn::cbits);
+
+TEST(Storage, CompressedArrayLengthsAreBoundedByTheirBatch) {
+  std::string fname = mkFName();
+  try {
+    long batchRef = writeLongCSeq(fname, 64);
+
+    hobbes::cc rc;
+    rc.define("cf", "inputFile :: (LoadFile \"" + fname + "\" w) => w");
+    CSeqRefs xs(rc);
+
+    {
+      UCReaderOn r(xs);
+      long bits = static_cast<long>(hobbes::ucReaderBitsLeft(r.r));
+      EXPECT_TRUE(bits >= 64*8 && bits <= 64*64);
+
+      // a length that the batch could hold is fine, even one past the old fixed limit of a million
+      // (a symbol can take much less than a bit, so a long array of one repeated value is small)
+      EXPECT_EQ(hobbes::checkedUCArrayLength(r.r, 0), 0L);
+      EXPECT_EQ(hobbes::checkedUCArrayLength(r.r, 10), 10L);
+      EXPECT_EQ(hobbes::checkedUCArrayLength(r.r, 1000001), 1000001L);
+      long most = (bits + 1) * 49152L;
+      EXPECT_EQ(hobbes::checkedUCArrayLength(r.r, most), most);
+
+      // but not a negative one, or more than the bits left in the batch could code
+      EXPECT_EXCEPTION(hobbes::checkedUCArrayLength(r.r, -1));
+      EXPECT_EXCEPTION(hobbes::checkedUCArrayLength(r.r, std::numeric_limits<long>::min()));
+      EXPECT_EXCEPTION(hobbes::checkedUCArrayLength(r.r, most + 1));
+      EXPECT_EXCEPTION(hobbes::checkedUCArrayLength(r.r, 1L << 40));
+      EXPECT_EXCEPTION(hobbes::checkedUCArrayLength(r.r, std::numeric_limits<long>::max()));
+
+      // and room is made up front for no more elements than there are bits to decode them from
+      EXPECT_EQ(hobbes::ucArrayCapacity(r.r, -1), 0L);
+      EXPECT_EQ(hobbes::ucArrayCapacity(r.r, 0), 0L);
+      EXPECT_EQ(hobbes::ucArrayCapacity(r.r, 10), 10L);
+      EXPECT_EQ(hobbes::ucArrayCapacity(r.r, most), bits + 1);
+    }
+
+    // with no bits left, an array can still be as long as the old fixed limit
+    // (elements of a type with one value take no bits, however many there are)
+    // but room is made for its elements only as they are decoded
+    patchBatchField<uint32_t>(fname, batchRef, offsetof(hobbes::fregion::cbatch, bitIndex), 0);
+    {
+      UCReaderOn r(xs);
+      EXPECT_EQ(hobbes::ucReaderBitsLeft(r.r), size_t(0));
+      EXPECT_EQ(hobbes::checkedUCArrayLength(r.r, 1000000), 1000000L);
+      EXPECT_EXCEPTION(hobbes::checkedUCArrayLength(r.r, 1000001));
+      EXPECT_EQ(hobbes::ucArrayCapacity(r.r, 1000000), 1L);
+    }
+
+    // neither the stored write position nor the stored roll can claim bits that the file doesn't have
+    patchBatchField<uint32_t>(fname, batchRef, offsetof(hobbes::fregion::cbatch, bitIndex), 0xFFFFFFFFU);
+    patchBatchField<uint32_t>(fname, batchRef, offsetof(hobbes::fregion::cbatch, roll), 0xFFFFFFFFU);
+    {
+      UCReaderOn r(xs);
+      EXPECT_EQ(static_cast<long>(hobbes::ucReaderBitsLeft(r.r)), oneSegmentOfBits - 16);
+      EXPECT_EQ(hobbes::ucArrayCapacity(r.r, 1L << 40), oneSegmentOfBits - 16 + 1);
+      EXPECT_EXCEPTION(hobbes::checkedUCArrayLength(r.r, 1L << 40));
+    }
+
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
+}
+
+TEST(Storage, CompressedArrayLengthsFollowAnAppendingWriter) {
+  std::string fname = mkFName();
+  try {
+    hobbes::cc wc;
+    wc.define("cdb", "writeFile(\"" + fname + "\")::(UCModel long sm _)=>(file _ {xs:(cseq long sm 100000)})");
+    wc.compileFn<void()>("cdb.xs <- initCSeq(cdb)")();
+    wc.compileFn<void()>("cseqPut(cdb.xs, [0L])")();
+
+    hobbes::cc rc;
+    rc.define("cf", "inputFile :: (LoadFile \"" + fname + "\" w) => w");
+    CSeqRefs xs(rc);
+    UCReaderOn r(xs);
+
+    // the reader works out how many bits its batch has, and what can't be decoded out of them
+    EXPECT_FALSE(hobbes::ucReaderEOF(r.r));
+    long bits = static_cast<long>(hobbes::ucReaderBitsLeft(r.r));
+    long n    = (bits + 1) * 49152L + 1;
+    EXPECT_TRUE(n > 1000000);
+    EXPECT_EXCEPTION(hobbes::checkedUCArrayLength(r.r, n));
+
+    // then a writer adds to the batch: the reader has to notice before it refuses a length
+    wc.compileFn<void()>("cseqPut(cdb.xs, [7L*i | i <- [1L..64L]])")();
+    EXPECT_EQ(hobbes::checkedUCArrayLength(r.r, n), n);
+    EXPECT_TRUE(static_cast<long>(hobbes::ucReaderBitsLeft(r.r)) > bits);
+
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
+}
+
+TEST(Storage, CompressedArraysAppendedWhileReadAreRead) {
+  std::string fname = mkFName();
+  try {
+    // as above, but through the compiled reader: it has measured its batch
+    // when a writer appends an array that only the new bits could hold
+    hobbes::cc c;
+    c.define("cdb", "writeFile(\"" + fname + "\")::(UCModel [byte] sm _)=>(file _ {xs:(cseq [byte] sm 100)})");
+    c.compileFn<void()>("cdb.xs <- initCSeq(cdb)")();
+    c.compileFn<void()>("cseqPut(cdb.xs, [[0X01]])")();
+    c.define("cf", "inputFile :: (LoadFile \"" + fname + "\" w) => w");
+
+    EXPECT_EQ(c.compileFn<long()>(
+      "do {"
+      "  r  = ucReaderMake(unsafeCast(cf), unsafeCast(cf.xs), 100L);"
+      "  dm = (ucAllocModel::(UCModel [byte] _ _)=>_)(unsafeCast(cf), true);"
+      "  (ucPrepModelTop::(UCModelTop [byte] _ _)=>(_,_)->())(r, dm);"
+      "  e0 = ucReaderEOF(r);"
+      "  cseqPut(cdb.xs, [[0X00 | _ <- [1L..1100000L]]]);"
+      "  x  = (ucRead::(UCRead [byte] _ _)=>(_,_)->[byte])(r, dm);"
+      "  y  = (ucRead::(UCRead [byte] _ _)=>(_,_)->[byte])(r, dm);"
+      "  (ucDeallocModel::(UCModel [byte] _ _)=>_->())(dm);"
+      "  ucReaderDestroy(r);"
+      "  return if (e0) then -1L else (size(x) + size(y))"
+      "}")(), 1100001L);
+
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
+}
+
+TEST(Storage, CompressedArraysLargerThanTheirBitsRoundTrip) {
+  std::string fname = mkFName();
+  try {
+    // three million repeated bytes compress to far fewer bits than there are
+    // bytes, so the decoder has to grow the array as it reads it
+    {
+      hobbes::cc wc;
+      wc.define("cdb", "writeFile(\"" + fname + "\")::(UCModel [byte] sm _)=>(file _ {xs:(cseq [byte] sm 100)})");
+      wc.compileFn<void()>("cdb.xs <- initCSeq(cdb)")();
+      wc.compileFn<void()>("cseqPut(cdb.xs, [[], [0X01, 0X02, 0X03], [0X00 | _ <- [0L..2999999L]], [0X04]])")();
+    }
+
+    hobbes::cc rc;
+    rc.define("cf", "inputFile :: (LoadFile \"" + fname + "\" w) => w");
+    EXPECT_EQ(rc.compileFn<long()>("size(cf.xs)")(), 4L);
+    EXPECT_TRUE(rc.compileFn<bool()>("[size(x) | x <- cf.xs[0:size(cf.xs)]] == [0L, 3L, 3000000L, 1L]")());
+    EXPECT_EQ(rc.compileFn<long()>("let ys = cf.xs[0:4L][2] in size([b | b <- ys, not(b == 0X00)])")(), 0L);
+    EXPECT_TRUE(rc.compileFn<bool()>("let xs = cf.xs[0:4L] in xs[1] == [0X01, 0X02, 0X03] and xs[3] == [0X04]")());
+
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
+}
+
+TEST(Storage, CompressedArraysOfValuesThatTakeNoBitsAreRead) {
+  std::string fname = mkFName();
+  try {
+    // an array of units, or of an enumeration with one name, is coded as its
+    // length alone: there are no bits behind its elements to bound them by
+    {
+      hobbes::cc wc;
+      wc.define("cdb", "writeFile(\"" + fname + "\")::(UCModel [()] usm _, UCModel [|only|] esm _)=>(file _ {us:(cseq [()] usm 100), es:(cseq [|only|] esm 100)})");
+      wc.compileFn<void()>("do { cdb.us <- initCSeq(cdb); cdb.es <- initCSeq(cdb); }")();
+      wc.compileFn<void()>("cseqPut(cdb.us, [[() | _ <- [1L..60000L]], [], [() | _ <- [1L..1000000L]]])")();
+      wc.compileFn<void()>("cseqPut(cdb.es, [[|only| | _ <- [1L..60000L]], [], [|only| | _ <- [1L..1000000L]]])")();
+    }
+
+    hobbes::cc rc;
+    rc.define("cf", "inputFile :: (LoadFile \"" + fname + "\" w) => w");
+    EXPECT_TRUE(rc.compileFn<bool()>("[size(x) | x <- cf.us[0:]] == [60000L, 0L, 1000000L]")());
+    EXPECT_TRUE(rc.compileFn<bool()>("[size(x) | x <- cf.es[0:]] == [60000L, 0L, 1000000L]")());
+
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
+}
+
+TEST(Storage, CompressedSeriesRejectsStoredCountsPastTheFile) {
+  std::string fname = mkFName();
+  try {
+    long batchRef = writeLongCSeq(fname, 64);
+    EXPECT_TRUE(batchRef > 0);
+
+    hobbes::cc rc;
+    rc.define("cf", "inputFile :: (LoadFile \"" + fname + "\" w) => w");
+    CSeqRefs xs(rc);
+    EXPECT_EQ(hobbes::checkedUCSeqLength(xs.file, xs.root), 64L);
+    EXPECT_EQ(rc.compileFn<long()>("size(cf.xs)")(), 64L);
+
+    // a count past what the whole file could code is refused before it's
+    // summed into a length, or used to size the array of every value
+    struct stat sb;
+    EXPECT_EQ(stat(fname.c_str(), &sb), 0);
+    uint64_t fileBits = 8 * static_cast<uint64_t>(sb.st_size);
+
+    for (uint64_t badCount : {(fileBits + 64) * 49152, uint64_t(1) << 50, uint64_t(1) << 63, ~uint64_t(0)}) {
+      patchBatchCount(fname, batchRef, badCount);
+      EXPECT_EXCEPTION(hobbes::checkedUCSeqLength(xs.file, xs.root));
+    }
+
+    // a count that the file could hold is not refused, whatever the batch size says
+    // (reading it stops at the bits in the batch, see CompressedSeriesStopsAtTheEndOfItsBits)
+    for (uint64_t count : {uint64_t(0), uint64_t(63), uint64_t(100001), fileBits * 49152}) {
+      patchBatchCount(fname, batchRef, count);
+      EXPECT_EQ(hobbes::checkedUCSeqLength(xs.file, xs.root), static_cast<long>(count));
+    }
+
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
+}
+
+TEST(Storage, CompressedSeriesTotalsAreBoundedByTheFile) {
+  std::string fname = mkFName();
+  try {
+    // three batches, each with a count that the file could hold by itself
+    {
+      hobbes::cc wc;
+      wc.define("cdb", "writeFile(\"" + fname + "\")::(UCModel long sm _)=>(file _ {xs:(cseq long sm 10)})");
+      wc.compileFn<void()>("cdb.xs <- initCSeq(cdb)")();
+      wc.compileFn<void()>("cseqPut(cdb.xs, [7L*i | i <- [0L..24L]])")();
+    }
+
+    hobbes::cc rc;
+    rc.define("cf", "inputFile :: (LoadFile \"" + fname + "\" w) => w");
+    CSeqRefs xs(rc);
+    EXPECT_EQ(hobbes::checkedUCSeqLength(xs.file, xs.root), 25L);
+
+    struct stat sb;
+    EXPECT_EQ(stat(fname.c_str(), &sb), 0);
+    uint64_t most = 8 * static_cast<uint64_t>(sb.st_size) * 49152;
+
+    auto batchRefs = rc.compileFn<const hobbes::array<long>*()>("toArray(flMap(\\b.unsafeCast(b)::long, cf.xs.t))")();
+    EXPECT_EQ(batchRefs->size, size_t(3));
+    for (size_t i = 0; i < batchRefs->size; ++i) {
+      patchBatchCount(fname, batchRefs->data[i], (2 * most) / 3);
+    }
+    EXPECT_EXCEPTION(hobbes::checkedUCSeqLength(xs.file, xs.root));
+
+    for (size_t i = 0; i < batchRefs->size; ++i) {
+      patchBatchCount(fname, batchRefs->data[i], most / 3);
+    }
+    EXPECT_EQ(hobbes::checkedUCSeqLength(xs.file, xs.root), static_cast<long>(3 * (most / 3)));
+
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
+}
+
+TEST(Storage, CompressedSeriesStopsAtTheEndOfItsBits) {
+  std::string fname = mkFName();
+  try {
+    // a count that passes the bounds but claims far more values than the batch has bits for
+    long batchRef = writeLongCSeq(fname, 64, "100000000");
+    patchBatchCount(fname, batchRef, 5000000);
+
+    hobbes::cc rc;
+    rc.define("cf", "inputFile :: (LoadFile \"" + fname + "\" w) => w");
+    CSeqRefs xs(rc);
+    EXPECT_EQ(hobbes::checkedUCSeqLength(xs.file, xs.root), 5000000L);
+    EXPECT_EQ(rc.compileFn<long()>("size(cf.xs)")(), 5000000L);
+
+    auto readAll   = rc.compileFn<long()>("size(cf.xs[0:5000000L])");
+    auto readFirst = rc.compileFn<bool()>("cf.xs[0:64L] == [7L*i | i <- [0L..63L]]");
+
+    // alone, and then with a stored roll and a stored write position that claim more bits too
+    uint32_t bitIndex = readBatchField<uint32_t>(fname, batchRef, offsetof(hobbes::fregion::cbatch, bitIndex));
+    EXPECT_EQ(bitIndex, uint32_t(64*64));
+    struct Claim { uint32_t roll; uint32_t bitIndex; long most; };
+    for (const Claim& claim : {Claim{0, bitIndex, 80}, Claim{1, bitIndex, 80}, Claim{0xFFFFFFFFU, bitIndex, 80}, Claim{0xFFFFFFFFU, 0xFFFFFFFFU, 600}}) {
+      patchBatchField<uint32_t>(fname, batchRef, offsetof(hobbes::fregion::cbatch, roll), claim.roll);
+      patchBatchField<uint32_t>(fname, batchRef, offsetof(hobbes::fregion::cbatch, bitIndex), claim.bitIndex);
+
+      // reading stops once the decoder runs out of the bits in the batch
+      // (not millions of values decoded out of zeroes),
+      // and the 64 values that were written read back as they were
+      long n = readAll();
+      EXPECT_TRUE(n >= 64 && n <= claim.most);
+      EXPECT_TRUE(readFirst());
+
+      // and room is made for no more values than the batch has bits
+      UCReaderOn r(xs);
+      EXPECT_TRUE(hobbes::ucArrayCapacity(r.r, 5000000) <= oneSegmentOfBits);
+    }
+
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
+}
+
+TEST(Storage, CompressedSeriesBatchesCanHoldOneValueMoreThanTheirSize) {
+  std::string fname = mkFName();
+  try {
+    // a writer counts a value before it starts the next batch, so one that is
+    // stopped in between leaves a batch at its full size, and the writer that
+    // resumes it adds a value before it starts the next batch: 101 values in
+    // a batch of a series declared with batches of 100 (made here by writing
+    // the first batch with a writer told that the batch size is 101)
+    {
+      hobbes::cc wc;
+      wc.define("cdb", "writeFile(\"" + fname + "\")::(UCModel long sm _)=>(file _ {xs:(cseq long sm 100)})");
+      wc.compileFn<void()>("cdb.xs <- initCSeq(cdb)")();
+      wc.compileFn<void()>(
+        "do {"
+        "  w  = ucWriterMake(unsafeCast(cdb), unsafeCast(cdb.xs), 101L, sizeOf::(SizeOf (pcsmodel 8) _)=>_);"
+        "  dm = (ucAllocModel::(UCModel long _ _)=>_)(unsafeCast(cdb), false);"
+        "  (ucPrepModel::(UCModel long (pcsmodel 8) _)=>_)(unsafeCast(ucWriterModelData(w))::(pcsmodel 8), dm);"
+        "  ucRootPutN(w, dm, [7L*i | i <- [0L..100L]], 0L);"
+        "  (ucDeallocModel::(UCModel long _ _)=>_->())(dm);"
+        "  ucWriterDestroy(w);"
+        "}")();
+      wc.compileFn<void()>("cseqPut(cdb.xs, [7L*i | i <- [101L..149L]])")();
+    }
+
+    hobbes::cc rc;
+    rc.define("cf", "inputFile :: (LoadFile \"" + fname + "\" w) => w");
+    EXPECT_TRUE(rc.compileFn<bool()>("[load(b).count | b <- toArray(flMap(id, cf.xs.t))] == [101L, 49L]")());
+
+    CSeqRefs xs(rc);
+    EXPECT_EQ(hobbes::checkedUCSeqLength(xs.file, xs.root), 150L);
+    EXPECT_EQ(rc.compileFn<long()>("size(cf.xs)")(), 150L);
+    EXPECT_TRUE(rc.compileFn<bool()>("cf.xs[0:] == [7L*i | i <- [0L..149L]]")());
+    EXPECT_TRUE(rc.compileFn<bool()>("[x | x <- cf.xs] == [7L*i | i <- [0L..149L]]")());
+
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
+}
+
+TEST(Storage, CompressedSeriesWithABatchSizeOfZeroAreRead) {
+  // a writer puts one value in each batch of a series declared with a batch size of 0,
+  // and a reader finds the batch of a value by dividing by the batch size
+  EXPECT_EQ(hobbes::checkedUCBatchSize(0), 1L);
+  EXPECT_EQ(hobbes::checkedUCBatchSize(-3), 1L);
+  EXPECT_EQ(hobbes::checkedUCBatchSize(1), 1L);
+  EXPECT_EQ(hobbes::checkedUCBatchSize(100000), 100000L);
+
+  std::string fname = mkFName();
+  try {
+    {
+      hobbes::fregion::cwriter w(fname);
+      auto& xs = w.series<int>("xs", 0);
+      for (int i = 0; i < 5; ++i) {
+        xs(7*i);
+      }
+    }
+
+    hobbes::cc rc;
+    rc.define("cf", "inputFile :: (LoadFile \"" + fname + "\" w) => w");
+    EXPECT_EQ(rc.compileFn<long()>("size(cf.xs)")(), 5L);
+    EXPECT_TRUE(rc.compileFn<bool()>("cf.xs[0:] == [0, 7, 14, 21, 28]")());
+    EXPECT_TRUE(rc.compileFn<bool()>("cf.xs[2:4] == [14, 21]")());
+    EXPECT_TRUE(rc.compileFn<bool()>("cf.xs[4:5] == [28]")());
+
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
+}
+
+TEST(Storage, CompressedFixedArraysNeverTakePastTheirLength) {
+  std::string fname = mkFName();
+  try {
+    writeLongCSeq(fname, 64);
+
+    hobbes::cc rc;
+    rc.define("cf", "inputFile :: (LoadFile \"" + fname + "\" w) => w");
+
+    // asked for far more elements than a [:long|4:] holds, only 4 are decoded
+    // (and so the value after them is the one read next)
+    EXPECT_TRUE(rc.compileFn<bool()>(
+      "do {"
+      "  r  = ucReaderMake(unsafeCast(cf), unsafeCast(cf.xs), 100000L);"
+      "  dm = (ucAllocModel::(UCModel long _ _)=>_)(unsafeCast(cf), true);"
+      "  (ucPrepModelTop::(UCModelTop long _ _)=>(_,_)->())(r, dm);"
+      "  x  = ucFTakeNStep(r, dm, 1000L, newPrim()::[:long|4:], 0L);"
+      "  y  = (ucRead::(UCRead long _ _)=>(_,_)->long)(r, dm);"
+      "  (ucDeallocModel::(UCModel long _ _)=>_->())(dm);"
+      "  ucReaderDestroy(r);"
+      "  return (saelem(x,0L) == 0L and saelem(x,1L) == 7L and saelem(x,2L) == 14L and saelem(x,3L) == 21L and y == 28L)"
+      "}")());
+
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
+}
+
+// the same bounds in the C++ reader (fregion::creader)
+TEST(Storage, CFRegionSeriesStopAtTheEndOfTheirBits) {
+  std::string fname = mkFName();
+  try {
+    {
+      hobbes::fregion::cwriter w(fname);
+      auto& xs = w.series<int>("xs", 100000000);
+      for (int i = 0; i < 64; ++i) {
+        xs(7*i);
+      }
+    }
+
+    // a batch that claims millions of values, and bits that it doesn't have
+    long batchRef = static_cast<long>(firstCBatchRef(fname, "xs"));
+    patchBatchCount(fname, batchRef, 5000000);
+    patchBatchField<uint32_t>(fname, batchRef, offsetof(hobbes::fregion::cbatch, roll), 0xFFFFFFFFU);
+
+    hobbes::fregion::creader r(fname);
+    auto& xs = r.series<int>("xs");
+    long n = 0;
+    int  x = 0;
+    while (n < 1000000 && xs.next(&x)) {
+      if (n < 64) {
+        EXPECT_EQ(x, static_cast<int>(7*n));
+      }
+      ++n;
+    }
+    EXPECT_TRUE(n >= 64 && n <= 80);
+    EXPECT_FALSE(xs.next(&x));
+
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
+}
+
+TEST(Storage, CFRegionSequenceLengthsAreBoundedByTheirBatch) {
+  using namespace hobbes::fregion;
+  using CStr = compress<std::string>;
+
+  // a string is coded as its length and then its characters, so a series of
+  // lengths is the start of a series of strings that have no characters
+  for (uint64_t len : {uint64_t(900000), uint64_t(1) << 40, ~uint64_t(0)}) {
+    std::string fname = mkFName();
+    imagefile* f = nullptr;
+    try {
+      {
+        cwriter w(fname);
+        w.series<uint64_t>("xs", 1000)(len);
+      }
+
+      f = openFile(fname, true);
+      const auto* batch = reinterpret_cast<const cbatch*>(mapFileDataInFile(f, firstCBatchRef(f, "xs"), sizeof(cbatch), "test batch"));
+
+      crbitstream bits(f);
+      bits.reset(batch);
+
+      std::unique_ptr<CStr::PModel> pm(new CStr::PModel);
+      std::unique_ptr<CStr::CModel> cm(new CStr::CModel);
+      memset(reinterpret_cast<void*>(pm.get()), 0, sizeof(CStr::PModel));
+      CStr::init(*pm, cm.get());
+
+      std::string s = "unread";
+      if (len <= crbitstream::maxUnboundedArrayLength) {
+        // a length that may be read is read only as far as there are bits for its characters,
+        // and room is only made for the characters that are read
+        CStr::read(&bits, pm.get(), cm.get(), &s);
+        EXPECT_TRUE(s.size() < 64);
+        EXPECT_TRUE(s.capacity() < 4096);
+      } else {
+        // a length that the batch could not hold is refused before anything is made room for
+        EXPECT_EXCEPTION(CStr::read(&bits, pm.get(), cm.get(), &s));
+        EXPECT_EQ(s, std::string("unread"));
+      }
+
+      closeFile(f);
+      unlink(fname.c_str());
+    } catch (...) {
+      if (f != nullptr) {
+        closeFile(f);
+      }
+      unlink(fname.c_str());
+      throw;
+    }
+  }
+}
+
+TEST(Storage, CFRegionSequencesLargerThanTheirBitsRoundTrip) {
+  std::string fname = mkFName();
+  try {
+    // repeated characters compress to fewer bits than there are characters,
+    // so the reader has to make more room for a string as it reads it
+    std::vector<std::string> strs = {"", "abc", std::string(300000, 'x'), "z", std::string(70000, '\0')};
+    std::vector<std::vector<int>> vecs = {{}, {1, 2, 3}, std::vector<int>(200000, 42), {4}};
+    {
+      hobbes::fregion::cwriter w(fname);
+      auto& ss = w.series<std::string>("strs", 100);
+      for (const auto& s : strs) {
+        ss(s);
+      }
+      auto& vs = w.series<std::vector<int>>("vecs", 100);
+      for (const auto& v : vecs) {
+        vs(v);
+      }
+    }
+
+    hobbes::fregion::creader r(fname);
+    auto& ss = r.series<std::string>("strs");
+    for (const auto& s : strs) {
+      std::string x;
+      EXPECT_TRUE(ss.next(&x));
+      EXPECT_TRUE(x == s);
+    }
+    std::string noStr;
+    EXPECT_FALSE(ss.next(&noStr));
+
+    auto& vs = r.series<std::vector<int>>("vecs");
+    for (const auto& v : vecs) {
+      std::vector<int> x;
+      EXPECT_TRUE(vs.next(&x));
+      EXPECT_TRUE(x == v);
+    }
+    std::vector<int> noVec;
+    EXPECT_FALSE(vs.next(&noVec));
+
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
 }
 
 template <typename T>
