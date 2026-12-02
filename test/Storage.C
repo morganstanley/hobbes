@@ -22,6 +22,7 @@
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <sstream>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -598,6 +599,66 @@ TEST(Storage, StoredTypesWithEmbeddedExpressionsAreRefused) {
       unlink(fname.c_str());
       throw;
     }
+  }
+}
+
+// Compiling a field access on a file must not cost in proportion to the size
+// of the file's root record. Structured log files can have hundreds of series,
+// and each access also tries generic SLookup instances (shorthand an
+// application might define, like "pt"/"pa"/"dn" here), which fail to unify.
+// The type checker used to render the whole file type into the message of each
+// of those failures, only for the instance search to discard it, so the cost
+// of an access grew with the width of the file's record.
+//
+// This counts rather than times: the accesses must raise unification failures
+// (or the test is checking nothing) and must render none of their messages.
+TEST(Storage, FieldAccessRendersNoDiscardedUnificationFailures) {
+  const size_t seriesCount = 24;
+  const size_t accesses    = 12;
+
+  std::string fname = mkFName();
+  try {
+    std::ostringstream fty;
+    fty << "((file _ {";
+    for (size_t i = 0; i < seriesCount; ++i) {
+      fty << (i == 0 ? "" : ", ") << "s" << i << ":[";
+      switch (i % 3) {
+      case 0:  fty << "{time:long, px" << i << ":double, qty" << i << ":long, side:|buy, sell|}"; break;
+      case 1:  fty << "(long * |ok" << i << ":int, err" << i << ":[char]@?|)"; break;
+      default: fty << "([char]@? * byte)"; break;
+      }
+      fty << "]@?";
+    }
+    fty << "}))";
+
+    {
+      cc wc;
+      wc.define("f", "writeFile(\"" + fname + "\") :: " + fty.str());
+    }
+
+    cc rc;
+    rc.define("g", "inputFile :: (LoadFile \"" + fname + "\" w) => w");
+    compile(&rc, rc.readModule(
+      "instance SLookup t \"pt\" () where\n  slookup _ = ()\n"
+      "instance SLookup t \"pa\" () where\n  slookup _ = ()\n"
+      "instance SLookup [(()+t)] \"dn\" [t] where\n  slookup = dropNulls\n"));
+
+    size_t raised   = unify_type_mismatch::raised();
+    size_t rendered = unify_type_mismatch::rendered();
+    for (size_t j = 0; j < accesses; ++j) {
+      rc.define("a" + str::from(j), "g.s" + str::from((j * 7) % seriesCount));
+    }
+    raised   = unify_type_mismatch::raised()   - raised;
+    rendered = unify_type_mismatch::rendered() - rendered;
+
+    // at least one failed candidate per access
+    EXPECT_TRUE(raised >= accesses);
+    EXPECT_EQ(rendered, size_t(0));
+
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
   }
 }
 

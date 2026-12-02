@@ -5,10 +5,55 @@
 #include <hobbes/lang/type.H>
 #include <hobbes/lang/expr.H>
 #include <hobbes/util/unionfind.H>
+#include <cstddef>
 #include <map>
+#include <memory>
 #include <set>
+#include <stdexcept>
 
 namespace hobbes {
+
+// raised when two types cannot be unified
+//
+// Type checking unifies speculatively a great deal (matching a constraint
+// against each candidate instance, say), and most of those failures are caught
+// and discarded.  Each one used to render both types into its message, so a
+// failure against a large type (a file with many series, say) cost in
+// proportion to that type's size even when nobody read the message.  The
+// message is now built only if what() is called.  The types are substituted
+// when the failure is raised, so the message is the same as if it had been
+// rendered then.  The prefix is kept by pointer, so it must be a string
+// literal.
+//
+// Not every failure goes unread: validateType and the mgu overloads that take
+// an expression catch the failure and read what() at once to annotate it with
+// a source location, so those render as eagerly as before.
+//
+// The types and the message are held in state that copies share, so a copy
+// allocates nothing and cannot throw, and the message is rendered at most once
+// however many copies or threads ask for it.  Only copy operations are
+// declared, so a move is a copy and no object is left without that state.
+// what() takes that state's lock; it does not take the compiler lock (hlock).
+// If the types cannot be rendered (out of memory, say) what() says so rather
+// than returning a partial message.
+class unify_type_mismatch : public std::runtime_error {
+public:
+  unify_type_mismatch(const char* prefix, const MonoTypePtr& lhs, const MonoTypePtr& rhs);
+  unify_type_mismatch(const unify_type_mismatch&) noexcept = default;
+  unify_type_mismatch& operator=(const unify_type_mismatch&) noexcept = default;
+  const char* what() const noexcept override;
+
+  // Diagnostics, not a stable interface: how many failures have been raised
+  // and how many messages rendered, in the whole process (every thread and
+  // every compiler).  The counts are relaxed atomics, exact once the threads
+  // that raise have stopped and approximate while they run.  Tests use the
+  // difference to check that discarded failures are not rendered.
+  static size_t raised();
+  static size_t rendered();
+private:
+  struct Message;
+  std::shared_ptr<Message> msg;
+};
 
 // type equivalence data
 struct UTypeRec {
