@@ -38,6 +38,7 @@
 #include <cerrno>
 #include <csetjmp>
 #include <cstring>
+#include <arpa/inet.h>
 #include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
@@ -45,6 +46,7 @@
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/types.h>
 #include <sys/un.h>
@@ -86,73 +88,201 @@ int lookupPort(const std::string &x) {
   }
 }
 
-// create a listening socket on a given port and a given host
-int allocateServer(int port, const std::string &host) {
+namespace {
+
+// an IPv4 address in 127.0.0.0/8
+bool isLoopbackIPv4(const sockaddr *a) {
+  return a != nullptr && a->sa_family == AF_INET &&
+         (ntohl(reinterpret_cast<const sockaddr_in *>(a)->sin_addr.s_addr) >>
+          24) == 127;
+}
+
+std::string showIPv4(const sockaddr *a) {
+  char b[INET_ADDRSTRLEN] = "?";
+  if (a != nullptr && a->sa_family == AF_INET) {
+    inet_ntop(AF_INET, &reinterpret_cast<const sockaddr_in *>(a)->sin_addr, b,
+              sizeof(b));
+  }
+  return b;
+}
+
+std::string unauthenticatedListenerRefusal(const std::string &address,
+                                           const std::string &host) {
+  return "installNetREPL: refusing an unauthenticated listener on "
+         "non-loopback address " + address + " (host '" + host +
+         "'); install it with a shared secret or a NetREPLAuthenticator";
+}
+
+// Create a listening socket on a given port and a given host.
+//
+// With 'loopbackOnly' (a net REPL listener without an authenticator,
+// STRFR-433915) only an address in 127.0.0.0/8 is ever bound: a candidate
+// address outside it is skipped without a socket being made for it, and the
+// address the socket did bind is read back and checked before listen(), so a
+// refused address never accepts a connection.
+int allocateServerOn(int port, const std::string &host, bool loopbackOnly) {
   struct addrinfo *addrs = net::lookupAddrInfo(host, std::to_string(port));
   struct addrinfo *p = nullptr;
-  int s;
+  int s = -1;
+  int bindErrno = errno;
+  bool triedToBind = false;
+  std::string refused;
   for (p = addrs; p != nullptr; p = p->ai_next) {
     if (p->ai_family != AF_INET || p->ai_protocol != IPPROTO_TCP)
       continue;
+    if (loopbackOnly && !isLoopbackIPv4(p->ai_addr)) {
+      if (refused.empty()) {
+        refused = showIPv4(p->ai_addr);
+      }
+      continue;
+    }
     s = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
 
     if (s == -1) {
-      throw std::runtime_error("Unable to allocate socket: " +
-                               std::string(strerror(errno)));
+      const std::string err = strerror(errno);
+      freeaddrinfo(addrs);
+      throw std::runtime_error("Unable to allocate socket: " + err);
     }
     // make sure that we can quickly restart the server if necessary
     int ra = 1;
     setsockopt(s, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<char *>(&ra),
                sizeof(ra));
+    triedToBind = true;
     if (bind(s, p->ai_addr, p->ai_addrlen) == 0)
       break;
+    bindErrno = errno;
     close(s);
   }
   freeaddrinfo(addrs);
   if (p == nullptr) {
+    // Every usable address was refused: say so. If a loopback address was
+    // there too and could not be bound, that is a bind error, as it would be
+    // for an authenticated listener.
+    if (!refused.empty() && !triedToBind) {
+      throw std::runtime_error(unauthenticatedListenerRefusal(refused, host));
+    }
     throw std::runtime_error("Unable to bind socket to address: " +
-                             std::string(strerror(errno)));
+                             std::string(strerror(bindErrno)));
+  }
+  if (loopbackOnly) {
+    sockaddr_in bound;
+    memset(&bound, 0, sizeof(bound));
+    socklen_t boundSize = sizeof(bound);
+    auto *b = reinterpret_cast<sockaddr *>(&bound);
+    if (getsockname(s, b, &boundSize) != 0 || !isLoopbackIPv4(b)) {
+      const std::string address = showIPv4(b);
+      close(s);
+      throw std::runtime_error(unauthenticatedListenerRefusal(address, host));
+    }
   }
   // and then start to listen
   if (listen(s, SOMAXCONN) == -1) {
+    const std::string err = strerror(errno);
     close(s);
-    throw std::runtime_error("Unable to listen on address: " +
-                             std::string(strerror(errno)));
+    throw std::runtime_error("Unable to listen on address: " + err);
   }
   return s;
+}
+
+} // namespace
+
+int allocateServer(int port, const std::string &host) {
+  return allocateServerOn(port, host, false);
 }
 
 int allocateServer(const std::string &port) {
   return allocateServer(lookupPort(port));
 }
 
-int allocateFileSocketServer(const std::string &filepath) {
+namespace {
+
+// Create a unix domain socket listening on a file.
+//
+// With 'ownerOnly' (a net REPL listener without an authenticator) the socket
+// file is mode 0600 before listen(), and until listen() no peer can connect
+// whatever the mode is. How it gets that mode differs:
+//
+//  * Linux gives a new socket file the mode of the socket's own inode (less
+//    the umask), so fchmod() before bind() creates the file 0600 and no path
+//    is looked up a second time.
+//  * Elsewhere (macOS: fchmod() on a socket fails) the file is created under
+//    the umask and chmod()ed by path. Somebody who can rename entries in the
+//    directory can make that chmod() land on another file, so the path is
+//    checked again afterwards; that narrows the window and does not close it.
+//    The same holds on Linux under a umask that takes owner bits away.
+//
+// A path that does not fit in sun_path is refused before anything is created:
+// bind() would get a truncated name, and chmod()/unlink() the whole one.
+int allocateFileSocketServer(const std::string &filepath, bool ownerOnly) {
+  sockaddr_un addr;
+  memset(&addr, 0, sizeof(addr));
+  addr.sun_family = AF_UNIX;
+  if (ownerOnly && filepath.size() >= sizeof(addr.sun_path)) {
+    throw std::runtime_error(
+        "Unable to bind socket to file: " + filepath + " : path is " +
+        std::to_string(filepath.size()) + " bytes, the limit is " +
+        std::to_string(sizeof(addr.sun_path) - 1));
+  }
+
   int s = socket(AF_UNIX, SOCK_STREAM, 0);
   if (s == -1) {
     throw std::runtime_error("Unable to allocate socket: " +
                              std::string(strerror(errno)));
   }
 
-  sockaddr_un addr;
-  memset(&addr, 0, sizeof(addr));
-  addr.sun_family = AF_UNIX;
+  const mode_t ownerMode = S_IRUSR | S_IWUSR;
+  if (ownerOnly) {
+    // fails where it is not supported; the mode is checked after bind()
+    (void)fchmod(s, ownerMode);
+  }
+
   unlink(filepath.c_str());
   snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", filepath.c_str());
 
   if (bind(s, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) == -1) {
+    const std::string err = strerror(errno);
     close(s);
     throw std::runtime_error("Unable to bind socket to file: " + filepath +
-                             std::string(" : ") + std::string(strerror(errno)));
+                             std::string(" : ") + err);
+  }
+
+  if (ownerOnly) {
+    auto isOwnerOnlySocket = [&]() {
+      struct stat st;
+      return lstat(filepath.c_str(), &st) == 0 && S_ISSOCK(st.st_mode) &&
+             st.st_uid == geteuid() && (st.st_mode & 07777) == ownerMode;
+    };
+    std::string err;
+    if (!isOwnerOnlySocket()) {
+      if (chmod(filepath.c_str(), ownerMode) != 0) {
+        err = strerror(errno);
+      } else if (!isOwnerOnlySocket()) {
+        err = "it was replaced while it was being created";
+      }
+    }
+    if (!err.empty()) {
+      close(s);
+      unlink(filepath.c_str());
+      throw std::runtime_error("Unable to restrict socket file: " + filepath +
+                               std::string(" : ") + err);
+    }
   }
 
   // and then start to listen
   if (listen(s, SOMAXCONN) == -1) {
+    const std::string err = strerror(errno);
     close(s);
     throw std::runtime_error("Unable to listen socket on file: " + filepath +
-                             std::string(" : ") + std::string(strerror(errno)));
+                             std::string(" : ") + err);
   }
 
   return s;
+}
+
+} // namespace
+
+int allocateFileSocketServer(const std::string &filepath) {
+  return allocateFileSocketServer(filepath, false);
 }
 
 int connectSocket(int r, sockaddr *saddr, size_t len) {
@@ -2060,20 +2190,37 @@ static void registerNetREPL(int s, Server *svr, NetREPLRegistration described = 
 int installNetREPL(int port, Server *svr) {
   // A netREPL can execute native code in this process. Keep the convenient
   // port-only API local to this host; callers that deliberately expose it
-  // must choose a listening address through the host overload below.
+  // must choose a listening address through an authenticated host overload.
   int s = allocateServer(port, "127.0.0.1");
   registerNetREPL(s, svr);
   return s;
 }
 
+namespace {
+
+// A listener without an authenticator compiles whatever any peer that can
+// reach it sends (STRFR-433915). Allow that only on IPv4 loopback, where
+// reaching it takes an account on this host or something on this host that
+// relays to it.
+int allocateUnauthenticatedServer(int port, const std::string &host) {
+  return allocateServerOn(port, host, true);
+}
+
+// the file of an unauthenticated socket is for its owning account only
+int allocateUnauthenticatedFileSocketServer(const std::string &filepath) {
+  return allocateFileSocketServer(filepath, true);
+}
+
+} // namespace
+
 int installNetREPL(const std::string &host, int port, Server *svr) {
-  int s = allocateServer(port, host);
+  int s = allocateUnauthenticatedServer(port, host);
   registerNetREPL(s, svr);
   return s;
 }
 
 int installNetREPL(const std::string &filepath, Server *svr) {
-  int s = allocateFileSocketServer(filepath);
+  int s = allocateUnauthenticatedFileSocketServer(filepath);
   registerNetREPL(s, svr);
   return s;
 }
@@ -2200,12 +2347,17 @@ int installNetREPL(int port, cc *c, ReWriteExprFn const &wrExprFn) {
 }
 int installNetREPL(const std::string &host, int port, cc *c,
                    ReWriteExprFn const &wrExprFn) {
-  return installNetREPL(host, port, new CCServer(c, wrExprFn));
+  // allocate (and so check) the listener before the server object
+  int s = allocateUnauthenticatedServer(port, host);
+  registerNetREPL(s, new CCServer(c, wrExprFn));
+  return s;
 }
 
 int installNetREPL(const std::string &filepath, cc *c,
                    ReWriteExprFn const &wrExprFn) {
-  return installNetREPL(filepath, new CCServer(c, wrExprFn));
+  int s = allocateUnauthenticatedFileSocketServer(filepath);
+  registerNetREPL(s, new CCServer(c, wrExprFn));
+  return s;
 }
 
 // the authenticator is checked, and the listening socket allocated, before the
