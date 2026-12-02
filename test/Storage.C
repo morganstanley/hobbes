@@ -9,21 +9,24 @@
 #include <hobbes/slmap.H>
 #include "test.H"
 
-#include <cstddef>
-#include <functional>
 #include <atomic>
 #include <chrono>
 #include <csignal>
+#include <cstddef>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <fstream>
 #include <functional>
 #include <future>
+#include <iostream>
 #include <limits>
 #include <memory>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <thread>
+#include <unwind.h>
 
 #include <fcntl.h>
 #include <pthread.h>
@@ -2895,6 +2898,148 @@ template <typename T, typename F>
     closeFile(f);
   }
 
+// does a script's read of the series in the file at 'path' end in the error
+// for a corrupt model?
+//
+// The read is made in a child process, because the error can't always be
+// delivered: libgcc 13.1-13.3 and 14.1-14.2 can lose track of unwind info that
+// is registered at run time, as it is for compiled code (GCC PR119151, fixed
+// in 13.4, 14.3 and 15.1).  Once an earlier registration has been removed, a
+// later one whose code spans the address the earlier one started at is found
+// only for addresses below it.  An exception that meets a frame above that
+// address finds no way past it and std::terminate is called instead.  Ubuntu
+// 24.04 ships libgcc 14.2, and there this read is lost in about one run in
+// ten on some machines.  (On macOS with some LLVM versions no exception gets
+// through compiled code.)
+//
+// So the child also accepts the error in its terminate handler, but only if
+// the unwinder can't walk from there to the frame that made the read.  If it
+// can, then something other than lost unwind info stopped the error (it left
+// a noexcept function, say) and that is a failure.  (Not on macOS, where a
+// backtrace gets past compiled code that an exception does not.)
+//
+// What this gives up: a run where the error is refused but can't be delivered
+// passes, with only a line of output to show for it.  Whether an error gets
+// through compiled code at all is checked in process elsewhere (as in Arrays,
+// except on macOS); here the question is whether the read is refused.
+//
+// The child is a fork of this process rather than a new program, so it could
+// hang on a lock that a thread of an earlier test group held at the fork.
+// Those threads sit idle in accept/read; a hang is reported as a failure.
+// The child leaves by _exit, so a coverage build doesn't count what it ran.
+struct ScriptReadChild {
+  enum { Refused = 40, NotRefused, OtherError, RefusedButNotDelivered, StoppedShortOfCaller };
+  static constexpr const char* expect = "Corrupt compressed series model";
+
+  // an address in the frame that makes the read: its frame address, which the
+  // frames beneath it lie at or below and which its own CFA (its caller's stack
+  // pointer at the call) lies above, whichever function 'run' is compiled into.
+  // (Not the address of a local: under AddressSanitizer a local whose address
+  // is kept can be moved off the stack, and then says nothing about frames.)
+  static inline const char* callerMark = nullptr;
+
+#if !defined(__APPLE__)
+  static _Unwind_Reason_Code reachesCaller(struct _Unwind_Context* ctx, void* reached) {
+    // (strictly above: a frame called from the marked one may start right at it)
+    if (reinterpret_cast<const char*>(_Unwind_GetCFA(ctx)) > callerMark) {
+      *static_cast<bool*>(reached) = true;
+      return _URC_NORMAL_STOP;
+    }
+    return _URC_NO_REASON;
+  }
+#endif
+
+  [[noreturn]] static void terminated() {
+    int r = OtherError;
+    try {
+      if (auto e = std::current_exception()) std::rethrow_exception(e);
+    } catch (std::exception& ex) {
+      if (strstr(ex.what(), expect) != nullptr) {
+        bool reached = false;
+#if !defined(__APPLE__)
+        _Unwind_Backtrace(&reachesCaller, &reached);
+#endif
+        r = reached ? StoppedShortOfCaller : RefusedButNotDelivered;
+      }
+    } catch (...) {
+    }
+    _exit(r);
+  }
+
+  [[noreturn]] static void run(const std::string& path) {
+    callerMark = static_cast<const char*>(__builtin_frame_address(0));
+    std::set_terminate(&terminated);
+
+    int r = OtherError;
+    try {
+      // (a compiler per file, since each of these files has the same type)
+      hobbes::cc c;
+      c.define("cdb", "inputFile::(LoadFile \"" + path + "\" w)=>w");
+      c.compileFn<long()>("size(cdb.xs[0:])")();
+      r = NotRefused;
+    } catch (std::exception& ex) {
+      if (strstr(ex.what(), expect) != nullptr) r = Refused;
+    } catch (...) {
+    }
+    _exit(r);
+  }
+};
+
+static bool scriptReadIsRefused(const std::string& path) {
+  std::cout.flush();
+  std::cerr.flush();
+  pid_t pid = fork();
+  if (pid == -1) {
+    std::cout << "      (failed to fork: " << strerror(errno) << ")" << std::endl;
+    return false;
+  }
+  if (pid == 0) {
+    ScriptReadChild::run(path);
+  }
+
+  // (a child that hangs is a failure rather than a hung test run)
+  int ws = 0;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(120);
+  for (;;) {
+    pid_t w = waitpid(pid, &ws, WNOHANG);
+    if (w == pid) break;
+    if (w == -1 && errno != EINTR) {
+      const int err = errno;
+      // (it can't be waited for, so stop it and reap it as far as that can be
+      // done; unless there is no such child, when the pid may be another's)
+      if (err != ECHILD) {
+        kill(pid, SIGKILL);
+        while (waitpid(pid, &ws, 0) == -1 && errno == EINTR) { }
+      }
+      std::cout << "      (failed to wait for the script read: " << strerror(err) << ")" << std::endl;
+      return false;
+    }
+    if (std::chrono::steady_clock::now() >= deadline) {
+      kill(pid, SIGKILL);
+      while (waitpid(pid, &ws, 0) == -1 && errno == EINTR) { }
+      std::cout << "      (the script read did not finish)" << std::endl;
+      return false;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+
+  const int r = WIFEXITED(ws) ? WEXITSTATUS(ws) : -1;
+  if (r == ScriptReadChild::Refused) return true;
+  if (r == ScriptReadChild::RefusedButNotDelivered) {
+    std::cout << "      (script read refused, but the error could not be thrown through compiled code)" << std::endl;
+    return true;
+  }
+  std::cout << "      (script read of a corrupt model: "
+            << (r == ScriptReadChild::NotRefused ? std::string("no error")
+                : r == ScriptReadChild::OtherError ? std::string("an unexpected error")
+                : r == ScriptReadChild::StoppedShortOfCaller ? std::string("the error was thrown but stopped short of the caller")
+                : WIFSIGNALED(ws) ? "the reader was killed by signal " + std::to_string(WTERMSIG(ws))
+                : WIFEXITED(ws) ? "the reader exited with unexpected status " + std::to_string(WEXITSTATUS(ws))
+                : "the reader ended with unexpected wait status " + std::to_string(ws))
+            << ")" << std::endl;
+  return false;
+}
+
 static size_t readCFModelTests(const std::string& fname) {
   hobbes::fregion::creader r(fname);
   auto& xs = r.series<CFModelTest>("xs");
@@ -3001,17 +3146,8 @@ TEST(Storage, CFRegionRejectsCorruptModelFrequencies) {
     EXPECT_EQ(readCFModelTests(fname), size_t(2));
 
     // and the reader for scripts refuses them as well
-    // (a compiler per file, since each of these files has the same type)
-#if !defined(__APPLE__)
-    // (on macOS an exception can't be thrown through compiled code)
-    auto scriptRead = [](const std::string& path) {
-      hobbes::cc c;
-      c.define("cdb", "inputFile::(LoadFile \"" + path + "\" w)=>w");
-      return c.compileFn<long()>("size(cdb.xs[0:])")();
-    };
-    EXPECT_EXCEPTION_MSG(scriptRead(wide), std::exception, "Corrupt compressed series model");
-    EXPECT_EXCEPTION_MSG(scriptRead(late), std::exception, "Corrupt compressed series model");
-#endif
+    EXPECT_TRUE(scriptReadIsRefused(wide));
+    EXPECT_TRUE(scriptReadIsRefused(late));
 
     cleanup();
   } catch (...) {
