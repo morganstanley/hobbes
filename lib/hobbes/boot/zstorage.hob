@@ -207,10 +207,19 @@ instance (UCModel t tsm tdm) => UCModel [:t|n:] ((pcsmodel 8) * tsm) ((pdmodel 8
   ucPrepModel    sm dm   = do { (ucPrepModel::(UCModel long _ _)=>(_,_)->_)(sm.0, dm.0); (ucPrepModel::(UCModel t _ _)=>(_,_)->_)(sm.1, dm.1); }
   ucDeallocModel dm      = do { (ucDeallocModel::(UCModel long _ _)=>_->_)(dm.0); (ucDeallocModel::(UCModel t _ _)=>_->_)(dm.1); }
 
+// make more room in an array being decoded (up to the 'n' elements it will hold at most)
+// once its first 'i' elements have filled it
+ucGrowArray :: ([t], long, long) -> [t]
+ucGrowArray x i n = do { y = newArray(if (2L*i+16L < n) then 2L*i+16L else n); copyRange(y, 0L, x, 0L, i); return y }
+
+// decode up to 'n' elements into 'x', growing it as they're decoded
+// (it starts with no more room than there are bits left to decode it from, see ucArrayCapacity)
 ucTakeNStep :: (UCRead t sm dm) => (<hobbes.UCReader>, dm, long, [t], long) -> [t]
 ucTakeNStep r dm n x i =
   if (ucReaderEOF(r) or i >= n) then
     do { unsafeSetLength(x, i); return (x::[t]) }
+  else if (i >= length(x)) then
+    ucTakeNStep(r, dm, n, ucGrowArray(x, i, n), i)
   else
     do {
       x[i] <- ucRead(r, dm);
@@ -218,15 +227,16 @@ ucTakeNStep r dm n x i =
     }
 {-# UNSAFE ucTakeNStep #-}
 
+// the decoded length is checked against the bits left in the batch, which every element is decoded from
 ucTakeN :: (UCRead t sm dm) => (<hobbes.UCReader>, dm, long) -> [t]
-ucTakeN r dm n = let count = ucArrayLength(n) in ucTakeNStep(r, dm, count, newArray(count), 0L)
+ucTakeN r dm n = let count = ucArrayLength(r, n) in ucTakeNStep(r, dm, count, newArray(ucArrayCapacity(r, count)), 0L)
 
 instance (UCModel t tsm tdm) => UCRead [t] ((pcsmodel 8) * tsm) ((pdmodel 8) * tdm) where
   ucRead r dm = ucTakeN(r, dm.1, (ucRead::(UCRead long _ _)=>(_,_)->_)(r, dm.0))
 
 ucFTakeNStep :: (UCRead t sm dm) => (<hobbes.UCReader>, dm, long, [:t|n:], long) -> [:t|n:]
 ucFTakeNStep r dm n x i =
-  if (ucReaderEOF(r) or i >= n) then
+  if (ucReaderEOF(r) or i >= n or i >= salength(x)) then
     x
   else
     do {
@@ -359,8 +369,10 @@ instance (Data d t, UCWrite t sm dm) => UCWrite d sm dm where
 // an array view for stored sequences
 ucRootTakeNStep :: (UCRead t sm dm) => (<hobbes.UCReader>, dm, long, [t], long) -> [t]
 ucRootTakeNStep r dm n x i =
-  if (ucReaderEOF(r) or i == n) then
+  if (ucReaderEOF(r) or i >= n) then
     do { unsafeSetLength(x, i); return (x::[t]) }
+  else if (i >= length(x)) then
+    ucRootTakeNStep(r, dm, n, ucGrowArray(x, i, n), i)
   else
     do {
       x[i] <- ucRead(r, dm);
@@ -373,7 +385,7 @@ ucRootTakeNStep r dm n x i =
 {-# UNSAFE ucRootTakeN #-}
 
 ucRootTakeN :: (UCRead t sm dm) => (<hobbes.UCReader>, dm, long) -> [t]
-ucRootTakeN r dm n = if (n==0) then [] else ucRootTakeNStep(r, dm, n, newArray(n), 0L)
+ucRootTakeN r dm n = if (n<=0) then [] else ucRootTakeNStep(r, dm, n, newArray(ucArrayCapacity(r, n)), 0L)
 
 ucRootDropN :: (UCRead t sm dm) => (<hobbes.UCReader>, dm, long) -> [t]
 ucRootDropN r dm n =
@@ -408,7 +420,7 @@ ucReaderSeek r n =
 
 cseqReadFromTo :: (UCRead t sm dm) => ((file () ()), (cseq t sm n), long, long) -> [t]
 cseqReadFromTo f s i e = do {
-  n  = cseqBatchSize(s);
+  n  = ucBatchSize(cseqBatchSize(s));
   r  = ucReaderMake(unsafeCast(f), unsafeCast(s), n);
   dm = (ucAllocModel::(UCModel t sm dm)=>_)(unsafeCast(f),true);
 
@@ -430,7 +442,7 @@ cseqReadFromTo f s i e = do {
 class CSeqLength t where
   cseqLength :: t -> long
 instance CSeqLength (cseq t sm n) where
-  cseqLength s = sum(toArray(flMap(\n.load(n).count, s.t)))
+  cseqLength s = ucSeqLength(unsafeCast(file(s.t)), unsafeCast(s))
 
 instance (UCRead t sm dm) => Array (cseq t sm n) t where
   size     s     = cseqLength(s)

@@ -283,6 +283,44 @@ interchange format for data from arbitrary sources.
   or write, an unbounded allocation, or a loop that does not terminate,
   triggered by a corrupt or crafted file or segment, is a defect — report it.
 
+Compressed series (``cseq``, ``hobbes/cfregion.H``) store counts that say how
+much to decode rather than where to read, so they are bounded by the bits
+that the file has instead of by an offset check:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 60
+
+   * - Taken from the file
+     - Bound
+   * - Bits decoded from one batch
+     - The bits in the batch's segments plus the decoder's 16 bits of
+       lookahead. The stored write position counts only up to the size of a
+       segment, and the stored count of pending ("roll") bits is not used.
+       Reading stops there, whatever value count the batch stores.
+   * - A decoded array or string length
+     - 49,152 elements for each bit left in the batch (the most symbols the
+       coder can fit in one bit), and never less than 1,000,000, because
+       elements of a type with a single value take no bits. Memory for the
+       elements is allocated as they are decoded, starting with no more
+       elements than there are bits left.
+   * - A batch's stored value count, and the sum of them (``size``)
+     - 49,152 values for each bit in the file
+
+These hold for ``cseq`` values read in Hobbes code and for
+``hobbes::fregion::creader`` (which has no ``size``). What they do not bound:
+
+* A batch is not charged for being read more than once. A crafted series can
+  link the same batch from many nodes, so the work to read all of it is
+  roughly the number of nodes times the bits in that batch (each bounded by
+  the file).
+* Values that take much less than a bit each are legitimate, so a small file
+  can decode to many values: up to the 49,152 per bit above, with memory in
+  proportion to what is decoded.
+* An array of single-valued elements costs nothing to store and up to
+  1,000,000 loop steps to read, and an array of such arrays repeats that for
+  each inner array that its bits can code.
+
 Summary table
 =============
 

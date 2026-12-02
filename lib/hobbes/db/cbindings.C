@@ -2,6 +2,8 @@
 #include <hobbes/db/cbindings.H>
 #include <hobbes/db/file.H>
 
+#include <limits>
+
 using namespace hobbes::fregion;
 
 namespace hobbes {
@@ -263,8 +265,32 @@ public:
     return this->fileRefVal;
   }
 
-  bool eof() const {
-    return this->readState.buffer == nullptr;
+  // the end of the series, or of the data in this batch
+  // (a decoder that has taken more bits than the batch holds is decoding
+  //  nothing that was written, so count it as the end of the data)
+  bool eof() {
+    return this->readState.buffer == nullptr || this->readState.pastEnd();
+  }
+
+  // the bits that can still be taken out of this batch
+  size_t bitsLeft() {
+    return (this->readState.buffer == nullptr) ? 0 : this->readState.bitsLeft();
+  }
+
+  // check a decoded array length against what is left of this batch,
+  // and decide how much room to make for an array of a checked length
+  // (see crbitstream::checkedArrayLength and crbitstream::arrayCapacity)
+  size_t checkedArrayLength(size_t n) {
+    if (this->readState.buffer == nullptr) {
+      if (n > crbitstream::maxUnboundedArrayLength) {
+        throw std::runtime_error("Invalid compressed array element count " + str::from(n) + " at the end of its series");
+      }
+      return n;
+    }
+    return this->readState.checkedArrayLength(n);
+  }
+  size_t arrayCapacity(size_t n) {
+    return (this->readState.buffer == nullptr) ? 0 : this->readState.arrayCapacity(n);
   }
 
   size_t currentInitModel() const {
@@ -329,12 +355,91 @@ static long checkedUCFixedArrayLength(long n, long capacity) {
   return n;
 }
 
-static long checkedUCArrayLength(long n) {
-  static const long maxDecodedArrayElements = 1000000;
-  if (n < 0 || n > maxDecodedArrayElements) {
-    throw std::runtime_error("Invalid compressed array element count: " + str::from(n));
+bool ucReaderEOF(UCReader* r) {
+  return r->eof();
+}
+size_t ucReaderBitsLeft(UCReader* r) {
+  return r->bitsLeft();
+}
+
+// a decoded array length has to be one that the rest of the batch could hold
+// (every element is decoded out of the bits still left in it)
+long checkedUCArrayLength(UCReader* r, long n) {
+  if (n < 0) {
+    throw std::runtime_error("Invalid compressed array element count " + str::from(n));
   }
-  return n;
+  return static_cast<long>(r->checkedArrayLength(static_cast<size_t>(n)));
+}
+
+// how many elements to make room for before decoding an array of a checked length 'n'
+long ucArrayCapacity(UCReader* r, long n) {
+  if (n <= 0) {
+    return 0;
+  }
+  return static_cast<long>(r->arrayCapacity(static_cast<size_t>(n)));
+}
+
+// the batch size that a series is read with
+//
+// a writer starts a new batch as soon as a batch holds as many values as the
+// batch size or more, so a series declared with a batch size of 0 has one
+// value in each batch, and is read as if it were declared with 1 (a reader
+// divides by the batch size to find the batch that a value is in)
+long checkedUCBatchSize(long batchSize) {
+  return (batchSize < 1) ? 1 : batchSize;
+}
+
+// the length of a compressed series, out of the value counts stored in its batches
+//
+// each count comes out of the file, and no batch can hold more values than
+// its file's bits can code, so a count past that (or a total past what the
+// whole file could code) is refused before it's summed or used
+//
+// a count is not held to the declared batch size: a writer that stops between
+// counting the last value of a batch and starting the next batch leaves a
+// full batch behind, and the writer that resumes it adds one more value to it
+// (reading stops at the bits in a batch, whatever its count says)
+long checkedUCSeqLength(long fileRef, long root) {
+  imagefile* f = reinterpret_cast<reader*>(fileRef)->fileData();
+
+  auto maxValuesIn = [](size_t bits) -> size_t {
+    return (bits >= std::numeric_limits<size_t>::max() / crbitstream::maxSymbolsPerBit) ? std::numeric_limits<size_t>::max() : bits * crbitstream::maxSymbolsPerBit;
+  };
+
+  size_t total = 0;
+  size_t steps = 0;
+  auto   node  = static_cast<uint64_t>(root);
+  while (node != 0) {
+    ensureLinksEndInFile(f, ++steps, 3*sizeof(uint64_t), "compressed series node");
+    auto* d = reinterpret_cast<uint64_t*>(mapFileDataInFile(f, node, 3*sizeof(uint64_t), "compressed series node"));
+    uint64_t batchRef = d[1];
+    bool     last     = d[0] == 0;
+    node = d[2];
+    unmapFileData(f, d, 3*sizeof(uint64_t));
+    if (last) {
+      break;
+    }
+
+    auto* b = reinterpret_cast<const cbatch*>(mapFileDataInFile(f, batchRef, sizeof(cbatch), "compressed series batch"));
+    uint64_t count = b->count;
+    unmapFileData(f, b, sizeof(cbatch));
+
+    // (the file can be appended to as it's read, so check against its current size)
+    auto fits = [&]() {
+      size_t maxValues = maxValuesIn(8*f->file_size + steps*(arithn::cbits+1));
+      return count <= maxValues && total <= maxValues - count;
+    };
+    if (!fits() && !(loadFileSize(f) && fits())) {
+      throw std::runtime_error(
+        "Compressed series batch claims " + str::from(count) + " values, more than a " +
+        str::from(f->file_size) + " byte file can hold");
+    }
+    total += count;
+  }
+  if (total > static_cast<size_t>(std::numeric_limits<long>::max())) {
+    throw std::runtime_error("Compressed series length " + str::from(total) + " is too large");
+  }
+  return static_cast<long>(total);
 }
 
 // write a compressed series of values
@@ -423,13 +528,16 @@ void initCStorageFileDefs(FieldVerifier*, cc& c) {
   c.bind("ucReaderMake",     &makeUCReader);
   c.bind("ucReaderStep",     memberfn(&UCReader::step));
   c.bind("ucReaderSkipPage", memberfn(&UCReader::skipPage));
-  c.bind("ucReaderEOF",      memberfn(&UCReader::eof));
+  c.bind("ucReaderEOF",      &ucReaderEOF);
   c.bind("ucReaderFileRef",  memberfn(&UCReader::fileRef));
   c.bind("ucReaderModel",    memberfn(&UCReader::currentInitModel));
   c.bind("ucReaderRead",     memberfn(&UCReader::read));
   c.bind("ucReaderDestroy",  &destroyUCReader);
   c.bind("ucFixedArrayLength", &checkedUCFixedArrayLength);
   c.bind("ucArrayLength",     &checkedUCArrayLength);
+  c.bind("ucArrayCapacity",   &ucArrayCapacity);
+  c.bind("ucSeqLength",       &checkedUCSeqLength);
+  c.bind("ucBatchSize",       &checkedUCBatchSize);
 
   c.bind("ucWriterMake",      &makeUCWriter);
   c.bind("ucWriterStep",      memberfn(&UCWriter::step));
