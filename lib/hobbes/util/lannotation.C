@@ -30,9 +30,10 @@ str::seq slurpLines(std::istream& in, size_t i, size_t f) {
     }
   }
   for (size_t k = i; k < f; ++k) {
-    if (std::getline(in, mline)) {
-      result.push_back(mline);
+    if (!std::getline(in, mline)) {
+      break;
     }
+    result.push_back(mline);
   }
   return result;
 }
