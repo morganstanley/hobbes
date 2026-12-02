@@ -25,7 +25,7 @@ int allocateServer(const std::string& port);
 int connectSocket(const std::string& host, int port);
 int connectSocket(const std::string& hostport);
 
-// create a unix domain socket backed by a file
+// create a unix domain socket backed by a file (its mode is left to the umask)
 int allocateFileSocketServer(const std::string& filepath);
 
 // get the name of the host on the other end of this socket
@@ -57,8 +57,23 @@ struct Server {
   virtual void        authenticated(int /*conn*/, const std::string& /*mechanism*/, const std::string& /*identity*/) {}
 };
 
-// The port-only overload listens on IPv4 loopback. Use the host overload to
-// deliberately select another interface.
+// These three install a listener WITHOUT authentication: whoever can connect
+// can have the Server compile and run what they send. They are therefore kept
+// to this host, and throw std::runtime_error rather than listen more widely:
+//
+//  * The port-only overload listens on 127.0.0.1.
+//  * The host overload listens only on an IPv4 loopback address (127.0.0.0/8).
+//    A host that is empty, "0.0.0.0", any other address, or a name with no
+//    IPv4 loopback address is refused. (IPv6, "::1" included, is not
+//    supported by any installNetREPL overload.)
+//  * The unix-socket overload makes its socket file mode 0600, so that only
+//    the owning account (and root) can connect, and refuses a path too long
+//    for sockaddr_un. Create it in a directory other accounts cannot write to.
+//
+// To listen on another interface, or to let another account use a unix
+// socket, use an authenticated overload below. Loopback is not an
+// authentication boundary: every account on the host, and anything on the
+// host that relays connections to it, can reach a loopback listener.
 int installNetREPL(int port, Server*);
 int installNetREPL(const std::string& host, int port, Server*);
 // install a net repl on a unix domain socket (using file paths)
@@ -115,6 +130,10 @@ struct NetREPLAuthenticator {
 // authentication of the peer, not encryption of the session: for remote
 // clients, terminate TLS in a same-host proxy and keep the Hobbes listener on
 // loopback. See doc/en/netrepl-custom-authentication.md.
+//
+// The port-only overloads listen on 127.0.0.1. The host overloads listen on
+// the IPv4 address given, loopback or not ("" is every interface). The
+// unix-socket overloads leave the socket file's mode to the umask.
 int installNetREPL(int port, Server*, const std::shared_ptr<NetREPLAuthenticator>&);
 int installNetREPL(const std::string& host, int port, Server*, const std::shared_ptr<NetREPLAuthenticator>&);
 int installNetREPL(const std::string& /*filepath*/, Server*, const std::shared_ptr<NetREPLAuthenticator>&);
@@ -128,8 +147,9 @@ int installNetREPL(const std::string& host, int port, Server*, const std::string
 int installNetREPL(const std::string& /*filepath*/, Server*, const std::string& sharedSecret);
 
 class cc;
-// The port-only overload listens on IPv4 loopback. Use the host overload to
-// deliberately select another interface.
+// Unauthenticated, and so restricted exactly as the unauthenticated Server*
+// overloads above are: loopback only, and an owner-only socket file. The
+// shared-secret and authenticator overloads after them are not restricted.
 int installNetREPL(int port, cc*, ReWriteExprFn const& = [](ExprPtr const& e) -> ExprPtr { return e; });
 int installNetREPL(const std::string& host, int port, cc*, ReWriteExprFn const& = [](ExprPtr const& e) -> ExprPtr { return e; });
 // install a net repl on a unix domain socket (using file paths)

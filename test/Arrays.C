@@ -48,6 +48,52 @@ TEST(Arrays, DecompressionValidatesLengthsBeforeAllocation) {
   EXPECT_EQ(uncompressBytes(huge)->size, size_t(0));
 }
 
+TEST(Arrays, DecompressionOutputLimitIsConfigurable) {
+  EXPECT_EQ(maxDecompressBytes(), size_t(256) * 1024 * 1024);
+
+  array<uint8_t>* input = makeArray<uint8_t>(64);
+  std::memset(input->data, 7, input->size);
+  const array<uint8_t>* compressed = compressBytes(input);
+  EXPECT_EQ(uncompressBytes(compressed)->size, size_t(64));
+
+  const size_t saved = maxDecompressBytes();
+  setMaxDecompressBytes(63);
+  EXPECT_EQ(uncompressBytes(compressed)->size, size_t(0));
+  setMaxDecompressBytes(64);
+  EXPECT_EQ(uncompressBytes(compressed)->size, size_t(64));
+
+  // 0 refuses every output that is not empty
+  setMaxDecompressBytes(0);
+  EXPECT_EQ(uncompressBytes(compressed)->size, size_t(0));
+
+  // With the limit out of the way, a claimed length that no array can have
+  // (above LONG_MAX) gets the same empty result as any other refused length.
+  // It used to reach makeArray as a negative length and throw.
+  setMaxDecompressBytes(std::numeric_limits<size_t>::max());
+  EXPECT_EQ(uncompressBytes(compressed)->size, size_t(64));
+  array<uint8_t>* unrepresentable = makeArray<uint8_t>(9);
+  unrepresentable->data[0] = 3;
+  for (uint64_t claimed : {static_cast<uint64_t>(std::numeric_limits<long>::max()) + 1,
+                           std::numeric_limits<uint64_t>::max()}) {
+    std::memcpy(unrepresentable->data + 1, &claimed, sizeof(claimed));
+    EXPECT_EQ(uncompressBytes(unrepresentable)->size, size_t(0));
+  }
+
+  setMaxDecompressBytes(saved);
+  EXPECT_EQ(maxDecompressBytes(), size_t(256) * 1024 * 1024);
+}
+
+TEST(Arrays, MakeArrayRejectsNegativeLengths) {
+  // with 1-byte elements, a length of -9 or lower wraps to a representable
+  // allocation size; makeArray must refuse every negative length itself
+  for (long n : {-1L, -9L, -16L, std::numeric_limits<long>::min()}) {
+    EXPECT_EXCEPTION_MSG(makeArray<uint8_t>(n), std::runtime_error, "array length is negative");
+    EXPECT_EXCEPTION_MSG(makeArray<char>(threadRegion(), n), std::runtime_error, "array length is negative");
+    EXPECT_EXCEPTION_MSG(makeArray<long>(n), std::runtime_error, "array length is negative");
+  }
+  EXPECT_EQ(makeArray<uint8_t>(0)->size, size_t(0));
+}
+
 TEST(Arrays, Strings) {
   EXPECT_TRUE ((c().compileFn<bool()>("\"foo\" <= \"foo\"")()));
   EXPECT_TRUE ((c().compileFn<bool()>("\"foo\" < \"fooo\"")()));

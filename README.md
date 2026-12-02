@@ -23,7 +23,7 @@ a language, embedded compiler, and runtime for efficient dynamic expression eval
 
 Hobbes is built for high performance integration with C/C++ applications. While Hobbes is a strongly typed language that offers compile-time checks, it doesn't have a sandboxed runtime environment or runtime safety features. By design, Hobbes gives direct access to memory and does not have array bounds checks. Additionally, Hobbes supports compilation and execution of native code remotely over a network (RPC). This feature is meant for use within your trusted internal network only. If you choose to utilize such functionality, you need to be aware of these design choices and understand the security implications.
 
-The port-only `installNetREPL` API and `hi -p` bind to IPv4 loopback (`127.0.0.1`) by default. `hi -p` also requires `--netrepl-secret-file <path>`, and authenticated `installNetREPL`/client overloads accept the same shared secret. The secret authenticates the proxy-to-Hobbes hop but does not encrypt it: terminate TLS and authenticate users in a same-host proxy, keep Hobbes bound to loopback, and keep the secret file readable only by the service account. An embedding application can replace the shared secret with its own handshake (Kerberos/GSSAPI, a signed token, ...) on both sides through `NetREPLAuthenticator` and `NetREPLClientAuthenticator`; see [doc/en/netrepl-custom-authentication.md](doc/en/netrepl-custom-authentication.md). That is authentication of the peer only -- the session is still not encrypted.
+The port-only `installNetREPL` API and `hi -p` bind to IPv4 loopback (`127.0.0.1`) by default. An `installNetREPL` listener installed without a shared secret or authenticator is kept to the local host: its host overload throws unless the address is IPv4 loopback (`127.0.0.0/8`), and its unix-socket overload makes the socket file mode `0600`. **Both are breaking changes.** An unauthenticated `installNetREPL(host, port, ...)` whose host is empty, `0.0.0.0`, a routable address or a name without an IPv4 loopback address now throws when it is called. An unauthenticated unix-socket net REPL that an account other than its owner connected to (through group or world permission on the socket file) now refuses that account: its `connect` fails with `EACCES`, and nothing on the server side reports it. In both cases install the listener with a shared secret or a `NetREPLAuthenticator` and give its clients the same; those overloads still bind any IPv4 address and leave the socket file's mode to the umask. Neither loopback nor a file mode authenticates anybody; [doc/en/security.rst](doc/en/security.rst) says what each does and does not keep out. `hi -p` also requires `--netrepl-secret-file <path>`, and authenticated `installNetREPL`/client overloads accept the same shared secret. The secret authenticates the proxy-to-Hobbes hop but does not encrypt it: terminate TLS and authenticate users in a same-host proxy, keep Hobbes bound to loopback, and keep the secret file readable only by the service account. An embedding application can replace the shared secret with its own handshake (Kerberos/GSSAPI, a signed token, ...) on both sides through `NetREPLAuthenticator` and `NetREPLClientAuthenticator`; see [doc/en/netrepl-custom-authentication.md](doc/en/netrepl-custom-authentication.md). That is authentication of the peer only -- the session is still not encrypted.
 
 The port-only `installHTTPD` API and `hi -w` bind to IPv4 loopback (`127.0.0.1`) by default. Embedding applications must use the explicit-host overload to listen on another interface. `hi -w` serves static diagnostics by default, but its `/?expr` and `.hxp` evaluation routes require both `--allow-web-eval` and `--web-eval-secret-file <path>`; a fronting proxy must replace `X-Hobbes-Proxy-Secret` with the value read from that file. Hobbes does not provide TLS or end-user authentication, so expose it beyond the local host only through an authenticated, encrypted fronting proxy.
 
@@ -61,6 +61,8 @@ $ make install
 
 Depending on where you've installed LLVM, this might not work until you give cmake the path to LLVM's cmake modules.  In particular, you want the path to LLVM's `LLVMConfig.cmake` file.  If you set the environment variable `LLVM_DIR` to point to that directory, then the previous steps should complete successfully.
 
+That builds and installs the libraries, the `hi` and `hog` programs and the test suite (`hobbes-test`).  To leave the test suite out, which is about a quarter of the build, configure with `cmake -DBUILD_TESTING=OFF .`
+
 ### Development container
 
 The development container includes Nix, but opening a terminal deliberately
@@ -87,7 +89,7 @@ The repository has a [Conan](https://conan.io/) 2 recipe (`conanfile.py`), which
 $ conan create . --version=<version> --build=missing
 ```
 
-(`--build=missing` builds what ConanCenter has no prebuilt package of.  That is always readline, which `hi` uses with ncurses as its terminal library; see below for when it is also LLVM, which is worth avoiding.)  Hobbes has no tagged releases yet, so the version is yours to name; without `--version`, the package is versioned by the commit it was built from (`0.0.0-git.<commit>`).  A project that uses the package asks for it in the usual way, and links the `hobbes::hobbes` target:
+(`--build=missing` builds what ConanCenter has no prebuilt package of.  That is always readline, which `hi` uses with ncurses as its terminal library; see below for when it is also LLVM, which is worth avoiding.)  This recipe packages your checkout rather than a release, so the version is yours to name; without `--version`, the package is versioned by the commit it was built from (`0.0.0-git.<commit>`).  A project that uses the package asks for it in the usual way, and links the `hobbes::hobbes` target:
 
 ```
 # conanfile.txt
@@ -895,6 +897,23 @@ name age salary
  bob  40   23.2
 jane  51   53.1
 ```
+
+Two things are checked as a value is decoded from a peer (the reply of a spawned process or of a remote function, or the argument of a net REPL invocation): the length in each array header, and each variant or enumeration tag.
+
+* **Array lengths.**  The length in one array header, times the in-memory size of the array's element type, may not exceed `hobbes::maxBlockCodecArrayBytes()` (2 GiB by default).  An embedding process sets it with `hobbes::setMaxBlockCodecArrayBytes(n)`: `0` admits only empty arrays, and `SIZE_MAX` in effect removes the limit.  An element type that occupies no memory (`()`, a record of units) is counted as one byte per element, and the elements of such an array are not read one at a time, since there is nothing to read: the array is its length alone.  (A user-defined `BlockCodec` instance for a type of no size is therefore not called for the elements of an array.)
+* **Tags.**  A variant tag must be the position of one of the type's constructors, and an enumeration tag must be the ID of one.  Any other tag is refused.  This is a change: an out-of-range variant tag used to be decoded as the last constructor, and an enumeration tag was used as it came.
+
+The array limit bounds the one allocation made for one array header (the elements, plus 8 bytes for the length).  It does not bound what a whole message can make a process allocate:
+
+* Each array nested in another has a header of its own, checked on its own.  A message can name up to the limit once for every header it carries, so `[[long]]` with a limit of 2 GiB is not limited to 2 GiB in all.
+* Only an array of primitives read from memory (the net REPL server) waits for its bytes to arrive before it is allocated.  Any other array, and every array read from a file descriptor, is allocated as soon as its header has been read, before the peer has sent a byte of it.
+* An element can occupy much more memory than it takes on the wire.  An element of `[|a:(),b:[:long|1000:]|]` can be sent as a 4-byte tag and occupies about 8 KB.
+
+Set the limit to what the process can afford for one array, and do not treat it as a budget for a connection.
+
+What a refusal does depends on where the bytes come from.  The net REPL server drops the connection that sent them, and goes on serving the others.  When the value is read from a file descriptor (a spawned process's pipe, a client's socket), `readFrom` throws a `std::runtime_error` from inside compiled code.  On Linux that reaches the C++ caller as an exception.  On macOS compiled frames cannot be unwound, so the exception ends the process.  Either way the stream is left part-way through a message and nothing resets it: do not read from that connection or process again.
+
+`decompress` has a limit of its own.  Given input whose header claims an output longer than `hobbes::maxDecompressBytes()` (256 MiB by default, set with `hobbes::setMaxDecompressBytes(n)`), it allocates nothing for that output and returns an empty array, as it does for any input it cannot decompress.  It does not raise an error.
 
 ## Comprehensions <a name="comprehensions"></a>
 

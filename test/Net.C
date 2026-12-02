@@ -6,6 +6,7 @@
 #include <hobbes/net.H>
 #include <hobbes/util/codec.H>
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -14,13 +15,18 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <thread>
 
+#include <dirent.h>
 #include <fcntl.h>
+#include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
 #include <unistd.h>
 
 using namespace hobbes;
@@ -93,6 +99,7 @@ static std::mutex serverMtxWithHost;
 static std::condition_variable serverWithHostStartup;
 static std::atomic<bool> serverWithHostStop{false};
 static std::thread serverWithHostThread;
+static std::string serverWithHostError;
 
 static const std::string authenticatedServerSecret =
     "test-only-netrepl-shared-secret";
@@ -119,7 +126,15 @@ static void runTestServerWithHost(int ps, int pe, const std::string &host) {
       serverWithHostStartup.notify_one();
       runEventLoop([&]{ return serverWithHostStop.load(); });
       return;
-    } catch (std::exception &) {
+    } catch (std::exception &ex) {
+      // Only a port that could not be bound is worth trying the next port
+      // for. Anything else -- the listener being refused, above all -- is
+      // the answer, and is reported to the test that asked.
+      const std::string why = ex.what();
+      if (why.find("Unable to bind socket") == std::string::npos) {
+        serverWithHostError = why;
+        break;
+      }
       ++serverPortWithHost;
     }
   }
@@ -129,18 +144,24 @@ static void runTestServerWithHost(int ps, int pe, const std::string &host) {
   serverWithHostStartup.notify_one();
 }
 
-int testServerWithHostPort(const std::string &host = "") {
+// The listener has no authenticator, so its host has to be a loopback one;
+// the tests that leave the host out mean "whatever this one server listens on".
+int testServerWithHostPort(const std::string &host = "127.0.0.1") {
   if (serverPortWithHost < 0) {
     if (serverWithHostThread.joinable()) {
       serverWithHostThread.join();
     }
     std::unique_lock<std::mutex> lk(serverMtxWithHost);
     serverWithHostReady = false;
+    serverWithHostError.clear();
     serverWithHostThread = std::thread(
         [host] { return runTestServerWithHost(9501, 10500, host); });
     serverWithHostStartup.wait(lk, []{ return serverWithHostReady; });
     if (serverPortWithHost < 0) {
-      throw std::runtime_error("Couldn't allocate port for test server");
+      throw std::runtime_error(
+          "Couldn't start the test server on host '" + host + "': " +
+          (serverWithHostError.empty() ? std::string("no port could be bound")
+                                       : serverWithHostError));
     }
   }
   return serverPortWithHost;
@@ -246,6 +267,113 @@ uint32_t boundIPv4Address(int fd) {
   return ntohl(address.sin_addr.s_addr);
 }
 
+// The descriptors of this process that are IPv4 sockets bound to an address
+// outside 127.0.0.0/8, listening or not. Looking at our own descriptors,
+// rather than connecting to a port to see whether something answers, depends
+// on no port number, no other process and no timing. (Whether a socket is
+// listening cannot be asked portably: macOS has no SO_ACCEPTCONN to read. A
+// socket that was never bound has port 0 and is not counted.)
+std::set<int> socketsBoundOffLoopback() {
+  std::set<int> r;
+  const int n = std::min(getdtablesize(), 65536);
+  for (int fd = 0; fd < n; ++fd) {
+    sockaddr_in address = {};
+    socklen_t addressSize = sizeof(address);
+    if (getsockname(fd, reinterpret_cast<sockaddr *>(&address),
+                    &addressSize) != 0 ||
+        address.sin_family != AF_INET || address.sin_port == 0) {
+      continue;
+    }
+    if ((ntohl(address.sin_addr.s_addr) >> 24) != 127) {
+      r.insert(fd);
+    }
+  }
+  return r;
+}
+
+// does 'host' have an IPv4 address in 127.0.0.0/8, as this machine resolves it
+bool resolvesToIPv4Loopback(const char *host) {
+  addrinfo hints = {};
+  hints.ai_family = AF_INET;
+  hints.ai_socktype = SOCK_STREAM;
+  addrinfo *res = nullptr;
+  if (getaddrinfo(host, "0", &hints, &res) != 0) {
+    return false;
+  }
+  bool r = false;
+  for (const addrinfo *p = res; p != nullptr; p = p->ai_next) {
+    if (p->ai_family == AF_INET &&
+        (ntohl(reinterpret_cast<const sockaddr_in *>(p->ai_addr)
+                   ->sin_addr.s_addr) >> 24) == 127) {
+      r = true;
+    }
+  }
+  freeaddrinfo(res);
+  return r;
+}
+
+// A directory of our own for socket files, removed with whatever is in it
+// however the test ends. A socket path has to fit in sockaddr_un (about 100
+// bytes), which a long $TMPDIR may not leave room for; /tmp does.
+class SocketDir {
+public:
+  SocketDir() {
+    const char *tmp = getenv("TMPDIR");
+    std::string base = (tmp != nullptr && tmp[0] != '\0') ? tmp : "/tmp";
+    while (base.size() > 1 && base.back() == '/') {
+      base.pop_back();
+    }
+    const std::string name = "/hobbes-netrepl-XXXXXX";
+    if (base.size() + name.size() + sizeof("/repl.sock") >
+        sizeof(sockaddr_un().sun_path)) {
+      base = "/tmp";
+    }
+    std::string templ = base + name;
+    if (mkdtemp(&templ[0]) == nullptr) {
+      throw std::runtime_error("Unable to make a directory for socket files: " +
+                               std::string(strerror(errno)));
+    }
+    this->dir = templ;
+  }
+  ~SocketDir() {
+    for (const auto &e : entries()) {
+      unlink(file(e).c_str());
+    }
+    rmdir(this->dir.c_str());
+  }
+  SocketDir(const SocketDir &) = delete;
+  SocketDir &operator=(const SocketDir &) = delete;
+
+  std::string file(const std::string &name) const {
+    return this->dir + "/" + name;
+  }
+  std::vector<std::string> entries() const {
+    std::vector<std::string> r;
+    if (DIR *d = opendir(this->dir.c_str())) {
+      while (const dirent *e = readdir(d)) {
+        const std::string n = e->d_name;
+        if (n != "." && n != "..") {
+          r.push_back(n);
+        }
+      }
+      closedir(d);
+    }
+    return r;
+  }
+
+private:
+  std::string dir;
+};
+
+// the permission bits of a socket file, or -1 if 'path' is not one
+int socketFileMode(const std::string &path) {
+  struct stat st;
+  if (lstat(path.c_str(), &st) != 0 || !S_ISSOCK(st.st_mode)) {
+    return -1;
+  }
+  return static_cast<int>(st.st_mode & 07777);
+}
+
 } // namespace
 
 TEST(Net, netREPLBindsToLoopbackByDefault) {
@@ -255,10 +383,129 @@ TEST(Net, netREPLBindsToLoopbackByDefault) {
   EXPECT_EQ(boundIPv4Address(defaultListener.get()),
             static_cast<uint32_t>(INADDR_LOOPBACK));
 
-  RegisteredListener explicitListener(
-      installNetREPL("0.0.0.0", 0, &server));
-  EXPECT_EQ(boundIPv4Address(explicitListener.get()),
-            static_cast<uint32_t>(INADDR_ANY));
+  RegisteredListener explicitLoopback(
+      installNetREPL("127.0.0.1", 0, &server));
+  EXPECT_EQ(boundIPv4Address(explicitLoopback.get()),
+            static_cast<uint32_t>(INADDR_LOOPBACK));
+
+  RegisteredListener compilerLoopback(installNetREPL("127.0.0.1", 0, &c()));
+  EXPECT_EQ(boundIPv4Address(compilerLoopback.get()),
+            static_cast<uint32_t>(INADDR_LOOPBACK));
+
+#if defined(__linux__)
+  // All of 127.0.0.0/8 is this host. Linux answers on every address in it;
+  // macOS only on 127.0.0.1 unless others are configured, so only Linux can
+  // bind one here.
+  RegisteredListener otherLoopback(installNetREPL("127.0.0.2", 0, &server));
+  EXPECT_EQ(boundIPv4Address(otherLoopback.get()),
+            static_cast<uint32_t>(0x7f000002));
+#endif
+}
+
+// "localhost" is accepted where it names an IPv4 loopback address and refused
+// where it does not. Which of those a machine's resolver makes true is not
+// this test's business; that the listener agrees with the resolver is.
+TEST(Net, unauthenticatedNetREPLOnLocalhostIsALoopbackListener) {
+  NullNetREPLServer server;
+  const std::set<int> before = socketsBoundOffLoopback();
+  int fd = -1;
+  try {
+    fd = installNetREPL("localhost", 0, &server);
+  } catch (std::exception &) {
+  }
+  if (fd != -1) {
+    RegisteredListener listener(fd);
+    EXPECT_EQ(boundIPv4Address(fd) >> 24, static_cast<uint32_t>(127));
+  } else {
+    EXPECT_FALSE(resolvesToIPv4Loopback("localhost"));
+  }
+  EXPECT_TRUE(socketsBoundOffLoopback() == before);
+}
+
+// STRFR-433915: a listener without an authenticator is refused unless its
+// address is an IPv4 loopback one, whatever the host text says; one with an
+// authenticator may bind any interface.
+//
+// The refusals are made through the C++ entry points, and a refusal leaves no
+// socket bound to the refused address, let alone listening on it.
+TEST(Net, refusesAnUnauthenticatedNonLoopbackNetREPL) {
+  NullNetREPLServer server;
+  const std::set<int> before = socketsBoundOffLoopback();
+
+  // the error names the address that would have been bound, and the host asked for
+  EXPECT_EXCEPTION_MSG(installNetREPL("0.0.0.0", 0, &server),
+                       std::runtime_error,
+                       "installNetREPL: refusing an unauthenticated listener "
+                       "on non-loopback address 0.0.0.0 (host '0.0.0.0')");
+  EXPECT_TRUE(socketsBoundOffLoopback() == before);
+
+  // no host at all is every interface
+  EXPECT_EXCEPTION_MSG(installNetREPL("", 0, &server), std::runtime_error,
+                       "non-loopback address 0.0.0.0 (host '')");
+  EXPECT_TRUE(socketsBoundOffLoopback() == before);
+
+  // the cc* overloads
+  EXPECT_EXCEPTION_MSG(installNetREPL("0.0.0.0", 0, &c()), std::runtime_error,
+                       "refusing an unauthenticated listener");
+  EXPECT_EXCEPTION_MSG(installNetREPL("", 0, &c()), std::runtime_error,
+                       "refusing an unauthenticated listener");
+  EXPECT_TRUE(socketsBoundOffLoopback() == before);
+
+  // With a secret the same address is bound. This listener can be reached
+  // from other hosts for as long as this block runs; it demands the secret
+  // and serves nothing (NullNetREPLServer).
+  {
+    RegisteredListener authenticated(
+        installNetREPL("0.0.0.0", 0, &server,
+                       std::string("netrepl-test-shared-secret")));
+    EXPECT_EQ(boundIPv4Address(authenticated.get()),
+              static_cast<uint32_t>(INADDR_ANY));
+    // which also shows that socketsBoundOffLoopback() would see one
+    EXPECT_TRUE(socketsBoundOffLoopback().count(authenticated.get()) == 1);
+  }
+  EXPECT_TRUE(socketsBoundOffLoopback() == before);
+}
+
+// The socket file of a listener without an authenticator is for its owner
+// only. The mode is read from the file; that the operating system refuses
+// another account on the strength of it is not something a test running as
+// one account can show.
+TEST(Net, unauthenticatedUnixNetREPLIsOwnerOnly) {
+  NullNetREPLServer server;
+  SocketDir dir;
+
+  const std::string forServer = dir.file("repl.sock");
+  {
+    RegisteredListener listener(installNetREPL(forServer, &server));
+    EXPECT_EQ(socketFileMode(forServer), 0600);
+  }
+
+  const std::string forCompiler = dir.file("cc.sock");
+  {
+    RegisteredListener listener(installNetREPL(forCompiler, &c()));
+    EXPECT_EQ(socketFileMode(forCompiler), 0600);
+  }
+
+  // A file already there is replaced, not reused with the mode it had.
+  EXPECT_EQ(chmod(forServer.c_str(), 0666), 0);
+  {
+    RegisteredListener listener(installNetREPL(forServer, &server));
+    EXPECT_EQ(socketFileMode(forServer), 0600);
+  }
+}
+
+// A path that does not fit in sockaddr_un used to be bound under a truncated
+// name. It is refused before anything is created.
+TEST(Net, unauthenticatedUnixNetREPLRefusesAPathItCannotBind) {
+  NullNetREPLServer server;
+  SocketDir dir;
+  const std::string tooLong = dir.file(std::string(200, 'x'));
+
+  EXPECT_EXCEPTION_MSG(installNetREPL(tooLong, &server), std::runtime_error,
+                       "the limit is");
+  EXPECT_EXCEPTION_MSG(installNetREPL(tooLong, &c()), std::runtime_error,
+                       "the limit is");
+  EXPECT_TRUE(dir.entries().empty());
 }
 
 /**************************
