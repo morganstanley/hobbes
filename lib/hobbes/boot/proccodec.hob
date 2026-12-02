@@ -92,8 +92,18 @@ instance (BlockCodecPrim a, SizeOf a n, BlockCodec a) => BlockCodec [a] where
   readFrom fd = let r = newArray(fdReadBlockLenOf(fd, sizeOf::(SizeOf a _)=>_)); _ = readFromIntoArr(fd, r, 0L) in r
   writeTo fd xs = let _ = writeTo(fd, length(xs)) in writeToArr(fd, xs, 0L)
 
-instance (BlockCodec a) => BlockCodec [a] where
-  readFrom fd = let r = newArray(fdReadBlockLen(fd)); _ = readFromIntoArr(fd, r, 0L) in r
+// Any other array is bounded by the in-memory size of its elements too (a
+// record, a nested array), but is not waited for: its elements may encode to
+// fewer bytes than they occupy.
+//
+// Elements that occupy no memory ((), a record or tuple of them, a static
+// array of them) are not read one at a time. There is
+// nothing to store, the instances here read no bytes for them, and the loop
+// would otherwise run for as long as the peer's 8-byte length said, with no
+// input to pay for it. The array is its length alone. (A user-defined
+// instance for a type of no size is not called for array elements either.)
+instance (SizeOf a n, BlockCodec a) => BlockCodec [a] where
+  readFrom fd = let esz = sizeOf::(SizeOf a _)=>_; r = newArray(fdReadBlockLen(fd, esz)); _ = (if (esz == 0L) then () else readFromIntoArr(fd, r, 0L)) in r
   writeTo fd xs = let _ = writeTo(fd, length(xs)) in writeToArr(fd, xs, 0L)
 
 // static arrays
@@ -149,16 +159,29 @@ class CanEnumBlockCodec v
 instance (v=|()+0|) => CanEnumBlockCodec v
 instance (v=|()+t|, CanEnumBlockCodec t) => CanEnumBlockCodec v
 
-instance (CanEnumBlockCodec v) => BlockCodec v where
-  readFrom fd   = unsafeCast({t=fdReadInt(fd)})
+// an enumeration is sent as its constructor's ID, which is accepted only if it
+// is the ID of one of the type's constructors (they need not be 0..n-1)
+class BlockReadEnum v where
+  readEnumByTag :: (int, int) -> v
+
+instance (v=|()+0|) => BlockReadEnum v where
+  readEnumByTag fd tg = let h = (variantInjectHead(()) :: v); _ = (if ((unsafeCast(h)::{t:int}).t == tg) then () else fdRejectBlockTag(fd, tg)) in h
+
+instance (v=|()+t|, BlockReadEnum t) => BlockReadEnum v where
+  readEnumByTag fd tg = let h = (variantInjectHead(()) :: v) in if ((unsafeCast(h)::{t:int}).t == tg) then h else variantLiftTail(readEnumByTag(fd, tg) :: t)
+
+instance (CanEnumBlockCodec v, BlockReadEnum v) => BlockCodec v where
+  readFrom fd   = readEnumByTag(fd, fdReadInt(fd))
   writeTo  fd x = fdWriteInt(fd, (unsafeCast(x)::{t:int}).t)
 
-// variants
+// variants, sent as the position of their constructor (0 for the first), so a
+// tag below 0 or at or past the constructor count is refused rather than read
+// as the last constructor
 class BlockReadVar v where
   readVarByTag :: (int, int) -> v
 
 instance (v=|h+0|, BlockCodec h) => BlockReadVar v where
-  readVarByTag fd _ = variantInjectHead(readFrom(fd) :: h)
+  readVarByTag fd tg = let _ = (if (tg == 0) then () else fdRejectBlockTag(fd, tg)) in variantInjectHead(readFrom(fd) :: h)
 
 instance (v=|h+t|, BlockCodec h, BlockReadVar t) => BlockReadVar v where
   readVarByTag fd tg = if (tg == 0) then variantInjectHead(readFrom(fd) :: h) else variantLiftTail(readVarByTag(fd, tg - 1) :: t)

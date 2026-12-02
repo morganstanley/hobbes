@@ -864,6 +864,23 @@ name age salary
 jane  51   53.1
 ```
 
+Two things are checked as a value is decoded from a peer (the reply of a spawned process or of a remote function, or the argument of a net REPL invocation): the length in each array header, and each variant or enumeration tag.
+
+* **Array lengths.**  The length in one array header, times the in-memory size of the array's element type, may not exceed `hobbes::maxBlockCodecArrayBytes()` (2 GiB by default).  An embedding process sets it with `hobbes::setMaxBlockCodecArrayBytes(n)`: `0` admits only empty arrays, and `SIZE_MAX` in effect removes the limit.  An element type that occupies no memory (`()`, a record of units) is counted as one byte per element, and the elements of such an array are not read one at a time, since there is nothing to read: the array is its length alone.  (A user-defined `BlockCodec` instance for a type of no size is therefore not called for the elements of an array.)
+* **Tags.**  A variant tag must be the position of one of the type's constructors, and an enumeration tag must be the ID of one.  Any other tag is refused.  This is a change: an out-of-range variant tag used to be decoded as the last constructor, and an enumeration tag was used as it came.
+
+The array limit bounds the one allocation made for one array header (the elements, plus 8 bytes for the length).  It does not bound what a whole message can make a process allocate:
+
+* Each array nested in another has a header of its own, checked on its own.  A message can name up to the limit once for every header it carries, so `[[long]]` with a limit of 2 GiB is not limited to 2 GiB in all.
+* Only an array of primitives read from memory (the net REPL server) waits for its bytes to arrive before it is allocated.  Any other array, and every array read from a file descriptor, is allocated as soon as its header has been read, before the peer has sent a byte of it.
+* An element can occupy much more memory than it takes on the wire.  An element of `[|a:(),b:[:long|1000:]|]` can be sent as a 4-byte tag and occupies about 8 KB.
+
+Set the limit to what the process can afford for one array, and do not treat it as a budget for a connection.
+
+What a refusal does depends on where the bytes come from.  The net REPL server drops the connection that sent them, and goes on serving the others.  When the value is read from a file descriptor (a spawned process's pipe, a client's socket), `readFrom` throws a `std::runtime_error` from inside compiled code.  On Linux that reaches the C++ caller as an exception.  On macOS compiled frames cannot be unwound, so the exception ends the process.  Either way the stream is left part-way through a message and nothing resets it: do not read from that connection or process again.
+
+`decompress` has a limit of its own.  Given input whose header claims an output longer than `hobbes::maxDecompressBytes()` (256 MiB by default, set with `hobbes::setMaxDecompressBytes(n)`), it allocates nothing for that output and returns an empty array, as it does for any input it cannot decompress.  It does not raise an error.
+
 ## Comprehensions <a name="comprehensions"></a>
 
 Whether we are running queries directly against application bindings, against out-of-band live/historical data, or as prepared remote queries, we will eventually need to sort, join, group, filter, and transform data.  Traditionally we might think of SQL queries for problems like this, but hobbes (inspired as it is by Haskell) uses [comprehensions](https://en.wikipedia.org/wiki/List_comprehension) and basic functions.

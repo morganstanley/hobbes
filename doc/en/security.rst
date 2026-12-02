@@ -107,6 +107,40 @@ The ``cc`` setters raise the regex budgets where a legitimate program needs
 more. These limits are on the reading and compiling side only; they do not
 make evaluating an expression cheap, or type-checking it safe (above).
 
+Two more limits apply to data rather than source text. They are process-wide
+and set from C++ (``hobbes/hobbes.H``):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 60
+
+   * - Limit
+     - Default
+   * - One array header decoded by ``BlockCodec`` (a value read from a
+       spawned process, a remote function's reply, or a net REPL argument):
+       its length times the in-memory size of its element type
+     - 2 GiB (``setMaxBlockCodecArrayBytes``); ``0`` admits only empty
+       arrays, ``SIZE_MAX`` in effect disables it
+   * - Output length claimed by the input to ``decompress``
+     - 256 MiB (``setMaxDecompressBytes``); input that claims more gets an
+       empty array back
+
+The ``BlockCodec`` limit bounds the single allocation made for one array
+header, and nothing wider. It is not a budget for a message or a connection:
+each nested array header is checked on its own, so a message can name up to
+the limit once for every header it carries; an array of anything but
+primitives is allocated when its header is read, before its elements have
+arrived (and from a file descriptor every array is); and an element can occupy
+far more memory than it takes on the wire. A ``BlockCodec`` decode also
+refuses a variant or enumeration tag that names no constructor of the type.
+A refused value drops the connection on the net REPL server. Read from a file
+descriptor it is an exception thrown from inside compiled code, which a C++
+caller can catch on Linux and which ends the process on macOS; the stream is
+left part-way through a message either way. On the net REPL these decodes
+are reached only by a peer the listener has accepted, which can run code
+there by design, so the limits are hardening against a faulty peer and do not
+make an untrusted one safe to accept.
+
 Networking and RPC assume a trusted network
 -------------------------------------------
 
