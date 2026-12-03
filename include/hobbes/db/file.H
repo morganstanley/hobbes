@@ -255,10 +255,14 @@ protected:
   void addSBinding(const std::string&, const MonoTypePtr&, uint64_t);
 };
 
+// whether a writer takes its file for itself as it opens it (see openFile in fregion.H)
+enum class WriterAccess { shared, exclusive };
+
 // a db writer has exclusive access to write data into a file (and may read as well)
 class writer : public reader {
 public:
   writer(const std::string&);
+  writer(const std::string&, WriterAccess);
 
   // typed top-level allocation out of this file
   template <typename T>

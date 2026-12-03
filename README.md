@@ -740,6 +740,40 @@ hi : an interactive shell for hobbes
 
 Although the content of these transactions appears to possibly be very large, it's actually just a minor addition due to the way that this data is stored.  It can also be queried very efficiently.
 
+### One writer per file
+
+A storage file can also be made from hobbes itself, with `writeFile` (in `hi` that needs `-o no-Safe`):
+
+```
+$ hi -s -o no-Safe
+> f = writeFile("./readings.db") :: (file _ {count:int})
+> f.count <- 42
+```
+
+A file has room for one writer.  Each writer keeps its own account of which parts of the file are in use, so two of them on one file store over each other's data.  `writeFile` therefore takes the file as it opens it, before it reads or writes anything in it, and fails if another writer already has it:
+
+```
+./readings.db: file is open for writing by another process (or by another writer in this one)
+```
+
+* The file is taken with an advisory lock, `flock`, on the writer's open file.  It is held until the writer is closed.  Nothing closes the writer that `writeFile` makes, so that is when the process exits, however it exits.
+* `hog` takes the same lock on the log files it writes, so `writeFile` won't open a file that `hog` is writing and `hog` won't append to one that `writeFile` has.
+* Within one process, `writeFile` on a file the process has already opened with `writeFile` returns the writer it already has, so evaluating a definition again or opening the file from a second `hobbes::cc` works, and all of those handles write through the one writer (which is not synchronized: use it from one thread at a time).  The fields have to be the same ones in the same order each time.  Each field's type is checked against the file every time, as it is when the file is first opened.
+* Readers take no lock.  `readFile`, `inputFile`, `hobbes::reader` and `scripts/fregion.py` open a file whoever is writing it.
+* Every descriptor on a storage file, a reader's as well as a writer's, is close-on-exec, so a program started by the process that holds a file (`pexec`, `spawn`) does not inherit it.
+* A file that can't be opened -- one that is not a storage file, or has a type in it that can't be read -- is closed again, and is not left taken.
+
+The limits:
+
+* Only the openers that ask are refused.  A `hobbes::writer` or `hobbes::fregion::writer` made in C++, and a file opened for writing through a `LoadFile` constraint, take no lock and can still be opened on a file that another writer has.  From C++, `hobbes::writer(path, hobbes::WriterAccess::exclusive)` opens a file the way `writeFile` does, and `hobbes::lockForWriting` takes a file for a writer that is already open.
+* The lock is advisory, and it is as good as the file system's `flock`.  Where the file can't be locked at all, `writeFile` prints a warning and opens it unprotected.
+* All of this assumes that `flock` locks belong to the open file, as they do on local file systems.  Where they belong to the process instead -- Linux implements `flock` on NFS with `fcntl` byte-range locks, which do -- a second open of the file by the same process is not refused, and closing any other descriptor that the process has on the file drops the lock.  There, neither `hog`'s check that a log file has no other writer nor the refusal of a second writer in one process holds, and a writer's lock can be lost while it is still writing.  (This is the documented behaviour of the kernel, and has not been tested here.)
+* A process forked from one that holds a file, and not replaced by `exec`, shares the open file and so the lock: the file stays taken until both have closed it or exited.  (Closing the child's copy of the writer does not release the parent's lock.)
+* A process can't add fields to a file it already has open.  A file opened with `writeFile` as `{count:int}` and then, in the same process, as `{count:int, total:int}` is refused the second time, though the same two steps work when the process is restarted in between (the second `writeFile` then opens the file afresh and adds `total` to it).
+* When `hog -c` looks for a log file to resume, it takes each `*.log` file in its directory for writing for a moment, to look at it, and lets go of those it doesn't use.  A `writeFile` of one of those files at that moment is refused, as if the file were being written.
+* A file that the process already has open is recognised by its device and inode numbers.  While the writer has the file open no other file can have those numbers on a file system that numbers its files uniquely, as local ones do; on one that does not, `writeFile` could hand back the writer of a different file.
+* On macOS an error raised by `writeFile` -- this one, like a file that doesn't have the type asked for -- ends the process rather than reporting the error, as other errors thrown from inside a running expression do there (`readFile` of a file that doesn't exist, for one).
+
 ## Networking <a name="networking"></a>
 
 Just as we may need a lightweight, efficient method to record structured application data from C++, we may also need such a method to efficiently query plain C++ data from a remote process that understands hobbes.  This is made possible with a macro `DEFINE_NET_CLIENT` that takes a _signature_ for interaction and produces a type to implement it.

@@ -15,6 +15,8 @@
 #include <string>
 #include <vector>
 
+#include <fcntl.h>
+#include <sys/file.h>
 #include <unistd.h>
 #include <zlib.h>
 
@@ -262,4 +264,40 @@ TEST(Hog, ClosedConnectionUnmapsItsStorageSession) {
 
   EXPECT_TRUE(!std::filesystem::is_empty(tmpDir.str()));
   EXPECT_TRUE(!processMapsContain(tmpDir.str()));
+}
+
+TEST(Hog, AppendingLeavesAFileThatAnotherWriterHasAsItIs) {
+  // To append to an existing log file, a consolidating group opens a writer
+  // on each log file in its directory, and opening a writer on an empty file
+  // initializes it. A file that another writer has (a hog, or a script's
+  // writeFile, that has just made it and not yet written to it) has to be
+  // found to be taken before that, not after.
+  TempDir tmpDir("/tmp/hobbes-hog-held-XXXXXX");
+  const std::string held = tmpDir.str() + "/held.log";
+
+  struct Fd {
+    int fd;
+    ~Fd() { if (fd >= 0) { ::close(fd); } }
+  } holder{::open(held.c_str(), O_RDWR | O_CREAT, 0600)};
+  EXPECT_TRUE(holder.fd >= 0);
+  EXPECT_EQ(::flock(holder.fd, LOCK_EX | LOCK_NB), 0);
+
+  std::unique_ptr<hog::SessionGroup, void (*)(hog::SessionGroup*)> sessions(hog::makeSessionGroup(true), &hog::destroySessionGroup);
+  hobbes::storage::statement stmt;
+  stmt.name  = "x";
+  stmt.flags = 0;
+  stmt.line  = 0;
+  stmt.id    = 0;
+  hobbes::encode(hobbes::primty("int"), &stmt.type);
+  hog::appendStorageSession(sessions.get(), tmpDir.str() + "/", hobbes::storage::Reliable, hobbes::storage::AutoCommit, hobbes::storage::statements{stmt});
+  sessions.reset();
+
+  EXPECT_EQ(std::filesystem::file_size(held), uintmax_t{0});
+
+  // (the session went to a file of its own)
+  size_t logs = 0;
+  for (const auto& e : std::filesystem::directory_iterator(tmpDir.str())) {
+    if (e.path().extension() == ".log") { ++logs; }
+  }
+  EXPECT_EQ(logs, size_t{2});
 }

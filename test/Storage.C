@@ -24,6 +24,7 @@
 #include <limits>
 #include <memory>
 #include <sstream>
+#include <sys/file.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -948,6 +949,384 @@ TEST(Storage, FileHasOneWriterAtATime) {
     unlink(fname.c_str());
     throw;
   }
+}
+
+static std::string fileBytes(const std::string& path) {
+  std::ifstream in(path, std::ios::binary);
+  return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+// what a script's writeFile runs (db/bindings.C), called here as a script
+// calls it but from C++: on macOS an exception can't be thrown through
+// compiled code, so a writeFile that is refused there ends the process
+// instead of reaching a test's catch
+namespace hobbes { long writeFileRT(const array<char>*, long); }
+
+static MonoTypePtr fileStructure(const std::string& field, const MonoTypePtr& ty) {
+  return MonoTypePtr(Record::make(Record::Members{Record::Member(field, ty)}));
+}
+
+// (the writer this returns is the one writeFile keeps for the life of the
+//  process, and is not to be deleted)
+static writer* writeFileAs(const std::string& path, const MonoTypePtr& structure) {
+  return reinterpret_cast<writer*>(writeFileRT(makeString(path), reinterpret_cast<long>(is<Record>(structure))));
+}
+
+// removes a test's files on every way out of it, including a failed EXPECT
+struct FileRemover {
+  std::vector<std::string> paths;
+  ~FileRemover() {
+    for (const auto& path : paths) {
+      unlink(path.c_str());
+    }
+  }
+  const std::string& add(const std::string& path) {
+    paths.push_back(path);
+    return paths.back();
+  }
+};
+
+// how many of this process's descriptors are open on a file
+static size_t descriptorsOn(const std::string& path) {
+  struct stat want;
+  if (::stat(path.c_str(), &want) != 0) {
+    return 0;
+  }
+  struct rlimit lim;
+  long          maxfd = (::getrlimit(RLIMIT_NOFILE, &lim) == 0 && lim.rlim_cur != RLIM_INFINITY) ? static_cast<long>(lim.rlim_cur) : 65536;
+  size_t        n     = 0;
+  for (long fd = 0; fd < std::min<long>(maxfd, 65536); ++fd) {
+    struct stat sb;
+    if (::fstat(static_cast<int>(fd), &sb) == 0 && sb.st_dev == want.st_dev && sb.st_ino == want.st_ino) {
+      ++n;
+    }
+  }
+  return n;
+}
+
+TEST(Storage, WriteFileTakesTheFile) {
+  // writeFile gets a writer of its own on the file, so it must take the file
+  // (as hog sessions do, see FileHasOneWriterAtATime) or it stores over the
+  // data of a writer that already has it
+  const std::string inUse = "file is open for writing by another process";
+  const MonoTypePtr xInt  = fileStructure("x", primty("int"));
+  FileRemover       files;
+
+  // a file another writer has is refused, and left as it was
+  {
+    std::string fname = files.add(mkFName());
+    std::unique_ptr<writer> w0(new writer(fname));
+    w0->define<int>("x");
+    EXPECT_TRUE(lockForWriting(w0.get()));
+    std::string before = fileBytes(fname);
+
+    EXPECT_EXCEPTION_MSG(writer(fname, WriterAccess::exclusive), std::exception, inUse);
+    EXPECT_EXCEPTION_MSG(writeFileAs(fname, xInt), std::exception, inUse);
+#if !defined(__APPLE__)
+    // (on macOS an exception can't be thrown through compiled code)
+    cc wc;
+    EXPECT_EXCEPTION_MSG(wc.define("f", "writeFile(\"" + fname + "\") :: ((file _ {vs:[int]@?}))"), std::exception, inUse);
+#endif
+    EXPECT_TRUE(fileBytes(fname) == before);
+
+    // and can be had once that writer is gone
+    w0.reset();
+    EXPECT_TRUE(writeFileAs(fname, xInt) != nullptr);
+  }
+
+  // a file writeFile has can't be taken by another writer
+  {
+    std::string fname = files.add(mkFName());
+    cc wc;
+    wc.define("f", "writeFile(\"" + fname + "\") :: ((file _ {vs:[int]@?}))");
+    wc.compileFn<void()>("f.vs <- allocateArray(10L)")();
+
+    std::unique_ptr<writer> w1(new writer(fname));
+    EXPECT_FALSE(lockForWriting(w1.get()));
+    EXPECT_EXCEPTION_MSG(writer(fname, WriterAccess::exclusive), std::exception, inUse);
+
+    // readers are not writers
+    reader r(fname);
+    EXPECT_TRUE(r.isDefined("vs"));
+  }
+
+  // the file is taken before anything is written to it: an empty file that
+  // another writer has is not initialized underneath it
+  {
+    std::string fname = files.add(mkFName());
+    FdCloser fd(::open(fname.c_str(), O_RDWR | O_CREAT | O_TRUNC, 0600));
+    EXPECT_TRUE(fd.fd >= 0);
+    EXPECT_EQ(::flock(fd.fd, LOCK_EX | LOCK_NB), 0);
+
+    EXPECT_EXCEPTION_MSG(writer(fname, WriterAccess::exclusive), std::exception, inUse);
+    EXPECT_EXCEPTION_MSG(writeFileAs(fname, xInt), std::exception, inUse);
+    struct stat sb;
+    EXPECT_EQ(::stat(fname.c_str(), &sb), 0);
+    EXPECT_EQ(static_cast<long>(sb.st_size), 0L);
+  }
+
+  // writers that don't ask for the file still share it, as they always have
+  {
+    std::string fname = files.add(mkFName());
+    std::unique_ptr<writer> w0(new writer(fname, WriterAccess::exclusive));
+    std::unique_ptr<writer> w1(new writer(fname));
+    EXPECT_FALSE(lockForWriting(w1.get()));
+    EXPECT_TRUE(lockForWriting(w0.get()));
+  }
+}
+
+TEST(Storage, WriteFileAgainInOneProcessIsTheSameWriter) {
+  // nothing closes the writer that writeFile makes, so a process that opens a
+  // file with it a second time (a definition evaluated again, a second cc)
+  // would refuse itself for as long as it ran. It gets the writer it already
+  // has instead: one writer on the file, however many times it is asked for
+  const MonoTypePtr xInt = fileStructure("x", primty("int"));
+  FileRemover       files;
+
+  std::string fname = files.add(mkFName());
+  writer* w0 = writeFileAs(fname, xInt);
+  EXPECT_TRUE(w0 == writeFileAs(fname, xInt));
+
+  // (by the file, not by the name it was opened with)
+  std::string alias = files.add(fname + ".alias");
+  EXPECT_EQ(::link(fname.c_str(), alias.c_str()), 0);
+  EXPECT_TRUE(w0 == writeFileAs(alias, xInt));
+
+  // (and to any other writer it is still taken, once)
+  EXPECT_EXCEPTION_MSG(writer(fname, WriterAccess::exclusive), std::exception, "file is open for writing by another process");
+
+  // a handle finds its fields by their place in the type the file was opened
+  // with, so the one writer can't also be had for other fields, and it holds
+  // what the file says it does (see WriteFileAgainChecksTypesAgainstTheFile)
+  EXPECT_EXCEPTION_MSG(writeFileAs(fname, fileStructure("y", primty("int"))), std::exception, "can't also be written with the fields");
+  EXPECT_EXCEPTION_MSG(writeFileAs(fname, fileStructure("x", primty("double"))), std::exception, "Required field");
+  EXPECT_FALSE(reader(fname).isDefined("y"));
+
+  // another file at the same name is another file
+  unlink(fname.c_str());
+  writer* w1 = writeFileAs(fname, xInt);
+  EXPECT_TRUE(w1 != w0);
+  EXPECT_TRUE(w0 == writeFileAs(alias, xInt));
+
+  // from scripts: two compilers, one file, and one open of it between them
+  // (a second writer would be a second descriptor on the file)
+  std::string sname = files.add(mkFName());
+  cc c0, c1;
+  c0.define("f", "writeFile(\"" + sname + "\") :: ((file _ {n:int}))");
+  EXPECT_EQ(descriptorsOn(sname), size_t(1));
+  c1.define("f", "writeFile(\"" + sname + "\") :: ((file _ {n:int}))");
+  EXPECT_EQ(descriptorsOn(sname), size_t(1));
+  c0.compileFn<void()>("f.n <- 42")();
+  EXPECT_EQ(c1.compileFn<int()>("f.n")(), 42);
+  EXPECT_TRUE(writeFileAs(sname, fileStructure("n", primty("int"))) != nullptr);
+  EXPECT_EQ(descriptorsOn(sname), size_t(1));
+}
+
+TEST(Storage, WriteFileAgainChecksTypesAgainstTheFile) {
+  // the writer that a second writeFile gets back was opened for the first
+  // one's type, so the second one's has to be checked too, and against the
+  // file, as it would be if the file were opened for it
+  FileRemover files;
+  std::string fname = files.add(mkFName());
+
+  EXPECT_TRUE(writeFileAs(fname, fileStructure("x", primty("int"))) != nullptr);
+  EXPECT_EXCEPTION_MSG(writeFileAs(fname, fileStructure("x", primty("double"))), std::exception, "Required field 'x :: double'");
+  EXPECT_EXCEPTION_MSG(writeFileAs(fname, fileStructure("x", arrayty(primty("int")))), std::exception, "Required field");
+
+  // a type is what it stands for, not what it is called: two compilers may
+  // each have their own type by one name
+  std::string oname = files.add(mkFName());
+  MonoTypePtr asInt  = fileStructure("x", primty("pr741_t", primty("int")));
+  MonoTypePtr asLong = fileStructure("x", primty("pr741_t", primty("long")));
+  EXPECT_TRUE(show(asInt) == show(asLong));
+  writer* w = writeFileAs(oname, asInt);
+  EXPECT_TRUE(w == writeFileAs(oname, asInt));
+  EXPECT_EXCEPTION_MSG(writeFileAs(oname, asLong), std::exception, "Required field");
+
+  // and the fields are the same ones in the same order
+  std::string rname = files.add(mkFName());
+  auto xy = [](const char* a, const char* b) {
+    return MonoTypePtr(Record::make(Record::Members{Record::Member(a, primty("int")), Record::Member(b, primty("int"))}));
+  };
+  writer* rw = writeFileAs(rname, xy("x", "y"));
+  EXPECT_TRUE(rw == writeFileAs(rname, xy("x", "y")));
+  EXPECT_EXCEPTION_MSG(writeFileAs(rname, xy("y", "x")), std::exception, "can't also be written with the fields");
+}
+
+// what opening a file says when it can't be opened
+template <typename F>
+static std::string failure(const F& open) {
+  try {
+    open();
+  } catch (std::exception& ex) {
+    return ex.what();
+  }
+  return "";
+}
+
+TEST(Storage, AFileThatCannotBeOpenedIsNotLeftTaken) {
+  // a writer that takes its file as it opens it, and then can't make sense of
+  // what is in it, has to give the file back: left open, it would hold the
+  // file against every other writer until the process exited, and against
+  // itself, so that the next attempt would report a file in use and not what
+  // is wrong with the file
+  FileRemover files;
+  std::string fname = files.add(mkFName());
+  {
+    // (a variable whose type can't be decoded)
+    fregion::imagefile* f = fregion::openFile(fname, false);
+    fregion::addBinding(f, "bad", fregion::bytes{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff}, fregion::findSpace(f, fregion::pagetype::data, sizeof(long), sizeof(long)));
+    fregion::closeFile(f);
+  }
+  const MonoTypePtr xInt = fileStructure("x", primty("int"));
+
+  std::string why = failure([&]() { writer w(fname, WriterAccess::exclusive); });
+  EXPECT_TRUE(!why.empty());
+  EXPECT_TRUE(why.find("open for writing") == std::string::npos);
+
+  EXPECT_TRUE(failure([&]() { writer w(fname, WriterAccess::exclusive); }) == why);
+  EXPECT_TRUE(failure([&]() { writeFileAs(fname, xInt); }) == why);
+  EXPECT_TRUE(failure([&]() { writeFileAs(fname, xInt); }) == why);
+  EXPECT_TRUE(failure([&]() { writer w(fname); }) == why);
+  EXPECT_TRUE(failure([&]() { reader r(fname); }) == why);
+  EXPECT_EQ(descriptorsOn(fname), size_t(0));
+
+  // and anybody can have it
+  FdCloser fd(::open(fname.c_str(), O_RDWR));
+  EXPECT_TRUE(fd.fd >= 0);
+  EXPECT_EQ(::flock(fd.fd, LOCK_EX | LOCK_NB), 0);
+}
+
+TEST(Storage, AForkedChildDoesNotGiveUpItsParentsFile) {
+  // a process forked from one that has a file (and not replaced by exec, which
+  // closes the file) shares the open file, and so the lock on it. Closing its
+  // copy of the writer must not unlock the file under the writer in the parent
+  const std::string inUse = "file is open for writing by another process";
+  FileRemover files;
+  std::string fname = files.add(mkFName());
+
+  std::unique_ptr<writer> w(new writer(fname, WriterAccess::exclusive));
+  *w->define<int>("x") = 42; // (and left mapped)
+
+  pid_t child = fork();
+  if (child == 0) {
+    w.reset();
+    _exit(0);
+  }
+  EXPECT_TRUE(child > 0);
+  int  status = -1;
+  bool exited = false;
+  for (size_t i = 0; i < 1000 && !exited; ++i) {
+    pid_t r = ::waitpid(child, &status, WNOHANG);
+    exited  = r == child || (r < 0 && errno != EINTR);
+    if (!exited) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+  }
+  if (!exited) {
+    ::kill(child, SIGKILL);
+    ::waitpid(child, &status, 0);
+  }
+  EXPECT_TRUE(exited && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+
+  EXPECT_EXCEPTION_MSG(writer(fname, WriterAccess::exclusive), std::exception, inUse);
+  EXPECT_TRUE(lockForWriting(w.get()));
+
+  // closing the writer does give it up, though data out of the file was
+  // still mapped when it was closed
+  w.reset();
+  FdCloser fd(::open(fname.c_str(), O_RDWR));
+  EXPECT_TRUE(fd.fd >= 0);
+  EXPECT_EQ(::flock(fd.fd, LOCK_EX | LOCK_NB), 0);
+}
+
+// whether any part of a file is mapped into this process (where that can be known)
+// (by the file's inode and not its name: writers that are never closed, as
+//  writeFile's are, keep mappings of files that had this name before it)
+static bool isMapped(const std::string& path) {
+  struct stat sb;
+  if (::stat(path.c_str(), &sb) != 0) {
+    return false;
+  }
+  std::ifstream maps("/proc/self/maps");
+  std::string   line;
+  while (std::getline(maps, line)) {
+    // address perms offset dev inode path
+    std::istringstream fields(line);
+    std::string        address, perms, offset, dev, mpath;
+    unsigned long long inode = 0;
+    if ((fields >> address >> perms >> offset >> dev >> inode >> mpath) && inode == static_cast<unsigned long long>(sb.st_ino) && mpath == path) {
+      return true;
+    }
+  }
+  return false;
+}
+
+TEST(Storage, ClosingAFileUnmapsEveryMappingOfIt) {
+  // a mapping that is too small for what is asked of it next is replaced by a
+  // larger one from the same page, while data out of the first may still be
+  // in use. The first has to be unmapped when the file is closed all the same:
+  // on Linux a mapping keeps the file open, and a lock on the file with it
+  FileRemover files;
+  std::string fname = files.add(mkFName());
+
+  const uint16_t v = HFREGION_CURRENT_FILE_FORMAT_VERSION;
+  fregion::imagefile* f = fregion::openFile(fname, false, v, v, 1 /* map no more than is asked for */, true);
+  try {
+    size_t at = fregion::findSpace(f, fregion::pagetype::data, 3 * f->page_size, 1);
+    EXPECT_EQ(at % f->page_size, size_t(0));
+
+    char* small = fregion::mapFileData(f, at, f->page_size);
+    small[0] = 'x';
+    EXPECT_EQ(f->supersededMappings.size(), size_t(0));
+
+    char* large = fregion::mapFileData(f, at, 3 * f->page_size);
+    EXPECT_TRUE(large != small);
+    EXPECT_EQ(f->supersededMappings.size(), size_t(1));
+    EXPECT_TRUE(small[0] == 'x' && large[0] == 'x'); // (both still mapped)
+
+    // giving back what came out of the first mapping leaves the second in place
+    fregion::unmapFileData(f, small, f->page_size);
+    large[2 * f->page_size] = 'y';
+    EXPECT_TRUE(large[0] == 'x');
+#if defined(__linux__)
+    EXPECT_TRUE(isMapped(fname)); // (so that it means something that it isn't, below)
+#endif
+  } catch (...) {
+    fregion::closeFile(f);
+    throw;
+  }
+  fregion::closeFile(f);
+
+  EXPECT_FALSE(isMapped(fname));
+  FdCloser fd(::open(fname.c_str(), O_RDWR));
+  EXPECT_TRUE(fd.fd >= 0);
+  EXPECT_EQ(::flock(fd.fd, LOCK_EX | LOCK_NB), 0);
+}
+
+TEST(Storage, FilesAreNotInheritedByChildren) {
+  // a process started by this one (pexec, spawn) has no use for a storage
+  // file's descriptor, and one that kept a writer's would keep the lock that
+  // the writer took for as long as it ran -- after the writer's own process
+  // had exited, so that nothing could write the file again until the child
+  // was gone too. The descriptor is closed by exec.
+  FileRemover files;
+  std::string fname = files.add(mkFName());
+
+  std::unique_ptr<writer> w(new writer(fname, WriterAccess::exclusive));
+  int wflags = ::fcntl(w->unsafeGetFD(), F_GETFD);
+  EXPECT_TRUE(wflags != -1 && (wflags & FD_CLOEXEC) != 0);
+  w->define<int>("x");
+  w.reset();
+
+  std::unique_ptr<writer> sw(new writer(fname));
+  int swflags = ::fcntl(sw->unsafeGetFD(), F_GETFD);
+  EXPECT_TRUE(swflags != -1 && (swflags & FD_CLOEXEC) != 0);
+  sw.reset();
+
+  reader r(fname);
+  int rflags = ::fcntl(r.unsafeGetFD(), F_GETFD);
+  EXPECT_TRUE(rflags != -1 && (rflags & FD_CLOEXEC) != 0);
 }
 
 TEST(Storage, Create) {

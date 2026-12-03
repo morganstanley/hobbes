@@ -5,8 +5,14 @@
 #include <hobbes/db/signals.H>
 #include <hobbes/eval/cc.H>
 #include <hobbes/eval/funcdefs.H>
+#include <cerrno>
+#include <cstring>
+#include <iostream>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <set>
+#include <sys/stat.h>
 #include <unordered_map>
 
 namespace hobbes {
@@ -665,24 +671,122 @@ struct dbarrCapacityPF : public op {
 };
 
 // create a new structured storage file with the given name and the given type structure
-long writeFileRT(const array<char>* fname, long tydef) {
-  auto*       result = new writer(makeStdString(fname));
-  MonoTypeSubst fdefs  = result->signature();
-  const auto* rty    = reinterpret_cast<const Record*>(tydef);
+//
+// the writer takes the file for itself (WriterAccess::exclusive): a second
+// writer on the file, from a writeFile in another process or from a hog
+// session, keeps its own page table and would store over this one's data.
+//
+// nothing closes the writer made here, so it has the file for as long as the
+// process runs.  A later writeFile of the same file in this process (the
+// definition evaluated again, a second cc) can't have a writer of its own
+// either, and gets this one back instead: there is still one writer on the
+// file, and what worked before -- a file opened again and the first handle
+// left alone -- still works.  The handle finds each field by its position in
+// the type the file was opened with, so the fields asked for have to be the
+// same ones in the same order; the file can't also be written as another
+// record.  Each field's type is checked against what the file says it holds,
+// just as it is when the file is first opened (and not against what an earlier
+// writeFile called it: two compilers can give one name to different types).
+//
+// the table is keyed by device and inode, read from the writer's own
+// descriptor.  The writer keeps that descriptor open, so on a file system
+// that numbers its files uniquely (any local one) no other file can come to
+// have the same key while the entry stands, and an entry is never stale.
+//
+// the mutex is held across the whole open, though that makes writeFile calls
+// on unrelated files wait for each other while a file is mapped and its types
+// decoded: two threads opening the same new file must end with one writer
+// between them, and the one that came second can only find the first one's
+// writer here once it is recorded (asking the lock instead would refuse it).
+namespace {
+struct WrittenFile {
+  writer*                  file;
+  std::vector<std::string> fields;
+};
+using FileID = std::pair<dev_t, ino_t>;
 
+std::mutex& writtenFilesMutex() {
+  static std::mutex m;
+  return m;
+}
+std::map<FileID, WrittenFile>& writtenFiles() {
+  static std::map<FileID, WrittenFile> fs;
+  return fs;
+}
+
+std::string showFields(const std::vector<std::string>& fs) {
+  return "{" + str::cdelim(fs, ", ") + "}";
+}
+
+void requireFieldType(const std::string& path, const Record::Member& m, const MonoTypePtr& stored) {
+  if (!(*stored == *m.type)) {
+    throw std::runtime_error("Required field '" + m.field + " :: " + show(m.type) + "' but storage file '" + path + "' has '" + m.field + " :: " + show(stored) + "'.");
+  }
+}
+}
+
+long writeFileRT(const array<char>* fname, long tydef) {
+  const std::string path = makeStdString(fname);
+  const auto*       rty  = reinterpret_cast<const Record*>(tydef);
+
+  std::vector<std::string> fields;
+  for (const auto& m : rty->members()) {
+    fields.push_back(m.field);
+  }
+
+  std::lock_guard<std::mutex> lk(writtenFilesMutex());
+
+  // by the file and not by its name: one file has many names, and a name can
+  // be given to another file
+  struct stat sb;
+  if (::stat(path.c_str(), &sb) == 0) {
+    auto wf = writtenFiles().find(FileID(sb.st_dev, sb.st_ino));
+    if (wf != writtenFiles().end()) {
+      if (wf->second.fields != fields) {
+        throw std::runtime_error(path + ": file is open for writing by this process with the fields " + showFields(wf->second.fields) + ", and can't also be written with the fields " + showFields(fields));
+      }
+      MonoTypeSubst fdefs = wf->second.file->signature();
+      for (const auto& m : rty->members()) {
+        auto fdef = fdefs.find(m.field);
+        if (fdef == fdefs.end()) {
+          throw std::runtime_error("Internal error, storage file '" + path + "' has lost its field '" + m.field + "'");
+        }
+        requireFieldType(path, m, fdef->second);
+      }
+      return reinterpret_cast<long>(wf->second.file);
+    }
+  }
+
+  std::unique_ptr<writer> result(new writer(path, WriterAccess::exclusive));
+
+  // the file is recorded by what its descriptor says it is, or not opened at
+  // all: a writer that had the file but could not be found again here would
+  // refuse every later writeFile of it
+  if (::fstat(result->unsafeGetFD(), &sb) != 0) {
+    throw std::runtime_error("Can't stat file: " + path + " (" + std::string(strerror(errno)) + ")");
+  }
+  const FileID id(sb.st_dev, sb.st_ino);
+
+  MonoTypeSubst fdefs = result->signature();
   for (const auto& m : rty->members()) {
     auto fdef = fdefs.find(m.field);
     if (fdef == fdefs.end()) {
       result->unsafeDefine(m.field, m.type);
-    } else if (!(*fdef->second == *m.type)) {
-      delete result;
-      throw std::runtime_error("Required field '" + m.field + " :: " + show(m.type) + "' but storage file '" + makeStdString(fname) + "' has '" + m.field + " :: " + show(fdef->second) + "'.");
+    } else {
+      requireFieldType(path, m, fdef->second);
     }
 
     result->pushOffset(result->unsafeLookupOffset(m.field, m.type), m.type);
   }
 
-  return reinterpret_cast<long>(result);
+  // a file system that can't lock the file leaves it open to a second writer
+  // (see openFile in fregion.H) -- say so, as hog does
+  if (!lockForWriting(result.get())) {
+    std::cerr << "warning: unable to lock '" << path << "' for writing, it is not protected against a second writer" << std::endl;
+  }
+
+  writtenFiles()[id] = WrittenFile{result.get(), std::move(fields)};
+  return reinterpret_cast<long>(result.release());
 }
 
 // signal an update in a file
