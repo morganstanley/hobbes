@@ -216,6 +216,105 @@ TEST(Storage, ReflectDecoderRejectsTruncationAndDepth) {
   EXPECT_EXCEPTION(ty::decode(deep));
 }
 
+TEST(Storage, ReflectTraversalsShareTheDecodeDepthLimit) {
+  // decode refuses a description nested more than maxReflectDecodeDepth deep,
+  // and every other function that recurs over one (encode and so ==, show,
+  // elimFileRefs, equivModOffset, alignOf, sizeOf) takes the same limit: what
+  // decode accepts they all accept, and one level more they all refuse.
+  //
+  // A description's depth is the number of nodes on its longest path, so
+  // nest(n, wrap) is n deep: 'int' inside n-1 wrappers.
+  auto nest = [](size_t depth, auto wrap, const char* leaf = "int") {
+    ty::desc t = ty::prim(leaf);
+    for (size_t i = 1; i < depth; ++i) {
+      t = wrap(t);
+    }
+    return t;
+  };
+  auto arr  = [](const ty::desc& t) { return ty::array(t); };
+  auto farr = [](const ty::desc& t) { return ty::array(t, ty::nat(1)); };
+
+  // the encoding of nest(depth, arr), made without encode so that it can be
+  // made for a depth encode refuses
+  auto arrBytes = [](size_t depth) {
+    ty::bytes bs;
+    for (size_t i = 1; i < depth; ++i) {
+      ty::w(PRIV_HPPF_TYCTOR_ARR, &bs);
+    }
+    ty::bytes leaf = ty::encoding(ty::prim("int"));
+    bs.insert(bs.end(), leaf.begin(), leaf.end());
+    return bs;
+  };
+
+  // what a call throws ("" if it returns)
+  auto thrown = [](auto f) -> std::string {
+    try {
+      f();
+    } catch (std::exception& ex) {
+      return ex.what();
+    }
+    return "";
+  };
+  auto startsWith = [](const std::string& s, const std::string& prefix) {
+    return s.compare(0, prefix.size(), prefix) == 0;
+  };
+  const std::string tooDeep = "Type description nesting exceeds the depth limit";
+
+  const size_t limit = ty::maxReflectDecodeDepth;
+
+  // exactly at the limit: accepted by everything
+  ty::desc okArr  = nest(limit, arr);
+  ty::desc okFArr = nest(limit, farr);
+  ty::desc okRec  = ty::record({ ty::Struct::Field("x", -1, nest(limit - 1, farr)) });
+  ty::desc okVar  = ty::variant({ ty::Variant::Ctor("x", 0, nest(limit - 1, farr)) });
+
+  EXPECT_TRUE(ty::encoding(okArr) == arrBytes(limit));
+  EXPECT_TRUE(ty::decode(arrBytes(limit)) == okArr);
+  EXPECT_TRUE(ty::decode(ty::encoding(okFArr)) == okFArr);
+  EXPECT_TRUE(okArr != okFArr);
+  EXPECT_EQ(ty::show(okArr), std::string(limit - 1, '[') + "int" + std::string(limit - 1, ']'));
+  EXPECT_TRUE(ty::elimFileRefs(okArr) == okArr);
+  EXPECT_TRUE(ty::elimFileRefs(ty::fileRef(nest(limit - 1, arr))) == nest(limit - 1, arr));
+  EXPECT_TRUE(ty::equivModOffset(okArr, nest(limit, arr)));
+  EXPECT_TRUE(ty::equivModOffset(okFArr, nest(limit, farr)));
+  EXPECT_FALSE(ty::equivModOffset(okArr, nest(limit, arr, "long")));
+  EXPECT_EQ(ty::alignOf(okFArr), size_t(4));
+  EXPECT_EQ(ty::sizeOf(okFArr), size_t(4));
+  EXPECT_EQ(ty::sizeOf(nest(limit, farr, "unit")), size_t(0));
+  EXPECT_EQ(ty::alignOf(okRec), size_t(4));
+  EXPECT_EQ(ty::sizeOf(okRec), size_t(4));
+  EXPECT_EQ(ty::alignOf(okVar), size_t(4));
+  EXPECT_EQ(ty::sizeOf(okVar), size_t(8));
+
+  // and where alignOf and sizeOf can't answer at the limit, they say why (and
+  // show the type) rather than reporting the limit
+  EXPECT_TRUE(startsWith(thrown([&] { ty::alignOf(okArr); }), "Can't determine alignment of variable-length array type: [[["));
+  EXPECT_TRUE(startsWith(thrown([&] { ty::sizeOf(okArr); }),  "Can't determine size of variable-length array type: [[["));
+  EXPECT_EQ(thrown([&] { ty::sizeOf(nest(limit, farr, "nope")); }), std::string("Can't determine alignment of unknown primitive type: nope"));
+  EXPECT_EQ(ty::reflectDecodeDepth, size_t(0));
+
+  // one level past the limit: refused by everything, as too deep
+  ty::desc deepArr  = nest(limit + 1, arr);
+  ty::desc deepFArr = nest(limit + 1, farr);
+
+  EXPECT_EQ(thrown([&] { ty::decode(arrBytes(limit + 1)); }),      tooDeep);
+  EXPECT_EQ(thrown([&] { ty::encoding(deepArr); }),                tooDeep);
+  EXPECT_EQ(thrown([&] { (void)(deepArr == deepArr); }),           tooDeep);
+  EXPECT_EQ(thrown([&] { (void)(deepArr != okArr); }),             tooDeep);
+  EXPECT_EQ(thrown([&] { ty::show(deepArr); }),                    tooDeep);
+  EXPECT_EQ(thrown([&] { ty::elimFileRefs(deepArr); }),            tooDeep);
+  EXPECT_EQ(thrown([&] { ty::elimFileRefs(ty::fileRef(okArr)); }), tooDeep);
+  EXPECT_EQ(thrown([&] { ty::equivModOffset(deepArr, deepArr); }), tooDeep);
+  EXPECT_EQ(thrown([&] { ty::alignOf(deepFArr); }),                tooDeep);
+  EXPECT_EQ(thrown([&] { ty::sizeOf(deepFArr); }),                 tooDeep);
+  EXPECT_EQ(thrown([&] { ty::alignOf(deepArr); }),                 tooDeep);
+  EXPECT_EQ(thrown([&] { ty::sizeOf(deepArr); }),                  tooDeep);
+
+  // every level taken was given back, whichever way each call ended
+  EXPECT_EQ(ty::reflectDecodeDepth, size_t(0));
+  EXPECT_EQ(ty::sizeOf(okFArr), size_t(4));
+}
+
 TEST(Storage, CompressedFixedArrayLengthChecksCapacity) {
   auto check = c().compileFn<long(long, long)>("n", "capacity", "ucFixedArrayLength(n, capacity)");
   EXPECT_EQ(check(4, 4), 4L);

@@ -1335,9 +1335,68 @@ inline desc fileRef(const desc& t) {
   return app(prim("fileref", fn("x", prim("long"))), t);
 }
 
+// bound recursion over type descriptions
+//
+// Every function here that walks a description recurs once per level of
+// nesting: decodeFrom, elimFileRefs, encode (and so encoding, operator== and
+// operator!=), describe (and so show), equivModOffset, alignOf and sizeOf.
+// Each takes a reflectDecodeGuard for the node it is at, so all of them share
+// one per-thread limit and none goes deeper than decodeFrom would have.
+//
+// A description is as deep as the longest path from its root to a leaf,
+// counting both ends: 'int' is 1 deep and '[int]' is 2. Up to
+// maxReflectDecodeDepth is accepted by all of them, and one more is refused
+// by all of them, with std::runtime_error.
+//
+// (The names say "decode" because the limit began as the decoder's alone, and
+// are kept because this is a public header.)
+//
+// The count is per thread and not per traversal, so a traversal that starts
+// another one on the node it is at (sizeOf asking alignOf about a primitive,
+// or either of them showing a type for an error message) gives its own level
+// back first with release(). Otherwise that node would be counted twice, and
+// a description exactly at the limit would be refused by sizeOf though decode,
+// encode and the rest accept it.
+//
+// The limit is on what is walked, not on what can be built: array(t),
+// fileRef(t) and the rest wrap whatever they are given, so a description made
+// by wrapping one that is at the limit is over it, and is refused when walked.
+//
+// What this does not bound is releasing a description: a desc is a
+// shared_ptr, so dropping the last reference to one a million levels deep
+// recurs a million destructors deep. decodeFrom never makes one deeper than
+// the limit, so that takes building it in the process.
+inline constexpr size_t maxReflectDecodeDepth = 512;
+inline thread_local size_t reflectDecodeDepth = 0;
+
+class reflectDecodeGuard {
+public:
+  reflectDecodeGuard() {
+    if (reflectDecodeDepth >= maxReflectDecodeDepth) {
+      throw std::runtime_error("Type description nesting exceeds the depth limit");
+    }
+    ++reflectDecodeDepth;
+  }
+  ~reflectDecodeGuard() { release(); }
+  reflectDecodeGuard(const reflectDecodeGuard&) = delete;
+  reflectDecodeGuard& operator=(const reflectDecodeGuard&) = delete;
+
+  // give this level back early, before handing the same node to another
+  // guarded traversal (see above); safe to call more than once
+  void release() {
+    if (this->held) {
+      --reflectDecodeDepth;
+      this->held = false;
+    }
+  }
+private:
+  bool held = true;
+};
+
 // remove file ref types (recursively)
 // (this reverses the storage view of all types)
 inline desc elimFileRefs(const desc& t) {
+  reflectDecodeGuard guard;
   const D*         pd   = t.get();
   const FArr*      pfa  = reinterpret_cast<const FArr*>(pd);
   const Arr*       pa   = reinterpret_cast<const Arr*>(pd);
@@ -1414,6 +1473,7 @@ inline void ws(const bytes& x, bytes* out) {
 }
 
 inline void encode(const desc& t, bytes* o) {
+  reflectDecodeGuard guard;
   const D*         pd   = t.get();
   const Prim*      pt   = reinterpret_cast<const Prim*>(pd);
   const Var*       pvn  = reinterpret_cast<const Var*>(pd);
@@ -1524,22 +1584,6 @@ inline std::string readString(const bytes& bs, size_t* i) {
   *i += sz;
   return result;
 }
-
-inline constexpr size_t maxReflectDecodeDepth = 512;
-inline thread_local size_t reflectDecodeDepth = 0;
-
-class reflectDecodeGuard {
-public:
-  reflectDecodeGuard() {
-    if (reflectDecodeDepth >= maxReflectDecodeDepth) {
-      throw std::runtime_error("Type description nesting exceeds the decode limit");
-    }
-    ++reflectDecodeDepth;
-  }
-  ~reflectDecodeGuard() { --reflectDecodeDepth; }
-  reflectDecodeGuard(const reflectDecodeGuard&) = delete;
-  reflectDecodeGuard& operator=(const reflectDecodeGuard&) = delete;
-};
 
 inline void ensureElementCount(const bytes& bs, size_t i, size_t n) {
   if (i > bs.size() || n > bs.size() - i) {
@@ -1659,6 +1703,7 @@ inline void print(std::ostream& o, const bytes& bs) {
 
 // describe a type description for human consumption
 inline void describe(const desc& t, std::ostream& o) {
+  reflectDecodeGuard guard;
   const D*         pd   = t.get();
   const Prim*      pt   = reinterpret_cast<const Prim*>(pd);
   const Var*       pvn  = reinterpret_cast<const Var*>(pd);
@@ -1791,6 +1836,7 @@ inline std::string show(const desc& t) {
 
 // type description equivalence modulo offset in record types (allows undefined offsets)
 inline bool equivModOffset(const desc& t0, const desc& t1) {
+  reflectDecodeGuard guard;
   if (t0->tid != t1->tid) {
     return false;
   }
@@ -1873,8 +1919,18 @@ inline bool equivModOffset(const desc& t0, const desc& t1) {
   }
 }
 
+// show the node that a guarded traversal has stopped at, for its error message
+// (the traversal is done with the node, so its level goes back before 'show'
+// counts the node again -- else a description at the limit would get the
+// depth-limit message here in place of the one that says what is wrong)
+inline std::string showAt(reflectDecodeGuard* guard, const desc& t) {
+  guard->release();
+  return show(t);
+}
+
 // standard memory layout
 inline size_t alignOf(const desc& t) {
+  reflectDecodeGuard guard;
   const D*         pd   = t.get();
   const Prim*      pt   = reinterpret_cast<const Prim*>(pd);
   const Var*       pvn  = reinterpret_cast<const Var*>(pd);
@@ -1907,7 +1963,7 @@ inline size_t alignOf(const desc& t) {
     return alignOf(pfa->t);
 
   case PRIV_HPPF_TYCTOR_ARR:
-    throw std::runtime_error("Can't determine alignment of variable-length array type: " + show(t));
+    throw std::runtime_error("Can't determine alignment of variable-length array type: " + showAt(&guard, t));
 
   case PRIV_HPPF_TYCTOR_VARIANT:
     if (pv->ctors.empty()) {
@@ -1932,16 +1988,16 @@ inline size_t alignOf(const desc& t) {
     }
 
   case PRIV_HPPF_TYCTOR_SIZE:
-    throw std::runtime_error("Can't determine alignment of type-level number: " + show(t));
+    throw std::runtime_error("Can't determine alignment of type-level number: " + showAt(&guard, t));
 
   case PRIV_HPPF_TYCTOR_TAPP:
-    throw std::runtime_error("nyi, alignment of " + show(t));
+    throw std::runtime_error("nyi, alignment of " + showAt(&guard, t));
 
   case PRIV_HPPF_TYCTOR_RECURSIVE:
     return alignof(void*);
 
   case PRIV_HPPF_TYCTOR_TABS:
-    throw std::runtime_error("Can't decide alignment of type abstraction: " + show(t));
+    throw std::runtime_error("Can't decide alignment of type abstraction: " + showAt(&guard, t));
 
   default:
     throw std::runtime_error("Invalid type description to alignOf, internal error");
@@ -1949,6 +2005,7 @@ inline size_t alignOf(const desc& t) {
 }
 
 inline size_t sizeOf(const desc& t) {
+  reflectDecodeGuard guard;
   const D*         pd   = t.get();
   const Prim*      pt   = reinterpret_cast<const Prim*>(pd);
   const Var*       pvn  = reinterpret_cast<const Var*>(pd);
@@ -1963,6 +2020,8 @@ inline size_t sizeOf(const desc& t) {
     } else if (pt->n == "unit") {
       return 0;
     } else {
+      // a primitive is as big as its alignment: alignOf takes over this node
+      guard.release();
       return alignOf(t);
     }
 
@@ -1973,11 +2032,11 @@ inline size_t sizeOf(const desc& t) {
     if (pfa->len->tid == PRIV_HPPF_TYCTOR_SIZE) {
       return sizeOf(pfa->t) * reinterpret_cast<const Nat*>(pfa->len.get())->x;
     } else {
-      throw std::runtime_error("Can't determine size of fixed array: " + show(t));
+      throw std::runtime_error("Can't determine size of fixed array: " + showAt(&guard, t));
     }
 
   case PRIV_HPPF_TYCTOR_ARR:
-    throw std::runtime_error("Can't determine size of variable-length array type: " + show(t));
+    throw std::runtime_error("Can't determine size of variable-length array type: " + showAt(&guard, t));
 
   case PRIV_HPPF_TYCTOR_VARIANT:
     if (pv->ctors.empty()) {
@@ -2006,16 +2065,16 @@ inline size_t sizeOf(const desc& t) {
     }
 
   case PRIV_HPPF_TYCTOR_SIZE:
-    throw std::runtime_error("Can't determine size of type-level number: " + show(t));
+    throw std::runtime_error("Can't determine size of type-level number: " + showAt(&guard, t));
 
   case PRIV_HPPF_TYCTOR_TAPP:
-    throw std::runtime_error("nyi, size of " + show(t));
+    throw std::runtime_error("nyi, size of " + showAt(&guard, t));
 
   case PRIV_HPPF_TYCTOR_RECURSIVE:
     return sizeof(void*);
 
   case PRIV_HPPF_TYCTOR_TABS:
-    throw std::runtime_error("Can't decide size of type abstraction: " + show(t));
+    throw std::runtime_error("Can't decide size of type abstraction: " + showAt(&guard, t));
 
   default:
     throw std::runtime_error("Invalid type description for sizeOf, internal error");

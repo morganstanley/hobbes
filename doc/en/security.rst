@@ -141,6 +141,39 @@ are reached only by a peer the listener has accepted, which can run code
 there by design, so the limits are hardening against a faulty peer and do not
 make an untrusted one safe to accept.
 
+Encoded type descriptions are bounded the same way where they are decoded
+(they arrive in structured data files, from ``hog`` producers and from RPC
+peers, below), and where the decoded type is then walked:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 60
+
+   * - Limit
+     - Default
+   * - Nesting of a C++-side type description (``hobbes::ty::desc`` in
+       ``hobbes/reflect.H``, as the ``hobbes::fregion`` reader and ``hog``
+       decode them): in ``ty::decode``, and in every function there that
+       recurs over a description -- ``encode``/``encoding`` and so ``==``,
+       ``describe``/``show``, ``elimFileRefs``, ``equivModOffset``,
+       ``alignOf`` and ``sizeOf``
+     - 512 levels (``ty::maxReflectDecodeDepth``), counting the outermost
+       type and the innermost; a deeper one throws ``std::runtime_error``
+   * - Nesting of an encoded type or expression read by ``hobbes::decode``
+     - 2,000 levels (``maxDecodeNesting`` in ``hobbes/util/codec.H``)
+   * - Translating a type to its LLVM form
+     - 1,000 levels in one translation (``maxTranslateNesting`` in
+       ``lib/hobbes/eval/ctype.C``)
+   * - Laying out a type (its size and alignment)
+     - 200 levels in one layout (``maxLayoutNesting`` in
+       ``lib/hobbes/lang/type.C``)
+
+The first of these bounds the functions in ``hobbes/reflect.H`` and nothing
+else: a ``ty::desc`` built by hand in C++ deeper than the limit is refused by
+all of them, but letting go of it still recurs once per level (it is a chain
+of ``std::shared_ptr``), so a description built a million levels deep can run
+the stack out when it is destroyed. ``ty::decode`` never makes one.
+
 Networking and RPC assume a trusted network
 -------------------------------------------
 
