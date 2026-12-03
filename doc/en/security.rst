@@ -107,13 +107,81 @@ The ``cc`` setters raise the regex budgets where a legitimate program needs
 more. These limits are on the reading and compiling side only; they do not
 make evaluating an expression cheap, or type-checking it safe (above).
 
+Two more limits apply to data rather than source text. They are process-wide
+and set from C++ (``hobbes/hobbes.H``):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 60
+
+   * - Limit
+     - Default
+   * - One array header decoded by ``BlockCodec`` (a value read from a
+       spawned process, a remote function's reply, or a net REPL argument):
+       its length times the in-memory size of its element type
+     - 2 GiB (``setMaxBlockCodecArrayBytes``); ``0`` admits only empty
+       arrays, ``SIZE_MAX`` in effect disables it
+   * - Output length claimed by the input to ``decompress``
+     - 256 MiB (``setMaxDecompressBytes``); input that claims more gets an
+       empty array back
+
+The ``BlockCodec`` limit bounds the single allocation made for one array
+header, and nothing wider. It is not a budget for a message or a connection:
+each nested array header is checked on its own, so a message can name up to
+the limit once for every header it carries; an array of anything but
+primitives is allocated when its header is read, before its elements have
+arrived (and from a file descriptor every array is); and an element can occupy
+far more memory than it takes on the wire. A ``BlockCodec`` decode also
+refuses a variant or enumeration tag that names no constructor of the type.
+A refused value drops the connection on the net REPL server. Read from a file
+descriptor it is an exception thrown from inside compiled code, which a C++
+caller can catch on Linux and which ends the process on macOS; the stream is
+left part-way through a message either way. On the net REPL these decodes
+are reached only by a peer the listener has accepted, which can run code
+there by design, so the limits are hardening against a faulty peer and do not
+make an untrusted one safe to accept.
+
+Encoded type descriptions are bounded the same way where they are decoded
+(they arrive in structured data files, from ``hog`` producers and from RPC
+peers, below), and where the decoded type is then walked:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 60
+
+   * - Limit
+     - Default
+   * - Nesting of a C++-side type description (``hobbes::ty::desc`` in
+       ``hobbes/reflect.H``, as the ``hobbes::fregion`` reader and ``hog``
+       decode them): in ``ty::decode``, and in every function there that
+       recurs over a description -- ``encode``/``encoding`` and so ``==``,
+       ``describe``/``show``, ``elimFileRefs``, ``equivModOffset``,
+       ``alignOf`` and ``sizeOf``
+     - 512 levels (``ty::maxReflectDecodeDepth``), counting the outermost
+       type and the innermost; a deeper one throws ``std::runtime_error``
+   * - Nesting of an encoded type or expression read by ``hobbes::decode``
+     - 2,000 levels (``maxDecodeNesting`` in ``hobbes/util/codec.H``)
+   * - Translating a type to its LLVM form
+     - 1,000 levels in one translation (``maxTranslateNesting`` in
+       ``lib/hobbes/eval/ctype.C``)
+   * - Laying out a type (its size and alignment)
+     - 200 levels in one layout (``maxLayoutNesting`` in
+       ``lib/hobbes/lang/type.C``)
+
+The first of these bounds the functions in ``hobbes/reflect.H`` and nothing
+else: a ``ty::desc`` built by hand in C++ deeper than the limit is refused by
+all of them, but letting go of it still recurs once per level (it is a chain
+of ``std::shared_ptr``), so a description built a million levels deep can run
+the stack out when it is destroyed. ``ty::decode`` never makes one.
+
 Networking and RPC assume a trusted network
 -------------------------------------------
 
 The networking layer (``hobbes/ipc``, ``hobbes::net``, and ``hi -p``) lets a
 connected peer define and invoke expressions remotely — that is its purpose.
-An authenticated peer -- or any peer of a legacy listener installed without
-authentication -- can execute native code in the server process.
+An authenticated peer -- or any peer that can connect to a listener installed
+without authentication, which is kept to the local host (below) -- can
+execute native code in the server process.
 
 There is no built-in end-user authorization or transport encryption. A
 netREPL listener can require a handshake before it accepts a peer: a shared
@@ -173,24 +241,122 @@ by an authenticated server. ``cc::setRemoteConnectionAuthenticator`` is keyed
 the same way.
 
 The port-only ``installNetREPL`` overload and ``hi -p`` bind to IPv4 loopback
-(``127.0.0.1``) by default. Listening on another interface requires the
-explicit-host overload. The legacy library overload without a shared secret
-or authenticator is for already-trusted peers; prefer an authenticated overload whenever
-local accounts or a fronting proxy are part of the trust boundary.
+(``127.0.0.1``) by default. A listener installed without a shared secret or
+``NetREPLAuthenticator`` accepts every peer that connects, so
+``installNetREPL`` keeps it to the local host:
+
+* The explicit-host overload binds only an IPv4 loopback address
+  (``127.0.0.0/8``). It throws ``std::runtime_error`` for an empty host (which
+  means every interface), for ``0.0.0.0``, for a routable address, and for a
+  name that has no IPv4 loopback address; a name that has both kinds of
+  address is bound on its loopback address only. The address is checked
+  before the socket listens, so a refused address never accepts a connection.
+* The unix-socket overload makes its socket file mode ``0600`` before it
+  listens. It throws for a path too long for ``sockaddr_un`` rather than bind
+  a truncated name.
+
+**Both are breaking changes for embedding applications:**
+
+* An unauthenticated ``installNetREPL(host, port, ...)`` that used to listen
+  on an interface other hosts can reach now throws when it is called.
+* An unauthenticated unix-socket net REPL that an account other than its
+  owner used -- through group or world permission on the socket file -- now
+  refuses that account. The client's ``connect`` fails with ``EACCES``;
+  nothing is reported on the server side.
+
+In both cases install the listener with a shared secret or a
+``NetREPLAuthenticator`` and give its clients the same. Those overloads are
+not restricted: they bind whatever IPv4 address they are given and leave the
+socket file's mode to the umask.
+
+What the restriction does not do:
+
+* Loopback is not an authentication boundary. Every account on the host can
+  connect to a loopback listener, and so can anything on the host that relays
+  connections to it -- an SSH or proxy port forward, or a container or other
+  process that shares the host's network namespace.
+* The socket file's mode keeps other accounts out only because the operating
+  system checks it when a client connects, as Linux and macOS do. It does not
+  keep out root, or a process with equivalent privilege.
+* On Linux the socket file is created with mode ``0600``. On macOS, and on
+  Linux under a umask that removes the owner's read or write permission, it
+  is created under the umask and changed by path before the socket listens.
+  An account that can rename entries in the socket's directory can interfere
+  with that step, and can replace the socket file with its own at any time.
+  Create the socket in a directory only its owner can write to.
+* These listeners are IPv4 only, authenticated or not: ``::1`` and other
+  IPv6 addresses are not supported.
+
+The unauthenticated listener is meant for local development; prefer an
+authenticated overload whenever other local accounts or a fronting proxy are
+part of the trust boundary.
 
 The port-only ``installHTTPD`` overload and ``hi -w`` therefore bind to IPv4
-loopback (``127.0.0.1``) by default. Listening on another interface requires
-the explicit-host overload. This prevents accidental remote exposure; it is
-not an authentication boundary. ``hi -w`` serves static diagnostics by
-default, but leaves ``/?expr`` and ``.hxp`` evaluation disabled. Enabling
-those routes requires both ``--allow-web-eval`` and
-``--web-eval-secret-file <path>``. The fronting proxy must replace the
-``X-Hobbes-Proxy-Secret`` request header with that file's value; never accept
-the value supplied by the external client. Keep the secret file readable only
-by the service account. Hobbes still does not authenticate end users or
-encrypt transport, so put a deliberately exposed listener behind an
-authenticated, encrypted fronting proxy and keep the proxy-to-Hobbes hop on
-the same host.
+loopback (``127.0.0.1``) by default. An ``installHTTPD`` listener without an
+authenticator only ever binds IPv4 loopback (``127.0.0.0/8``): the
+explicit-host overload binds the first loopback address its host has, and
+throws before it listens when the host has none (``""``, ``0.0.0.0``, a
+routable address). This is a breaking change for an embedder that passed such
+a host: it must now pass an authenticator.
+
+That prevents accidental remote exposure; it is not an authentication
+boundary. A loopback listener without an authenticator can be reached by:
+
+* every account on the host, and any process on it;
+* anything on the host that relays connections to it (a proxy, an SSH or
+  container port forward);
+* a web page open in a browser on the host. The server does not check the
+  ``Host`` or ``Origin`` header and has no notion of a cross-site request. A
+  page from any site can send it a ``GET`` or a simple ``POST`` without
+  reading the answer, which is enough if the handler acts on the request; and
+  a page that rebinds its own host name to ``127.0.0.1`` (DNS rebinding) is
+  same-origin with the listener as far as the browser is concerned, so it can
+  read the answers and set any header as well.
+
+None of these is defended against without an authenticator. To defend against
+them, install the listener with an ``HTTPRequestAuthenticator`` even on
+loopback, and have it require something a stranger does not have: a secret
+header (a page does not know the secret, rebinding or not), and, if browsers
+on the host are a concern, a ``Host`` header that names the address you
+expect. ``hi -w`` has no such check on its static files and diagnostics pages,
+which any of the above can read; its evaluation routes need the secret below.
+
+To listen on another interface, use the overload that takes an
+``HTTPRequestAuthenticator``. The library calls it once for every request,
+when the headers are complete and before any of the body is read, and answers
+``401`` without dispatching when it declines, so no handler can skip the
+check. It sees the method, the document and the headers, not the body. The
+``401`` carries no ``WWW-Authenticate`` header, because the server does not
+know what scheme the embedder's authenticator implements.
+``httpSharedSecretAuthenticator`` implements the common case of a fronting
+proxy that authenticates users and forwards a shared secret header. The proxy
+must set that header itself and remove any the client sent. A header name sent
+more than once, in any mix of case, reaches the authenticator and the handler
+as one value joined by ``", "`` and not as either value alone, so a request
+that repeats the secret header is refused. The comparison takes the same time
+whatever the client sent. The secret must not begin or end with whitespace,
+since the server strips that from header values and would then never match.
+
+What a client can make the server do before it is authenticated is bounded,
+not prevented: each connection can make it hold a request line of up to 8KB
+and headers of up to 64KB before the authenticator runs, and nothing more if
+the authenticator declines. A listener without an authenticator reads the
+declared body, up to 64MB per connection, for anyone who can connect. There is
+no limit on the number of connections and no timeout on an idle or slow one,
+so anything that can reach a listener can hold its descriptors open; limit
+that in the fronting proxy or the firewall.
+
+``hi -w`` serves static diagnostics by default, but leaves ``/?expr`` and
+``.hxp`` evaluation disabled. Enabling those routes requires both
+``--allow-web-eval`` and ``--web-eval-secret-file <path>``. The fronting proxy
+must replace the ``X-Hobbes-Proxy-Secret`` request header with that file's
+value; never accept the value supplied by the external client. Keep the secret
+file readable only by the service account.
+
+Hobbes does not authenticate end users or encrypt transport. Terminate TLS and
+authenticate users in the fronting proxy. The proxy-to-Hobbes hop is
+authenticated by the shared secret or authenticator but is not encrypted, so
+keep it on the same host or on a network segment you trust.
 
 **Implication:** only expose Hobbes RPC endpoints on trusted internal
 networks. If the transport crosses anything less trusted, the embedding
@@ -283,6 +449,44 @@ interchange format for data from arbitrary sources.
   or write, an unbounded allocation, or a loop that does not terminate,
   triggered by a corrupt or crafted file or segment, is a defect — report it.
 
+Compressed series (``cseq``, ``hobbes/cfregion.H``) store counts that say how
+much to decode rather than where to read, so they are bounded by the bits
+that the file has instead of by an offset check:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 60
+
+   * - Taken from the file
+     - Bound
+   * - Bits decoded from one batch
+     - The bits in the batch's segments plus the decoder's 16 bits of
+       lookahead. The stored write position counts only up to the size of a
+       segment, and the stored count of pending ("roll") bits is not used.
+       Reading stops there, whatever value count the batch stores.
+   * - A decoded array or string length
+     - 49,152 elements for each bit left in the batch (the most symbols the
+       coder can fit in one bit), and never less than 1,000,000, because
+       elements of a type with a single value take no bits. Memory for the
+       elements is allocated as they are decoded, starting with no more
+       elements than there are bits left.
+   * - A batch's stored value count, and the sum of them (``size``)
+     - 49,152 values for each bit in the file
+
+These hold for ``cseq`` values read in Hobbes code and for
+``hobbes::fregion::creader`` (which has no ``size``). What they do not bound:
+
+* A batch is not charged for being read more than once. A crafted series can
+  link the same batch from many nodes, so the work to read all of it is
+  roughly the number of nodes times the bits in that batch (each bounded by
+  the file).
+* Values that take much less than a bit each are legitimate, so a small file
+  can decode to many values: up to the 49,152 per bit above, with memory in
+  proportion to what is decoded.
+* An array of single-valued elements costs nothing to store and up to
+  1,000,000 loop steps to read, and an array of such arrays repeats that for
+  each inner array that its bits can code.
+
 Summary table
 =============
 
@@ -336,8 +540,13 @@ Guidance for embedding applications
   process can do.
 * Keep RPC endpoints, ``hi -p``/``hi -w`` and ``hog -s`` on trusted network
   segments. The port-only netREPL and HTTP APIs, ``hi -p`` and ``hi -w`` listen
-  on IPv4 loopback by default; use the explicit-host overload only when remote
-  access is required. Put remotely exposed HTTP and netREPL endpoints behind
+  on IPv4 loopback by default; use an explicit non-loopback host only when
+  remote access is required. Without a shared secret or an authenticator,
+  ``installNetREPL`` refuses any address but loopback, and ``installHTTPD``
+  listens on another address only through the overload that takes an
+  ``HTTPRequestAuthenticator``; give it one on loopback too if other accounts,
+  or web pages open in a browser on the host, are not trusted to send it
+  requests. Put remotely exposed HTTP and netREPL endpoints behind
   an authenticated, encrypted same-host fronting proxy. Configure the netREPL
   shared secret (or a custom authenticator) on both sides of the local hop;
   neither encrypts it. Wrap other remotely exposed

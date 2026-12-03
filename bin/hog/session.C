@@ -196,9 +196,11 @@ private:
       for (size_t i = 0; i < g.gl_pathc; ++i) {
         writer* f = nullptr;
         try {
-          f = new writer(g.gl_pathv[i]);
           // only append to a file that has no other writer (see lockForWriting)
-          // (taken before the file is looked at, so that what is matched can't be changed by a writer that has it)
+          // (taken as the file is opened, which throws if another writer has it, because opening a writer
+          //  on an empty file initializes it and what is matched can't be changed by a writer that has it;
+          //  then asked for again, because a file that can't be locked at all still opens, and is left alone)
+          f = new writer(g.gl_pathv[i], WriterAccess::exclusive);
           if (lockForWriting(f) && fileMatchesStatements(f, cm, stmts)) {
             globfree(&g);
             return f;

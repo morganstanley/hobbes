@@ -53,15 +53,13 @@ class HobbesConan(ConanFile):
         "include/*",
         "lib/*",
         "bin/*",
-        # (CMakeLists.txt declares the test suite whether or not it is built)
-        "test/*",
         "LICENSE.md",
         "NOTICE.md",
     )
 
     def set_version(self):
-        # hobbes has no tagged releases yet: name a version with --version, or
-        # get one that says which commit it was built from
+        # this recipe packages a checkout, not a release: name a version with
+        # --version, or get one that says which commit it was built from
         if not self.version:
             try:
                 self.version = "0.0.0-git." + Git(self, self.recipe_folder).get_commit()[:12]
@@ -123,6 +121,8 @@ class HobbesConan(ConanFile):
             readline = self.dependencies["readline"].cpp_info.aggregated_components()
             tc.cache_variables["Readline_INCLUDE_DIRS"] = ";".join(readline.includedirs)
             tc.cache_variables["Readline_LIBRARIES"] = "readline::readline"
+        # the test suite is neither packaged nor exported with the recipe
+        tc.cache_variables["BUILD_TESTING"] = False
         tc.generate()
 
     def build(self):

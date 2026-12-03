@@ -51,6 +51,7 @@
 #include <type_traits>
 
 #include <cassert>
+#include <cerrno>
 #include <cstring>
 #include <fcntl.h>
 #include <sys/file.h>
@@ -186,6 +187,10 @@ struct imagefile {
   bindingset bindings;
   fmappings  mappings;
   fallocs    allocs;
+
+  // mappings replaced in 'mappings' by a larger one from the same page, while
+  // data may still have been in use out of them (unmapped when the file is closed)
+  std::vector<fregion> supersededMappings;
 };
 
 // how many bytes are remaining in the page for a given index?
@@ -204,14 +209,20 @@ inline void closeFile(imagefile* f) {
     const fregion& region = mapping.second;
     (void)munmap(region.base, region.pages * f->page_size);
   }
+  for (const auto& region : f->supersededMappings) {
+    (void)munmap(region.base, region.pages * f->page_size);
+  }
   f->mappings.clear();
+  f->supersededMappings.clear();
   f->allocs.clear();
 
   if (f->fd > -1) {
-    // give up a lock taken on this file (lockForWriting in db/file.H) explicitly:
-    // closing alone doesn't release it on Linux while any part of the file is still mapped
-    // (this only affects a lock taken through this descriptor, never another writer's)
-    ::flock(f->fd, LOCK_UN);
+    // closing gives up a lock taken on this file (openFile, lockForWriting in
+    // db/file.H) now that nothing above is left mapped: on Linux a mapping
+    // keeps the open file, and with it the lock, after its descriptor is closed.
+    // It is not given up with LOCK_UN: the lock belongs to the open file, which
+    // a process forked from this one shares, so a child that closed its copy of
+    // a writer would take the file away from the writer in its parent.
     close(f->fd);
   }
   delete f;
@@ -682,11 +693,31 @@ inline fregion& createFileRegionMap(imagefile* f, file_pageindex_t page, size_t 
     );
   }
 
+  // a mapping from this page may be there already, too small for what is
+  // wanted now. Whatever was handed out of it is still in use, so it can't be
+  // unmapped here, and it must not be forgotten either: closeFile has to unmap
+  // every mapping made of the file (on Linux a mapping left behind keeps the
+  // file open, and with it a lock taken on the file, after it is closed).
+  // What is in use out of it is counted against the mapping that takes its
+  // place, as unmapFileData will look for it there, so that giving it back
+  // doesn't release the new mapping under data handed out of that one.
+  size_t used = 0;
+  auto   old  = f->mappings.find(page);
+  if (old != f->mappings.end()) {
+    try {
+      f->supersededMappings.push_back(old->second);
+    } catch (...) {
+      munmap(d, pages * f->page_size);
+      throw;
+    }
+    used = old->second.used;
+  }
+
   fregion& r = f->mappings[page];
   r.base_page = page;
   r.pages     = pages;
   r.base      = d;
-  r.used      = 0;
+  r.used      = used;
   return r;
 }
 
@@ -1092,8 +1123,39 @@ inline void readFile(imagefile* f, uint16_t minVersion, uint16_t maxVersion) {
   }
 }
 
+// unless a caller says otherwise, file data is mapped in multiples of this
+// many pages (1GB of 4K pages)
+constexpr size_t HFREGION_DEFAULT_MMAP_PAGE_MULTIPLE = 262144;
+
 // open a file, or create it if necessary
-inline imagefile* openFile(const std::string& fname, bool readonly, uint16_t minVersion = HFREGION_CURRENT_FILE_FORMAT_VERSION, uint16_t maxVersion = HFREGION_CURRENT_FILE_FORMAT_VERSION, size_t mmapPageMultiple = 262144 /* 1GB */) {
+//
+// with 'exclusive' set, a writer takes the file with flock (as lockForWriting
+// in db/file.H does) before it reads or initializes anything in it, and fails
+// if another open of the file has taken it -- in another process or in this
+// one. A second writer on a file keeps a page table of its own, so it stores
+// over the first one's data, and two writers opening one empty file would both
+// initialize it. Only openers that ask are refused: a writer opened without
+// 'exclusive' still shares the file, and readers never take the lock.
+//
+// if the lock can't be taken for any reason other than that somebody has it
+// (a file system with no flock, most likely), the file is opened unprotected,
+// as every file was before, rather than refused: a caller with one writer per
+// file loses nothing, where failing would stop it writing there at all. Such a
+// caller can find out with lockForWriting, which fails on that file too (and
+// writeFile and hog do, and warn).
+//
+// the file is opened close-on-exec, for reading as for writing: a program that
+// this process starts (pexec, spawn) has no use for the descriptor, and one
+// that inherited a writer's would hold the writer's lock for as long as it
+// ran, after this process had closed the file or exited. (A process forked
+// from this one and not replaced by exec does share the open file, and the
+// lock with it, until both have closed it.)
+//
+// the lock is flock's, and belongs to the open file. Where the file system
+// makes it belong to the process instead (Linux does for NFS, with fcntl
+// locks), a second open by this process is not refused and closing any other
+// descriptor on the file drops the lock, so none of this holds there.
+inline imagefile* openFile(const std::string& fname, bool readonly, uint16_t minVersion = HFREGION_CURRENT_FILE_FORMAT_VERSION, uint16_t maxVersion = HFREGION_CURRENT_FILE_FORMAT_VERSION, size_t mmapPageMultiple = HFREGION_DEFAULT_MMAP_PAGE_MULTIPLE, bool exclusive = false) {
   auto* f        = new imagefile();
   f->path             = fname;
   f->readonly         = readonly;
@@ -1101,10 +1163,21 @@ inline imagefile* openFile(const std::string& fname, bool readonly, uint16_t min
 
   try {
     // open the file
-    f->fd = open(fname.c_str(), readonly ? O_RDONLY : (O_RDWR | O_CREAT), S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP | S_IROTH | S_IWOTH);
+    f->fd = open(fname.c_str(), (readonly ? O_RDONLY : (O_RDWR | O_CREAT)) | O_CLOEXEC, S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP | S_IROTH | S_IWOTH);
 
     if (f->fd < 0) {
       raiseSysError("Unable to open for " + std::string(readonly ? "read" : "write"), fname);
+    }
+
+    if (exclusive && !readonly) {
+      int rc;
+      do {
+        rc = ::flock(f->fd, LOCK_EX | LOCK_NB);
+      } while (rc != 0 && errno == EINTR);
+      if (rc != 0 && errno == EWOULDBLOCK) {
+        throw std::runtime_error(fname + ": file is open for writing by another process (or by another writer in this one)");
+      }
+      // any other failure: no lock to be had here, carry on without (see above)
     }
 
     // load the initial file size
@@ -1160,7 +1233,7 @@ inline bool isFRegion(const std::string& fname) {
 
   try {
     // open it
-    f->fd = ::open(fname.c_str(), O_RDONLY, 0);
+    f->fd = ::open(fname.c_str(), O_RDONLY | O_CLOEXEC, 0);
     if (f->fd < 0) { closeFile(f); return false; }
 
     // get its size
@@ -1216,7 +1289,7 @@ inline std::string withUniqueFilenameBy(const std::string& fprefix, const std::s
 // generate a new file with a given prefix & suffix
 inline std::string uniqueFilename(const std::string& fprefix, const std::string& fsuffix) {
   return withUniqueFilenameBy(fprefix, fsuffix, [](const std::string& newpath) {
-    int fd = open(newpath.c_str(), O_CREAT | O_EXCL, S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP | S_IROTH | S_IWOTH);
+    int fd = open(newpath.c_str(), O_CREAT | O_EXCL | O_CLOEXEC, S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP | S_IROTH | S_IWOTH);
     if (fd >= 0) {
       close(fd);
       return true;

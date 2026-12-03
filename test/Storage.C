@@ -1,6 +1,7 @@
 
 #include <hobbes/hobbes.H>
 #include <hobbes/db/file.H>
+#include <hobbes/db/cbindings.H>
 #include <hobbes/db/series.H>
 #include <hobbes/db/signals.H>
 #include <hobbes/fregion.H>
@@ -9,21 +10,26 @@
 #include <hobbes/slmap.H>
 #include "test.H"
 
-#include <cstddef>
-#include <functional>
 #include <atomic>
 #include <chrono>
 #include <csignal>
+#include <cstddef>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <fstream>
 #include <functional>
 #include <future>
+#include <iostream>
 #include <limits>
 #include <memory>
+#include <sstream>
+#include <sys/file.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <thread>
+#include <unwind.h>
 
 #include <fcntl.h>
 #include <pthread.h>
@@ -210,6 +216,105 @@ TEST(Storage, ReflectDecoderRejectsTruncationAndDepth) {
   EXPECT_EXCEPTION(ty::decode(deep));
 }
 
+TEST(Storage, ReflectTraversalsShareTheDecodeDepthLimit) {
+  // decode refuses a description nested more than maxReflectDecodeDepth deep,
+  // and every other function that recurs over one (encode and so ==, show,
+  // elimFileRefs, equivModOffset, alignOf, sizeOf) takes the same limit: what
+  // decode accepts they all accept, and one level more they all refuse.
+  //
+  // A description's depth is the number of nodes on its longest path, so
+  // nest(n, wrap) is n deep: 'int' inside n-1 wrappers.
+  auto nest = [](size_t depth, auto wrap, const char* leaf = "int") {
+    ty::desc t = ty::prim(leaf);
+    for (size_t i = 1; i < depth; ++i) {
+      t = wrap(t);
+    }
+    return t;
+  };
+  auto arr  = [](const ty::desc& t) { return ty::array(t); };
+  auto farr = [](const ty::desc& t) { return ty::array(t, ty::nat(1)); };
+
+  // the encoding of nest(depth, arr), made without encode so that it can be
+  // made for a depth encode refuses
+  auto arrBytes = [](size_t depth) {
+    ty::bytes bs;
+    for (size_t i = 1; i < depth; ++i) {
+      ty::w(PRIV_HPPF_TYCTOR_ARR, &bs);
+    }
+    ty::bytes leaf = ty::encoding(ty::prim("int"));
+    bs.insert(bs.end(), leaf.begin(), leaf.end());
+    return bs;
+  };
+
+  // what a call throws ("" if it returns)
+  auto thrown = [](auto f) -> std::string {
+    try {
+      f();
+    } catch (std::exception& ex) {
+      return ex.what();
+    }
+    return "";
+  };
+  auto startsWith = [](const std::string& s, const std::string& prefix) {
+    return s.compare(0, prefix.size(), prefix) == 0;
+  };
+  const std::string tooDeep = "Type description nesting exceeds the depth limit";
+
+  const size_t limit = ty::maxReflectDecodeDepth;
+
+  // exactly at the limit: accepted by everything
+  ty::desc okArr  = nest(limit, arr);
+  ty::desc okFArr = nest(limit, farr);
+  ty::desc okRec  = ty::record({ ty::Struct::Field("x", -1, nest(limit - 1, farr)) });
+  ty::desc okVar  = ty::variant({ ty::Variant::Ctor("x", 0, nest(limit - 1, farr)) });
+
+  EXPECT_TRUE(ty::encoding(okArr) == arrBytes(limit));
+  EXPECT_TRUE(ty::decode(arrBytes(limit)) == okArr);
+  EXPECT_TRUE(ty::decode(ty::encoding(okFArr)) == okFArr);
+  EXPECT_TRUE(okArr != okFArr);
+  EXPECT_EQ(ty::show(okArr), std::string(limit - 1, '[') + "int" + std::string(limit - 1, ']'));
+  EXPECT_TRUE(ty::elimFileRefs(okArr) == okArr);
+  EXPECT_TRUE(ty::elimFileRefs(ty::fileRef(nest(limit - 1, arr))) == nest(limit - 1, arr));
+  EXPECT_TRUE(ty::equivModOffset(okArr, nest(limit, arr)));
+  EXPECT_TRUE(ty::equivModOffset(okFArr, nest(limit, farr)));
+  EXPECT_FALSE(ty::equivModOffset(okArr, nest(limit, arr, "long")));
+  EXPECT_EQ(ty::alignOf(okFArr), size_t(4));
+  EXPECT_EQ(ty::sizeOf(okFArr), size_t(4));
+  EXPECT_EQ(ty::sizeOf(nest(limit, farr, "unit")), size_t(0));
+  EXPECT_EQ(ty::alignOf(okRec), size_t(4));
+  EXPECT_EQ(ty::sizeOf(okRec), size_t(4));
+  EXPECT_EQ(ty::alignOf(okVar), size_t(4));
+  EXPECT_EQ(ty::sizeOf(okVar), size_t(8));
+
+  // and where alignOf and sizeOf can't answer at the limit, they say why (and
+  // show the type) rather than reporting the limit
+  EXPECT_TRUE(startsWith(thrown([&] { ty::alignOf(okArr); }), "Can't determine alignment of variable-length array type: [[["));
+  EXPECT_TRUE(startsWith(thrown([&] { ty::sizeOf(okArr); }),  "Can't determine size of variable-length array type: [[["));
+  EXPECT_EQ(thrown([&] { ty::sizeOf(nest(limit, farr, "nope")); }), std::string("Can't determine alignment of unknown primitive type: nope"));
+  EXPECT_EQ(ty::reflectDecodeDepth, size_t(0));
+
+  // one level past the limit: refused by everything, as too deep
+  ty::desc deepArr  = nest(limit + 1, arr);
+  ty::desc deepFArr = nest(limit + 1, farr);
+
+  EXPECT_EQ(thrown([&] { ty::decode(arrBytes(limit + 1)); }),      tooDeep);
+  EXPECT_EQ(thrown([&] { ty::encoding(deepArr); }),                tooDeep);
+  EXPECT_EQ(thrown([&] { (void)(deepArr == deepArr); }),           tooDeep);
+  EXPECT_EQ(thrown([&] { (void)(deepArr != okArr); }),             tooDeep);
+  EXPECT_EQ(thrown([&] { ty::show(deepArr); }),                    tooDeep);
+  EXPECT_EQ(thrown([&] { ty::elimFileRefs(deepArr); }),            tooDeep);
+  EXPECT_EQ(thrown([&] { ty::elimFileRefs(ty::fileRef(okArr)); }), tooDeep);
+  EXPECT_EQ(thrown([&] { ty::equivModOffset(deepArr, deepArr); }), tooDeep);
+  EXPECT_EQ(thrown([&] { ty::alignOf(deepFArr); }),                tooDeep);
+  EXPECT_EQ(thrown([&] { ty::sizeOf(deepFArr); }),                 tooDeep);
+  EXPECT_EQ(thrown([&] { ty::alignOf(deepArr); }),                 tooDeep);
+  EXPECT_EQ(thrown([&] { ty::sizeOf(deepArr); }),                  tooDeep);
+
+  // every level taken was given back, whichever way each call ended
+  EXPECT_EQ(ty::reflectDecodeDepth, size_t(0));
+  EXPECT_EQ(ty::sizeOf(okFArr), size_t(4));
+}
+
 TEST(Storage, CompressedFixedArrayLengthChecksCapacity) {
   auto check = c().compileFn<long(long, long)>("n", "capacity", "ucFixedArrayLength(n, capacity)");
   EXPECT_EQ(check(4, 4), 4L);
@@ -217,11 +322,620 @@ TEST(Storage, CompressedFixedArrayLengthChecksCapacity) {
   EXPECT_EXCEPTION(check(5, 4));
 }
 
-TEST(Storage, CompressedArrayLengthsAreBounded) {
-  auto check = c().compileFn<long(long)>("n", "ucArrayLength(n)");
-  EXPECT_EQ(check(10), 10L);
-  EXPECT_EXCEPTION(check(-1));
-  EXPECT_EXCEPTION(check(1000001));
+static std::string mkFName();
+
+// --- compressed series: counts and lengths taken out of a file are bounded by the bits in the file
+//
+// the checks are called here as C++ functions (declared in hobbes/db/cbindings.H
+// and hobbes/cfregion.H), so every refusal is asserted on every platform and
+// no exception has to unwind through compiled code to be seen
+
+// write a compressed series of 'n' longs (7*i) in a single batch
+// and return the file offset of that batch
+static long writeLongCSeq(const std::string& fname, long n, const std::string& batchSize = "100000") {
+  hobbes::cc wc;
+  wc.define("cdb", "writeFile(\"" + fname + "\")::(UCModel long sm _)=>(file _ {xs:(cseq long sm " + batchSize + ")})");
+  wc.compileFn<void()>("cdb.xs <- initCSeq(cdb)")();
+  wc.compileFn<void(long)>("n", "cseqPut(cdb.xs, [7L*i | i <- [0L..n-1L]])")(n);
+  return wc.compileFn<long()>("match unroll(load(cdb.xs.t)) with | |1=(b,_)| -> unsafeCast(b)::long | _ -> 0L")();
+}
+
+// overwrite a field of the batch at 'batchRef'
+template <typename T>
+  static void patchBatchField(const std::string& fname, long batchRef, size_t fieldOffset, T value) {
+    int fd = open(fname.c_str(), O_WRONLY);
+    EXPECT_TRUE(fd >= 0);
+    FdCloser closer(fd);
+    EXPECT_EQ(pwrite(fd, &value, sizeof(value), batchRef + fieldOffset), static_cast<ssize_t>(sizeof(value)));
+  }
+template <typename T>
+  static T readBatchField(const std::string& fname, long batchRef, size_t fieldOffset) {
+    int fd = open(fname.c_str(), O_RDONLY);
+    EXPECT_TRUE(fd >= 0);
+    FdCloser closer(fd);
+    T value = T();
+    EXPECT_EQ(pread(fd, &value, sizeof(value), batchRef + fieldOffset), static_cast<ssize_t>(sizeof(value)));
+    return value;
+  }
+static void patchBatchCount(const std::string& fname, long batchRef, uint64_t count) {
+  patchBatchField<uint64_t>(fname, batchRef, offsetof(hobbes::fregion::cbatch, count), count);
+}
+
+// the series 'xs' of the file that 'rc' has opened as 'cf', as the reader bindings see it
+struct CSeqRefs {
+  long file;
+  long root;
+  explicit CSeqRefs(hobbes::cc& rc) :
+    file(rc.compileFn<long()>("unsafeCast(cf)::long")()),
+    root(rc.compileFn<long()>("unsafeCast(cf.xs)::long")()) {
+  }
+};
+struct UCReaderOn {
+  hobbes::UCReader* r;
+  explicit UCReaderOn(const CSeqRefs& s) : r(hobbes::makeUCReader(s.file, s.root, 100000)) { }
+  ~UCReaderOn() { hobbes::destroyUCReader(r); }
+  UCReaderOn(const UCReaderOn&) = delete;
+  UCReaderOn& operator=(const UCReaderOn&) = delete;
+};
+
+// the first batch of a compressed series, found as fregion::crseries finds it
+static uint64_t firstCBatchRef(hobbes::fregion::imagefile* f, const std::string& series) {
+  using namespace hobbes::fregion;
+  auto b = f->bindings.find(series);
+  EXPECT_TRUE(b != f->bindings.end());
+  uint64_t root = *reinterpret_cast<uint64_t*>(mapFileDataInFile(f, b->second.offset, sizeof(uint64_t), "test series root"));
+  auto* node = reinterpret_cast<uint64_t*>(mapFileDataInFile(f, root, 3*sizeof(uint64_t), "test series node"));
+  EXPECT_EQ(node[0], uint64_t(1));
+  return node[1];
+}
+static uint64_t firstCBatchRef(const std::string& fname, const std::string& series) {
+  using namespace hobbes::fregion;
+  imagefile* f = openFile(fname, true);
+  uint64_t r = 0;
+  try {
+    r = firstCBatchRef(f, series);
+  } catch (...) {
+    closeFile(f);
+    throw;
+  }
+  closeFile(f);
+  return r;
+}
+
+static const long oneSegmentOfBits = static_cast<long>(hobbes::fregion::csegm::maxBits + hobbes::fregion::arithn::cbits);
+
+TEST(Storage, CompressedArrayLengthsAreBoundedByTheirBatch) {
+  std::string fname = mkFName();
+  try {
+    long batchRef = writeLongCSeq(fname, 64);
+
+    hobbes::cc rc;
+    rc.define("cf", "inputFile :: (LoadFile \"" + fname + "\" w) => w");
+    CSeqRefs xs(rc);
+
+    {
+      UCReaderOn r(xs);
+      long bits = static_cast<long>(hobbes::ucReaderBitsLeft(r.r));
+      EXPECT_TRUE(bits >= 64*8 && bits <= 64*64);
+
+      // a length that the batch could hold is fine, even one past the old fixed limit of a million
+      // (a symbol can take much less than a bit, so a long array of one repeated value is small)
+      EXPECT_EQ(hobbes::checkedUCArrayLength(r.r, 0), 0L);
+      EXPECT_EQ(hobbes::checkedUCArrayLength(r.r, 10), 10L);
+      EXPECT_EQ(hobbes::checkedUCArrayLength(r.r, 1000001), 1000001L);
+      long most = (bits + 1) * 49152L;
+      EXPECT_EQ(hobbes::checkedUCArrayLength(r.r, most), most);
+
+      // but not a negative one, or more than the bits left in the batch could code
+      EXPECT_EXCEPTION(hobbes::checkedUCArrayLength(r.r, -1));
+      EXPECT_EXCEPTION(hobbes::checkedUCArrayLength(r.r, std::numeric_limits<long>::min()));
+      EXPECT_EXCEPTION(hobbes::checkedUCArrayLength(r.r, most + 1));
+      EXPECT_EXCEPTION(hobbes::checkedUCArrayLength(r.r, 1L << 40));
+      EXPECT_EXCEPTION(hobbes::checkedUCArrayLength(r.r, std::numeric_limits<long>::max()));
+
+      // and room is made up front for no more elements than there are bits to decode them from
+      EXPECT_EQ(hobbes::ucArrayCapacity(r.r, -1), 0L);
+      EXPECT_EQ(hobbes::ucArrayCapacity(r.r, 0), 0L);
+      EXPECT_EQ(hobbes::ucArrayCapacity(r.r, 10), 10L);
+      EXPECT_EQ(hobbes::ucArrayCapacity(r.r, most), bits + 1);
+    }
+
+    // with no bits left, an array can still be as long as the old fixed limit
+    // (elements of a type with one value take no bits, however many there are)
+    // but room is made for its elements only as they are decoded
+    patchBatchField<uint32_t>(fname, batchRef, offsetof(hobbes::fregion::cbatch, bitIndex), 0);
+    {
+      UCReaderOn r(xs);
+      EXPECT_EQ(hobbes::ucReaderBitsLeft(r.r), size_t(0));
+      EXPECT_EQ(hobbes::checkedUCArrayLength(r.r, 1000000), 1000000L);
+      EXPECT_EXCEPTION(hobbes::checkedUCArrayLength(r.r, 1000001));
+      EXPECT_EQ(hobbes::ucArrayCapacity(r.r, 1000000), 1L);
+    }
+
+    // neither the stored write position nor the stored roll can claim bits that the file doesn't have
+    patchBatchField<uint32_t>(fname, batchRef, offsetof(hobbes::fregion::cbatch, bitIndex), 0xFFFFFFFFU);
+    patchBatchField<uint32_t>(fname, batchRef, offsetof(hobbes::fregion::cbatch, roll), 0xFFFFFFFFU);
+    {
+      UCReaderOn r(xs);
+      EXPECT_EQ(static_cast<long>(hobbes::ucReaderBitsLeft(r.r)), oneSegmentOfBits - 16);
+      EXPECT_EQ(hobbes::ucArrayCapacity(r.r, 1L << 40), oneSegmentOfBits - 16 + 1);
+      EXPECT_EXCEPTION(hobbes::checkedUCArrayLength(r.r, 1L << 40));
+    }
+
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
+}
+
+TEST(Storage, CompressedArrayLengthsFollowAnAppendingWriter) {
+  std::string fname = mkFName();
+  try {
+    hobbes::cc wc;
+    wc.define("cdb", "writeFile(\"" + fname + "\")::(UCModel long sm _)=>(file _ {xs:(cseq long sm 100000)})");
+    wc.compileFn<void()>("cdb.xs <- initCSeq(cdb)")();
+    wc.compileFn<void()>("cseqPut(cdb.xs, [0L])")();
+
+    hobbes::cc rc;
+    rc.define("cf", "inputFile :: (LoadFile \"" + fname + "\" w) => w");
+    CSeqRefs xs(rc);
+    UCReaderOn r(xs);
+
+    // the reader works out how many bits its batch has, and what can't be decoded out of them
+    EXPECT_FALSE(hobbes::ucReaderEOF(r.r));
+    long bits = static_cast<long>(hobbes::ucReaderBitsLeft(r.r));
+    long n    = (bits + 1) * 49152L + 1;
+    EXPECT_TRUE(n > 1000000);
+    EXPECT_EXCEPTION(hobbes::checkedUCArrayLength(r.r, n));
+
+    // then a writer adds to the batch: the reader has to notice before it refuses a length
+    wc.compileFn<void()>("cseqPut(cdb.xs, [7L*i | i <- [1L..64L]])")();
+    EXPECT_EQ(hobbes::checkedUCArrayLength(r.r, n), n);
+    EXPECT_TRUE(static_cast<long>(hobbes::ucReaderBitsLeft(r.r)) > bits);
+
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
+}
+
+TEST(Storage, CompressedArraysAppendedWhileReadAreRead) {
+  std::string fname = mkFName();
+  try {
+    // as above, but through the compiled reader: it has measured its batch
+    // when a writer appends an array that only the new bits could hold
+    hobbes::cc c;
+    c.define("cdb", "writeFile(\"" + fname + "\")::(UCModel [byte] sm _)=>(file _ {xs:(cseq [byte] sm 100)})");
+    c.compileFn<void()>("cdb.xs <- initCSeq(cdb)")();
+    c.compileFn<void()>("cseqPut(cdb.xs, [[0X01]])")();
+    c.define("cf", "inputFile :: (LoadFile \"" + fname + "\" w) => w");
+
+    EXPECT_EQ(c.compileFn<long()>(
+      "do {"
+      "  r  = ucReaderMake(unsafeCast(cf), unsafeCast(cf.xs), 100L);"
+      "  dm = (ucAllocModel::(UCModel [byte] _ _)=>_)(unsafeCast(cf), true);"
+      "  (ucPrepModelTop::(UCModelTop [byte] _ _)=>(_,_)->())(r, dm);"
+      "  e0 = ucReaderEOF(r);"
+      "  cseqPut(cdb.xs, [[0X00 | _ <- [1L..1100000L]]]);"
+      "  x  = (ucRead::(UCRead [byte] _ _)=>(_,_)->[byte])(r, dm);"
+      "  y  = (ucRead::(UCRead [byte] _ _)=>(_,_)->[byte])(r, dm);"
+      "  (ucDeallocModel::(UCModel [byte] _ _)=>_->())(dm);"
+      "  ucReaderDestroy(r);"
+      "  return if (e0) then -1L else (size(x) + size(y))"
+      "}")(), 1100001L);
+
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
+}
+
+TEST(Storage, CompressedArraysLargerThanTheirBitsRoundTrip) {
+  std::string fname = mkFName();
+  try {
+    // three million repeated bytes compress to far fewer bits than there are
+    // bytes, so the decoder has to grow the array as it reads it
+    {
+      hobbes::cc wc;
+      wc.define("cdb", "writeFile(\"" + fname + "\")::(UCModel [byte] sm _)=>(file _ {xs:(cseq [byte] sm 100)})");
+      wc.compileFn<void()>("cdb.xs <- initCSeq(cdb)")();
+      wc.compileFn<void()>("cseqPut(cdb.xs, [[], [0X01, 0X02, 0X03], [0X00 | _ <- [0L..2999999L]], [0X04]])")();
+    }
+
+    hobbes::cc rc;
+    rc.define("cf", "inputFile :: (LoadFile \"" + fname + "\" w) => w");
+    EXPECT_EQ(rc.compileFn<long()>("size(cf.xs)")(), 4L);
+    EXPECT_TRUE(rc.compileFn<bool()>("[size(x) | x <- cf.xs[0:size(cf.xs)]] == [0L, 3L, 3000000L, 1L]")());
+    EXPECT_EQ(rc.compileFn<long()>("let ys = cf.xs[0:4L][2] in size([b | b <- ys, not(b == 0X00)])")(), 0L);
+    EXPECT_TRUE(rc.compileFn<bool()>("let xs = cf.xs[0:4L] in xs[1] == [0X01, 0X02, 0X03] and xs[3] == [0X04]")());
+
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
+}
+
+TEST(Storage, CompressedArraysOfValuesThatTakeNoBitsAreRead) {
+  std::string fname = mkFName();
+  try {
+    // an array of units, or of an enumeration with one name, is coded as its
+    // length alone: there are no bits behind its elements to bound them by
+    {
+      hobbes::cc wc;
+      wc.define("cdb", "writeFile(\"" + fname + "\")::(UCModel [()] usm _, UCModel [|only|] esm _)=>(file _ {us:(cseq [()] usm 100), es:(cseq [|only|] esm 100)})");
+      wc.compileFn<void()>("do { cdb.us <- initCSeq(cdb); cdb.es <- initCSeq(cdb); }")();
+      wc.compileFn<void()>("cseqPut(cdb.us, [[() | _ <- [1L..60000L]], [], [() | _ <- [1L..1000000L]]])")();
+      wc.compileFn<void()>("cseqPut(cdb.es, [[|only| | _ <- [1L..60000L]], [], [|only| | _ <- [1L..1000000L]]])")();
+    }
+
+    hobbes::cc rc;
+    rc.define("cf", "inputFile :: (LoadFile \"" + fname + "\" w) => w");
+    EXPECT_TRUE(rc.compileFn<bool()>("[size(x) | x <- cf.us[0:]] == [60000L, 0L, 1000000L]")());
+    EXPECT_TRUE(rc.compileFn<bool()>("[size(x) | x <- cf.es[0:]] == [60000L, 0L, 1000000L]")());
+
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
+}
+
+TEST(Storage, CompressedSeriesRejectsStoredCountsPastTheFile) {
+  std::string fname = mkFName();
+  try {
+    long batchRef = writeLongCSeq(fname, 64);
+    EXPECT_TRUE(batchRef > 0);
+
+    hobbes::cc rc;
+    rc.define("cf", "inputFile :: (LoadFile \"" + fname + "\" w) => w");
+    CSeqRefs xs(rc);
+    EXPECT_EQ(hobbes::checkedUCSeqLength(xs.file, xs.root), 64L);
+    EXPECT_EQ(rc.compileFn<long()>("size(cf.xs)")(), 64L);
+
+    // a count past what the whole file could code is refused before it's
+    // summed into a length, or used to size the array of every value
+    struct stat sb;
+    EXPECT_EQ(stat(fname.c_str(), &sb), 0);
+    uint64_t fileBits = 8 * static_cast<uint64_t>(sb.st_size);
+
+    for (uint64_t badCount : {(fileBits + 64) * 49152, uint64_t(1) << 50, uint64_t(1) << 63, ~uint64_t(0)}) {
+      patchBatchCount(fname, batchRef, badCount);
+      EXPECT_EXCEPTION(hobbes::checkedUCSeqLength(xs.file, xs.root));
+    }
+
+    // a count that the file could hold is not refused, whatever the batch size says
+    // (reading it stops at the bits in the batch, see CompressedSeriesStopsAtTheEndOfItsBits)
+    for (uint64_t count : {uint64_t(0), uint64_t(63), uint64_t(100001), fileBits * 49152}) {
+      patchBatchCount(fname, batchRef, count);
+      EXPECT_EQ(hobbes::checkedUCSeqLength(xs.file, xs.root), static_cast<long>(count));
+    }
+
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
+}
+
+TEST(Storage, CompressedSeriesTotalsAreBoundedByTheFile) {
+  std::string fname = mkFName();
+  try {
+    // three batches, each with a count that the file could hold by itself
+    {
+      hobbes::cc wc;
+      wc.define("cdb", "writeFile(\"" + fname + "\")::(UCModel long sm _)=>(file _ {xs:(cseq long sm 10)})");
+      wc.compileFn<void()>("cdb.xs <- initCSeq(cdb)")();
+      wc.compileFn<void()>("cseqPut(cdb.xs, [7L*i | i <- [0L..24L]])")();
+    }
+
+    hobbes::cc rc;
+    rc.define("cf", "inputFile :: (LoadFile \"" + fname + "\" w) => w");
+    CSeqRefs xs(rc);
+    EXPECT_EQ(hobbes::checkedUCSeqLength(xs.file, xs.root), 25L);
+
+    struct stat sb;
+    EXPECT_EQ(stat(fname.c_str(), &sb), 0);
+    uint64_t most = 8 * static_cast<uint64_t>(sb.st_size) * 49152;
+
+    auto batchRefs = rc.compileFn<const hobbes::array<long>*()>("toArray(flMap(\\b.unsafeCast(b)::long, cf.xs.t))")();
+    EXPECT_EQ(batchRefs->size, size_t(3));
+    for (size_t i = 0; i < batchRefs->size; ++i) {
+      patchBatchCount(fname, batchRefs->data[i], (2 * most) / 3);
+    }
+    EXPECT_EXCEPTION(hobbes::checkedUCSeqLength(xs.file, xs.root));
+
+    for (size_t i = 0; i < batchRefs->size; ++i) {
+      patchBatchCount(fname, batchRefs->data[i], most / 3);
+    }
+    EXPECT_EQ(hobbes::checkedUCSeqLength(xs.file, xs.root), static_cast<long>(3 * (most / 3)));
+
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
+}
+
+TEST(Storage, CompressedSeriesStopsAtTheEndOfItsBits) {
+  std::string fname = mkFName();
+  try {
+    // a count that passes the bounds but claims far more values than the batch has bits for
+    long batchRef = writeLongCSeq(fname, 64, "100000000");
+    patchBatchCount(fname, batchRef, 5000000);
+
+    hobbes::cc rc;
+    rc.define("cf", "inputFile :: (LoadFile \"" + fname + "\" w) => w");
+    CSeqRefs xs(rc);
+    EXPECT_EQ(hobbes::checkedUCSeqLength(xs.file, xs.root), 5000000L);
+    EXPECT_EQ(rc.compileFn<long()>("size(cf.xs)")(), 5000000L);
+
+    auto readAll   = rc.compileFn<long()>("size(cf.xs[0:5000000L])");
+    auto readFirst = rc.compileFn<bool()>("cf.xs[0:64L] == [7L*i | i <- [0L..63L]]");
+
+    // alone, and then with a stored roll and a stored write position that claim more bits too
+    uint32_t bitIndex = readBatchField<uint32_t>(fname, batchRef, offsetof(hobbes::fregion::cbatch, bitIndex));
+    EXPECT_EQ(bitIndex, uint32_t(64*64));
+    struct Claim { uint32_t roll; uint32_t bitIndex; long most; };
+    for (const Claim& claim : {Claim{0, bitIndex, 80}, Claim{1, bitIndex, 80}, Claim{0xFFFFFFFFU, bitIndex, 80}, Claim{0xFFFFFFFFU, 0xFFFFFFFFU, 600}}) {
+      patchBatchField<uint32_t>(fname, batchRef, offsetof(hobbes::fregion::cbatch, roll), claim.roll);
+      patchBatchField<uint32_t>(fname, batchRef, offsetof(hobbes::fregion::cbatch, bitIndex), claim.bitIndex);
+
+      // reading stops once the decoder runs out of the bits in the batch
+      // (not millions of values decoded out of zeroes),
+      // and the 64 values that were written read back as they were
+      long n = readAll();
+      EXPECT_TRUE(n >= 64 && n <= claim.most);
+      EXPECT_TRUE(readFirst());
+
+      // and room is made for no more values than the batch has bits
+      UCReaderOn r(xs);
+      EXPECT_TRUE(hobbes::ucArrayCapacity(r.r, 5000000) <= oneSegmentOfBits);
+    }
+
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
+}
+
+TEST(Storage, CompressedSeriesBatchesCanHoldOneValueMoreThanTheirSize) {
+  std::string fname = mkFName();
+  try {
+    // a writer counts a value before it starts the next batch, so one that is
+    // stopped in between leaves a batch at its full size, and the writer that
+    // resumes it adds a value before it starts the next batch: 101 values in
+    // a batch of a series declared with batches of 100 (made here by writing
+    // the first batch with a writer told that the batch size is 101)
+    {
+      hobbes::cc wc;
+      wc.define("cdb", "writeFile(\"" + fname + "\")::(UCModel long sm _)=>(file _ {xs:(cseq long sm 100)})");
+      wc.compileFn<void()>("cdb.xs <- initCSeq(cdb)")();
+      wc.compileFn<void()>(
+        "do {"
+        "  w  = ucWriterMake(unsafeCast(cdb), unsafeCast(cdb.xs), 101L, sizeOf::(SizeOf (pcsmodel 8) _)=>_);"
+        "  dm = (ucAllocModel::(UCModel long _ _)=>_)(unsafeCast(cdb), false);"
+        "  (ucPrepModel::(UCModel long (pcsmodel 8) _)=>_)(unsafeCast(ucWriterModelData(w))::(pcsmodel 8), dm);"
+        "  ucRootPutN(w, dm, [7L*i | i <- [0L..100L]], 0L);"
+        "  (ucDeallocModel::(UCModel long _ _)=>_->())(dm);"
+        "  ucWriterDestroy(w);"
+        "}")();
+      wc.compileFn<void()>("cseqPut(cdb.xs, [7L*i | i <- [101L..149L]])")();
+    }
+
+    hobbes::cc rc;
+    rc.define("cf", "inputFile :: (LoadFile \"" + fname + "\" w) => w");
+    EXPECT_TRUE(rc.compileFn<bool()>("[load(b).count | b <- toArray(flMap(id, cf.xs.t))] == [101L, 49L]")());
+
+    CSeqRefs xs(rc);
+    EXPECT_EQ(hobbes::checkedUCSeqLength(xs.file, xs.root), 150L);
+    EXPECT_EQ(rc.compileFn<long()>("size(cf.xs)")(), 150L);
+    EXPECT_TRUE(rc.compileFn<bool()>("cf.xs[0:] == [7L*i | i <- [0L..149L]]")());
+    EXPECT_TRUE(rc.compileFn<bool()>("[x | x <- cf.xs] == [7L*i | i <- [0L..149L]]")());
+
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
+}
+
+TEST(Storage, CompressedSeriesWithABatchSizeOfZeroAreRead) {
+  // a writer puts one value in each batch of a series declared with a batch size of 0,
+  // and a reader finds the batch of a value by dividing by the batch size
+  EXPECT_EQ(hobbes::checkedUCBatchSize(0), 1L);
+  EXPECT_EQ(hobbes::checkedUCBatchSize(-3), 1L);
+  EXPECT_EQ(hobbes::checkedUCBatchSize(1), 1L);
+  EXPECT_EQ(hobbes::checkedUCBatchSize(100000), 100000L);
+
+  std::string fname = mkFName();
+  try {
+    {
+      hobbes::fregion::cwriter w(fname);
+      auto& xs = w.series<int>("xs", 0);
+      for (int i = 0; i < 5; ++i) {
+        xs(7*i);
+      }
+    }
+
+    hobbes::cc rc;
+    rc.define("cf", "inputFile :: (LoadFile \"" + fname + "\" w) => w");
+    EXPECT_EQ(rc.compileFn<long()>("size(cf.xs)")(), 5L);
+    EXPECT_TRUE(rc.compileFn<bool()>("cf.xs[0:] == [0, 7, 14, 21, 28]")());
+    EXPECT_TRUE(rc.compileFn<bool()>("cf.xs[2:4] == [14, 21]")());
+    EXPECT_TRUE(rc.compileFn<bool()>("cf.xs[4:5] == [28]")());
+
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
+}
+
+TEST(Storage, CompressedFixedArraysNeverTakePastTheirLength) {
+  std::string fname = mkFName();
+  try {
+    writeLongCSeq(fname, 64);
+
+    hobbes::cc rc;
+    rc.define("cf", "inputFile :: (LoadFile \"" + fname + "\" w) => w");
+
+    // asked for far more elements than a [:long|4:] holds, only 4 are decoded
+    // (and so the value after them is the one read next)
+    EXPECT_TRUE(rc.compileFn<bool()>(
+      "do {"
+      "  r  = ucReaderMake(unsafeCast(cf), unsafeCast(cf.xs), 100000L);"
+      "  dm = (ucAllocModel::(UCModel long _ _)=>_)(unsafeCast(cf), true);"
+      "  (ucPrepModelTop::(UCModelTop long _ _)=>(_,_)->())(r, dm);"
+      "  x  = ucFTakeNStep(r, dm, 1000L, newPrim()::[:long|4:], 0L);"
+      "  y  = (ucRead::(UCRead long _ _)=>(_,_)->long)(r, dm);"
+      "  (ucDeallocModel::(UCModel long _ _)=>_->())(dm);"
+      "  ucReaderDestroy(r);"
+      "  return (saelem(x,0L) == 0L and saelem(x,1L) == 7L and saelem(x,2L) == 14L and saelem(x,3L) == 21L and y == 28L)"
+      "}")());
+
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
+}
+
+// the same bounds in the C++ reader (fregion::creader)
+TEST(Storage, CFRegionSeriesStopAtTheEndOfTheirBits) {
+  std::string fname = mkFName();
+  try {
+    {
+      hobbes::fregion::cwriter w(fname);
+      auto& xs = w.series<int>("xs", 100000000);
+      for (int i = 0; i < 64; ++i) {
+        xs(7*i);
+      }
+    }
+
+    // a batch that claims millions of values, and bits that it doesn't have
+    long batchRef = static_cast<long>(firstCBatchRef(fname, "xs"));
+    patchBatchCount(fname, batchRef, 5000000);
+    patchBatchField<uint32_t>(fname, batchRef, offsetof(hobbes::fregion::cbatch, roll), 0xFFFFFFFFU);
+
+    hobbes::fregion::creader r(fname);
+    auto& xs = r.series<int>("xs");
+    long n = 0;
+    int  x = 0;
+    while (n < 1000000 && xs.next(&x)) {
+      if (n < 64) {
+        EXPECT_EQ(x, static_cast<int>(7*n));
+      }
+      ++n;
+    }
+    EXPECT_TRUE(n >= 64 && n <= 80);
+    EXPECT_FALSE(xs.next(&x));
+
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
+}
+
+TEST(Storage, CFRegionSequenceLengthsAreBoundedByTheirBatch) {
+  using namespace hobbes::fregion;
+  using CStr = compress<std::string>;
+
+  // a string is coded as its length and then its characters, so a series of
+  // lengths is the start of a series of strings that have no characters
+  for (uint64_t len : {uint64_t(900000), uint64_t(1) << 40, ~uint64_t(0)}) {
+    std::string fname = mkFName();
+    imagefile* f = nullptr;
+    try {
+      {
+        cwriter w(fname);
+        w.series<uint64_t>("xs", 1000)(len);
+      }
+
+      f = openFile(fname, true);
+      const auto* batch = reinterpret_cast<const cbatch*>(mapFileDataInFile(f, firstCBatchRef(f, "xs"), sizeof(cbatch), "test batch"));
+
+      crbitstream bits(f);
+      bits.reset(batch);
+
+      std::unique_ptr<CStr::PModel> pm(new CStr::PModel);
+      std::unique_ptr<CStr::CModel> cm(new CStr::CModel);
+      memset(reinterpret_cast<void*>(pm.get()), 0, sizeof(CStr::PModel));
+      CStr::init(*pm, cm.get());
+
+      std::string s = "unread";
+      if (len <= crbitstream::maxUnboundedArrayLength) {
+        // a length that may be read is read only as far as there are bits for its characters,
+        // and room is only made for the characters that are read
+        CStr::read(&bits, pm.get(), cm.get(), &s);
+        EXPECT_TRUE(s.size() < 64);
+        EXPECT_TRUE(s.capacity() < 4096);
+      } else {
+        // a length that the batch could not hold is refused before anything is made room for
+        EXPECT_EXCEPTION(CStr::read(&bits, pm.get(), cm.get(), &s));
+        EXPECT_EQ(s, std::string("unread"));
+      }
+
+      closeFile(f);
+      unlink(fname.c_str());
+    } catch (...) {
+      if (f != nullptr) {
+        closeFile(f);
+      }
+      unlink(fname.c_str());
+      throw;
+    }
+  }
+}
+
+TEST(Storage, CFRegionSequencesLargerThanTheirBitsRoundTrip) {
+  std::string fname = mkFName();
+  try {
+    // repeated characters compress to fewer bits than there are characters,
+    // so the reader has to make more room for a string as it reads it
+    std::vector<std::string> strs = {"", "abc", std::string(300000, 'x'), "z", std::string(70000, '\0')};
+    std::vector<std::vector<int>> vecs = {{}, {1, 2, 3}, std::vector<int>(200000, 42), {4}};
+    {
+      hobbes::fregion::cwriter w(fname);
+      auto& ss = w.series<std::string>("strs", 100);
+      for (const auto& s : strs) {
+        ss(s);
+      }
+      auto& vs = w.series<std::vector<int>>("vecs", 100);
+      for (const auto& v : vecs) {
+        vs(v);
+      }
+    }
+
+    hobbes::fregion::creader r(fname);
+    auto& ss = r.series<std::string>("strs");
+    for (const auto& s : strs) {
+      std::string x;
+      EXPECT_TRUE(ss.next(&x));
+      EXPECT_TRUE(x == s);
+    }
+    std::string noStr;
+    EXPECT_FALSE(ss.next(&noStr));
+
+    auto& vs = r.series<std::vector<int>>("vecs");
+    for (const auto& v : vecs) {
+      std::vector<int> x;
+      EXPECT_TRUE(vs.next(&x));
+      EXPECT_TRUE(x == v);
+    }
+    std::vector<int> noVec;
+    EXPECT_FALSE(vs.next(&noVec));
+
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
 }
 
 template <typename T>
@@ -334,6 +1048,384 @@ TEST(Storage, FileHasOneWriterAtATime) {
     unlink(fname.c_str());
     throw;
   }
+}
+
+static std::string fileBytes(const std::string& path) {
+  std::ifstream in(path, std::ios::binary);
+  return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+// what a script's writeFile runs (db/bindings.C), called here as a script
+// calls it but from C++: on macOS an exception can't be thrown through
+// compiled code, so a writeFile that is refused there ends the process
+// instead of reaching a test's catch
+namespace hobbes { long writeFileRT(const array<char>*, long); }
+
+static MonoTypePtr fileStructure(const std::string& field, const MonoTypePtr& ty) {
+  return MonoTypePtr(Record::make(Record::Members{Record::Member(field, ty)}));
+}
+
+// (the writer this returns is the one writeFile keeps for the life of the
+//  process, and is not to be deleted)
+static writer* writeFileAs(const std::string& path, const MonoTypePtr& structure) {
+  return reinterpret_cast<writer*>(writeFileRT(makeString(path), reinterpret_cast<long>(is<Record>(structure))));
+}
+
+// removes a test's files on every way out of it, including a failed EXPECT
+struct FileRemover {
+  std::vector<std::string> paths;
+  ~FileRemover() {
+    for (const auto& path : paths) {
+      unlink(path.c_str());
+    }
+  }
+  const std::string& add(const std::string& path) {
+    paths.push_back(path);
+    return paths.back();
+  }
+};
+
+// how many of this process's descriptors are open on a file
+static size_t descriptorsOn(const std::string& path) {
+  struct stat want;
+  if (::stat(path.c_str(), &want) != 0) {
+    return 0;
+  }
+  struct rlimit lim;
+  long          maxfd = (::getrlimit(RLIMIT_NOFILE, &lim) == 0 && lim.rlim_cur != RLIM_INFINITY) ? static_cast<long>(lim.rlim_cur) : 65536;
+  size_t        n     = 0;
+  for (long fd = 0; fd < std::min<long>(maxfd, 65536); ++fd) {
+    struct stat sb;
+    if (::fstat(static_cast<int>(fd), &sb) == 0 && sb.st_dev == want.st_dev && sb.st_ino == want.st_ino) {
+      ++n;
+    }
+  }
+  return n;
+}
+
+TEST(Storage, WriteFileTakesTheFile) {
+  // writeFile gets a writer of its own on the file, so it must take the file
+  // (as hog sessions do, see FileHasOneWriterAtATime) or it stores over the
+  // data of a writer that already has it
+  const std::string inUse = "file is open for writing by another process";
+  const MonoTypePtr xInt  = fileStructure("x", primty("int"));
+  FileRemover       files;
+
+  // a file another writer has is refused, and left as it was
+  {
+    std::string fname = files.add(mkFName());
+    std::unique_ptr<writer> w0(new writer(fname));
+    w0->define<int>("x");
+    EXPECT_TRUE(lockForWriting(w0.get()));
+    std::string before = fileBytes(fname);
+
+    EXPECT_EXCEPTION_MSG(writer(fname, WriterAccess::exclusive), std::exception, inUse);
+    EXPECT_EXCEPTION_MSG(writeFileAs(fname, xInt), std::exception, inUse);
+#if !defined(__APPLE__)
+    // (on macOS an exception can't be thrown through compiled code)
+    cc wc;
+    EXPECT_EXCEPTION_MSG(wc.define("f", "writeFile(\"" + fname + "\") :: ((file _ {vs:[int]@?}))"), std::exception, inUse);
+#endif
+    EXPECT_TRUE(fileBytes(fname) == before);
+
+    // and can be had once that writer is gone
+    w0.reset();
+    EXPECT_TRUE(writeFileAs(fname, xInt) != nullptr);
+  }
+
+  // a file writeFile has can't be taken by another writer
+  {
+    std::string fname = files.add(mkFName());
+    cc wc;
+    wc.define("f", "writeFile(\"" + fname + "\") :: ((file _ {vs:[int]@?}))");
+    wc.compileFn<void()>("f.vs <- allocateArray(10L)")();
+
+    std::unique_ptr<writer> w1(new writer(fname));
+    EXPECT_FALSE(lockForWriting(w1.get()));
+    EXPECT_EXCEPTION_MSG(writer(fname, WriterAccess::exclusive), std::exception, inUse);
+
+    // readers are not writers
+    reader r(fname);
+    EXPECT_TRUE(r.isDefined("vs"));
+  }
+
+  // the file is taken before anything is written to it: an empty file that
+  // another writer has is not initialized underneath it
+  {
+    std::string fname = files.add(mkFName());
+    FdCloser fd(::open(fname.c_str(), O_RDWR | O_CREAT | O_TRUNC, 0600));
+    EXPECT_TRUE(fd.fd >= 0);
+    EXPECT_EQ(::flock(fd.fd, LOCK_EX | LOCK_NB), 0);
+
+    EXPECT_EXCEPTION_MSG(writer(fname, WriterAccess::exclusive), std::exception, inUse);
+    EXPECT_EXCEPTION_MSG(writeFileAs(fname, xInt), std::exception, inUse);
+    struct stat sb;
+    EXPECT_EQ(::stat(fname.c_str(), &sb), 0);
+    EXPECT_EQ(static_cast<long>(sb.st_size), 0L);
+  }
+
+  // writers that don't ask for the file still share it, as they always have
+  {
+    std::string fname = files.add(mkFName());
+    std::unique_ptr<writer> w0(new writer(fname, WriterAccess::exclusive));
+    std::unique_ptr<writer> w1(new writer(fname));
+    EXPECT_FALSE(lockForWriting(w1.get()));
+    EXPECT_TRUE(lockForWriting(w0.get()));
+  }
+}
+
+TEST(Storage, WriteFileAgainInOneProcessIsTheSameWriter) {
+  // nothing closes the writer that writeFile makes, so a process that opens a
+  // file with it a second time (a definition evaluated again, a second cc)
+  // would refuse itself for as long as it ran. It gets the writer it already
+  // has instead: one writer on the file, however many times it is asked for
+  const MonoTypePtr xInt = fileStructure("x", primty("int"));
+  FileRemover       files;
+
+  std::string fname = files.add(mkFName());
+  writer* w0 = writeFileAs(fname, xInt);
+  EXPECT_TRUE(w0 == writeFileAs(fname, xInt));
+
+  // (by the file, not by the name it was opened with)
+  std::string alias = files.add(fname + ".alias");
+  EXPECT_EQ(::link(fname.c_str(), alias.c_str()), 0);
+  EXPECT_TRUE(w0 == writeFileAs(alias, xInt));
+
+  // (and to any other writer it is still taken, once)
+  EXPECT_EXCEPTION_MSG(writer(fname, WriterAccess::exclusive), std::exception, "file is open for writing by another process");
+
+  // a handle finds its fields by their place in the type the file was opened
+  // with, so the one writer can't also be had for other fields, and it holds
+  // what the file says it does (see WriteFileAgainChecksTypesAgainstTheFile)
+  EXPECT_EXCEPTION_MSG(writeFileAs(fname, fileStructure("y", primty("int"))), std::exception, "can't also be written with the fields");
+  EXPECT_EXCEPTION_MSG(writeFileAs(fname, fileStructure("x", primty("double"))), std::exception, "Required field");
+  EXPECT_FALSE(reader(fname).isDefined("y"));
+
+  // another file at the same name is another file
+  unlink(fname.c_str());
+  writer* w1 = writeFileAs(fname, xInt);
+  EXPECT_TRUE(w1 != w0);
+  EXPECT_TRUE(w0 == writeFileAs(alias, xInt));
+
+  // from scripts: two compilers, one file, and one open of it between them
+  // (a second writer would be a second descriptor on the file)
+  std::string sname = files.add(mkFName());
+  cc c0, c1;
+  c0.define("f", "writeFile(\"" + sname + "\") :: ((file _ {n:int}))");
+  EXPECT_EQ(descriptorsOn(sname), size_t(1));
+  c1.define("f", "writeFile(\"" + sname + "\") :: ((file _ {n:int}))");
+  EXPECT_EQ(descriptorsOn(sname), size_t(1));
+  c0.compileFn<void()>("f.n <- 42")();
+  EXPECT_EQ(c1.compileFn<int()>("f.n")(), 42);
+  EXPECT_TRUE(writeFileAs(sname, fileStructure("n", primty("int"))) != nullptr);
+  EXPECT_EQ(descriptorsOn(sname), size_t(1));
+}
+
+TEST(Storage, WriteFileAgainChecksTypesAgainstTheFile) {
+  // the writer that a second writeFile gets back was opened for the first
+  // one's type, so the second one's has to be checked too, and against the
+  // file, as it would be if the file were opened for it
+  FileRemover files;
+  std::string fname = files.add(mkFName());
+
+  EXPECT_TRUE(writeFileAs(fname, fileStructure("x", primty("int"))) != nullptr);
+  EXPECT_EXCEPTION_MSG(writeFileAs(fname, fileStructure("x", primty("double"))), std::exception, "Required field 'x :: double'");
+  EXPECT_EXCEPTION_MSG(writeFileAs(fname, fileStructure("x", arrayty(primty("int")))), std::exception, "Required field");
+
+  // a type is what it stands for, not what it is called: two compilers may
+  // each have their own type by one name
+  std::string oname = files.add(mkFName());
+  MonoTypePtr asInt  = fileStructure("x", primty("pr741_t", primty("int")));
+  MonoTypePtr asLong = fileStructure("x", primty("pr741_t", primty("long")));
+  EXPECT_TRUE(show(asInt) == show(asLong));
+  writer* w = writeFileAs(oname, asInt);
+  EXPECT_TRUE(w == writeFileAs(oname, asInt));
+  EXPECT_EXCEPTION_MSG(writeFileAs(oname, asLong), std::exception, "Required field");
+
+  // and the fields are the same ones in the same order
+  std::string rname = files.add(mkFName());
+  auto xy = [](const char* a, const char* b) {
+    return MonoTypePtr(Record::make(Record::Members{Record::Member(a, primty("int")), Record::Member(b, primty("int"))}));
+  };
+  writer* rw = writeFileAs(rname, xy("x", "y"));
+  EXPECT_TRUE(rw == writeFileAs(rname, xy("x", "y")));
+  EXPECT_EXCEPTION_MSG(writeFileAs(rname, xy("y", "x")), std::exception, "can't also be written with the fields");
+}
+
+// what opening a file says when it can't be opened
+template <typename F>
+static std::string failure(const F& open) {
+  try {
+    open();
+  } catch (std::exception& ex) {
+    return ex.what();
+  }
+  return "";
+}
+
+TEST(Storage, AFileThatCannotBeOpenedIsNotLeftTaken) {
+  // a writer that takes its file as it opens it, and then can't make sense of
+  // what is in it, has to give the file back: left open, it would hold the
+  // file against every other writer until the process exited, and against
+  // itself, so that the next attempt would report a file in use and not what
+  // is wrong with the file
+  FileRemover files;
+  std::string fname = files.add(mkFName());
+  {
+    // (a variable whose type can't be decoded)
+    fregion::imagefile* f = fregion::openFile(fname, false);
+    fregion::addBinding(f, "bad", fregion::bytes{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff}, fregion::findSpace(f, fregion::pagetype::data, sizeof(long), sizeof(long)));
+    fregion::closeFile(f);
+  }
+  const MonoTypePtr xInt = fileStructure("x", primty("int"));
+
+  std::string why = failure([&]() { writer w(fname, WriterAccess::exclusive); });
+  EXPECT_TRUE(!why.empty());
+  EXPECT_TRUE(why.find("open for writing") == std::string::npos);
+
+  EXPECT_TRUE(failure([&]() { writer w(fname, WriterAccess::exclusive); }) == why);
+  EXPECT_TRUE(failure([&]() { writeFileAs(fname, xInt); }) == why);
+  EXPECT_TRUE(failure([&]() { writeFileAs(fname, xInt); }) == why);
+  EXPECT_TRUE(failure([&]() { writer w(fname); }) == why);
+  EXPECT_TRUE(failure([&]() { reader r(fname); }) == why);
+  EXPECT_EQ(descriptorsOn(fname), size_t(0));
+
+  // and anybody can have it
+  FdCloser fd(::open(fname.c_str(), O_RDWR));
+  EXPECT_TRUE(fd.fd >= 0);
+  EXPECT_EQ(::flock(fd.fd, LOCK_EX | LOCK_NB), 0);
+}
+
+TEST(Storage, AForkedChildDoesNotGiveUpItsParentsFile) {
+  // a process forked from one that has a file (and not replaced by exec, which
+  // closes the file) shares the open file, and so the lock on it. Closing its
+  // copy of the writer must not unlock the file under the writer in the parent
+  const std::string inUse = "file is open for writing by another process";
+  FileRemover files;
+  std::string fname = files.add(mkFName());
+
+  std::unique_ptr<writer> w(new writer(fname, WriterAccess::exclusive));
+  *w->define<int>("x") = 42; // (and left mapped)
+
+  pid_t child = fork();
+  if (child == 0) {
+    w.reset();
+    _exit(0);
+  }
+  EXPECT_TRUE(child > 0);
+  int  status = -1;
+  bool exited = false;
+  for (size_t i = 0; i < 1000 && !exited; ++i) {
+    pid_t r = ::waitpid(child, &status, WNOHANG);
+    exited  = r == child || (r < 0 && errno != EINTR);
+    if (!exited) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+  }
+  if (!exited) {
+    ::kill(child, SIGKILL);
+    ::waitpid(child, &status, 0);
+  }
+  EXPECT_TRUE(exited && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+
+  EXPECT_EXCEPTION_MSG(writer(fname, WriterAccess::exclusive), std::exception, inUse);
+  EXPECT_TRUE(lockForWriting(w.get()));
+
+  // closing the writer does give it up, though data out of the file was
+  // still mapped when it was closed
+  w.reset();
+  FdCloser fd(::open(fname.c_str(), O_RDWR));
+  EXPECT_TRUE(fd.fd >= 0);
+  EXPECT_EQ(::flock(fd.fd, LOCK_EX | LOCK_NB), 0);
+}
+
+// whether any part of a file is mapped into this process (where that can be known)
+// (by the file's inode and not its name: writers that are never closed, as
+//  writeFile's are, keep mappings of files that had this name before it)
+static bool isMapped(const std::string& path) {
+  struct stat sb;
+  if (::stat(path.c_str(), &sb) != 0) {
+    return false;
+  }
+  std::ifstream maps("/proc/self/maps");
+  std::string   line;
+  while (std::getline(maps, line)) {
+    // address perms offset dev inode path
+    std::istringstream fields(line);
+    std::string        address, perms, offset, dev, mpath;
+    unsigned long long inode = 0;
+    if ((fields >> address >> perms >> offset >> dev >> inode >> mpath) && inode == static_cast<unsigned long long>(sb.st_ino) && mpath == path) {
+      return true;
+    }
+  }
+  return false;
+}
+
+TEST(Storage, ClosingAFileUnmapsEveryMappingOfIt) {
+  // a mapping that is too small for what is asked of it next is replaced by a
+  // larger one from the same page, while data out of the first may still be
+  // in use. The first has to be unmapped when the file is closed all the same:
+  // on Linux a mapping keeps the file open, and a lock on the file with it
+  FileRemover files;
+  std::string fname = files.add(mkFName());
+
+  const uint16_t v = HFREGION_CURRENT_FILE_FORMAT_VERSION;
+  fregion::imagefile* f = fregion::openFile(fname, false, v, v, 1 /* map no more than is asked for */, true);
+  try {
+    size_t at = fregion::findSpace(f, fregion::pagetype::data, 3 * f->page_size, 1);
+    EXPECT_EQ(at % f->page_size, size_t(0));
+
+    char* small = fregion::mapFileData(f, at, f->page_size);
+    small[0] = 'x';
+    EXPECT_EQ(f->supersededMappings.size(), size_t(0));
+
+    char* large = fregion::mapFileData(f, at, 3 * f->page_size);
+    EXPECT_TRUE(large != small);
+    EXPECT_EQ(f->supersededMappings.size(), size_t(1));
+    EXPECT_TRUE(small[0] == 'x' && large[0] == 'x'); // (both still mapped)
+
+    // giving back what came out of the first mapping leaves the second in place
+    fregion::unmapFileData(f, small, f->page_size);
+    large[2 * f->page_size] = 'y';
+    EXPECT_TRUE(large[0] == 'x');
+#if defined(__linux__)
+    EXPECT_TRUE(isMapped(fname)); // (so that it means something that it isn't, below)
+#endif
+  } catch (...) {
+    fregion::closeFile(f);
+    throw;
+  }
+  fregion::closeFile(f);
+
+  EXPECT_FALSE(isMapped(fname));
+  FdCloser fd(::open(fname.c_str(), O_RDWR));
+  EXPECT_TRUE(fd.fd >= 0);
+  EXPECT_EQ(::flock(fd.fd, LOCK_EX | LOCK_NB), 0);
+}
+
+TEST(Storage, FilesAreNotInheritedByChildren) {
+  // a process started by this one (pexec, spawn) has no use for a storage
+  // file's descriptor, and one that kept a writer's would keep the lock that
+  // the writer took for as long as it ran -- after the writer's own process
+  // had exited, so that nothing could write the file again until the child
+  // was gone too. The descriptor is closed by exec.
+  FileRemover files;
+  std::string fname = files.add(mkFName());
+
+  std::unique_ptr<writer> w(new writer(fname, WriterAccess::exclusive));
+  int wflags = ::fcntl(w->unsafeGetFD(), F_GETFD);
+  EXPECT_TRUE(wflags != -1 && (wflags & FD_CLOEXEC) != 0);
+  w->define<int>("x");
+  w.reset();
+
+  std::unique_ptr<writer> sw(new writer(fname));
+  int swflags = ::fcntl(sw->unsafeGetFD(), F_GETFD);
+  EXPECT_TRUE(swflags != -1 && (swflags & FD_CLOEXEC) != 0);
+  sw.reset();
+
+  reader r(fname);
+  int rflags = ::fcntl(r.unsafeGetFD(), F_GETFD);
+  EXPECT_TRUE(rflags != -1 && (rflags & FD_CLOEXEC) != 0);
 }
 
 TEST(Storage, Create) {
@@ -595,6 +1687,66 @@ TEST(Storage, StoredTypesWithEmbeddedExpressionsAreRefused) {
       unlink(fname.c_str());
       throw;
     }
+  }
+}
+
+// Compiling a field access on a file must not cost in proportion to the size
+// of the file's root record. Structured log files can have hundreds of series,
+// and each access also tries generic SLookup instances (shorthand an
+// application might define, like "pt"/"pa"/"dn" here), which fail to unify.
+// The type checker used to render the whole file type into the message of each
+// of those failures, only for the instance search to discard it, so the cost
+// of an access grew with the width of the file's record.
+//
+// This counts rather than times: the accesses must raise unification failures
+// (or the test is checking nothing) and must render none of their messages.
+TEST(Storage, FieldAccessRendersNoDiscardedUnificationFailures) {
+  const size_t seriesCount = 24;
+  const size_t accesses    = 12;
+
+  std::string fname = mkFName();
+  try {
+    std::ostringstream fty;
+    fty << "((file _ {";
+    for (size_t i = 0; i < seriesCount; ++i) {
+      fty << (i == 0 ? "" : ", ") << "s" << i << ":[";
+      switch (i % 3) {
+      case 0:  fty << "{time:long, px" << i << ":double, qty" << i << ":long, side:|buy, sell|}"; break;
+      case 1:  fty << "(long * |ok" << i << ":int, err" << i << ":[char]@?|)"; break;
+      default: fty << "([char]@? * byte)"; break;
+      }
+      fty << "]@?";
+    }
+    fty << "}))";
+
+    {
+      cc wc;
+      wc.define("f", "writeFile(\"" + fname + "\") :: " + fty.str());
+    }
+
+    cc rc;
+    rc.define("g", "inputFile :: (LoadFile \"" + fname + "\" w) => w");
+    compile(&rc, rc.readModule(
+      "instance SLookup t \"pt\" () where\n  slookup _ = ()\n"
+      "instance SLookup t \"pa\" () where\n  slookup _ = ()\n"
+      "instance SLookup [(()+t)] \"dn\" [t] where\n  slookup = dropNulls\n"));
+
+    size_t raised   = unify_type_mismatch::raised();
+    size_t rendered = unify_type_mismatch::rendered();
+    for (size_t j = 0; j < accesses; ++j) {
+      rc.define("a" + str::from(j), "g.s" + str::from((j * 7) % seriesCount));
+    }
+    raised   = unify_type_mismatch::raised()   - raised;
+    rendered = unify_type_mismatch::rendered() - rendered;
+
+    // at least one failed candidate per access
+    EXPECT_TRUE(raised >= accesses);
+    EXPECT_EQ(rendered, size_t(0));
+
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
   }
 }
 
@@ -2895,6 +4047,148 @@ template <typename T, typename F>
     closeFile(f);
   }
 
+// does a script's read of the series in the file at 'path' end in the error
+// for a corrupt model?
+//
+// The read is made in a child process, because the error can't always be
+// delivered: libgcc 13.1-13.3 and 14.1-14.2 can lose track of unwind info that
+// is registered at run time, as it is for compiled code (GCC PR119151, fixed
+// in 13.4, 14.3 and 15.1).  Once an earlier registration has been removed, a
+// later one whose code spans the address the earlier one started at is found
+// only for addresses below it.  An exception that meets a frame above that
+// address finds no way past it and std::terminate is called instead.  Ubuntu
+// 24.04 ships libgcc 14.2, and there this read is lost in about one run in
+// ten on some machines.  (On macOS with some LLVM versions no exception gets
+// through compiled code.)
+//
+// So the child also accepts the error in its terminate handler, but only if
+// the unwinder can't walk from there to the frame that made the read.  If it
+// can, then something other than lost unwind info stopped the error (it left
+// a noexcept function, say) and that is a failure.  (Not on macOS, where a
+// backtrace gets past compiled code that an exception does not.)
+//
+// What this gives up: a run where the error is refused but can't be delivered
+// passes, with only a line of output to show for it.  Whether an error gets
+// through compiled code at all is checked in process elsewhere (as in Arrays,
+// except on macOS); here the question is whether the read is refused.
+//
+// The child is a fork of this process rather than a new program, so it could
+// hang on a lock that a thread of an earlier test group held at the fork.
+// Those threads sit idle in accept/read; a hang is reported as a failure.
+// The child leaves by _exit, so a coverage build doesn't count what it ran.
+struct ScriptReadChild {
+  enum { Refused = 40, NotRefused, OtherError, RefusedButNotDelivered, StoppedShortOfCaller };
+  static constexpr const char* expect = "Corrupt compressed series model";
+
+  // an address in the frame that makes the read: its frame address, which the
+  // frames beneath it lie at or below and which its own CFA (its caller's stack
+  // pointer at the call) lies above, whichever function 'run' is compiled into.
+  // (Not the address of a local: under AddressSanitizer a local whose address
+  // is kept can be moved off the stack, and then says nothing about frames.)
+  static inline const char* callerMark = nullptr;
+
+#if !defined(__APPLE__)
+  static _Unwind_Reason_Code reachesCaller(struct _Unwind_Context* ctx, void* reached) {
+    // (strictly above: a frame called from the marked one may start right at it)
+    if (reinterpret_cast<const char*>(_Unwind_GetCFA(ctx)) > callerMark) {
+      *static_cast<bool*>(reached) = true;
+      return _URC_NORMAL_STOP;
+    }
+    return _URC_NO_REASON;
+  }
+#endif
+
+  [[noreturn]] static void terminated() {
+    int r = OtherError;
+    try {
+      if (auto e = std::current_exception()) std::rethrow_exception(e);
+    } catch (std::exception& ex) {
+      if (strstr(ex.what(), expect) != nullptr) {
+        bool reached = false;
+#if !defined(__APPLE__)
+        _Unwind_Backtrace(&reachesCaller, &reached);
+#endif
+        r = reached ? StoppedShortOfCaller : RefusedButNotDelivered;
+      }
+    } catch (...) {
+    }
+    _exit(r);
+  }
+
+  [[noreturn]] static void run(const std::string& path) {
+    callerMark = static_cast<const char*>(__builtin_frame_address(0));
+    std::set_terminate(&terminated);
+
+    int r = OtherError;
+    try {
+      // (a compiler per file, since each of these files has the same type)
+      hobbes::cc c;
+      c.define("cdb", "inputFile::(LoadFile \"" + path + "\" w)=>w");
+      c.compileFn<long()>("size(cdb.xs[0:])")();
+      r = NotRefused;
+    } catch (std::exception& ex) {
+      if (strstr(ex.what(), expect) != nullptr) r = Refused;
+    } catch (...) {
+    }
+    _exit(r);
+  }
+};
+
+static bool scriptReadIsRefused(const std::string& path) {
+  std::cout.flush();
+  std::cerr.flush();
+  pid_t pid = fork();
+  if (pid == -1) {
+    std::cout << "      (failed to fork: " << strerror(errno) << ")" << std::endl;
+    return false;
+  }
+  if (pid == 0) {
+    ScriptReadChild::run(path);
+  }
+
+  // (a child that hangs is a failure rather than a hung test run)
+  int ws = 0;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(120);
+  for (;;) {
+    pid_t w = waitpid(pid, &ws, WNOHANG);
+    if (w == pid) break;
+    if (w == -1 && errno != EINTR) {
+      const int err = errno;
+      // (it can't be waited for, so stop it and reap it as far as that can be
+      // done; unless there is no such child, when the pid may be another's)
+      if (err != ECHILD) {
+        kill(pid, SIGKILL);
+        while (waitpid(pid, &ws, 0) == -1 && errno == EINTR) { }
+      }
+      std::cout << "      (failed to wait for the script read: " << strerror(err) << ")" << std::endl;
+      return false;
+    }
+    if (std::chrono::steady_clock::now() >= deadline) {
+      kill(pid, SIGKILL);
+      while (waitpid(pid, &ws, 0) == -1 && errno == EINTR) { }
+      std::cout << "      (the script read did not finish)" << std::endl;
+      return false;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+
+  const int r = WIFEXITED(ws) ? WEXITSTATUS(ws) : -1;
+  if (r == ScriptReadChild::Refused) return true;
+  if (r == ScriptReadChild::RefusedButNotDelivered) {
+    std::cout << "      (script read refused, but the error could not be thrown through compiled code)" << std::endl;
+    return true;
+  }
+  std::cout << "      (script read of a corrupt model: "
+            << (r == ScriptReadChild::NotRefused ? std::string("no error")
+                : r == ScriptReadChild::OtherError ? std::string("an unexpected error")
+                : r == ScriptReadChild::StoppedShortOfCaller ? std::string("the error was thrown but stopped short of the caller")
+                : WIFSIGNALED(ws) ? "the reader was killed by signal " + std::to_string(WTERMSIG(ws))
+                : WIFEXITED(ws) ? "the reader exited with unexpected status " + std::to_string(WEXITSTATUS(ws))
+                : "the reader ended with unexpected wait status " + std::to_string(ws))
+            << ")" << std::endl;
+  return false;
+}
+
 static size_t readCFModelTests(const std::string& fname) {
   hobbes::fregion::creader r(fname);
   auto& xs = r.series<CFModelTest>("xs");
@@ -3001,17 +4295,8 @@ TEST(Storage, CFRegionRejectsCorruptModelFrequencies) {
     EXPECT_EQ(readCFModelTests(fname), size_t(2));
 
     // and the reader for scripts refuses them as well
-    // (a compiler per file, since each of these files has the same type)
-#if !defined(__APPLE__)
-    // (on macOS an exception can't be thrown through compiled code)
-    auto scriptRead = [](const std::string& path) {
-      hobbes::cc c;
-      c.define("cdb", "inputFile::(LoadFile \"" + path + "\" w)=>w");
-      return c.compileFn<long()>("size(cdb.xs[0:])")();
-    };
-    EXPECT_EXCEPTION_MSG(scriptRead(wide), std::exception, "Corrupt compressed series model");
-    EXPECT_EXCEPTION_MSG(scriptRead(late), std::exception, "Corrupt compressed series model");
-#endif
+    EXPECT_TRUE(scriptReadIsRefused(wide));
+    EXPECT_TRUE(scriptReadIsRefused(late));
 
     cleanup();
   } catch (...) {

@@ -27,6 +27,7 @@
 #include <sys/stat.h>
 
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -55,6 +56,18 @@ public:
 private:
   int fd;
 };
+
+// how many descriptors this process has open (among the first 1024):
+// unchanged across code that closes everything it opens
+int openDescriptors() {
+  int n = 0;
+  for (int fd = 0; fd < 1024; ++fd) {
+    if (fcntl(fd, F_GETFD) != -1) {
+      ++n;
+    }
+  }
+  return n;
+}
 
 uint32_t boundIPv4Address(int fd) {
   sockaddr_in address = {};
@@ -95,6 +108,81 @@ int connectHTTPClient(int listener) {
   return client;
 }
 
+// Run the event loop for one batch of events, or for about a second if there
+// are none. (Without a stop function stepEventLoop waits for an event however
+// long that takes on kqueue, whatever timeout it is given.)
+void stepEventLoopBriefly() {
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+  stepEventLoop(100, [deadline]() { return std::chrono::steady_clock::now() >= deadline; });
+}
+
+void recordRequestHeaders(const HTTPRequest &req, int, void *ud) {
+  static_cast<std::vector<HTTPRequest::Headers>*>(ud)->push_back(req.headers);
+}
+
+// What the server sent back, waiting no longer than the time given: "" if
+// that was nothing (it closed the connection, or has not answered).
+std::string receiveWithin(int client, int milliseconds) {
+  pollfd p = {};
+  p.fd = client;
+  p.events = POLLIN;
+  if (poll(&p, 1, milliseconds) <= 0) {
+    return "";
+  }
+  char response[512];
+  const ssize_t n = recv(client, response, sizeof(response), 0);
+  return n > 0 ? std::string(response, static_cast<size_t>(n)) : std::string();
+}
+
+// Send a whole request and run the event loop until the server has answered
+// or closed the connection, for a few seconds at most.
+std::string answerTo(int listener, const std::string& request) {
+  int client = connectHTTPClient(listener);
+  if (send(client, request.data(), request.size(), 0) != static_cast<ssize_t>(request.size())) {
+    close(client);
+    throw std::runtime_error("Unable to send an HTTP request");
+  }
+  // the answer takes a moment to cross loopback after the step that sent it:
+  // wait that moment for it before stepping again, since a step with nothing
+  // to do lasts its whole second
+  pollfd p = {};
+  p.fd = client;
+  p.events = POLLIN;
+  for (int i = 0; i < 6; ++i) {
+    stepEventLoopBriefly();
+    if (poll(&p, 1, 10) > 0) {
+      break;
+    }
+  }
+  const std::string response = receiveWithin(client, 0);
+  close(client);
+  return response;
+}
+
+bool isUnauthorized(const std::string& response) {
+  return response.compare(0, 25, "HTTP/1.1 401 Unauthorized") == 0;
+}
+
+// an authenticator that notes what it was shown and answers as it is told to
+struct AuthenticatorLog {
+  bool        allow = false;
+  int         calls = 0;
+  size_t      bodyBytesSeen = 0;
+  std::string method;
+  std::string document;
+  std::string contentLength;
+};
+bool loggingAuthenticator(const HTTPRequest &req, void *ud) {
+  auto* log = static_cast<AuthenticatorLog*>(ud);
+  ++log->calls;
+  log->bodyBytesSeen += req.data.size();
+  log->method = req.method;
+  log->document = req.document;
+  auto cl = req.headers.find("Content-Length");
+  log->contentLength = cl == req.headers.end() ? "" : cl->second;
+  return log->allow;
+}
+
 } // namespace
 
 TEST(HTTP, bindsToLoopbackByDefault) {
@@ -102,10 +190,272 @@ TEST(HTTP, bindsToLoopbackByDefault) {
   EXPECT_EQ(boundIPv4Address(defaultListener.get()),
             static_cast<uint32_t>(INADDR_LOOPBACK));
 
-  RegisteredHTTPListener explicitListener(
-      installHTTPD("0.0.0.0", 0, &ignoreRequest));
-  EXPECT_EQ(boundIPv4Address(explicitListener.get()),
+  RegisteredHTTPListener explicitLoopback(
+      installHTTPD("127.0.0.1", 0, &ignoreRequest));
+  EXPECT_EQ(boundIPv4Address(explicitLoopback.get()),
+            static_cast<uint32_t>(INADDR_LOOPBACK));
+}
+
+// STRFR-433922: without an authenticator nothing but loopback can be bound,
+// whatever the host string says.
+TEST(HTTP, RefusesAnUnauthenticatedNonLoopbackListener) {
+  // the refusal names the address that would have been bound
+  EXPECT_EXCEPTION_MSG(installHTTPD("0.0.0.0", 0, &ignoreRequest),
+                       std::runtime_error,
+                       "installHTTPD: refusing an unauthenticated listener on "
+                       "non-loopback address 0.0.0.0 (host '0.0.0.0'); supply "
+                       "an HTTPRequestAuthenticator");
+  // no host is every interface
+  EXPECT_EXCEPTION_MSG(installHTTPD("", 0, &ignoreRequest),
+                       std::runtime_error,
+                       "non-loopback address 0.0.0.0 (host '')");
+  EXPECT_EXCEPTION(installHTTPD("0.0.0.0", 0, &ignoreRequest, nullptr,
+                                nullptr, nullptr));
+}
+
+// Nothing is left listening by a refusal: the address is refused before a
+// socket is made for it. (That it is refused before listen(), and not after
+// as it once was, is not something a test can see from outside.)
+TEST(HTTP, ARefusedListenerLeavesNoSocketBehind) {
+  const int openBefore = openDescriptors();
+  for (int i = 0; i < 3; ++i) {
+    EXPECT_EXCEPTION(installHTTPD("0.0.0.0", 0, &ignoreRequest));
+  }
+  EXPECT_EQ(openDescriptors(), openBefore);
+}
+
+// A name is bound on the loopback address it has (other addresses are passed
+// over, not refused), and any address in 127.0.0.0/8 is loopback.
+TEST(HTTP, UnauthenticatedListenerBindsTheLoopbackAddressOfAName) {
+  RegisteredHTTPListener named(installHTTPD("localhost", 0, &ignoreRequest));
+  EXPECT_EQ(boundIPv4Address(named.get()) >> 24, static_cast<uint32_t>(127));
+
+  RegisteredHTTPListener first(installHTTPD("127.0.0.1", 0, &ignoreRequest));
+  EXPECT_EQ(boundIPv4Address(first.get()), static_cast<uint32_t>(INADDR_LOOPBACK));
+}
+
+TEST(HTTP, AuthenticatedListenerMayBindAnyInterface) {
+  HTTPSharedSecret secret{"X-Hobbes-Proxy-Secret", "s3cret"};
+  RegisteredHTTPListener listener(
+      installHTTPD("0.0.0.0", 0, &ignoreRequest, nullptr,
+                   &httpSharedSecretAuthenticator, &secret));
+  EXPECT_EQ(boundIPv4Address(listener.get()),
             static_cast<uint32_t>(INADDR_ANY));
+}
+
+TEST(HTTP, SharedSecretAuthenticatorNeverAcceptsAnEmptySecret) {
+  HTTPRequest request;
+  request.headers["X-Hobbes-Proxy-Secret"] = "";
+  HTTPSharedSecret empty{"X-Hobbes-Proxy-Secret", ""};
+  EXPECT_TRUE(!httpSharedSecretAuthenticator(request, &empty));
+  EXPECT_TRUE(!httpSharedSecretAuthenticator(request, nullptr));
+
+  request.headers["X-Hobbes-Proxy-Secret"] = "s3cret";
+  HTTPSharedSecret secret{"X-Hobbes-Proxy-Secret", "s3cret"};
+  EXPECT_TRUE(httpSharedSecretAuthenticator(request, &secret));
+}
+
+// The authenticator runs before the handler: a request without the secret is
+// answered 401 and never dispatched; one with it reaches the handler.
+TEST(HTTP, AuthenticatorGatesEveryRequestBeforeDispatch) {
+  int requests = 0;
+  HTTPSharedSecret secret{"X-Hobbes-Proxy-Secret", "s3cret"};
+  RegisteredHTTPListener listener(
+      installHTTPD("127.0.0.1", 0, &countRequest, &requests,
+                   &httpSharedSecretAuthenticator, &secret));
+
+  for (const std::string& headers : {
+           std::string(""),
+           std::string("X-Hobbes-Proxy-Secret: wrong\r\n"),
+           std::string("X-Hobbes-Proxy-Secret: s3cre\r\n")}) {
+    int client = connectHTTPClient(listener.get());
+    const std::string request = "GET /static.txt HTTP/1.1\r\n" + headers + "\r\n";
+    EXPECT_EQ(send(client, request.data(), request.size(), 0),
+              static_cast<ssize_t>(request.size()));
+    EXPECT_TRUE(stepEventLoop(1000)); // accept
+    EXPECT_TRUE(stepEventLoop(1000)); // authenticate the completed request
+    char response[64] = {};
+    const ssize_t n = recv(client, response, sizeof(response) - 1, 0);
+    EXPECT_TRUE(n > 0);
+    EXPECT_EQ(std::string(response).substr(0, 25),
+              std::string("HTTP/1.1 401 Unauthorized"));
+    close(client);
+  }
+  EXPECT_EQ(requests, 0);
+
+  int client = connectHTTPClient(listener.get());
+  const std::string request =
+      "GET / HTTP/1.1\r\nx-hobbes-proxy-secret: s3cret\r\n\r\n";
+  EXPECT_EQ(send(client, request.data(), request.size(), 0),
+            static_cast<ssize_t>(request.size()));
+  EXPECT_TRUE(stepEventLoop(1000)); // accept
+  EXPECT_TRUE(stepEventLoop(1000)); // dispatch the authenticated request
+  EXPECT_EQ(requests, 1);
+  close(client);
+}
+
+// The authenticator runs when the headers are complete, before any of the
+// body is read: a client that is turned away has not made the server wait
+// for, or hold, the megabyte it says is coming.
+TEST(HTTP, AuthenticatesBeforeReadingTheBody) {
+  std::vector<std::string> bodies;
+  AuthenticatorLog log;
+  RegisteredHTTPListener listener(
+      installHTTPD("127.0.0.1", 0, &recordRequestBody, &bodies,
+                   &loggingAuthenticator, &log));
+
+  {
+    int client = connectHTTPClient(listener.get());
+    const std::string headers =
+        "POST /upload HTTP/1.1\r\nContent-Length: 1048576\r\n\r\n";
+    EXPECT_EQ(send(client, headers.data(), headers.size(), 0),
+              static_cast<ssize_t>(headers.size()));
+    for (int i = 0; i < 6 && log.calls == 0; ++i) {
+      stepEventLoopBriefly();
+    }
+    EXPECT_EQ(log.calls, 1);
+    EXPECT_EQ(log.method, std::string("POST"));
+    EXPECT_EQ(log.document, std::string("/upload"));
+    EXPECT_EQ(log.contentLength, std::string("1048576"));
+    EXPECT_EQ(log.bodyBytesSeen, static_cast<size_t>(0));
+    // answered, with not a byte of the body sent
+    EXPECT_TRUE(isUnauthorized(receiveWithin(client, 2000)));
+    // and the connection is closed, not held open for the body
+    EXPECT_EQ(receiveWithin(client, 2000), std::string());
+    EXPECT_TRUE(bodies.empty());
+    close(client);
+  }
+
+  // a request that is let through is authenticated once, on its headers, and
+  // its body then reaches the handler whole
+  log = AuthenticatorLog();
+  log.allow = true;
+  {
+    int client = connectHTTPClient(listener.get());
+    const std::string headers =
+        "POST /upload HTTP/1.1\r\nContent-Length: 5\r\n\r\n";
+    EXPECT_EQ(send(client, headers.data(), headers.size(), 0),
+              static_cast<ssize_t>(headers.size()));
+    for (int i = 0; i < 6 && log.calls == 0; ++i) {
+      stepEventLoopBriefly();
+    }
+    EXPECT_EQ(log.calls, 1);
+    EXPECT_TRUE(bodies.empty());
+
+    EXPECT_EQ(send(client, "hello", 5, 0), static_cast<ssize_t>(5));
+    for (int i = 0; i < 6 && bodies.empty(); ++i) {
+      stepEventLoopBriefly();
+    }
+    EXPECT_EQ(log.calls, 1);
+    EXPECT_EQ(log.bodyBytesSeen, static_cast<size_t>(0));
+    EXPECT_EQ(bodies.size(), static_cast<size_t>(1));
+    if (!bodies.empty()) {
+      EXPECT_EQ(bodies[0], std::string("hello"));
+    }
+    close(client);
+  }
+}
+
+// A refused request that did send its body (in the same write as its
+// headers, as clients do) still gets its answer.
+TEST(HTTP, AnswersARefusedRequestThatCameWithItsBody) {
+  int requests = 0;
+  HTTPSharedSecret secret{"X-Hobbes-Proxy-Secret", "s3cret"};
+  RegisteredHTTPListener listener(
+      installHTTPD("127.0.0.1", 0, &countRequest, &requests,
+                   &httpSharedSecretAuthenticator, &secret));
+
+  const std::string body(3000, 'x');
+  EXPECT_TRUE(isUnauthorized(answerTo(
+      listener.get(), "POST / HTTP/1.1\r\nContent-Length: 3000\r\n\r\n" + body)));
+  EXPECT_EQ(requests, 0);
+}
+
+// A header name sent more than once is one header to the authenticator and
+// to the handler alike, so there is no choosing which value each one sees.
+TEST(HTTP, JoinsRepeatedHeadersWhateverTheirCase) {
+  std::vector<HTTPRequest::Headers> seen;
+  RegisteredHTTPListener listener(installHTTPD(0, &recordRequestHeaders, &seen));
+
+  answerTo(listener.get(),
+           "GET / HTTP/1.1\r\nX-Tag: a\r\nOther: 1\r\nx-tag:  b \r\nX-TAG: c\r\n\r\n");
+  EXPECT_EQ(seen.size(), static_cast<size_t>(1));
+  if (!seen.empty()) {
+    EXPECT_EQ(seen[0].size(), static_cast<size_t>(2));
+    EXPECT_EQ(seen[0]["X-Tag"], std::string("a, b, c"));
+    EXPECT_EQ(seen[0]["Other"], std::string("1"));
+  }
+}
+
+// ... which means a repeated secret header is never the secret, whichever of
+// its values is the right one and however each is spelled.
+TEST(HTTP, RefusesARequestThatRepeatsTheSecretHeader) {
+  int requests = 0;
+  HTTPSharedSecret secret{"X-Hobbes-Proxy-Secret", "s3cret"};
+  RegisteredHTTPListener listener(
+      installHTTPD("127.0.0.1", 0, &countRequest, &requests,
+                   &httpSharedSecretAuthenticator, &secret));
+
+  for (const std::string& headers : {
+           std::string("X-Hobbes-Proxy-Secret: wrong\r\nX-Hobbes-Proxy-Secret: s3cret\r\n"),
+           std::string("X-Hobbes-Proxy-Secret: s3cret\r\nX-Hobbes-Proxy-Secret: wrong\r\n"),
+           std::string("x-hobbes-proxy-secret: wrong\r\nX-Hobbes-Proxy-Secret: s3cret\r\n"),
+           std::string("X-Hobbes-Proxy-Secret: s3cret\r\nx-hobbes-proxy-secret: wrong\r\n"),
+           std::string("X-HOBBES-PROXY-SECRET: s3cret\r\nx-hobbes-proxy-secret: s3cret\r\n"),
+           std::string("X-Hobbes-Proxy-Secret: s3cret\r\nX-Hobbes-Proxy-Secret:\r\n")}) {
+    EXPECT_TRUE(isUnauthorized(
+        answerTo(listener.get(), "GET / HTTP/1.1\r\n" + headers + "\r\n")));
+  }
+  EXPECT_EQ(requests, 0);
+
+  // whitespace around the one value sent is not part of it
+  EXPECT_EQ(answerTo(listener.get(),
+                     "GET / HTTP/1.1\r\nX-Hobbes-Proxy-Secret: \t s3cret \t\r\n\r\n"),
+            std::string());
+  EXPECT_EQ(requests, 1);
+}
+
+// Two lengths are no length: the body is not read by whichever one the map
+// happens to give first.
+TEST(HTTP, RejectsARepeatedContentLengthWithoutDispatch) {
+  int requests = 0;
+  RegisteredHTTPListener listener(installHTTPD(0, &countRequest, &requests));
+
+  for (const std::string& headers : {
+           std::string("Content-Length: 5\r\nContent-Length: 5\r\n"),
+           std::string("Content-Length: 5\r\ncontent-length: 1\r\n"),
+           std::string("content-length: 0\r\nContent-Length: 5\r\n")}) {
+    answerTo(listener.get(), "POST / HTTP/1.1\r\n" + headers + "\r\nhello");
+  }
+  EXPECT_EQ(requests, 0);
+}
+
+// The comparison is of every byte: a secret with whitespace at an end is a
+// different secret. (Off the wire a header value never has any, so such a
+// secret matches nothing; httpd.H says to strip it when loading it.)
+TEST(HTTP, ComparesTheSecretExactlyAndRefusesAnAmbiguousHeader) {
+  HTTPRequest request;
+  request.headers["X-Hobbes-Proxy-Secret"] = "s3cret";
+  EXPECT_TRUE(httpHeaderMatches(request, "x-hobbes-proxy-secret", "s3cret"));
+  EXPECT_TRUE(!httpHeaderMatches(request, "X-Hobbes-Proxy-Secret", "s3cret "));
+  EXPECT_TRUE(!httpHeaderMatches(request, "X-Hobbes-Proxy-Secret", " s3cret"));
+  EXPECT_TRUE(!httpHeaderMatches(request, "X-Hobbes-Proxy-Secret", "s3cret\n"));
+  EXPECT_TRUE(!httpHeaderMatches(request, "X-Hobbes-Proxy-Secret", ""));
+  request.headers["X-Hobbes-Proxy-Secret"] = "s3cret ";
+  EXPECT_TRUE(!httpHeaderMatches(request, "X-Hobbes-Proxy-Secret", "s3cret"));
+
+  // a request built by hand can hold the name under two spellings; whichever
+  // of them is right, the pair is not taken for the secret
+  HTTPSharedSecret secret{"X-Hobbes-Proxy-Secret", "s3cret"};
+  for (const auto& values : {std::make_pair("s3cret", "wrong"),
+                             std::make_pair("wrong", "s3cret"),
+                             std::make_pair("s3cret", "s3cret")}) {
+    HTTPRequest twice;
+    twice.headers["X-Hobbes-Proxy-Secret"] = values.first;
+    twice.headers["x-hobbes-proxy-secret"] = values.second;
+    EXPECT_TRUE(!httpHeaderMatches(twice, "X-Hobbes-Proxy-Secret", "s3cret"));
+    EXPECT_TRUE(!httpSharedSecretAuthenticator(twice, &secret));
+  }
 }
 
 TEST(HTTP, matchesSecretHeadersCaseInsensitively) {
@@ -263,18 +613,6 @@ std::string readAll(int fd) {
     r.append(buf, static_cast<size_t>(n));
   }
   return r;
-}
-
-// how many descriptors this process has open (among the first 1024):
-// unchanged across code that closes everything it opens
-int openDescriptors() {
-  int n = 0;
-  for (int fd = 0; fd < 1024; ++fd) {
-    if (fcntl(fd, F_GETFD) != -1) {
-      ++n;
-    }
-  }
-  return n;
 }
 
 // Run f on another thread and say whether it finished in time. A thread that

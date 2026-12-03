@@ -15,6 +15,8 @@
 #include <functional>
 #include <atomic>
 #include <thread>
+#include <type_traits>
+#include <utility>
 #include <pthread.h>
 
 using namespace hobbes;
@@ -52,6 +54,134 @@ TEST(TypeInf, UnificationPreservesDecodedLayoutAttributes) {
     Record::make(list(Record::Member("x", tvar("a"), 0))),
     Record::make(list(Record::Member("x", tvar("a"), 8))));
   rejects(Prim::make("int"), Prim::make("int", primty("long")));
+}
+
+// unify_type_mismatch renders its message only when what() is called; it must
+// read as it did when rendered at the throw, with the types substituted as
+// they stood then, even once the unifier has moved on or is gone
+TEST(TypeInf, UnifyMismatchMessageIsRenderedFaithfully) {
+  // 'x' is bound to an array of 'y', and 'y' is unbound when the failure is
+  // raised, so the message shows a variable there (named 'a' by show)
+  const std::string atTheThrow = "Cannot unify types: [a] != long";
+
+  // 'y' is bound after the failure and before the message is first read, with
+  // the unifier still alive: substituting at the read would say [int]
+  {
+    MonoTypeUnifier u(std::make_shared<TEnv>());
+    mgu(tvar("x"), arrayty(tvar("y")), &u);
+    bool raised = false;
+    try {
+      mgu(tvar("x"), primty("long"), &u);
+    } catch (std::exception& ex) {
+      raised = true;
+      EXPECT_TRUE(dynamic_cast<unify_type_mismatch*>(&ex) != nullptr);
+      mgu(tvar("y"), primty("int"), &u);
+      EXPECT_EQ(show(u.substitute(tvar("x"))), std::string("[int]"));
+      EXPECT_EQ(std::string(ex.what()), atTheThrow);
+      EXPECT_EQ(std::string(ex.what()), atTheThrow);
+    }
+    EXPECT_TRUE(raised);
+  }
+
+  // and the same with the unifier gone by the time the message is read
+  std::string msg;
+  try {
+    MonoTypeUnifier u(std::make_shared<TEnv>());
+    mgu(tvar("x"), arrayty(tvar("y")), &u);
+    try {
+      mgu(tvar("x"), primty("long"), &u);
+    } catch (std::runtime_error&) {
+      mgu(tvar("y"), primty("int"), &u);
+      throw;
+    }
+  } catch (std::exception& ex) {
+    msg = ex.what();
+  }
+  EXPECT_EQ(msg, atTheThrow);
+
+  // bound variables are substituted at the throw
+  msg.clear();
+  try {
+    MonoTypeUnifier u(std::make_shared<TEnv>());
+    mgu(tvar("y"), primty("int"), &u);
+    mgu(tvar("x"), arrayty(tvar("y")), &u);
+    mgu(tvar("x"), primty("long"), &u);
+  } catch (std::exception& ex) {
+    msg = ex.what();
+  }
+  EXPECT_EQ(msg, std::string("Cannot unify types: [int] != long"));
+
+  try {
+    MonoTypeUnifier u(std::make_shared<TEnv>());
+    mgu(Prim::make("int"), Prim::make("int", primty("long")), &u);
+    EXPECT_TRUE(false);
+  } catch (std::exception& ex) {
+    EXPECT_EQ(std::string(ex.what()),
+              std::string("Cannot unify an intrinsic primitive type carrying a representation: int != int"));
+  }
+}
+
+// a failure that is caught and dropped renders nothing, and one that is read
+// is rendered once for all of its copies, whichever threads ask
+static void raiseUnifyMismatch() {
+  MonoTypeUnifier u(std::make_shared<TEnv>());
+  mgu(arrayty(primty("int")), primty("long"), &u);
+}
+
+TEST(TypeInf, UnifyMismatchMessageIsRenderedAtMostOnce) {
+  static_assert(std::is_nothrow_copy_constructible<unify_type_mismatch>::value,
+                "copying an exception must not throw");
+  const std::string expected = "Cannot unify types: [int] != long";
+
+  size_t raised   = unify_type_mismatch::raised();
+  size_t rendered = unify_type_mismatch::rendered();
+  try {
+    raiseUnifyMismatch();
+  } catch (std::exception&) {
+  }
+  EXPECT_EQ(unify_type_mismatch::raised() - raised, size_t(1));
+  EXPECT_EQ(unify_type_mismatch::rendered() - rendered, size_t(0));
+
+  // copies made before and after the message is first read, and readers on
+  // several threads, all see the one message
+  rendered = unify_type_mismatch::rendered();
+  std::unique_ptr<unify_type_mismatch> kept;
+  try {
+    raiseUnifyMismatch();
+    EXPECT_TRUE(false);
+  } catch (unify_type_mismatch& ex) {
+    unify_type_mismatch early(ex);
+
+    std::vector<std::string> seen(8);
+    std::vector<std::thread> readers;
+    for (size_t i = 0; i < seen.size(); ++i) {
+      readers.emplace_back([&ex, &seen, i]() { seen[i] = ex.what(); });
+    }
+    for (auto& r : readers) {
+      r.join();
+    }
+    for (const auto& m : seen) {
+      EXPECT_EQ(m, expected);
+    }
+
+    EXPECT_EQ(std::string(early.what()), expected);
+    EXPECT_EQ(std::string(ex.what()), expected);
+    kept.reset(new unify_type_mismatch(ex));
+
+    // a move is a copy: what was moved from still has its message
+    unify_type_mismatch from(ex);
+    unify_type_mismatch to(std::move(from));
+    EXPECT_EQ(std::string(to.what()), expected);
+    EXPECT_EQ(std::string(from.what()), expected);
+    unify_type_mismatch assigned(ex);
+    assigned = std::move(to);
+    EXPECT_EQ(std::string(assigned.what()), expected);
+    EXPECT_EQ(std::string(to.what()), expected);
+  }
+  // the copy outlives the exception it was made from
+  EXPECT_TRUE(kept != nullptr);
+  EXPECT_EQ(std::string(kept->what()), expected);
+  EXPECT_EQ(unify_type_mismatch::rendered() - rendered, size_t(1));
 }
 
 TEST(TypeInf, InstantiateRejectsOutOfRangeTGen) {

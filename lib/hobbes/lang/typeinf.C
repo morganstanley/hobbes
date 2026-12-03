@@ -3,7 +3,10 @@
 #include <hobbes/lang/typepreds.H>
 #include <hobbes/util/array.H>
 #include <hobbes/util/perf.H>
+#include <atomic>
 #include <memory>
+#include <mutex>
+#include <string>
 
 namespace hobbes {
 
@@ -271,6 +274,62 @@ struct markVisited {
 
 }
 
+// what a unify_type_mismatch and its copies share: the types to render, then
+// the rendered message
+struct unify_type_mismatch::Message {
+  Message(const char* prefix, const MonoTypePtr& lhs, const MonoTypePtr& rhs) : prefix(prefix), lhs(lhs), rhs(rhs) { }
+
+  const char* const prefix;
+
+  std::mutex  mtx;      // guards all that follows
+  MonoTypePtr lhs, rhs; // released once rendered
+  bool        done   = false;
+  bool        failed = false;
+  std::string text;
+};
+
+static std::atomic<size_t> unifyMismatchesRaised(0);
+static std::atomic<size_t> unifyMismatchMessagesRendered(0);
+
+size_t unify_type_mismatch::raised()   { return unifyMismatchesRaised.load(std::memory_order_relaxed); }
+size_t unify_type_mismatch::rendered() { return unifyMismatchMessagesRendered.load(std::memory_order_relaxed); }
+
+// the base class carries what is reported if the types cannot be rendered
+unify_type_mismatch::unify_type_mismatch(const char* prefix, const MonoTypePtr& lhs, const MonoTypePtr& rhs)
+  : std::runtime_error("Cannot unify types (the types involved could not be shown)"),
+    msg(std::make_shared<Message>(prefix, lhs, rhs)) {
+  unifyMismatchesRaised.fetch_add(1, std::memory_order_relaxed);
+}
+
+const char* unify_type_mismatch::what() const noexcept {
+  try {
+    if (!this->msg) {
+      // not reachable through the declared operations; fail soft regardless
+      return std::runtime_error::what();
+    }
+    Message& m = *this->msg;
+    std::lock_guard<std::mutex> lk(m.mtx);
+    if (!m.done) {
+      // one attempt, whose result every later call and every copy reports
+      m.done = true;
+      try {
+        m.text = std::string(m.prefix) + show(m.lhs) + " != " + show(m.rhs);
+        unifyMismatchMessagesRendered.fetch_add(1, std::memory_order_relaxed);
+      } catch (...) {
+        m.failed = true;
+      }
+      m.lhs.reset();
+      m.rhs.reset();
+    }
+    if (!m.failed) {
+      // stable for as long as any copy of this exception lives
+      return m.text.c_str();
+    }
+  } catch (...) {
+  }
+  return std::runtime_error::what();
+}
+
 // specify that two types should be equal
 void MonoTypeUnifier::unify(const MonoTypePtr& lhs, const MonoTypePtr& rhs) {
   inferenceDepthGuard depthGuard("unification");
@@ -305,9 +364,9 @@ void MonoTypeUnifier::unify(const MonoTypePtr& lhs, const MonoTypePtr& rhs) {
           const MonoTypePtr& lr = lp->representation();
           const MonoTypePtr& rr = rp->representation();
           if ((lr || rr) && encodeCtorForm::intrinsicPrimitive(lp->name())) {
-            throw std::runtime_error(
-              "Cannot unify an intrinsic primitive type carrying a representation: " +
-              show(substitute(lhsv)) + " != " + show(substitute(rhsv)));
+            throw unify_type_mismatch(
+              "Cannot unify an intrinsic primitive type carrying a representation: ",
+              substitute(lhsv), substitute(rhsv));
           }
         }
       }
@@ -321,16 +380,16 @@ void MonoTypeUnifier::unify(const MonoTypePtr& lhs, const MonoTypePtr& rhs) {
           const auto& rms = rr->members();
           for (size_t i = 0; i < lms.size() && i < rms.size(); ++i) {
             if (lms[i].offset >= 0 && rms[i].offset >= 0 && lms[i].offset != rms[i].offset) {
-              throw std::runtime_error(
-                "Cannot unify record types with distinct member offsets: " +
-                show(substitute(lhsv)) + " != " + show(substitute(rhsv)));
+              throw unify_type_mismatch(
+                "Cannot unify record types with distinct member offsets: ",
+                substitute(lhsv), substitute(rhsv));
             }
           }
         }
       }
 
       if (lhsts.size() != rhsts.size() || lhscn != rhscn) {
-        throw std::runtime_error("Cannot unify types: " + show(substitute(lhsv)) + " != " + show(substitute(rhsv)));
+        throw unify_type_mismatch("Cannot unify types: ", substitute(lhsv), substitute(rhsv));
       }
 
       suppress(ignvs);

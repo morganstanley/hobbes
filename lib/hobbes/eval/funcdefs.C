@@ -9,6 +9,8 @@
 #include <hobbes/util/codec.H>
 #include <hobbes/util/stream.H>
 
+#include <algorithm>
+#include <atomic>
 #include <stack>
 #include <iostream>
 #include <iomanip>
@@ -647,11 +649,13 @@ static FDMemoryChannel* memoryChannelFor(int fd) {
 
 // NOTE: a channel's refill and malformed callbacks may not return (codec.H):
 // the net REPL's leave by siglongjmp, straight over the frames of whichever of
-// awaitChannelBytes, readFromChannel, readOrMark, fdRead<T>, fdReadBlockLen
-// and fdReadBlockLenOf called them, and
+// awaitChannelBytes, readFromChannel, readOrMark, fdRead<T>, fdReadBlockLen,
+// fdReadBlockLenOf, refuseBlockValue and fdRejectBlockTag called them, and
 // over the compiled code that called those. So none of these functions may
 // hold a local with a destructor (a std::string, a lock, ...) across a call
-// that can reach a callback: it would never run.
+// that can reach a callback: it would never run. That includes the text of
+// an error: a refusal tells the channel first and only then, if the callback
+// came back, builds the message it throws.
 static void awaitChannelBytes(FDMemoryChannel* ch, size_t end) {
   while (ch->inLen < end) {
     ch->needAtLeast = end;
@@ -689,14 +693,60 @@ template <typename T>
     return x;
   }
 
+namespace {
+std::atomic<size_t> blockCodecArrayByteLimit{size_t(1) << 31};
+std::atomic<size_t> decompressByteLimit{size_t(256) * 1024 * 1024};
+
+// A value read for BlockCodec that cannot be accepted: let a memory channel
+// know, or mark the descriptor bad. The channel's handler may not return (see
+// the note at awaitChannelBytes), so this takes no message and nothing with a
+// destructor is alive in it or, by then, in its callers. If it does return,
+// the caller throws.
+void refuseBlockValue(int fd) {
+  if (FDMemoryChannel* ch = memoryChannelFor(fd)) {
+    if (ch->malformed) {
+      ch->malformed(ch);
+    }
+  } else {
+    markBadFD(fd);
+  }
+}
+
+// the messages are built here, after refuseBlockValue has returned
+[[noreturn]] void throwBlockLengthOutOfRange(long n, long elemBytes, size_t limit) {
+  throw std::runtime_error(
+    "BlockCodec array length is out of range: " + str::from(n) + " elements of " +
+    str::from(elemBytes) + " bytes against a limit of " + str::from(limit) + " bytes");
+}
+
+[[noreturn]] void throwBlockTagOutOfRange(int tag) {
+  throw std::runtime_error("BlockCodec variant tag is out of range: " + str::from(tag));
+}
+}
+
+size_t maxBlockCodecArrayBytes() { return blockCodecArrayByteLimit.load(std::memory_order_relaxed); }
+void setMaxBlockCodecArrayBytes(size_t n) { blockCodecArrayByteLimit.store(n, std::memory_order_relaxed); }
+size_t maxDecompressBytes() { return decompressByteLimit.load(std::memory_order_relaxed); }
+void setMaxDecompressBytes(size_t n) { decompressByteLimit.store(n, std::memory_order_relaxed); }
+
 // BlockCodec array lengths come directly from the peer and become both an
 // allocation size and the bound of readFromIntoArr.  Read this field without
 // readOrMark's zero-fill fallback: a short header must stop the decode rather
-// than turn into a plausible empty array.  The element-count cap also keeps a
-// peer from naming an effectively unbounded allocation before sending data.
-long fdReadBlockLen(int fd) {
-  static constexpr long maxBlockCodecArrayLength = 1L << 28;
-
+// than turn into a plausible empty array.  The length times the size of one
+// element (sizeOf the element type, given by the prelude, or 1 if that is 0)
+// is bounded by maxBlockCodecArrayBytes, so the one allocation made for this
+// header is no larger than that whatever the element type -- a record or a
+// nested array as much as a primitive.
+//
+// That is a bound on one header, not on a message: each array nested in
+// another is checked on its own, so a message can name the limit once per
+// header it carries.
+//
+// Elements that occupy no memory (unit, a record of units, ...) allocate
+// nothing, so the byte bound says nothing about how long a loop over them
+// would run; counting each as one byte only keeps the length itself in range.
+// The prelude does not loop over them at all (BlockCodec [a], proccodec.hob).
+long fdReadBlockLen(int fd, long elemBytes) {
   long n = 0;
   if (FDMemoryChannel* ch = memoryChannelFor(fd)) {
     readFromChannel(ch, reinterpret_cast<char*>(&n), sizeof(n));
@@ -709,16 +759,11 @@ long fdReadBlockLen(int fd) {
     }
   }
 
-  if (n < 0 || n > maxBlockCodecArrayLength) {
-    if (FDMemoryChannel* ch = memoryChannelFor(fd)) {
-      if (ch->malformed) {
-        ch->malformed(ch); // may not return (see readFromChannel)
-      }
-    } else {
-      markBadFD(fd);
-    }
-    throw std::runtime_error(
-      "BlockCodec array length is out of range: " + str::from(n));
+  const size_t esz   = static_cast<size_t>(std::max(elemBytes, 1L));
+  const size_t limit = maxBlockCodecArrayBytes();
+  if (n < 0 || static_cast<size_t>(n) > limit / esz) {
+    refuseBlockValue(fd); // may not return
+    throwBlockLengthOutOfRange(n, elemBytes, limit);
   }
   return n;
 }
@@ -734,15 +779,22 @@ long fdReadBlockLen(int fd) {
 // value that is all there. So the size is the prelude's to give, and it gives
 // it for arrays of primitives alone (BlockCodecPrim in proccodec.hob), each
 // read by one fdRead<T> of sizeof(T) bytes; an element size no primitive has
-// is ignored. From a descriptor this is fdReadBlockLen.
+// is not waited for. From a descriptor this is fdReadBlockLen.
 long fdReadBlockLenOf(int fd, long elemBytes) {
-  const long n = fdReadBlockLen(fd);
+  const long n = fdReadBlockLen(fd, elemBytes);
   if (elemBytes > 0 && elemBytes <= static_cast<long>(sizeof(int128_t))) {
     if (FDMemoryChannel* ch = memoryChannelFor(fd)) {
       awaitChannelBytes(ch, ch->inPos + static_cast<size_t>(n) * static_cast<size_t>(elemBytes));
     }
   }
   return n;
+}
+
+// A variant or enumeration tag read for BlockCodec that names no constructor
+// of the type being decoded (proccodec.hob, readVarByTag / readEnumByTag).
+[[noreturn]] void fdRejectBlockTag(int fd, int tag) {
+  refuseBlockValue(fd); // may not return
+  throwBlockTagOutOfRange(tag);
 }
 
 void writeOrMark(int fd, const char* b, size_t sz) {
@@ -866,8 +918,6 @@ const array<uint8_t>* compressBytes(const array<uint8_t>* bs) {
 }
 
 const array<uint8_t>* uncompressBytes(const array<uint8_t>* bs) {
-  static constexpr size_t maxUncompressedLength = 256ULL * 1024ULL * 1024ULL;
-
   if (bs == nullptr || bs->size == 0) {
     return makeArray<uint8_t>(0);
   }
@@ -878,7 +928,10 @@ const array<uint8_t>* uncompressBytes(const array<uint8_t>* bs) {
 
   if (ulensz == 0 || sourceLength < ulensz ||
       sourceLength > static_cast<size_t>(std::numeric_limits<uLong>::max()) ||
-      ulen > maxUncompressedLength) {
+      ulen > maxDecompressBytes() ||
+      ulen > static_cast<size_t>(std::numeric_limits<long>::max())) {
+    // (the last test matters only with the limit raised past LONG_MAX: a
+    // length makeArray would see as negative gets the same empty result)
     return makeArray<uint8_t>(0);
   }
 
@@ -990,6 +1043,7 @@ void initStdFuncDefs(cc& ctx) {
   ctx.bind("fdWriteLong",   &fdWrite<long>);
   ctx.bind("fdReadBlockLen", &fdReadBlockLen);
   ctx.bind("fdReadBlockLenOf", &fdReadBlockLenOf);
+  ctx.bind("fdRejectBlockTag", &fdRejectBlockTag);
   ctx.bind("fdReadInt128",  &fdRead<int128_t>);
   ctx.bind("fdWriteInt128", &fdWrite<int128_t>);
   ctx.bind("fdReadFloat",   &fdRead<float>);

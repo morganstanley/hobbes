@@ -12,6 +12,7 @@
 #include <ctime>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <unistd.h>
 
 #include "cio.H"
@@ -65,17 +66,23 @@ void enableConsoleCmds(bool f) {
 void printAnnotatedText(const hobbes::LexicalAnnotation& la) {
   static const size_t diffLine = 4;
   static const size_t termWidth = 80;
+  static const size_t maxLine = std::numeric_limits<size_t>::max();
 
   size_t l0 = la.p0.first <= diffLine ? 0 : (la.p0.first - diffLine);
-  size_t l1 = la.p1.first + diffLine;
+  size_t l1 = la.p1.first > maxLine - diffLine ? maxLine : (la.p1.first + diffLine);
+
+  // number the lines that the source has, not the lines the range asks for:
+  // the range can end past the last line (and a range made from a bad
+  // position can end anywhere at all). The numbers stay as wide as the last
+  // one asked for, which is how wide they were when every one was made.
+  str::seq lines = la.lines(l0, l1);
+  const size_t linenoWidth = l0 < l1 ? str::from(l1).size() : 0;
 
   str::seq linenos;
-  for (size_t l = l0; l < l1; ++l) {
-    linenos.push_back(str::from(l+1));
+  linenos.reserve(lines.size());
+  for (size_t r = 0; r < lines.size(); ++r) {
+    linenos.push_back(str::rightAlign(linenoWidth, str::from(l0+r+1)));
   }
-  linenos = str::rightAlign(linenos);
-
-  str::seq lines = la.lines(l0, l1);
   size_t mlinelen = std::max<size_t>(str::maxStrLen(lines), termWidth);
 
   for (size_t r = 0; r < lines.size(); ++r) {

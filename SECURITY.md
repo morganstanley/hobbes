@@ -54,9 +54,12 @@ design choices here. The full threat model is documented in
   type-checking source carries the same trust as running it.
 * Remote code execution over the RPC/networking layer by an authenticated or
   otherwise trusted peer. Hobbes RPC exists to let those peers define and
-  invoke native code remotely. Use the shared-secret handshake behind a
-  same-host TLS/authenticating proxy, or keep a legacy unauthenticated listener
-  entirely within an already-trusted network (see the threat model).
+  invoke native code remotely. Use the shared-secret handshake (or a custom
+  authenticator) behind a same-host TLS/authenticating proxy. A net REPL
+  listener installed without authentication trusts whoever can reach it, and
+  can only be installed on IPv4 loopback or on a unix socket whose file is
+  for the owning account; it cannot be put on a network (see the threat
+  model for what that does and does not keep out).
 * Getting around `option Safe`. It is a name-based guard rail against
   accidents, not a sandbox; code compiled under it is still trusted.
 * Denial of service through legitimately compiled Hobbes code (e.g. a

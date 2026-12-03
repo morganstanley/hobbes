@@ -2,10 +2,17 @@
 #include <hobbes/hobbes.H>
 #include <hobbes/util/str.H>
 #include <cerrno>
+#include <chrono>
+#include <csignal>
 #include <fstream>
+#include <iostream>
 #include <limits>
+#include <memory>
+#include <sstream>
 #include <string>
 #include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 using namespace hobbes;
@@ -14,6 +21,129 @@ TEST(Str, LexicalAnnotationOutOfRangeLineDoesNotLoop) {
   auto la = LexicalAnnotation::null();
   const size_t invalidLine = std::numeric_limits<size_t>::max();
   EXPECT_TRUE(la.lines(invalidLine, invalidLine).empty());
+}
+
+// Run 'body' in a forked child and wait a bounded time for its exit status.
+//
+// The tests below ask for source lines up to line 2^64. Done right that reads
+// three lines; done wrong it is a loop of 2^64 steps, which would hang the
+// test run rather than fail it, so the question is asked in a child that can
+// be killed. The deadline is far longer than the child needs (it is there
+// for the loop that never ends, not to time anything) and is measured on the
+// monotonic clock.
+//
+// The child reports through its exit status alone and leaves by _exit, so it
+// neither throws into the test runner nor flushes the runner's output twice.
+namespace {
+const int childTimedOut = -1;
+const int childFailed   = -2; // couldn't be started, or didn't exit normally
+
+template <typename F>
+int runInChildWithDeadline(std::chrono::seconds limit, F body) {
+  std::cout.flush();
+  pid_t pid = fork();
+  if (pid < 0) {
+    return childFailed;
+  } else if (pid == 0) {
+    int status = 125;
+    try {
+      status = body();
+    } catch (...) {
+    }
+    _exit(status);
+  }
+
+  const auto deadline = std::chrono::steady_clock::now() + limit;
+  while (true) {
+    int ws = 0;
+    pid_t r = waitpid(pid, &ws, WNOHANG);
+    if (r == pid) {
+      return WIFEXITED(ws) ? WEXITSTATUS(ws) : childFailed;
+    } else if (r < 0 && errno != EINTR) {
+      return childFailed;
+    } else if (std::chrono::steady_clock::now() >= deadline) {
+      kill(pid, SIGKILL);
+      while (waitpid(pid, &ws, 0) < 0 && errno == EINTR) { }
+      return childTimedOut;
+    }
+    usleep(2000);
+  }
+}
+}
+
+TEST(Str, LexicalAnnotationLinesPastEndOfBufferStop) {
+  // a range that runs past the end of the source returns the lines that
+  // exist and stops at the end of the stream rather than iterating up to
+  // the (possibly huge) end of the range
+  LexicalAnnotation la;
+  la.bfptr = std::make_shared<BuffOrFilename>(false, "a\nb\nc");
+
+  // ranges that are small whatever happens can be asked for here
+  EXPECT_EQ(la.lines(0, 2).size(), size_t(2));
+  EXPECT_EQ(la.lines(0, 100).size(), size_t(3));
+  EXPECT_TRUE(la.lines(3, 100).empty());
+
+  // ranges that are not go to a child: 0 if every answer was right, else the
+  // number of the first that was wrong
+  int status = runInChildWithDeadline(std::chrono::seconds(10), [&la]() {
+    const size_t end = std::numeric_limits<size_t>::max();
+
+    str::seq tail = la.lines(1, end);
+    if (tail.size() != 2 || tail[0] != "b" || tail[1] != "c") return 1;
+    if (la.lines(0, end).size() != 3)                         return 2;
+    if (!la.lines(3, end).empty())                            return 3;
+    if (!la.lines(end - 1, end).empty())                      return 4;
+    return 0;
+  });
+  EXPECT_TRUE(status != childTimedOut);
+  EXPECT_EQ(status, 0);
+}
+
+// how the machine REPL (hi -z) shows the source around an error, which hi
+// does the same way for itself
+namespace hobbes { void printAnnotatedText(cc*, std::ostream&, const LexicalAnnotation&); }
+
+TEST(Str, AnnotatedTextNumbersOnlyTheLinesRead) {
+  auto shown = [](const std::string& src, const Pos& p0, const Pos& p1) {
+    LexicalAnnotation la;
+    la.bfptr = std::make_shared<BuffOrFilename>(false, src);
+    la.p0    = p0;
+    la.p1    = p1;
+
+    std::ostringstream out;
+    hobbes::printAnnotatedText(nullptr, out, la);
+    return out.str();
+  };
+  auto row = [](const std::string& lineno, const std::string& text) {
+    return lineno + " " + text + std::string(80 - text.size(), ' ') + "\n";
+  };
+
+  // four lines either side of the error, as many as there are. The numbers
+  // are as wide as the last line asked for (11 here) though the source ends
+  // at line 8, and the last line needs no newline to be shown.
+  const std::string eight = "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8";
+  EXPECT_EQ(shown(eight, Pos(7, 1), Pos(7, 2)), row(" 4", "l4") + row(" 5", "l5") + row(" 6", "l6") + row(" 7", "l7") + row(" 8", "l8"));
+  EXPECT_EQ(shown(eight, Pos(1, 1), Pos(1, 2)), row("1", "l1") + row("2", "l2") + row("3", "l3") + row("4", "l4") + row("5", "l5"));
+  EXPECT_EQ(shown(eight + "\n", Pos(8, 1), Pos(8, 2)), row(" 5", "l5") + row(" 6", "l6") + row(" 7", "l7") + row(" 8", "l8"));
+  EXPECT_EQ(shown(eight, Pos(20, 1), Pos(20, 2)), std::string());
+
+  // a range that ends at a line number no source has: the lines that exist
+  // are shown, each with its number, and no more numbers than that are made
+  // (there used to be one made for every line asked for, and the end of the
+  // range was found with an addition that could wrap)
+  int status = runInChildWithDeadline(std::chrono::seconds(10), [&]() {
+    const size_t end = std::numeric_limits<size_t>::max();
+    const std::string pad(19, ' ');
+    const std::string want = row(pad + "1", "a") + row(pad + "2", "b") + row(pad + "3", "c");
+
+    if (shown("a\nb\nc", Pos(1, 1), Pos(end, 1))     != want) return 1;
+    if (shown("a\nb\nc", Pos(1, 1), Pos(end - 1, 1)) != want) return 2;
+    if (shown("a\nb\nc", Pos(1, 1), Pos(end - 4, 1)) != want) return 3;
+    if (shown("a\nb\nc", Pos(1, 1), Pos(end - 5, 1)) != want) return 4;
+    return 0;
+  });
+  EXPECT_TRUE(status != childTimedOut);
+  EXPECT_EQ(status, 0);
 }
 
 TEST(Str, UnescapeTruncatedHexEscape) {

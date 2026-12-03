@@ -23,9 +23,9 @@ a language, embedded compiler, and runtime for efficient dynamic expression eval
 
 Hobbes is built for high performance integration with C/C++ applications. While Hobbes is a strongly typed language that offers compile-time checks, it doesn't have a sandboxed runtime environment or runtime safety features. By design, Hobbes gives direct access to memory and does not have array bounds checks. Additionally, Hobbes supports compilation and execution of native code remotely over a network (RPC). This feature is meant for use within your trusted internal network only. If you choose to utilize such functionality, you need to be aware of these design choices and understand the security implications.
 
-The port-only `installNetREPL` API and `hi -p` bind to IPv4 loopback (`127.0.0.1`) by default. `hi -p` also requires `--netrepl-secret-file <path>`, and authenticated `installNetREPL`/client overloads accept the same shared secret. The secret authenticates the proxy-to-Hobbes hop but does not encrypt it: terminate TLS and authenticate users in a same-host proxy, keep Hobbes bound to loopback, and keep the secret file readable only by the service account. An embedding application can replace the shared secret with its own handshake (Kerberos/GSSAPI, a signed token, ...) on both sides through `NetREPLAuthenticator` and `NetREPLClientAuthenticator`; see [doc/en/netrepl-custom-authentication.md](doc/en/netrepl-custom-authentication.md). That is authentication of the peer only -- the session is still not encrypted.
+The port-only `installNetREPL` API and `hi -p` bind to IPv4 loopback (`127.0.0.1`) by default. An `installNetREPL` listener installed without a shared secret or authenticator is kept to the local host: its host overload throws unless the address is IPv4 loopback (`127.0.0.0/8`), and its unix-socket overload makes the socket file mode `0600`. **Both are breaking changes.** An unauthenticated `installNetREPL(host, port, ...)` whose host is empty, `0.0.0.0`, a routable address or a name without an IPv4 loopback address now throws when it is called. An unauthenticated unix-socket net REPL that an account other than its owner connected to (through group or world permission on the socket file) now refuses that account: its `connect` fails with `EACCES`, and nothing on the server side reports it. In both cases install the listener with a shared secret or a `NetREPLAuthenticator` and give its clients the same; those overloads still bind any IPv4 address and leave the socket file's mode to the umask. Neither loopback nor a file mode authenticates anybody; [doc/en/security.rst](doc/en/security.rst) says what each does and does not keep out. `hi -p` also requires `--netrepl-secret-file <path>`, and authenticated `installNetREPL`/client overloads accept the same shared secret. The secret authenticates the proxy-to-Hobbes hop but does not encrypt it: terminate TLS and authenticate users in a same-host proxy, keep Hobbes bound to loopback, and keep the secret file readable only by the service account. An embedding application can replace the shared secret with its own handshake (Kerberos/GSSAPI, a signed token, ...) on both sides through `NetREPLAuthenticator` and `NetREPLClientAuthenticator`; see [doc/en/netrepl-custom-authentication.md](doc/en/netrepl-custom-authentication.md). That is authentication of the peer only -- the session is still not encrypted.
 
-The port-only `installHTTPD` API and `hi -w` bind to IPv4 loopback (`127.0.0.1`) by default. Embedding applications must use the explicit-host overload to listen on another interface. `hi -w` serves static diagnostics by default, but its `/?expr` and `.hxp` evaluation routes require both `--allow-web-eval` and `--web-eval-secret-file <path>`; a fronting proxy must replace `X-Hobbes-Proxy-Secret` with the value read from that file. Hobbes does not provide TLS or end-user authentication, so expose it beyond the local host only through an authenticated, encrypted fronting proxy.
+The port-only `installHTTPD` API and `hi -w` bind to IPv4 loopback (`127.0.0.1`) by default. **Breaking change:** without an authenticator, `installHTTPD` now only binds IPv4 loopback (`127.0.0.0/8`). A call such as `installHTTPD("0.0.0.0", port, handler)` or `installHTTPD("", port, handler)`, which used to listen on every interface, throws `std::runtime_error` at startup. To listen on another interface, call the overload that takes an `HTTPRequestAuthenticator` (for example `httpSharedSecretAuthenticator` with an `HTTPSharedSecret`, behind a proxy that sets the secret header); the server runs it on every request once the headers are read, before the body is read and before the handler, and answers `401` when it declines. If the listener only needs to serve this host, pass `"127.0.0.1"`. Loopback is not an authentication boundary: other accounts on the host, and web pages open in a browser on it (cross-site requests, DNS rebinding; the server checks neither `Host` nor `Origin`), can reach a loopback listener, so use an authenticator there too if they are not trusted. See [doc/en/security.rst](doc/en/security.rst). `hi -w` serves static diagnostics by default, but its `/?expr` and `.hxp` evaluation routes require both `--allow-web-eval` and `--web-eval-secret-file <path>`; a fronting proxy must replace `X-Hobbes-Proxy-Secret` with the value read from that file. Hobbes does not provide TLS or end-user authentication: terminate TLS and authenticate users in the fronting proxy, and keep the unencrypted proxy-to-Hobbes hop on the same host or a trusted network segment.
 
 `hi -w` reads files from a fixed list of directories and nowhere else. Requests are served from the first of these that holds the file:
 
@@ -61,6 +61,8 @@ $ make install
 
 Depending on where you've installed LLVM, this might not work until you give cmake the path to LLVM's cmake modules.  In particular, you want the path to LLVM's `LLVMConfig.cmake` file.  If you set the environment variable `LLVM_DIR` to point to that directory, then the previous steps should complete successfully.
 
+That builds and installs the libraries, the `hi` and `hog` programs and the test suite (`hobbes-test`).  To leave the test suite out, which is about a quarter of the build, configure with `cmake -DBUILD_TESTING=OFF .`
+
 ### Development container
 
 The development container includes Nix, but opening a terminal deliberately
@@ -87,7 +89,7 @@ The repository has a [Conan](https://conan.io/) 2 recipe (`conanfile.py`), which
 $ conan create . --version=<version> --build=missing
 ```
 
-(`--build=missing` builds what ConanCenter has no prebuilt package of.  That is always readline, which `hi` uses with ncurses as its terminal library; see below for when it is also LLVM, which is worth avoiding.)  Hobbes has no tagged releases yet, so the version is yours to name; without `--version`, the package is versioned by the commit it was built from (`0.0.0-git.<commit>`).  A project that uses the package asks for it in the usual way, and links the `hobbes::hobbes` target:
+(`--build=missing` builds what ConanCenter has no prebuilt package of.  That is always readline, which `hi` uses with ncurses as its terminal library; see below for when it is also LLVM, which is worth avoiding.)  This recipe packages your checkout rather than a release, so the version is yours to name; without `--version`, the package is versioned by the commit it was built from (`0.0.0-git.<commit>`).  A project that uses the package asks for it in the usual way, and links the `hobbes::hobbes` target:
 
 ```
 # conanfile.txt
@@ -738,6 +740,40 @@ hi : an interactive shell for hobbes
 
 Although the content of these transactions appears to possibly be very large, it's actually just a minor addition due to the way that this data is stored.  It can also be queried very efficiently.
 
+### One writer per file
+
+A storage file can also be made from hobbes itself, with `writeFile` (in `hi` that needs `-o no-Safe`):
+
+```
+$ hi -s -o no-Safe
+> f = writeFile("./readings.db") :: (file _ {count:int})
+> f.count <- 42
+```
+
+A file has room for one writer.  Each writer keeps its own account of which parts of the file are in use, so two of them on one file store over each other's data.  `writeFile` therefore takes the file as it opens it, before it reads or writes anything in it, and fails if another writer already has it:
+
+```
+./readings.db: file is open for writing by another process (or by another writer in this one)
+```
+
+* The file is taken with an advisory lock, `flock`, on the writer's open file.  It is held until the writer is closed.  Nothing closes the writer that `writeFile` makes, so that is when the process exits, however it exits.
+* `hog` takes the same lock on the log files it writes, so `writeFile` won't open a file that `hog` is writing and `hog` won't append to one that `writeFile` has.
+* Within one process, `writeFile` on a file the process has already opened with `writeFile` returns the writer it already has, so evaluating a definition again or opening the file from a second `hobbes::cc` works, and all of those handles write through the one writer (which is not synchronized: use it from one thread at a time).  The fields have to be the same ones in the same order each time.  Each field's type is checked against the file every time, as it is when the file is first opened.
+* Readers take no lock.  `readFile`, `inputFile`, `hobbes::reader` and `scripts/fregion.py` open a file whoever is writing it.
+* Every descriptor on a storage file, a reader's as well as a writer's, is close-on-exec, so a program started by the process that holds a file (`pexec`, `spawn`) does not inherit it.
+* A file that can't be opened -- one that is not a storage file, or has a type in it that can't be read -- is closed again, and is not left taken.
+
+The limits:
+
+* Only the openers that ask are refused.  A `hobbes::writer` or `hobbes::fregion::writer` made in C++, and a file opened for writing through a `LoadFile` constraint, take no lock and can still be opened on a file that another writer has.  From C++, `hobbes::writer(path, hobbes::WriterAccess::exclusive)` opens a file the way `writeFile` does, and `hobbes::lockForWriting` takes a file for a writer that is already open.
+* The lock is advisory, and it is as good as the file system's `flock`.  Where the file can't be locked at all, `writeFile` prints a warning and opens it unprotected.
+* All of this assumes that `flock` locks belong to the open file, as they do on local file systems.  Where they belong to the process instead -- Linux implements `flock` on NFS with `fcntl` byte-range locks, which do -- a second open of the file by the same process is not refused, and closing any other descriptor that the process has on the file drops the lock.  There, neither `hog`'s check that a log file has no other writer nor the refusal of a second writer in one process holds, and a writer's lock can be lost while it is still writing.  (This is the documented behaviour of the kernel, and has not been tested here.)
+* A process forked from one that holds a file, and not replaced by `exec`, shares the open file and so the lock: the file stays taken until both have closed it or exited.  (Closing the child's copy of the writer does not release the parent's lock.)
+* A process can't add fields to a file it already has open.  A file opened with `writeFile` as `{count:int}` and then, in the same process, as `{count:int, total:int}` is refused the second time, though the same two steps work when the process is restarted in between (the second `writeFile` then opens the file afresh and adds `total` to it).
+* When `hog -c` looks for a log file to resume, it takes each `*.log` file in its directory for writing for a moment, to look at it, and lets go of those it doesn't use.  A `writeFile` of one of those files at that moment is refused, as if the file were being written.
+* A file that the process already has open is recognised by its device and inode numbers.  While the writer has the file open no other file can have those numbers on a file system that numbers its files uniquely, as local ones do; on one that does not, `writeFile` could hand back the writer of a different file.
+* On macOS an error raised by `writeFile` -- this one, like a file that doesn't have the type asked for -- ends the process rather than reporting the error, as other errors thrown from inside a running expression do there (`readFile` of a file that doesn't exist, for one).
+
 ## Networking <a name="networking"></a>
 
 Just as we may need a lightweight, efficient method to record structured application data from C++, we may also need such a method to efficiently query plain C++ data from a remote process that understands hobbes.  This is made possible with a macro `DEFINE_NET_CLIENT` that takes a _signature_ for interaction and produces a type to implement it.
@@ -861,6 +897,23 @@ name age salary
  bob  40   23.2
 jane  51   53.1
 ```
+
+Two things are checked as a value is decoded from a peer (the reply of a spawned process or of a remote function, or the argument of a net REPL invocation): the length in each array header, and each variant or enumeration tag.
+
+* **Array lengths.**  The length in one array header, times the in-memory size of the array's element type, may not exceed `hobbes::maxBlockCodecArrayBytes()` (2 GiB by default).  An embedding process sets it with `hobbes::setMaxBlockCodecArrayBytes(n)`: `0` admits only empty arrays, and `SIZE_MAX` in effect removes the limit.  An element type that occupies no memory (`()`, a record of units) is counted as one byte per element, and the elements of such an array are not read one at a time, since there is nothing to read: the array is its length alone.  (A user-defined `BlockCodec` instance for a type of no size is therefore not called for the elements of an array.)
+* **Tags.**  A variant tag must be the position of one of the type's constructors, and an enumeration tag must be the ID of one.  Any other tag is refused.  This is a change: an out-of-range variant tag used to be decoded as the last constructor, and an enumeration tag was used as it came.
+
+The array limit bounds the one allocation made for one array header (the elements, plus 8 bytes for the length).  It does not bound what a whole message can make a process allocate:
+
+* Each array nested in another has a header of its own, checked on its own.  A message can name up to the limit once for every header it carries, so `[[long]]` with a limit of 2 GiB is not limited to 2 GiB in all.
+* Only an array of primitives read from memory (the net REPL server) waits for its bytes to arrive before it is allocated.  Any other array, and every array read from a file descriptor, is allocated as soon as its header has been read, before the peer has sent a byte of it.
+* An element can occupy much more memory than it takes on the wire.  An element of `[|a:(),b:[:long|1000:]|]` can be sent as a 4-byte tag and occupies about 8 KB.
+
+Set the limit to what the process can afford for one array, and do not treat it as a budget for a connection.
+
+What a refusal does depends on where the bytes come from.  The net REPL server drops the connection that sent them, and goes on serving the others.  When the value is read from a file descriptor (a spawned process's pipe, a client's socket), `readFrom` throws a `std::runtime_error` from inside compiled code.  On Linux that reaches the C++ caller as an exception.  On macOS compiled frames cannot be unwound, so the exception ends the process.  Either way the stream is left part-way through a message and nothing resets it: do not read from that connection or process again.
+
+`decompress` has a limit of its own.  Given input whose header claims an output longer than `hobbes::maxDecompressBytes()` (256 MiB by default, set with `hobbes::setMaxDecompressBytes(n)`), it allocates nothing for that output and returns an empty array, as it does for any input it cannot decompress.  It does not raise an error.
 
 ## Comprehensions <a name="comprehensions"></a>
 
