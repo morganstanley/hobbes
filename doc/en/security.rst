@@ -259,18 +259,71 @@ authenticated overload whenever other local accounts or a fronting proxy are
 part of the trust boundary.
 
 The port-only ``installHTTPD`` overload and ``hi -w`` therefore bind to IPv4
-loopback (``127.0.0.1``) by default. Listening on another interface requires
-the explicit-host overload. This prevents accidental remote exposure; it is
-not an authentication boundary. ``hi -w`` serves static diagnostics by
-default, but leaves ``/?expr`` and ``.hxp`` evaluation disabled. Enabling
-those routes requires both ``--allow-web-eval`` and
-``--web-eval-secret-file <path>``. The fronting proxy must replace the
-``X-Hobbes-Proxy-Secret`` request header with that file's value; never accept
-the value supplied by the external client. Keep the secret file readable only
-by the service account. Hobbes still does not authenticate end users or
-encrypt transport, so put a deliberately exposed listener behind an
-authenticated, encrypted fronting proxy and keep the proxy-to-Hobbes hop on
-the same host.
+loopback (``127.0.0.1``) by default. An ``installHTTPD`` listener without an
+authenticator only ever binds IPv4 loopback (``127.0.0.0/8``): the
+explicit-host overload binds the first loopback address its host has, and
+throws before it listens when the host has none (``""``, ``0.0.0.0``, a
+routable address). This is a breaking change for an embedder that passed such
+a host: it must now pass an authenticator.
+
+That prevents accidental remote exposure; it is not an authentication
+boundary. A loopback listener without an authenticator can be reached by:
+
+* every account on the host, and any process on it;
+* anything on the host that relays connections to it (a proxy, an SSH or
+  container port forward);
+* a web page open in a browser on the host. The server does not check the
+  ``Host`` or ``Origin`` header and has no notion of a cross-site request. A
+  page from any site can send it a ``GET`` or a simple ``POST`` without
+  reading the answer, which is enough if the handler acts on the request; and
+  a page that rebinds its own host name to ``127.0.0.1`` (DNS rebinding) is
+  same-origin with the listener as far as the browser is concerned, so it can
+  read the answers and set any header as well.
+
+None of these is defended against without an authenticator. To defend against
+them, install the listener with an ``HTTPRequestAuthenticator`` even on
+loopback, and have it require something a stranger does not have: a secret
+header (a page does not know the secret, rebinding or not), and, if browsers
+on the host are a concern, a ``Host`` header that names the address you
+expect. ``hi -w`` has no such check on its static files and diagnostics pages,
+which any of the above can read; its evaluation routes need the secret below.
+
+To listen on another interface, use the overload that takes an
+``HTTPRequestAuthenticator``. The library calls it once for every request,
+when the headers are complete and before any of the body is read, and answers
+``401`` without dispatching when it declines, so no handler can skip the
+check. It sees the method, the document and the headers, not the body. The
+``401`` carries no ``WWW-Authenticate`` header, because the server does not
+know what scheme the embedder's authenticator implements.
+``httpSharedSecretAuthenticator`` implements the common case of a fronting
+proxy that authenticates users and forwards a shared secret header. The proxy
+must set that header itself and remove any the client sent. A header name sent
+more than once, in any mix of case, reaches the authenticator and the handler
+as one value joined by ``", "`` and not as either value alone, so a request
+that repeats the secret header is refused. The comparison takes the same time
+whatever the client sent. The secret must not begin or end with whitespace,
+since the server strips that from header values and would then never match.
+
+What a client can make the server do before it is authenticated is bounded,
+not prevented: each connection can make it hold a request line of up to 8KB
+and headers of up to 64KB before the authenticator runs, and nothing more if
+the authenticator declines. A listener without an authenticator reads the
+declared body, up to 64MB per connection, for anyone who can connect. There is
+no limit on the number of connections and no timeout on an idle or slow one,
+so anything that can reach a listener can hold its descriptors open; limit
+that in the fronting proxy or the firewall.
+
+``hi -w`` serves static diagnostics by default, but leaves ``/?expr`` and
+``.hxp`` evaluation disabled. Enabling those routes requires both
+``--allow-web-eval`` and ``--web-eval-secret-file <path>``. The fronting proxy
+must replace the ``X-Hobbes-Proxy-Secret`` request header with that file's
+value; never accept the value supplied by the external client. Keep the secret
+file readable only by the service account.
+
+Hobbes does not authenticate end users or encrypt transport. Terminate TLS and
+authenticate users in the fronting proxy. The proxy-to-Hobbes hop is
+authenticated by the shared secret or authenticator but is not encrypted, so
+keep it on the same host or on a network segment you trust.
 
 **Implication:** only expose Hobbes RPC endpoints on trusted internal
 networks. If the transport crosses anything less trusted, the embedding
@@ -454,10 +507,13 @@ Guidance for embedding applications
   process can do.
 * Keep RPC endpoints, ``hi -p``/``hi -w`` and ``hog -s`` on trusted network
   segments. The port-only netREPL and HTTP APIs, ``hi -p`` and ``hi -w`` listen
-  on IPv4 loopback by default; use an explicit-host overload only when remote
-  access is required. For a netREPL that has to be an overload taking a shared
-  secret or an authenticator: without one, ``installNetREPL`` refuses any
-  address but loopback. Put remotely exposed HTTP and netREPL endpoints behind
+  on IPv4 loopback by default; use an explicit non-loopback host only when
+  remote access is required. Without a shared secret or an authenticator,
+  ``installNetREPL`` refuses any address but loopback, and ``installHTTPD``
+  listens on another address only through the overload that takes an
+  ``HTTPRequestAuthenticator``; give it one on loopback too if other accounts,
+  or web pages open in a browser on the host, are not trusted to send it
+  requests. Put remotely exposed HTTP and netREPL endpoints behind
   an authenticated, encrypted same-host fronting proxy. Configure the netREPL
   shared secret (or a custom authenticator) on both sides of the local hop;
   neither encrypts it. Wrap other remotely exposed
