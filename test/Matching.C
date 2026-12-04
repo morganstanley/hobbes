@@ -2,12 +2,14 @@
 #include "hobbes/lang/pat/pattern.H"
 #include "hobbes/lang/pat/dfa.H"
 #include "test.H"
+#include <cctype>
 #include <chrono>
 #include <ctime>
 #include <future>
 #include <hobbes/hobbes.H>
 #include <hobbes/util/perf.H>
 #include <pthread.h>
+#include <set>
 #include <thread>
 
 // compile-time bounds are skipped in sanitized builds, where instrumentation
@@ -1699,8 +1701,11 @@ TEST(Matching, matchTablesAreChargedAsTheyAreBuilt) {
   // states x 900 elements were 225,000 loads, and 580MB, from 12,000 cells):
   // one more element here is one more load and three more cells of rows in
   // each of 5 states, 55 cells, and 10 in the two states before them
-  EXPECT_EQ(reachedFromStates(pm.array(pm.anys(20)), 5).cells(), size_t(1381));
-  EXPECT_EQ(reachedFromStates(pm.array(pm.anys(21)), 5).cells(), size_t(1381 + 65));
+  // (7 of the cells are for the one variable, the array, that is passed to
+  //  the state the other six lead to when the match is made an expression:
+  //  its parameter, and an argument in each of six calls)
+  EXPECT_EQ(reachedFromStates(pm.array(pm.anys(20)), 5).cells(), size_t(1381 + 7));
+  EXPECT_EQ(reachedFromStates(pm.array(pm.anys(21)), 5).cells(), size_t(1381 + 7 + 65));
 }
 
 // Each value a state loads becomes a 'let' around the rest of the match, so
@@ -1769,7 +1774,14 @@ TEST(Matching, guardedWildcardRowsAreCharged) {
   // three rows in; 3 kept, then 2 and 1 copied and kept: 9 without columns
   EXPECT_EQ(guards(2).cells(), size_t(3 + 9 / 4));
   // 101 rows in; 101 kept, then 100 + 99 + ... + 1 copied and kept
-  EXPECT_EQ(guards(100).cells(), size_t(101 + (101 + 100 * 101) / 4));
+  // (and 2 cells for g in each function that the 201 states this makes are
+  //  written as past the first hundred states: g is the parameter of each and
+  //  the argument of the call to each. How many functions that is depends on
+  //  the order the states are lifted in, which is the order the compiler
+  //  evaluates the arguments of a call in: three with clang, one with gcc)
+  const size_t guardTables = 101 + (101 + 100 * 101) / 4;
+  const size_t guardCells  = guards(100).cells();
+  EXPECT_TRUE(guardTables + 2 <= guardCells && guardCells <= guardTables + 6 && (guardCells - guardTables) % 2 == 0);
 
   // | 0 -> 0 | _ where g -> 1 (x 30) | 1 -> 2 | ... | 20 -> 2 | _ -> 3
   const size_t A = 30, L = 20;
@@ -1786,10 +1798,15 @@ TEST(Matching, guardedWildcardRowsAreCharged) {
     return m;
   };
   CostedMatch gm = guardsBesideLiterals();
-  EXPECT_EQ(gm.cells(), size_t(6142));
+  // (6,142 for the tables, and 2 for g each time it is passed to a run of
+  //  guards that is written as a function of its own -- 42 with clang; like
+  //  the count above, how many runs are depends on the order the compiler
+  //  evaluates arguments in: see variablesPassedBetweenFoldedStatesAreCharged)
+  const size_t gmCells = gm.cells();
+  EXPECT_TRUE(6142 <= gmCells && gmCells <= 6142 + 4 * (L + 1));
   EXPECT_TRUE(gm.compiled);
   EXPECT_TRUE(L * A * (A + 4) / 4 <= 6142 && 6142 <= L * (A + 4) * (A + 8) / 4);
-  EXPECT_TRUE(budgetIsExact(guardsBesideLiterals, 6142));
+  EXPECT_TRUE(budgetIsExact(guardsBesideLiterals, gmCells));
 
   // by that count 100 literals beside 150 guarded rows, 500 beside 64 and
   // 5,000 beside 20 come to under 610,000, 620,000 and 840,000 of the
@@ -2110,4 +2127,613 @@ TEST(Matching, largeReasonableMatchesStillCompile) {
   EXPECT_EQ(c().compileFn<int(int)>("x", "match [x, 2, 3] x with | [_, _, _] 0 -> 10 | _ 1 -> 11 | _ 2 -> 12 | _ _ -> 13")(1), 11);
   EXPECT_EQ(c().compileFn<int(int)>("x", "match x with | 0 -> 0 | _ where x > 10 -> 1 | _ where x > 5 -> 2 | 1 -> 3 | _ -> 4")(7), 2);
   EXPECT_EQ(c().compileFn<int(int)>("x", "match {a=x, b=2, c=3} with | {a=1} -> 1 | {b=3} -> 2 | {c=3} -> 3 | _ -> 4")(5), 3);
+}
+
+// The passes that turn a finished decision tree into an expression keep it
+// from growing by one rule: what several states lead to is written once, as a
+// function that they call. The parser clones what a match compiles to, so
+// anything written twice is two trees from then on, and a match nested in it
+// multiplies at every level of nesting -- while the text is only being read.
+// The tests below hold each place that broke the rule to it, by counting how
+// often a marker written once in the text occurs in what is read back.
+namespace {
+size_t occurrences(const std::string& s, const std::string& what) {
+  size_t n = 0;
+  for (size_t p = s.find(what); p != std::string::npos; p = s.find(what, p + 1)) {
+    ++n;
+  }
+  return n;
+}
+
+// how often `marker` occurs in what `level` nested in itself `levels` times
+// (around the marker) is read as
+template <typename Level>
+  size_t copiesWhenNested(const Level& level, size_t levels, const std::string& marker = "rowResult(1)") {
+    std::string e = marker;
+    for (size_t i = 0; i < levels; ++i) {
+      e = level(e);
+    }
+    return occurrences(show(c().readExpr(e)), marker);
+  }
+
+// sets compiler flags for a test and puts back the defaults when it is done
+struct MatchFlags {
+  MatchFlags(bool alwaysLowerPrim, bool interpreted = false, bool reachability = true) {
+    c().alwaysLowerPrimMatchTables(alwaysLowerPrim);
+    c().buildInterpretedMatches(interpreted);
+    c().requireMatchReachability(reachability);
+  }
+  ~MatchFlags() {
+    c().alwaysLowerPrimMatchTables(false);
+    c().buildInterpretedMatches(false);
+    c().requireMatchReachability(true);
+  }
+  MatchFlags(const MatchFlags&) = delete;
+  MatchFlags& operator=(const MatchFlags&) = delete;
+};
+}
+
+// A guarded row that does not test the column the rows around it are split on
+// is reached with several different remainders of the table, and its guard is
+// tested in a state for each. The guard was written out in every one of them
+// -- three times by the table here -- so a match nested in its own guard
+// tripled at each level, and 16 levels (1,060 bytes) ran readExpr out of
+// memory. A guard of any size (more than 64 terms) that several states test
+// is now one function that they call.
+TEST(Matching, largeGuardTestedInSeveralStatesIsShared) {
+  const auto level = [](const std::string& guard) {
+    return "(match x y with | 1 1 -> true | _ _ where " + guard + " -> false | _ 2 -> true | _ _ -> false)";
+  };
+  // (the innermost guard is three terms and one such match around it is
+  //  still under 64, so each is written into the three states that test it:
+  //  9 copies at two levels. From there on the guard is past 64 terms, and
+  //  the copies stop where they were 27, 729 and 43 million.)
+  EXPECT_EQ(copiesWhenNested(level, 1, "g(x)"), size_t(3));
+  EXPECT_EQ(copiesWhenNested(level, 2, "g(x)"), size_t(9));
+  EXPECT_EQ(copiesWhenNested(level, 3, "g(x)"), size_t(9));
+  EXPECT_EQ(copiesWhenNested(level, 6, "g(x)"), size_t(9));
+  EXPECT_EQ(copiesWhenNested(level, 16, "g(x)"), size_t(9));
+
+  // a shared guard still sees what its row binds, whichever state tests it
+  // (the guard here is over 64 terms: 33 additions of three terms each)
+  std::string sum = "x";
+  for (size_t i = 0; i < 32; ++i) {
+    sum += " + 0";
+  }
+  const auto guarded = [&sum](const std::string& term) {
+    return "match a b with | 0 7 -> 1 | 1 8 -> 2 | x y where (" + sum + " + " + term + ") > g -> 0 | 0 _ -> 5 | 1 _ -> 6 | _ _ -> 9";
+  };
+  EXPECT_EQ(occurrences(show(c().readExpr(guarded("marker(y)"))), "marker("), size_t(1));
+  const std::string table = guarded("y");
+  auto f = c().compileFn<int(int, int, int)>("a", "b", "g", table);
+  EXPECT_EQ(f(0, 7, 10), 1);
+  EXPECT_EQ(f(1, 8, 10), 2);
+  EXPECT_EQ(f(0, 20, 10), 0);
+  EXPECT_EQ(f(0, 3, 10), 5);
+  EXPECT_EQ(f(1, 20, 10), 0);
+  EXPECT_EQ(f(1, 3, 10), 6);
+  EXPECT_EQ(f(5, 20, 10), 0);
+  EXPECT_EQ(f(5, 3, 10), 9);
+
+  // and a match nested in a guard still decides the row it guards
+  auto h = c().compileFn<int(int, int)>("x", "y",
+      "match x y with | 1 1 -> 10 | _ _ where (match x y with | 1 1 -> true | _ _ where x > y -> false | _ 2 -> true | _ _ -> false) -> 20 | _ 2 -> 30 | _ _ -> 40");
+  EXPECT_EQ(h(1, 1), 10);
+  EXPECT_EQ(h(1, 2), 20);
+  EXPECT_EQ(h(3, 2), 30);
+  EXPECT_EQ(h(0, 3), 40);
+  EXPECT_EQ(h(4, 3), 40);
+}
+
+// A function made for a shared state is not passed a variable whose name is
+// also a global's, so a guard that is made into one cannot use a local
+// variable that shadows a global (a row's result that several states lead to
+// never could). Guards of the size that programs write are therefore left in
+// the states that test them: these two, whose guards are each tested in four
+// states and use a local named like the globals 'max' and 'size', evaluated
+// to 3 before guards were shared and still do.
+TEST(Matching, smallGuardsMayUseLocalsThatShadowGlobals) {
+  EXPECT_EQ(c().compileFn<int()>("(\\a b max. match a b with | 0 0 -> 1 | _ y where y > max -> 2 | 1 2 -> 3 | 2 _ -> 5 | _ _ -> 4)(1,2,10)")(), 3);
+  EXPECT_EQ(c().compileFn<int()>("(\\a b c. let size = c + 1 in match a b with | 0 0 -> 1 | _ y where size > y -> 2 | 1 2 -> 3 | 2 _ -> 5 | _ _ -> 4)(1,2,0)")(), 3);
+  EXPECT_EQ(occurrences(show(c().readExpr("\\a b max. match a b with | 0 0 -> 1 | _ y where marker(y) > max -> 2 | 1 2 -> 3 | 2 _ -> 5 | _ _ -> 4")), "marker("), size_t(4));
+}
+
+// A test that two paths of a match lead to is one state, lifted once as a
+// function that both call, and so is what follows it. A one-case switch in
+// front of it used to take it into its own 'if' all the same, which wrote the
+// result of the row behind it once per path -- and doubled a match nested in
+// that result at each level (22 levels, 1,236 bytes, ran to gigabytes).
+TEST(Matching, sharedSwitchIsNotMergedIntoTheIfBeforeIt) {
+  auto f = c().compileFn<int(int, int, int)>("a", "b", "c", "match a b c with | 0 2 2 -> 2 | _ 1 1 -> a*10 | _ _ _ -> 3");
+  EXPECT_EQ(f(0, 2, 2), 2);
+  EXPECT_EQ(f(0, 1, 1), 0);
+  EXPECT_EQ(f(0, 1, 2), 3);
+  EXPECT_EQ(f(0, 2, 1), 3);
+  EXPECT_EQ(f(7, 1, 1), 70);
+  EXPECT_EQ(f(7, 1, 2), 3);
+  EXPECT_EQ(f(7, 2, 1), 3);
+
+  const auto level = [](const std::string& result) {
+    return "match a b c with | 0 2 2 -> 2 | _ 1 1 -> (" + result + ") | _ _ _ -> 3";
+  };
+  EXPECT_EQ(copiesWhenNested(level, 1), size_t(1));
+  EXPECT_EQ(copiesWhenNested(level, 4), size_t(1));
+  EXPECT_EQ(copiesWhenNested(level, 22), size_t(1));
+
+  // a switch that only one state leads to is still merged into the 'if'
+  // before it: one test of both values, and no function for the second
+  const std::string merged = show(c().readExpr("match a b with | 1 1 -> rowResult(1) | _ _ -> 3"));
+  EXPECT_EQ(occurrences(merged, "and("), size_t(1));
+  EXPECT_EQ(occurrences(merged, ".patfs."), size_t(0));
+}
+
+// A table of 500 rows or more over primitive values is lowered to a native
+// function from the values to a row, and a switch on the row it returns. The
+// first row's result used to be written into that switch twice, as its case
+// and as the default, so matches nested in first rows doubled at each level
+// (20 levels, 88KB of text, were never read to the end).
+TEST(Matching, primitiveMatchResultsAreWrittenOnce) {
+  std::string rows;
+  for (size_t r = 1; r < 499; ++r) {
+    rows += " | " + str::from(r) + " -> " + str::from(r);
+  }
+  rows += " | _ -> 500";
+
+  auto f = c().compileFn<int(int)>("x", "match x with | 0 -> 1000" + rows);
+  EXPECT_EQ(f(0), 1000);
+  EXPECT_EQ(f(1), 1);
+  EXPECT_EQ(f(498), 498);
+  EXPECT_EQ(f(-1), 500);
+  EXPECT_EQ(f(499), 500);
+
+  const auto level = [&rows](const std::string& result) {
+    return "match x with | 0 -> (" + result + ")" + rows;
+  };
+  EXPECT_EQ(copiesWhenNested(level, 1), size_t(1));
+  EXPECT_EQ(copiesWhenNested(level, 3), size_t(1));
+
+  // the same in the small, and through the interpreter for such tables
+  for (bool interpreted : {false, true}) {
+    MatchFlags flags(true, interpreted);
+    EXPECT_EQ(occurrences(show(c().readExpr("match x with | 0L -> rowResult(1) | 1L -> 1 | _ -> 2")), "rowResult(1)"), size_t(1));
+    auto g = c().compileFn<int(long)>("x", "match x with | 0L -> 10 | 1L -> 11 | _ -> 12");
+    EXPECT_EQ(g(0), 10);
+    EXPECT_EQ(g(1), 11);
+    EXPECT_EQ(g(2), 12);
+  }
+}
+
+// The same for a row's result that more than one primitive match leads to,
+// or a primitive match and the ordinary states beside it: it is written once
+// and shared between them, as a state with several references is. And a
+// primitive match that more than one state leads to is itself lowered once
+// (it used to be lowered again, with a native function of its own, for each).
+TEST(Matching, primitiveMatchResultsAreShared) {
+  // The second row is reached from the table for arrays of one element, from
+  // the table for arrays of two (both primitive) and for any other length.
+  std::string rows1, rows2;
+  for (size_t r = 1; r <= 500; ++r) {
+    rows1 += " | [_] " + str::from(r) + " -> " + str::from(r);
+    rows2 += " | [_,_] " + str::from(r) + " -> " + str::from(1000 + r);
+  }
+  const auto twoTables = [&](const std::string& shared) {
+    return "match xs a with | [_] 0 -> 0 | _ 0 -> (" + shared + ")" + rows1 + rows2 + " | _ _ -> 0-1";
+  };
+
+  auto f = c().compileFn<int(const array<int>*, int, int)>("xs", "a", "n", twoTables("n+7"));
+  const array<int>* xs1 = makeArray<int>(1);
+  const array<int>* xs2 = makeArray<int>(2);
+  const array<int>* xs3 = makeArray<int>(3);
+  EXPECT_EQ(f(xs1, 0, 5), 0);
+  EXPECT_EQ(f(xs2, 0, 5), 12);
+  EXPECT_EQ(f(xs3, 0, 5), 12);
+  EXPECT_EQ(f(xs1, 3, 5), 3);
+  EXPECT_EQ(f(xs2, 3, 5), 1003);
+  EXPECT_EQ(f(xs3, 3, 5), -1);
+  EXPECT_EQ(f(xs1, 501, 5), -1);
+  // (a result as small as the marker is written into each primitive match
+  //  that leads to it, as it was; a match of this size nested in its place
+  //  is written once, so the copies do not multiply)
+  EXPECT_EQ(copiesWhenNested(twoTables, 1), size_t(2));
+  EXPECT_EQ(copiesWhenNested(twoTables, 2), size_t(2));
+  EXPECT_EQ(copiesWhenNested(twoTables, 3), size_t(2));
+
+  // The second row is reached from the primitive table for c=1 and from the
+  // ordinary states for any other c, by way of a state that the two share.
+  std::string rows;
+  for (size_t r = 1; r <= 500; ++r) {
+    rows += " | 1 " + str::from(r) + " _ -> " + str::from(r);
+  }
+  const auto sharedState = [&](const std::string& guard, const std::string& shared) {
+    return "match c a b with | 1 1 1 where " + guard + " -> 77 | _ 0 0 -> (" + shared + ")" + rows + " | _ _ _ -> 0-1";
+  };
+
+  auto g = c().compileFn<int(int, int, int, int)>("c", "a", "b", "n", sharedState("n == 99", "n+7"));
+  EXPECT_EQ(g(1, 0, 0, 5), 12);
+  EXPECT_EQ(g(2, 0, 0, 5), 12);
+  EXPECT_EQ(g(1, 1, 1, 99), 77);
+  EXPECT_EQ(g(1, 1, 1, 5), 1);
+  EXPECT_EQ(g(1, 3, 9, 5), 3);
+  EXPECT_EQ(g(2, 3, 9, 5), -1);
+  EXPECT_EQ(g(1, 0, 1, 5), -1);
+  const auto sharedStateLevel = [&](const std::string& shared) { return sharedState("g", shared); };
+  const size_t sharedStateOnce = copiesWhenNested(sharedStateLevel, 1);
+  EXPECT_TRUE(sharedStateOnce > 1);
+  EXPECT_EQ(copiesWhenNested(sharedStateLevel, 2), sharedStateOnce);
+  EXPECT_EQ(copiesWhenNested(sharedStateLevel, 3), sharedStateOnce);
+
+  // The primitive table for arrays of any length but 2 and 3 is reached from
+  // two states, one where the first row's guard has failed and one where it
+  // was not tried, and the third row from the tables for those lengths too.
+  std::string arows;
+  for (size_t r = 2; r < 500; ++r) {
+    arows += " | _ " + str::from(r) + " _ -> " + str::from(r);
+  }
+  const auto twoStates = [&](const std::string& guard, const std::string& shared) {
+    return "match xs a ys with | _ _ [_] where " + guard + " -> 0-2 | [_,_] 0 _ -> 0-4 | _ 1 _ -> (" + shared + ")" + arows + " | [_,_,_] _ [_] -> 0-3 | _ _ _ -> 0-1";
+  };
+
+  auto h = c().compileFn<int(const array<int>*, int, const array<int>*, int)>("xs", "a", "ys", "n", twoStates("n == 99", "n+7"));
+  EXPECT_EQ(h(xs2, 0, xs2, 5), -4);
+  EXPECT_EQ(h(xs2, 1, xs2, 5), 12);
+  EXPECT_EQ(h(xs1, 1, xs1, 5), 12);
+  EXPECT_EQ(h(xs1, 1, xs1, 99), -2);
+  EXPECT_EQ(h(xs3, 1, xs1, 5), 12);
+  EXPECT_EQ(h(xs1, 3, xs2, 5), 3);
+  EXPECT_EQ(h(xs3, 500, xs1, 5), -3);
+  EXPECT_EQ(h(xs3, 500, xs2, 5), -1);
+  const auto twoStatesLevel = [&](const std::string& shared) { return twoStates("g", shared); };
+  const size_t twoStatesOnce = copiesWhenNested(twoStatesLevel, 1);
+  EXPECT_TRUE(twoStatesOnce > 1);
+  EXPECT_EQ(copiesWhenNested(twoStatesLevel, 2), twoStatesOnce);
+  EXPECT_EQ(copiesWhenNested(twoStatesLevel, 3), twoStatesOnce);
+}
+
+// A small table lowered the same way (alwaysLowerPrimMatchTables), where a
+// primitive match that two states lead to can be seen whole. Its switch is
+// written for each of them, as it was, with the small results in place; but
+// the native function behind it is made once, and a large result is one
+// function that both switches call.
+namespace {
+// the different native row-finding functions (.pm.gen.N) an expression calls
+std::set<std::string> primMatchFnsIn(const std::string& m) {
+  std::set<std::string> r;
+  const std::string prefix = ".pm.gen.";
+  for (size_t p = m.find(prefix); p != std::string::npos; p = m.find(prefix, p + 1)) {
+    size_t e = p + prefix.size();
+    while (e < m.size() && std::isdigit(static_cast<unsigned char>(m[e])) != 0) {
+      ++e;
+    }
+    r.insert(m.substr(p, e - p));
+  }
+  return r;
+}
+}
+
+TEST(Matching, sharedPrimitiveMatchIsLoweredOnce) {
+  // the rows on b are reached when the first row's guard fails and when a
+  // is not 0, and are the same table (and so the same state) each time
+  const auto table = [](const std::string& result) {
+    return "match a b with | 0L _ where g -> 0L | _ 1L -> " + result + " | _ 2L -> smallResult(2L) | _ _ -> 3L";
+  };
+  // (over 64 terms)
+  std::string large = "a";
+  for (size_t i = 0; i < 33; ++i) {
+    large += " + 0L";
+  }
+
+  for (bool interpreted : {false, true}) {
+    MatchFlags flags(true, interpreted);
+    const std::string m = show(c().readExpr(table("rowResult(1) + " + large)));
+    EXPECT_EQ(occurrences(m, "switch ("), size_t(2));
+    EXPECT_EQ(primMatchFnsIn(m).size(), size_t(1));
+    EXPECT_EQ(occurrences(m, "rowResult(1)"), size_t(1));
+    EXPECT_EQ(occurrences(m, "smallResult("), size_t(2));
+
+    // with only small results, nothing is made a function for them
+    const std::string sm = show(c().readExpr(table("rowResult(1)")));
+    EXPECT_EQ(occurrences(sm, "switch ("), size_t(2));
+    EXPECT_EQ(primMatchFnsIn(sm).size(), size_t(1));
+    EXPECT_EQ(occurrences(sm, "rowResult(1)"), size_t(2));
+    EXPECT_EQ(occurrences(sm, ".patfs."), size_t(0));
+
+    for (const std::string& result : {std::string("10L + " + large), std::string("a + 10L")}) {
+      auto f = c().compileFn<long(long, long, bool)>("a", "b", "g",
+          "match a b with | 0L _ where g -> 0L | _ 1L -> " + result + " | _ 2L -> 2L | _ _ -> 3L");
+      EXPECT_EQ(f(0, 1, true), 0L);
+      EXPECT_EQ(f(0, 1, false), 10L);
+      EXPECT_EQ(f(5, 1, true), 15L);
+      EXPECT_EQ(f(5, 2, true), 2L);
+      EXPECT_EQ(f(0, 2, false), 2L);
+      EXPECT_EQ(f(5, 7, false), 3L);
+    }
+  }
+}
+
+// A row's result that is moved into a function made for a shared state can
+// no longer use a local variable that has the name of a global, so sharing
+// what a primitive match writes must leave small results where they were.
+// Here a table of 500 rows is led to from two states (where the first row's
+// guard fails, and where a is not 0), and a small result of one of its rows
+// uses a local named like the globals 'max' and 'size': these evaluated to 11
+// and 12 before primitive matches shared anything, and still do.
+TEST(Matching, smallResultsOfASharedPrimitiveMatchMayUseLocalsThatShadowGlobals) {
+  std::string rows;
+  for (size_t r = 2; r < 500; ++r) {
+    rows += " | _ " + str::from(r) + " -> " + str::from(r);
+  }
+  rows += " | _ _ -> 3";
+
+  EXPECT_EQ(c().compileFn<int()>("(\\a b max. match a b with | 0 _ where max > 5 -> 0 | _ 1 -> b + max" + rows + ")(1,1,10)")(), 11);
+  EXPECT_EQ(c().compileFn<int()>("(\\a b c. let size = c + 1 in match a b with | 0 _ where size > 5 -> 0 | _ 1 -> b + size" + rows + ")(1,1,10)")(), 12);
+
+  // the table is still led to from two states, and its row-finding function
+  // made once
+  const std::string m = show(c().readExpr("\\a b max. match a b with | 0 _ where max > 5 -> 0 | _ 1 -> marker(b + max)" + rows));
+  EXPECT_EQ(occurrences(m, "marker("), size_t(2));
+  EXPECT_EQ(primMatchFnsIn(m).size(), size_t(1));
+}
+
+// A primitive match can come down to one row, when a table that matches only
+// unit has its first row taken whatever the rest say. There is nothing to
+// switch on then, but the native function is still applied: the matched
+// values get their types from it.
+TEST(Matching, primitiveMatchOfOneRow) {
+  MatchFlags flags(true, false, false);
+
+  EXPECT_EQ(c().compileFn<int(int)>("x", "match x with | _ -> 7 | 1 -> 8")(1), 7);
+  EXPECT_EQ(c().compileFn<int()>("let u = () in match u with | () -> 1 | _ -> 2")(), 1);
+  EXPECT_EXCEPTION(c().compileFn<int()>("match 42 with | () -> 1 | _ -> 2"));
+
+  // the third row is reached for arrays of length 3 and for those of any
+  // other length but 1 and 2, through a table of its own each time
+  const auto oneRow = [](const std::string& shared) {
+    return "let u = () in match xs u with | [_] () -> 1 | [_,_] () -> 2 | _ () -> (" + shared + ") | [_,_,_] () -> 4 | _ _ -> 5";
+  };
+
+  auto f = c().compileFn<int(const array<int>*, int)>("xs", "n", oneRow("n+7"));
+  EXPECT_EQ(f(makeArray<int>(0), 5), 12);
+  EXPECT_EQ(f(makeArray<int>(1), 5), 1);
+  EXPECT_EQ(f(makeArray<int>(2), 5), 2);
+  EXPECT_EQ(f(makeArray<int>(3), 5), 12);
+  // (the marker is small, and is written into both tables; a match of this
+  //  shape in its place is large, and is written once however deep)
+  EXPECT_EQ(copiesWhenNested(oneRow, 1), size_t(2));
+  EXPECT_EQ(copiesWhenNested(oneRow, 2), size_t(2));
+  EXPECT_EQ(copiesWhenNested(oneRow, 3), size_t(2));
+  EXPECT_EQ(copiesWhenNested(oneRow, 6), size_t(2));
+}
+
+// The rows a primitive match can return are found by walking its states, and
+// states are shared: p pairs of columns that are each tested for the same
+// three values leave one state per pair and 4^p paths to the last. The walk
+// went down every path (14 seconds for 12 pairs in a table of 500 rows, days
+// for 20); it visits each state once now.
+TEST(Matching, primitiveMatchRowWalkVisitsEachStateOnce) {
+  MatchFlags flags(true);
+  const LexicalAnnotation la = LexicalAnnotation::null();
+  const auto any = [&la]() { return PatternPtr(new MatchAny("_", la)); };
+  const auto lit = [&la](int i) { return PatternPtr(new MatchLiteral(PrimitivePtr(new Int(i, la)), la)); };
+
+  // | 0 1 1 _ _ ... -> 0 | 0 2 2 _ _ ... -> 0 | 0 3 3 _ _ ... -> 0
+  // | 0 _ _ 1 1 ... -> 0 | ...
+  // | _ _ _ _ _ ... -> 2
+  const size_t pairs = 10, columns = 1 + 2 * pairs;
+  PatternRows rows;
+  for (size_t p = 0; p < pairs; ++p) {
+    for (int v = 1; v <= 3; ++v) {
+      Patterns ps;
+      ps.push_back(lit(0));
+      for (size_t q = 0; q < pairs; ++q) {
+        ps.push_back(q == p ? lit(v) : any());
+        ps.push_back(q == p ? lit(v) : any());
+      }
+      rows.push_back(PatternRow(ps, constant(static_cast<int>(rows.size()), la)));
+    }
+  }
+  Patterns last;
+  for (size_t i = 0; i < columns; ++i) {
+    last.push_back(any());
+  }
+  rows.push_back(PatternRow(last, constant(static_cast<int>(rows.size()), la)));
+
+  // (the names that compileMatch would have given the columns)
+  for (auto& row : rows) {
+    for (size_t i = 0; i < columns; ++i) {
+      row.patterns[i]->name("x" + str::from(i));
+    }
+  }
+
+  MDFA dfa;
+  dfa.c         = &c();
+  dfa.inPrimSel = false;
+  stateidx_t root = makeDFA(&dfa, rows, la);
+  EXPECT_TRUE(dfa.states[root]->isPrimMatchRoot);
+
+  size_t visits = 0;
+  RowResults results = findRowResults(&dfa, root, &visits);
+  EXPECT_EQ(results.size(), rows.size());
+  EXPECT_TRUE(visits <= dfa.states.size());
+
+  // and the rows behind shared states are still the ones returned
+  auto f = c().compileFn<int(int, int, int, int, int)>("a", "b", "c", "d", "e",
+      "match a b c d e with | 0 1 1 _ _ -> 1 | 0 2 2 _ _ -> 2 | 0 _ _ 1 1 -> 3 | 0 _ _ 2 2 -> 4 | _ _ _ _ _ -> 5");
+  EXPECT_EQ(f(0, 1, 1, 2, 2), 1);
+  EXPECT_EQ(f(0, 2, 2, 1, 1), 2);
+  EXPECT_EQ(f(0, 1, 2, 1, 1), 3);
+  EXPECT_EQ(f(0, 9, 9, 2, 2), 4);
+  EXPECT_EQ(f(0, 2, 1, 1, 2), 5);
+  EXPECT_EQ(f(1, 1, 1, 1, 1), 5);
+}
+
+// A state folded into a function takes every variable it uses as a
+// parameter, and each call to it passes them all, so its callers use them
+// too: what folding writes is (folded states and calls to them) x (variables
+// in use across them), and neither factor is a pattern table cell. 2,500 rows
+// over two columns whose last result named 2,500 variables were 45KB of text
+// and 10,000 cells, and took 43 seconds and 4GB to read. Each variable is
+// charged to the match now, where it is written as a parameter or argument.
+TEST(Matching, variablesPassedBetweenFoldedStatesAreCharged) {
+  // | 0 0 where g -> 0 | 1 1 -> 0 | ... | 149 149 -> 0 | _ _ -> [v0, v1, ...]
+  // every row falls through to the last, so its result is folded and called
+  // from each; the rows past the hundredth are folded as well, and pass on
+  // what it takes
+  const auto fallThrough = [](size_t names, bool different) {
+    CostedMatch m;
+    m.guardedRow(list(m.lit(0), m.lit(0)), 0);
+    for (int r = 1; r < 150; ++r) {
+      m.row(list(m.lit(r), m.lit(r)), 0);
+    }
+    Exprs vs;
+    for (size_t v = 0; v < names; ++v) {
+      vs.push_back(var("v" + str::from(different ? v : 0), m.la));
+    }
+    m.rows.push_back(PatternRow(m.anys(2), ExprPtr(new MkArray(vs, m.la))));
+    return m;
+  };
+
+  // the cost is linear in the number of different names, and the same number
+  // of uses of one name costs what one use does
+  const size_t one = fallThrough(1, true).cells();
+  const size_t perName = fallThrough(2, true).cells() - one;
+  EXPECT_TRUE(perName >= 150 * matchPassedVarCells);
+  EXPECT_EQ(fallThrough(21, true).cells(), one + 20 * perName);
+  EXPECT_EQ(fallThrough(41, true).cells(), one + 40 * perName);
+  EXPECT_EQ(fallThrough(41, false).cells(), one);
+
+  // and it is refused by the count like anything else that is charged
+  const size_t cost = one + 40 * perName;
+  CostedMatch fits = fallThrough(41, true);
+  EXPECT_EQ(fits.cells(maxMatchTableCells - cost), maxMatchTableCells);
+  EXPECT_TRUE(fits.compiled);
+  CostedMatch over = fallThrough(41, true);
+  over.cells(maxMatchTableCells - cost + 1);
+  EXPECT_FALSE(over.compiled);
+  EXPECT_TRUE(refusedForCells(over));
+  EXPECT_TRUE(over.refusal.find("counting the variables that its shared states pass to each other") != std::string::npos);
+
+  // what it compiles to is unchanged: the variables are still passed
+  auto f = c().compileFn<int(int, int, int, int)>("y", "z", "p", "q",
+      "match y z with | 0 0 where p > q -> 0 | 1 1 -> 1 | 2 2 -> 2 | _ _ -> p + q");
+  EXPECT_EQ(f(0, 0, 2, 1), 0);
+  EXPECT_EQ(f(0, 0, 1, 2), 3);
+  EXPECT_EQ(f(1, 1, 1, 2), 1);
+  EXPECT_EQ(f(2, 1, 5, 6), 11);
+}
+
+// A row's result and guard are renamed to the names of the places that its
+// patterns match by a substitution, which must leave alone whatever a binder
+// inside them binds again. It did that by carrying on below each binder with
+// a copy of the whole mapping less the binder's names, so every function,
+// let, case branch and unpack in a result cost as much as the row binds
+// variables: 10,000 variables beside 10,000 small functions, 110KB of text,
+// took over a minute to read. There is one mapping now, and a set of the
+// names hidden by the binders around the term being rewritten.
+namespace {
+// a constant that says, when the substitution reaches it (constants are
+// cloned), how many owners a mapped expression has: one more than it had
+// outside if a copy of the mapping is alive at that point
+struct MappingProbe : public Unit {
+  const ExprPtr* mapped;
+  long*          owners;
+  MappingProbe(const ExprPtr* mapped, long* owners) : Unit(LexicalAnnotation::null()), mapped(mapped), owners(owners) { }
+  Expr* clone() const override {
+    *this->owners = this->mapped->use_count();
+    return new Unit(la());
+  }
+};
+}
+
+TEST(Matching, renamingRowVariablesDoesNotCopyTheMappingAtBinders) {
+  const LexicalAnnotation la = LexicalAnnotation::null();
+  VarMapping vm;
+  vm["x"] = var("X", la);
+  vm["y"] = var("Y", la);
+  const ExprPtr mapped = vm["x"];
+
+  long owners = 0;
+  const ExprPtr probe(new MappingProbe(&mapped, &owners));
+  const auto ownersBelow = [&](const ExprPtr& e) {
+    owners = 0;
+    substitute(vm, e);
+    return owners;
+  };
+
+  // (the mapping's own reference and the one held here)
+  const long outside = ownersBelow(probe);
+  EXPECT_EQ(outside, 2L);
+
+  // below each kind of binder, whether or not it binds a mapped name
+  for (const std::string& bound : {std::string("x"), std::string("z")}) {
+    EXPECT_EQ(ownersBelow(fn(bound, probe, la)), outside);
+    EXPECT_EQ(ownersBelow(let(bound, var("y", la), probe, la)), outside);
+    EXPECT_EQ(ownersBelow(ExprPtr(new Unpack(bound, var("y", la), probe, la))), outside);
+
+    LetRec::Bindings lbs;
+    lbs.push_back(LetRec::Binding(bound, probe));
+    EXPECT_EQ(ownersBelow(ExprPtr(new LetRec(lbs, var("y", la), la))), outside);
+    lbs[0].second = var("y", la);
+    EXPECT_EQ(ownersBelow(ExprPtr(new LetRec(lbs, probe, la))), outside);
+
+    Case::Bindings cbs;
+    cbs.push_back(Case::Binding("a", bound, probe));
+    EXPECT_EQ(ownersBelow(ExprPtr(new Case(var("y", la), cbs, la))), outside);
+  }
+}
+
+TEST(Matching, rowVariablesReboundInResults) {
+  const LexicalAnnotation la = LexicalAnnotation::null();
+  VarMapping vm;
+  vm["x"] = var("X", la);
+  vm["y"] = var("Y", la);
+  const auto f = [&la](const std::string& a, const std::string& b) { return fncall(var("f", la), list(var(a, la), var(b, la)), la); };
+
+  // each kind of binder hides what it binds, below it and nowhere else
+  EXPECT_EQ(show(substitute(vm, f("x", "y"))), show(f("X", "Y")));
+  EXPECT_EQ(show(substitute(vm, fn(str::strings("x", "z"), f("x", "y"), la))), show(fn(str::strings("x", "z"), f("x", "Y"), la)));
+  EXPECT_EQ(show(substitute(vm, let("x", f("x", "y"), f("x", "y"), la))), show(let("x", f("X", "Y"), f("x", "Y"), la)));
+  EXPECT_EQ(show(substitute(vm, ExprPtr(new Unpack("y", f("x", "y"), f("x", "y"), la)))), show(ExprPtr(new Unpack("y", f("X", "Y"), f("X", "y"), la))));
+
+  // (every binding of a letrec, and its body, is in the scope of all its names)
+  LetRec::Bindings lbs, rlbs;
+  lbs.push_back(LetRec::Binding("x", f("x", "y")));
+  lbs.push_back(LetRec::Binding("g", f("x", "y")));
+  rlbs.push_back(LetRec::Binding("x", f("x", "Y")));
+  rlbs.push_back(LetRec::Binding("g", f("x", "Y")));
+  EXPECT_EQ(show(substitute(vm, ExprPtr(new LetRec(lbs, f("x", "y"), la)))), show(ExprPtr(new LetRec(rlbs, f("x", "Y"), la))));
+
+  // (a case branch binds its name in that branch only: not in the variant
+  //  switched on, the other branches or the default)
+  Case::Bindings cbs, rcbs;
+  cbs.push_back(Case::Binding("a", "x", f("x", "y")));
+  cbs.push_back(Case::Binding("b", "y", f("x", "y")));
+  rcbs.push_back(Case::Binding("a", "x", f("x", "Y")));
+  rcbs.push_back(Case::Binding("b", "y", f("X", "y")));
+  EXPECT_EQ(show(substitute(vm, ExprPtr(new Case(var("x", la), cbs, f("x", "y"), la)))), show(ExprPtr(new Case(var("X", la), rcbs, f("X", "Y"), la))));
+
+  // (a switch binds nothing)
+  Switch::Bindings sbs, rsbs;
+  sbs.push_back(Switch::Binding(PrimitivePtr(new Int(1, la)), f("x", "y")));
+  rsbs.push_back(Switch::Binding(PrimitivePtr(new Int(1, la)), f("X", "Y")));
+  EXPECT_EQ(show(substitute(vm, ExprPtr(new Switch(var("x", la), sbs, f("x", "y"), la)))), show(ExprPtr(new Switch(var("X", la), rsbs, f("X", "Y"), la))));
+
+  // a name bound again twice: leaving the inner binder does not uncover it
+  // in the rest of the outer one, and leaving the outer one does
+  EXPECT_EQ(show(substitute(vm, fn("x", let("g", fn("x", f("x", "y"), la), f("x", "y"), la), la))), show(fn("x", let("g", fn("x", f("x", "Y"), la), f("x", "Y"), la), la)));
+  EXPECT_EQ(show(substitute(vm, ExprPtr(new MkArray(list(fn(str::strings("x", "x"), fn("x", f("x", "y"), la), la), f("x", "y")), la)))),
+            show(ExprPtr(new MkArray(list(fn(str::strings("x", "x"), fn("x", f("x", "Y"), la), la), f("X", "Y")), la))));
+
+  // the flag that says whether anything was replaced is not set by a hidden name
+  bool mappedAny = false;
+  substitute(vm, fn("x", var("x", la), la), &mappedAny);
+  EXPECT_FALSE(mappedAny);
+  substitute(vm, fn("x", var("y", la), la), &mappedAny);
+  EXPECT_TRUE(mappedAny);
+
+  // and as a match reads them
+  EXPECT_EQ(c().compileFn<int()>("match 1 2 with | x y -> apply(\\x.x+y, 10)+x")(), 13);
+  EXPECT_EQ(c().compileFn<int()>("match 1 2 with | x y -> (let x = x+10 in x+y)+x")(), 14);
+  EXPECT_EQ(c().compileFn<int()>("match 1 2 with | x y -> (case (|a=10|::|a:int,b:int|) of |a:x=x+y,b:x=x|)+x")(), 13);
+  EXPECT_EQ(c().compileFn<int()>("match 1 2 with | x y -> (case (|a=10|::|a:int,b:int|) of |a:x=(case (|a=20|::|a:int,b:int|) of |a:x=x,b:x=x|)+x+y,b:x=x|)+x")(), 33);
+  EXPECT_EQ(c().compileFn<int()>("match 1 2 with | x y where (\\x.x==10)(10) and x==1 -> y | _ _ -> 0")(), 2);
 }
