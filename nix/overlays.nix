@@ -53,10 +53,16 @@ let
         '';
       });
 
-  withCLANG = let
-    llvmPkgs = { llvmVersion }:
-      builtins.getAttr ("llvmPackages_" + (toString llvmVersion)) final;
-  in makeOverridable
+  llvmPkgs = { llvmVersion }:
+    builtins.getAttr ("llvmPackages_" + (toString llvmVersion)) final;
+
+  # These are applied directly below, not through callPackage: callPackage
+  # fills an argument named stdenv from the package set (GCC on Linux) whether
+  # or not it has a default, so the clang default here would never be used.
+  # stdenv stays an argument so that enableDebugging can override it, and
+  # because it defaults from llvmVersion, overriding llvmVersion moves the
+  # compiler along with the LLVM library.
+  withCLANG = makeOverridable
   ({ llvmVersion, stdenv ? (llvmPkgs { inherit llvmVersion; }).stdenv }:
     stdenv.mkDerivation {
       pname = "hobbes-clang-" + (toString llvmVersion);
@@ -69,10 +75,7 @@ let
       '';
     });
 
-  withCLANGAsanAndUBSan = let
-    llvmPkgs = { llvmVersion }:
-      builtins.getAttr ("llvmPackages_" + (toString llvmVersion)) final;
-  in makeOverridable
+  withCLANGAsanAndUBSan = makeOverridable
   ({ llvmVersion, stdenv ? (llvmPkgs { inherit llvmVersion; }).stdenv }:
     stdenv.mkDerivation {
       pname = "hobbes-clang-" + (toString llvmVersion) + "-ASanAndUBSan";
@@ -120,13 +123,13 @@ in {
       (llvmVersion: {
         name = "clang-" + toString llvmVersion;
         value = recurseIntoAttrs ({
-          hobbes = dbg (callPackage withCLANG { inherit llvmVersion; });
+          hobbes = dbg (withCLANG { inherit llvmVersion; });
         });
       }) llvmVersions)) // recurseIntoAttrs (builtins.listToAttrs (builtins.map
       (llvmVersion: {
         name = "clang-" + toString llvmVersion + "-ASanAndUBSan";
         value = recurseIntoAttrs ({
-          hobbes = (callPackage withCLANGAsanAndUBSan { inherit llvmVersion; });
+          hobbes = (withCLANGAsanAndUBSan { inherit llvmVersion; });
         });
       }) llvmVersions));
 }
