@@ -9,6 +9,7 @@
 #include <hobbes/lang/pat/regex.H>
 #include <hobbes/util/str.H>
 #include <hobbes/util/lannotation.H>
+#include <map>
 #include <unordered_map>
 #include <set>
 
@@ -175,6 +176,8 @@ using FoldedStateCalls = std::unordered_map<stateidx_t, ExprPtr>; // call expres
 using TableCfgStates = std::unordered_map<PatternRows, stateidx_t, hobbes::genHash<PatternRows>>; // map distinct pattern table configs to their corresponding states (avoid reconstructing the whole state description)
 
 using ExprIdxs = std::unordered_map<Expr *, size_t>; // map back from result expressions to row IDs
+using GuardStates = std::unordered_map<Expr *, stateidx_t>; // map row guards to the states that stand for them (for guards that have one)
+using StateUses = std::unordered_map<stateidx_t, size_t>; // how many places lead to each state when a DFA is lifted
 
 // the regexes that a column of a match table can test, in the order they
 // first appear down the column, with each regex's position in that order
@@ -196,11 +199,30 @@ struct MDFA {
   ExprIdxs       exprIdxs;
   bool           inPrimSel;
 
+  // the guards that are large enough to be shared between the states that
+  // test them, each with a state of its own whose reference count is the
+  // number of states that test it in the finished DFA (given by
+  // countStateUses; see maxUnsharedTerms in dfa.C)
+  GuardStates guardStates;
+
+  // how many places lead to each state as the DFA is lifted to an expression,
+  // filled in by countStateUses once the DFA is made
+  StateUses stateUses;
+
+  // the native row-finding function made for each primitive match root, so
+  // that one led to from several states is compiled once (liftPrimMatchExpr)
+  std::unordered_map<stateidx_t, std::string> primMatchFns;
+
   // the state functions lifted out of this match so far. Together with the
   // compiler's global environment these are the names a folded state must not
   // take as parameters (see liftDFAExpr)
   str::set liftedStateFns;
   cc*      c;
+
+  // the variables that folded states of this match have taken as parameters
+  // so far: names that are known not to be global, which the environment need
+  // not be asked about again (see liftDFAExpr)
+  str::set stateFnParams;
 
   // every regex a column of the match can test, keyed by the column's
   // variable name (see collectColumnRegexes)
@@ -246,6 +268,21 @@ ExprPtr liftDFAExpr(cc*, const PatternRows&, const LexicalAnnotation&, MatchCost
 // says what is charged, what is not, and what the numbers were measured from.
 extern const size_t maxMatchTableCells;
 extern const size_t matchLoadCells;
+
+// what a variable passed between the folded states of a match is charged as,
+// each time it is written out as a parameter or as an argument
+extern const size_t matchPassedVarCells;
+
+// the rows that a state can finish in (each row's result, by the index of
+// the state that finishes in it), found by walking each state reachable from
+// the given one once; 'visits', if given, is set to the number of states
+// walked
+using RowResults = std::map<size_t, ExprPtr>;
+RowResults findRowResults(MDFA*, stateidx_t, size_t* visits = nullptr);
+
+// count the places that lead to each state reachable from the given one when
+// the DFA is lifted to an expression (into MDFA::stateUses)
+void countStateUses(MDFA*, stateidx_t);
 
 // charge cells to a match, or throw (naming the limit) if that would take it
 // past maxMatchTableCells. Nothing is charged when it throws.
