@@ -209,8 +209,11 @@ struct MDFA {
   // how much of the pattern table this match has cost to compile so far, and
   // how deep the construction is currently recursing. both are bounded --
   // see makeDFAState -- and both belong to the match being compiled rather
-  // than to the process, because matches compile concurrently.
+  // than to the process, because matches compile concurrently. (rows with no
+  // columns are charged a fraction of a cell, so those not yet charged are
+  // counted beside the cells.)
   size_t tableCells   = 0;
+  size_t emptyRows    = 0;
   size_t stateDepth   = 0;
 
   // memo expressions
@@ -231,6 +234,22 @@ stateidx_t makeDFA(MDFA*, const PatternRows&, const LexicalAnnotation&);
 stateidx_t makeDFAState(MDFA* dfa, const PatternRows& ps);
 
 ExprPtr liftDFAExpr(cc*, const PatternRows&, const LexicalAnnotation&);
+
+// the same, for a match that has been charged for something already: the DFA
+// starts from what the MatchCost holds, and what it is charged is left there
+// (whether this returns or throws)
+ExprPtr liftDFAExpr(cc*, const PatternRows&, const LexicalAnnotation&, MatchCost*);
+
+// the most pattern table cells that one match may be charged, and what a
+// value loaded by a state (an array element, a record field, eight
+// characters of a packed string) is charged as. The comment on these in dfa.C
+// says what is charged, what is not, and what the numbers were measured from.
+extern const size_t maxMatchTableCells;
+extern const size_t matchLoadCells;
+
+// charge cells to a match, or throw (naming the limit) if that would take it
+// past maxMatchTableCells. Nothing is charged when it throws.
+void chargeMatchTableCells(size_t* charged, size_t cells, const LexicalAnnotation&);
 
 }
 

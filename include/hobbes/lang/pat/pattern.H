@@ -43,6 +43,23 @@ class cc;
 // evaluate the expression for the first pattern row matching the input
 ExprPtr compileMatch(cc*, const Exprs&, const PatternRows&, const LexicalAnnotation&);
 
+// What compiling a match has been charged, in pattern table cells: for the
+// wildcards that pad its partial record patterns, the tables its DFA is made
+// through, the values its states load and the field and constructor names
+// they copy. A match charged more than maxMatchTableCells (dfa.H; the comment
+// on it in dfa.C lists what is charged and what is not) is refused.
+struct MatchCost {
+  size_t tableCells = 0;
+};
+
+// the same as compileMatch above, counting from what the MatchCost given
+// already holds and leaving in it what the match was charged -- up to the
+// point of refusal, if it is refused
+ExprPtr compileMatch(cc*, const Exprs&, const PatternRows&, const LexicalAnnotation&, MatchCost*);
+
+// what a wildcard that pads a partial record pattern is charged as
+extern const size_t matchPaddingCells;
+
 // produce an expression to test whether an expression matches a single pattern
 ExprPtr compileMatchTest(cc*, const ExprPtr&, const PatternPtr&, const LexicalAnnotation&);
 
@@ -293,6 +310,13 @@ size_t patternNestingDepth(const PatternPtr&);
 
 // the deepest a pattern may nest before the match compiler rejects it
 extern const size_t maxPatternNestingDepth;
+
+// The match compiler names every sub-pattern after the path to the value it
+// matches, and a record field's name is part of that path only while the
+// name so far and the field's name come to fewer than this many characters
+// between them. Past that the field is named by its position in the record
+// instead (see MatchRecord::assignSubNames).
+extern const size_t maxPatternNameFieldText;
 
 // reject a pattern nested past maxPatternNestingDepth, or one that contains itself
 void checkPatternNestingDepth(const PatternPtr&, const LexicalAnnotation&);

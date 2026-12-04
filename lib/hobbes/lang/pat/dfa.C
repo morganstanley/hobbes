@@ -16,6 +16,11 @@ namespace hobbes {
 
 stateidx_t nullState = static_cast<stateidx_t>(-1);
 
+// what things that are not table cells are charged to a match as (the comment
+// on maxMatchTableCells, below, says what they are and why these numbers)
+static const size_t matchEmptyRowsPerCell = 4;
+static const size_t matchNameCharsPerCell = 64;
+
 // match DFA state defs
 MState::MState(int cid) : refs(0), isPrimMatchRoot(false), cid(cid) { }
 int MState::case_id() const { return this->cid; }
@@ -207,6 +212,71 @@ ExprPtr field(MDFA* dfa, const std::string& vn, const std::string& fn) {
   return r;
 }
 
+// charge the match being compiled for a table that a state is about to build
+// (or for a row that it has just added to one: see makeSplitState). A row is a
+// cell for each of its columns.
+//
+// A row with no columns is not nothing -- it still has a guard and a result,
+// is still copied wherever its table is, and is still kept as part of a memo
+// key: charged nothing, a thousand guarded wildcard rows beside two hundred
+// literals were 100 million row copies from 1,202 cells. But it is much less
+// than a cell: 56 bytes for each copy of the row, where a cell was sized at
+// ~600 bytes for everything that comes with it. So matchEmptyRowsPerCell of
+// them are charged as one cell (the remainder is carried in the DFA).
+void chargeTable(MDFA* dfa, size_t rows, size_t columns) {
+  size_t cells = 0;
+  if (columns == 0) {
+    dfa->emptyRows += rows;
+    cells = dfa->emptyRows / matchEmptyRowsPerCell;
+    dfa->emptyRows %= matchEmptyRowsPerCell;
+  } else {
+    cells = (rows > std::numeric_limits<size_t>::max() / columns) ? std::numeric_limits<size_t>::max() : (rows * columns);
+  }
+  chargeMatchTableCells(&dfa->tableCells, cells, dfa->rootLA);
+}
+// charge for a row that a split has just added to one of its branches. Every
+// branch of a split is filled before any of them becomes a state, so L literal
+// rows beside A wildcard rows in a one-column table are L*A rows with no
+// columns all held at once, and nothing has been kept yet that would have
+// been charged a second time. At a quarter cell each that table was refused
+// only after ~8 million rows; such a row is charged a whole cell here, which
+// refuses it at 1.6 million (the branches are charged a quarter each again
+// when they are kept).
+void chargeSplitRow(MDFA* dfa, const PatternRow& r) {
+  chargeTable(dfa, 1, std::max<size_t>(1, r.patterns.size()));
+}
+
+// charge the match being compiled for the values that a state is about to
+// load, one for each element of an array pattern, field of a record pattern
+// or eight characters of a packed string, whether or not anything tests it.
+// A load is no part of a table, but it outlives the table that came with it:
+// in its state, in the stamp the state is indexed by, and as a 'let' in the
+// expression the match becomes. It is charged as matchLoadCells cells (see
+// maxMatchTableCells).
+//
+// Each of those lets is a level of nesting, so a state that loads more values
+// than an expression may nest levels makes a match that compileMatch is going
+// to refuse when it is finished (120,000 lets and all, for one array pattern
+// of 120,000 wildcards, which is inside the cell budget). It is refused here
+// instead, before the loads are made.
+void chargeLoads(MDFA* dfa, size_t loads) {
+  if (loads > maxExprNestingDepth) {
+    throw annotated_error(dfa->rootLA, "match expression is too complex to compile (a pattern of " + str::from(loads) + " elements or fields is loaded as that many nested levels, past the limit of " + str::from(maxExprNestingDepth) + ")");
+  }
+  chargeMatchTableCells(&dfa->tableCells, loads * matchLoadCells, dfa->rootLA);
+}
+
+// charge the match being compiled for source text that a state is about to
+// copy: the name of a record field (into the projection that loads it) or of
+// a variant constructor (into the switch on it, and the stamp the switch is
+// indexed by). Names are not table cells either, and the same state can be
+// made many times over, so a long name beside many rows is copied once for
+// each. A name is charged a cell for each matchNameCharsPerCell characters,
+// which leaves the names that programs use free.
+void chargeName(MDFA* dfa, const std::string& name) {
+  chargeMatchTableCells(&dfa->tableCells, name.size() / matchNameCharsPerCell, dfa->rootLA);
+}
+
 // produce a copy of a pattern table, without the head row
 void tableTail(PatternRows* out, const PatternRows& in) {
   out->resize(in.size() - 1);
@@ -343,17 +413,20 @@ MStatePtr makeSplitState(MDFA* dfa, const PatternRows& ps, size_t c) {
       if (outrs.empty()) {
         for (auto i : anys) {
           makeMatchAnyRow(sv, &outrs, ps[i], c);
+          chargeSplitRow(dfa, outrs.back()); // (as soon as it exists: its width is the row maker's to say)
         }
       }
 
       // add this row to the fixed branch
       makeMatchRow(*mt, &outrs, ps[r], c);
+      chargeSplitRow(dfa, outrs.back());
     } else if (is<MatchAny>(ps[r].patterns[c])) {
       // record where this match-any came from, then append it to all states recorded so far
       anys.push_back(r);
 
       for (auto b = bs.begin(); b != bs.end(); ++b) {
         makeMatchAnyRow(b->first, &b->second, ps[r], c);
+        chargeSplitRow(dfa, b->second.back());
       }
     } else {
       throw annotated_error(dfa->rootLA, "Internal error, invalid pattern table received");
@@ -361,6 +434,7 @@ MStatePtr makeSplitState(MDFA* dfa, const PatternRows& ps, size_t c) {
   }
 
   // now accumulate 'catch-all' rows into the default state
+  chargeTable(dfa, anys.size(), ps[0].patterns.size() - 1);
   for (auto i : anys) {
     copyRowWithoutColumn(&def, ps[i], c);
   }
@@ -449,6 +523,8 @@ void makeASAnyRow(size_t len, PatternRows* out, const PatternRow& r, size_t c) {
 }
 
 stateidx_t makeASSuccState(const std::string& arrayVar, size_t len, MDFA* dfa, const PatternRows& nps) {
+  chargeLoads(dfa, len);
+
   LoadVars::Defs ds;
   for (size_t i = 0; i < len; ++i) {
     ds.push_back(LoadVars::Def(arrayVar + "." + str::from(i + 1), arrayElement(dfa, arrayVar, i)));
@@ -562,6 +638,11 @@ MStatePtr makeCharArrayState(MDFA* dfa, const PatternRows& ps, size_t c) {
   auto      mlen     = align<size_t>(maxStringLen(ps, c) + 1, 8);
   size_t      cs       = mlen;
   
+  // every row gets a column for each 8 characters of the longest string, and
+  // the state a load for each, so that is charged before any of it is made
+  chargeLoads(dfa, 1 + packedSValues(mlen));
+  chargeTable(dfa, ps.size(), ps[0].patterns.size() - 1 + packedSValues(mlen));
+
   LoadVars::Defs ds;
 
   // open this array (usually a no-op)
@@ -627,8 +708,10 @@ MStatePtr makeRecordState(MDFA* dfa, const PatternRows& ps, size_t c) {
 
   const MatchRecord* r0 = is<MatchRecord>(ps[0].patterns[c]);
   if (r0 != nullptr) {
+    chargeLoads(dfa, r0->size());
     for (size_t fi = 0; fi < r0->size(); ++fi) {
       const MatchRecord::Field& f = r0->pattern(fi);
+      chargeName(dfa, f.first);
       defs.push_back(LoadVars::Def(f.second->name(), field(dfa, r0->name(), f.first)));
     }
   } else {
@@ -636,6 +719,8 @@ MStatePtr makeRecordState(MDFA* dfa, const PatternRows& ps, size_t c) {
   }
 
   // eliminate this column and add new columns for field patterns
+  // (a column for each field in every row, charged before the rows are made)
+  chargeTable(dfa, ps.size(), ps[0].patterns.size() - 1 + defs.size());
   PatternRows cdef;
 
   for (const auto &p : ps) {
@@ -683,7 +768,10 @@ stateidx_t makeVSSuccState(const std::string&, std::string, MDFA* dfa, const Pat
   return makeDFAState(dfa, nps);
 }
 
-MStatePtr makeVSSwitch(const std::string& switchVar, MDFA*, const SwitchVariant::CtorJumps& jmps, stateidx_t defState) {
+MStatePtr makeVSSwitch(const std::string& switchVar, MDFA* dfa, const SwitchVariant::CtorJumps& jmps, stateidx_t defState) {
+  for (const auto& jmp : jmps) {
+    chargeName(dfa, jmp.first);
+  }
   return MStatePtr(new SwitchVariant(switchVar, jmps, defState));
 }
 
@@ -855,6 +943,9 @@ MStatePtr makeRegexState(MDFA* dfa, const PatternRows& ps, size_t c) {
   // based on the match result, branch to a reduced table
   SwitchVal::Jumps sjmps;
   for (const auto& rr : resultsByRows) {
+    // the rows this result matched and every match-any row, charged before they are copied
+    chargeTable(dfa, rr.first.size() + matchAnyRows.size(), ps[0].patterns.size() - 1);
+
     PatternRows ktbl;
     auto anyr = matchAnyRows.begin();
 
@@ -898,6 +989,11 @@ MStatePtr makeRegexState(MDFA* dfa, const PatternRows& ps, size_t c) {
   }
 
   // otherwise if we didn't match anything, branch to a default table containing just the match-any states (if applicable)
+  // (charged before it is made, like the tables above. That is all of this
+  //  state that is charged: the copy of the table that regexNormalize makes
+  //  for it is the size of the table the state keeps, which is; the map of
+  //  results to rows above and the switch case made for each result are not)
+  chargeTable(dfa, matchAnyRows.size(), ps[0].patterns.size() - 1);
   PatternRows def;
   for (auto r : matchAnyRows) {
     copyRowWithoutColumn(&def, ps[r], c);
@@ -1194,6 +1290,13 @@ stateidx_t makeColPivotDFAState(MDFA* dfa, const PatternRows& ps) {
     SwitchVal::Jumps jmps;
     jmps.push_back(SwitchVal::Jump(PrimitivePtr(new Bool(true, dfa->rootLA)), addState(dfa, MStatePtr(new FinishExpr(ps[0].result)))));
 
+    // the rest of the table is copied for the state that follows a failed
+    // guard, so a run of guarded rows copies what is left of it once per row
+    // (rows with no column left to test, as a rule: see chargeTable). The
+    // guard expression itself goes into a state of its own for every table
+    // that reaches this row, and that is not charged
+    chargeTable(dfa, ps.size() - 1, ps[0].patterns.size());
+
     PatternRows tail;
     tableTail(&tail, ps);
     if (tail.empty()) {
@@ -1305,8 +1408,135 @@ stateidx_t makeColPivotDFAState(MDFA* dfa, const PatternRows& ps) {
 // is the shape of generated code more than of anything written by hand, and
 // the answer for it is to split the match (the error says so): a rejection
 // that names the limit, rather than a stack that may or may not hold.
-static const size_t maxMatchTableCells = 1000000;
+//
+// The cell budget above was first counted in one place: on entry to
+// makeDFAState, for the table a state keeps, once dropUnusedColumns had
+// stripped it. Four ways of spending memory by the square of the text went
+// around that (ANT-2026-UXZL808Z, -CL3ZL28J, -QA9VKLSI, -E92ZJ5OR), all while
+// source text is only being read:
+//
+//   * the tables a state builds for its successors were not counted until
+//     the next state was entered, with the columns that hold only wildcards
+//     already gone -- and a split builds the tables of all its branches
+//     first, each widened by a wildcard per array element or record field.
+//     One array pattern of 16,000 wildcards beside 8,000 rows was 128 million
+//     cells (2GB) and was charged for 8,001;
+//   * the values a state loads, one per element or field whether anything
+//     tests it or not, were never counted. 250 states that each reach one
+//     array pattern of 900 wildcards make 225,000 loads, which measured 580MB
+//     for 12,000 cells charged;
+//   * a row that matches anything and has a guard has no columns, so a table
+//     of such rows cost nothing, however many of them there were and however
+//     often it was copied (once per row, down a run of guards);
+//   * record patterns are padded with wildcards for the fields they leave
+//     out before there is any table to count: N rows naming N fields are N*N;
+//   * source text was copied once per pattern or per state: a record field's
+//     name into the name of every pattern under it, and again into the
+//     projection of every state that loads the field, and a variant
+//     constructor's name into every switch on it.
+//
+// So one count is kept for a whole compileMatch, from validation on
+// (MatchCost, which the DFA carries as MDFA::tableCells), and these are
+// charged to it:
+//
+//   * every row of every table the DFA construction builds: the table handed
+//     in, the tables each state builds for its successors (in makeSplitState,
+//     makeRecordState, makeCharArrayState, makeRegexState and the guard branch
+//     of makeColPivotDFAState) and, as before, the stripped copy each state
+//     keeps. A row is a cell for each column, and a row with no columns a
+//     quarter of one (chargeTable). A table is charged before it is built
+//     where its size is known beforehand; the rows of a split are charged one
+//     at a time as each is added, so at most one row is ever ahead of its
+//     charge;
+//   * every load made for an array element, a record field or eight
+//     characters of a packed string, as matchLoadCells cells (chargeLoads);
+//   * every wildcard that pads a record pattern (normalizeRecPatterns in
+//     pattern.C), as matchPaddingCells cells;
+//   * every copy of a field's or constructor's name that a state or a padding
+//     wildcard makes, as a cell for each 64 characters (chargeName).
+//
+// And these are not, so the count is not of everything a match costs:
+//
+//   * guard expressions, which are copied into a state for every table that
+//     reaches their row (ANT-2026-ZOIUYONI);
+//   * what makeRegexState makes besides its successor tables: the map from
+//     each result of the column's regex function to the rows it selects, and
+//     a switch case for each (ANT-2026-GMV9SUBQ);
+//   * everything after the DFA is made: lifting it to an expression, folding
+//     shared states into functions, and lowering primitive selections;
+//   * the sub-matches of a table compiled columnwise (below).
+//
+// Every table a state keeps was first built, at no fewer cells, by whoever
+// handed it over, so tables are now charged twice over, and the budget is
+// twice what it was so that the same tables fit: the kept tables -- all that
+// used to be counted -- can come to no more than half of it, which is the old
+// million. Nothing the old budget refused is accepted by this one, and the
+// measurements above (which are of kept cells) stand as they are.
+//
+// The weights are what those things measured against the ~600 bytes a kept
+// cell stands for, on arm64 release builds:
+//
+//   * a load, ~2.3KB of peak memory (the 580MB above, over 225,000 loads;
+//     most of it is spent when the state is lifted to an expression and the
+//     parser copies that), so 8 cells is on the generous side of even;
+//   * a padding wildcard, ~0.9KB (965MB for the 999,000 that pad 1,000 rows
+//     naming one field each: the pattern, its name, and the type variable and
+//     record member it becomes when the rows are typed) and ~2 microseconds:
+//     N rows naming N fields took 17ms at N=100, 166ms at 300, 497ms at 500
+//     and 1.02s at 700, which is linear in the N*N wildcards. It is charged 8
+//     cells, more than its memory asks, so that the padding stops at 250,000
+//     wildcards (N=500, half a second) rather than at a second or more;
+//   * a row with no columns, ~90 bytes for each time a run of guards copies
+//     and keeps it (472MB for the 4.5 million that 300 guarded rows beside
+//     100 literals make), so four of them to a cell is again generous.
+//     The exception is a split, which holds a copy of such a row in every
+//     branch at once before any branch is kept, and is charged a whole cell
+//     for each (see chargeSplitRow). At those rates L literals beside A
+//     guarded wildcard rows cost about L*A*(A+4)/4 cells, and no more than
+//     L*(A+4)*(A+8)/4 (Matching/guardedWildcardRowsAreCharged pins 20 beside
+//     30 at 6,142): 100 x 150, 500 x 64 and 5,000 x 20 are under 610,000,
+//     620,000 and 840,000, and it is L*A*A past ~8 million that is refused
+//     -- 1,000 guarded rows beside 8 literals, 300 beside 88, 100 beside 780.
+//
+// With loads at 8 and padding at 4 the shapes of the reports stopped at a few
+// hundred MB wherever they were refused: generated at sizes from 4KB to 120KB
+// of text, the worst peaked at 410MB before its refusal (3,000 literals
+// beside 3,000 wildcard rows, which took 1,078MB to be refused before) and
+// the costliest that still compiled at 467MB (190 states x 900 loads), where
+// a bare `hi` is 64MB. Those have not been measured again since padding went
+// to 8 and empty rows to a quarter (a whole cell in a split, which refuses
+// that 3,000 x 3,000 table after 1.6 million of its 9 million rows; at a
+// quarter throughout it would have been 8 million); by the rates above, a
+// match of guarded rows that only just fits is ~360MB.
+//
+// Against what programs do: booting `hi` compiles 655 matches, the costliest
+// 143 cells. The test suite compiles 101,234, and all but two cost under
+// 10,000. Those two are Matching/largeMatchTableCompileTime at ~445,000 (it
+// kept 216,525 of the old million, so it stands where it did, at 22% of the
+// budget) and Matching/matchDFADepthBoundaryFromOneRow, which is built to sit
+// on the depth bound, at ~1,136,000 (57%; it kept 499,503).
+//
+// The budget belongs to one match, and a table compiled columnwise
+// (buildColumnwiseMatches, which is off unless the host turns it on) is not
+// one match: makeColRowsetCalcExpr compiles a match for each column and one
+// to combine them, through liftDFAExpr, and each of those has a budget of its
+// own, as it had before. So such a table can cost up to a budget for each of
+// its (at most 256) columns, and if a column's patterns open into a table
+// wide enough to be compiled columnwise in turn, a budget for each of those.
+// They are kept apart because the guard chains such columns are made of are
+// charged now: measured at a cell for each empty row, a 550-row, 13-column
+// table of ints cost ~130,000 cells a column, 1.67 million in all.
+const size_t maxMatchTableCells = 2000000;
+const size_t matchLoadCells     = 8;
 static const size_t maxMatchDFADepth   = 1000;
+
+void chargeMatchTableCells(size_t* charged, size_t cells, const LexicalAnnotation& la) {
+  // compared against what is left of the budget, so the sum cannot wrap
+  if (*charged > maxMatchTableCells || cells > maxMatchTableCells - *charged) {
+    throw annotated_error(la, "match expression is too complex to compile (needs more than " + str::from(maxMatchTableCells) + " pattern table cells)");
+  }
+  *charged += cells;
+}
 
 // count a state's recursion into the match being compiled, and back out again
 // however the state is left -- the budgets below are reported by throwing.
@@ -1337,12 +1567,7 @@ stateidx_t makeDFAState(MDFA* dfa, const PatternRows& xps) {
   dropUnusedColumns(&ps, xps);
 
   if (!ps.empty()) {
-    // charged against what is left of the budget, so the sum cannot wrap
-    const size_t cells = ps.size() * ps[0].patterns.size();
-    if (cells > maxMatchTableCells - dfa->tableCells) {
-      throw annotated_error(dfa->rootLA, "match expression is too complex to compile (needs more than " + str::from(maxMatchTableCells) + " pattern table cells)");
-    }
-    dfa->tableCells += cells;
+    chargeTable(dfa, ps.size(), ps[0].patterns.size());
   }
 
   // if we can deconstruct strings here, do it before anything else
@@ -1381,6 +1606,11 @@ stateidx_t makeDFA(MDFA* dfa, const PatternRows& ps, const LexicalAnnotation& la
     stateidx_t fst = addState(dfa, MStatePtr(new FinishExpr(pr.result)), false);
     finalStates.push_back(fst);
     dfa->exprIdxs[pr.result.get()] = fst;
+  }
+
+  // the table handed in was built for this as much as the ones made from it
+  if (!ps.empty()) {
+    chargeTable(dfa, ps.size(), ps[0].patterns.size());
   }
 
   // recursively add states for each step of deconstruction of the match table
@@ -1620,9 +1850,23 @@ ExprPtr liftDFAExpr(MDFA* dfa, stateidx_t state) {
 }
 
 ExprPtr liftDFAExpr(cc* c, const PatternRows& ps, const LexicalAnnotation& rootLA) {
+  MatchCost cost;
+  return liftDFAExpr(c, ps, rootLA, &cost);
+}
+
+ExprPtr liftDFAExpr(cc* c, const PatternRows& ps, const LexicalAnnotation& rootLA, MatchCost* cost) {
   MDFA pdfa;
-  pdfa.c         = c;
-  pdfa.inPrimSel = false;
+  pdfa.c          = c;
+  pdfa.inPrimSel  = false;
+  pdfa.tableCells = cost->tableCells;
+
+  // the DFA goes on from what the match has been charged already, and what
+  // it is charged goes back however this is left
+  struct ReportCost {
+    const MDFA* dfa;
+    MatchCost*  cost;
+    ~ReportCost() { this->cost->tableCells = this->dfa->tableCells; }
+  } reportCost{&pdfa, cost};
 
   stateidx_t initState = makeDFA(&pdfa, ps, rootLA);
   ExprPtr    me        = liftDFAExpr(&pdfa, initState);
