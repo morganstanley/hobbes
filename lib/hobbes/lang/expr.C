@@ -993,15 +993,60 @@ struct substVarF : public switchExprC<ExprPtr> {
   bool* mapped;
   substVarF(const VarMapping& vm, bool* mapped) : vm(vm), mapped(mapped) { }
 
-  ExprPtr withoutNames(const str::set&    ns, const ExprPtr& e) const { return switchOf(e, substVarF(drop(this->vm, ns), this->mapped)); }
-  ExprPtr withoutNames(const str::seq&    ns, const ExprPtr& e) const { return withoutNames(toSet(ns), e); }
-  ExprPtr withoutNames(const std::string& n,  const ExprPtr& e) const { return withoutNames(toSet(list(n)), e); }
+  // The mapped names that a binder around the term being rewritten binds
+  // again, and so must be left alone there. They used to be taken out of a
+  // copy of the mapping, made at every binder and kept until its body had been
+  // rewritten: N mapped names and B binders cost N*B map entries, in time
+  // where the binders sit side by side and in memory as well where they nest
+  // -- and a match row maps every variable its patterns bind, while source
+  // text is only being read (ANT-2026-98RZ7LKK: 10,000 variables beside
+  // 10,000 small functions, 110KB of text, took over a minute to read). So
+  // there is one mapping for the whole substitution, and a binder costs a
+  // lookup for each name it binds.
+  mutable str::set hidden;
+
+  // hides names for as long as it lives. Only the names it hid itself are
+  // shown again when it goes: one that a binder further out had hidden
+  // already stays hidden when an inner binder of the same name is left
+  struct Hide {
+    const substVarF* f;
+    str::seq         names;
+
+    Hide(const substVarF* f, const str::seq& ns) : f(f) {
+      for (const auto& n : ns) {
+        hide(n);
+      }
+    }
+    Hide(const substVarF* f, const std::string& n) : f(f) { hide(n); }
+    ~Hide() {
+      for (const auto& n : this->names) {
+        this->f->hidden.erase(n);
+      }
+    }
+    Hide(const Hide&) = delete;
+    Hide& operator=(const Hide&) = delete;
+
+    void hide(const std::string& n) {
+      if (this->f->vm.find(n) != this->f->vm.end() && this->f->hidden.insert(n).second) {
+        this->names.push_back(n);
+      }
+    }
+  };
+
+  ExprPtr withoutNames(const str::seq& ns, const ExprPtr& e) const {
+    Hide h(this, ns);
+    return switchOf(e, *this);
+  }
+  ExprPtr withoutNames(const std::string& n, const ExprPtr& e) const {
+    Hide h(this, n);
+    return switchOf(e, *this);
+  }
 
   ExprPtr withConst(const Expr* v) const override { return ExprPtr(v->clone()); }
 
   ExprPtr with(const Var* v) const override {
     auto ve = this->vm.find(v->value());
-    if (ve == this->vm.end()) {
+    if (ve == this->vm.end() || this->hidden.count(v->value()) != 0) {
       return ExprPtr(v->clone());
     } else {
       if (mapped != nullptr) *mapped = true;
@@ -1015,12 +1060,13 @@ struct substVarF : public switchExprC<ExprPtr> {
   }
 
   ExprPtr with(const LetRec* v) const override {
-    str::set vns = toSet(v->varNames());
+    // every binding and the body are in the scope of all the names bound
+    Hide h(this, v->varNames());
     LetRec::Bindings bs;
     for (const auto& b : v->bindings()) {
-      bs.push_back(LetRec::Binding(b.first, withoutNames(vns, b.second)));
+      bs.push_back(LetRec::Binding(b.first, switchOf(b.second, *this)));
     }
-    return ExprPtr(new LetRec(bs, withoutNames(vns, v->bodyExpr()), v->la()));
+    return ExprPtr(new LetRec(bs, switchOf(v->bodyExpr(), *this), v->la()));
   }
 
   ExprPtr with(const Fn* v) const override {
