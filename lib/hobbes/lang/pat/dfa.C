@@ -16,6 +16,11 @@ namespace hobbes {
 
 stateidx_t nullState = static_cast<stateidx_t>(-1);
 
+// what things that are not table cells are charged to a match as (the comment
+// on maxMatchTableCells, below, says what they are and why these numbers)
+static const size_t matchEmptyRowsPerCell = 4;
+static const size_t matchNameCharsPerCell = 64;
+
 // match DFA state defs
 MState::MState(int cid) : refs(0), isPrimMatchRoot(false), cid(cid) { }
 int MState::case_id() const { return this->cid; }
@@ -207,6 +212,71 @@ ExprPtr field(MDFA* dfa, const std::string& vn, const std::string& fn) {
   return r;
 }
 
+// charge the match being compiled for a table that a state is about to build
+// (or for a row that it has just added to one: see makeSplitState). A row is a
+// cell for each of its columns.
+//
+// A row with no columns is not nothing -- it still has a guard and a result,
+// is still copied wherever its table is, and is still kept as part of a memo
+// key: charged nothing, a thousand guarded wildcard rows beside two hundred
+// literals were 100 million row copies from 1,202 cells. But it is much less
+// than a cell: 56 bytes for each copy of the row, where a cell was sized at
+// ~600 bytes for everything that comes with it. So matchEmptyRowsPerCell of
+// them are charged as one cell (the remainder is carried in the DFA).
+void chargeTable(MDFA* dfa, size_t rows, size_t columns) {
+  size_t cells = 0;
+  if (columns == 0) {
+    dfa->emptyRows += rows;
+    cells = dfa->emptyRows / matchEmptyRowsPerCell;
+    dfa->emptyRows %= matchEmptyRowsPerCell;
+  } else {
+    cells = (rows > std::numeric_limits<size_t>::max() / columns) ? std::numeric_limits<size_t>::max() : (rows * columns);
+  }
+  chargeMatchTableCells(&dfa->tableCells, cells, dfa->rootLA);
+}
+// charge for a row that a split has just added to one of its branches. Every
+// branch of a split is filled before any of them becomes a state, so L literal
+// rows beside A wildcard rows in a one-column table are L*A rows with no
+// columns all held at once, and nothing has been kept yet that would have
+// been charged a second time. At a quarter cell each that table was refused
+// only after ~8 million rows; such a row is charged a whole cell here, which
+// refuses it at 1.6 million (the branches are charged a quarter each again
+// when they are kept).
+void chargeSplitRow(MDFA* dfa, const PatternRow& r) {
+  chargeTable(dfa, 1, std::max<size_t>(1, r.patterns.size()));
+}
+
+// charge the match being compiled for the values that a state is about to
+// load, one for each element of an array pattern, field of a record pattern
+// or eight characters of a packed string, whether or not anything tests it.
+// A load is no part of a table, but it outlives the table that came with it:
+// in its state, in the stamp the state is indexed by, and as a 'let' in the
+// expression the match becomes. It is charged as matchLoadCells cells (see
+// maxMatchTableCells).
+//
+// Each of those lets is a level of nesting, so a state that loads more values
+// than an expression may nest levels makes a match that compileMatch is going
+// to refuse when it is finished (120,000 lets and all, for one array pattern
+// of 120,000 wildcards, which is inside the cell budget). It is refused here
+// instead, before the loads are made.
+void chargeLoads(MDFA* dfa, size_t loads) {
+  if (loads > maxExprNestingDepth) {
+    throw annotated_error(dfa->rootLA, "match expression is too complex to compile (a pattern of " + str::from(loads) + " elements or fields is loaded as that many nested levels, past the limit of " + str::from(maxExprNestingDepth) + ")");
+  }
+  chargeMatchTableCells(&dfa->tableCells, loads * matchLoadCells, dfa->rootLA);
+}
+
+// charge the match being compiled for source text that a state is about to
+// copy: the name of a record field (into the projection that loads it) or of
+// a variant constructor (into the switch on it, and the stamp the switch is
+// indexed by). Names are not table cells either, and the same state can be
+// made many times over, so a long name beside many rows is copied once for
+// each. A name is charged a cell for each matchNameCharsPerCell characters,
+// which leaves the names that programs use free.
+void chargeName(MDFA* dfa, const std::string& name) {
+  chargeMatchTableCells(&dfa->tableCells, name.size() / matchNameCharsPerCell, dfa->rootLA);
+}
+
 // produce a copy of a pattern table, without the head row
 void tableTail(PatternRows* out, const PatternRows& in) {
   out->resize(in.size() - 1);
@@ -343,17 +413,20 @@ MStatePtr makeSplitState(MDFA* dfa, const PatternRows& ps, size_t c) {
       if (outrs.empty()) {
         for (auto i : anys) {
           makeMatchAnyRow(sv, &outrs, ps[i], c);
+          chargeSplitRow(dfa, outrs.back()); // (as soon as it exists: its width is the row maker's to say)
         }
       }
 
       // add this row to the fixed branch
       makeMatchRow(*mt, &outrs, ps[r], c);
+      chargeSplitRow(dfa, outrs.back());
     } else if (is<MatchAny>(ps[r].patterns[c])) {
       // record where this match-any came from, then append it to all states recorded so far
       anys.push_back(r);
 
       for (auto b = bs.begin(); b != bs.end(); ++b) {
         makeMatchAnyRow(b->first, &b->second, ps[r], c);
+        chargeSplitRow(dfa, b->second.back());
       }
     } else {
       throw annotated_error(dfa->rootLA, "Internal error, invalid pattern table received");
@@ -361,6 +434,7 @@ MStatePtr makeSplitState(MDFA* dfa, const PatternRows& ps, size_t c) {
   }
 
   // now accumulate 'catch-all' rows into the default state
+  chargeTable(dfa, anys.size(), ps[0].patterns.size() - 1);
   for (auto i : anys) {
     copyRowWithoutColumn(&def, ps[i], c);
   }
@@ -449,6 +523,8 @@ void makeASAnyRow(size_t len, PatternRows* out, const PatternRow& r, size_t c) {
 }
 
 stateidx_t makeASSuccState(const std::string& arrayVar, size_t len, MDFA* dfa, const PatternRows& nps) {
+  chargeLoads(dfa, len);
+
   LoadVars::Defs ds;
   for (size_t i = 0; i < len; ++i) {
     ds.push_back(LoadVars::Def(arrayVar + "." + str::from(i + 1), arrayElement(dfa, arrayVar, i)));
@@ -562,6 +638,11 @@ MStatePtr makeCharArrayState(MDFA* dfa, const PatternRows& ps, size_t c) {
   auto      mlen     = align<size_t>(maxStringLen(ps, c) + 1, 8);
   size_t      cs       = mlen;
   
+  // every row gets a column for each 8 characters of the longest string, and
+  // the state a load for each, so that is charged before any of it is made
+  chargeLoads(dfa, 1 + packedSValues(mlen));
+  chargeTable(dfa, ps.size(), ps[0].patterns.size() - 1 + packedSValues(mlen));
+
   LoadVars::Defs ds;
 
   // open this array (usually a no-op)
@@ -627,8 +708,10 @@ MStatePtr makeRecordState(MDFA* dfa, const PatternRows& ps, size_t c) {
 
   const MatchRecord* r0 = is<MatchRecord>(ps[0].patterns[c]);
   if (r0 != nullptr) {
+    chargeLoads(dfa, r0->size());
     for (size_t fi = 0; fi < r0->size(); ++fi) {
       const MatchRecord::Field& f = r0->pattern(fi);
+      chargeName(dfa, f.first);
       defs.push_back(LoadVars::Def(f.second->name(), field(dfa, r0->name(), f.first)));
     }
   } else {
@@ -636,6 +719,8 @@ MStatePtr makeRecordState(MDFA* dfa, const PatternRows& ps, size_t c) {
   }
 
   // eliminate this column and add new columns for field patterns
+  // (a column for each field in every row, charged before the rows are made)
+  chargeTable(dfa, ps.size(), ps[0].patterns.size() - 1 + defs.size());
   PatternRows cdef;
 
   for (const auto &p : ps) {
@@ -683,7 +768,10 @@ stateidx_t makeVSSuccState(const std::string&, std::string, MDFA* dfa, const Pat
   return makeDFAState(dfa, nps);
 }
 
-MStatePtr makeVSSwitch(const std::string& switchVar, MDFA*, const SwitchVariant::CtorJumps& jmps, stateidx_t defState) {
+MStatePtr makeVSSwitch(const std::string& switchVar, MDFA* dfa, const SwitchVariant::CtorJumps& jmps, stateidx_t defState) {
+  for (const auto& jmp : jmps) {
+    chargeName(dfa, jmp.first);
+  }
   return MStatePtr(new SwitchVariant(switchVar, jmps, defState));
 }
 
@@ -855,6 +943,9 @@ MStatePtr makeRegexState(MDFA* dfa, const PatternRows& ps, size_t c) {
   // based on the match result, branch to a reduced table
   SwitchVal::Jumps sjmps;
   for (const auto& rr : resultsByRows) {
+    // the rows this result matched and every match-any row, charged before they are copied
+    chargeTable(dfa, rr.first.size() + matchAnyRows.size(), ps[0].patterns.size() - 1);
+
     PatternRows ktbl;
     auto anyr = matchAnyRows.begin();
 
@@ -898,6 +989,11 @@ MStatePtr makeRegexState(MDFA* dfa, const PatternRows& ps, size_t c) {
   }
 
   // otherwise if we didn't match anything, branch to a default table containing just the match-any states (if applicable)
+  // (charged before it is made, like the tables above. That is all of this
+  //  state that is charged: the copy of the table that regexNormalize makes
+  //  for it is the size of the table the state keeps, which is; the map of
+  //  results to rows above and the switch case made for each result are not)
+  chargeTable(dfa, matchAnyRows.size(), ps[0].patterns.size() - 1);
   PatternRows def;
   for (auto r : matchAnyRows) {
     copyRowWithoutColumn(&def, ps[r], c);
@@ -1171,6 +1267,77 @@ stateidx_t makeColAggrDFAState(MDFA* dfa, const PatternRows& ps) {
     ));
 }
 
+// whether an expression is made of more than n terms (walked with an explicit
+// stack, and only as far as it takes to tell)
+static bool hasMoreTermsThan(const ExprPtr& e, size_t n) {
+  Exprs  pending = list(e);
+  size_t terms   = 0;
+
+  while (!pending.empty()) {
+    const ExprPtr x = pending.back();
+    pending.pop_back();
+
+    if (x) {
+      if (++terms > n) {
+        return true;
+      }
+      const Exprs xs = subExprs(x);
+      pending.insert(pending.end(), xs.begin(), xs.end());
+    }
+  }
+  return false;
+}
+
+// A row's guard is tested by a state that also says where to go when the
+// guard fails, so a guarded row that is reached with several different
+// remainders of the table (a row that does not test the column the rows
+// around it are split on) has its guard in as many states, and each of them
+// was lowered with the whole guard written out in it. That compounds where
+// guards nest: a four-row match that tests its guard in three states, nested
+// 16 deep in that guard, is 1,060 bytes of text and 3^16 copies of the
+// innermost guard, and ran out of memory while it was read
+// (ANT-2026-ZOIUYONI).
+//
+// A row's result does not have this problem because it is a state of its
+// own, which every branch that ends in the row refers to and which is folded
+// into one function when several do. So a guard gets such a state too, and
+// when more than one state tests it they call the one function made for it
+// (see guardExpr, below).
+//
+// Only a guard of more than maxUnsharedTerms terms, though, and only when
+// more than one state of the finished DFA tests it. A folded state cannot be
+// passed a variable whose name is also a global's (liftDFAExpr leaves out
+// every name the environment knows), so a guard that is folded and uses such
+// a variable no longer type-checks:
+//
+//   (\a b max. match a b with | 0 0 -> 1 | _ y where y > max -> 2 | 1 2 -> 3 | 2 _ -> 5 | _ _ -> 4)(1,2,10)
+//
+// is 3 with its guard written out in four states, and "Cannot unify types"
+// with the guard folded (max is a global). It is always that error and never
+// a wrong value: the function made for the guard still refers to the local,
+// which makes it a closure where a plain function is called. Row results that
+// ordinary states share have always had that restriction; guards had not, and
+// guards as programs write them keep it that way: the largest guard in the
+// prelude and the test suite before this was 7 terms.
+//
+// So who is affected is exactly this: a match with a guard of more than 64
+// terms that more than one state tests, where the guard uses a variable of
+// an enclosing scope that has the name of a global -- a lambda parameter, a
+// let, or a variable bound by a pattern of an enclosing match (the variables
+// of the match's own patterns are renamed before this, and are passed). That
+// compiled before and is a type error now.
+//
+// What a nested match compiles to is past the bound after a level or two, so
+// the growth by nesting is stopped all the same, and what is small enough to
+// be written out costs at most this many terms for each state that it is
+// written into, and each of those states has been charged for.
+//
+// The same bound decides which results of a primitive match are shared
+// (liftPrimMatchExpr), with the same consequence for a result over the bound
+// that uses such a variable. A result of 64 terms or fewer is never moved
+// into a function by any of this: it is written where it was before.
+static const size_t maxUnsharedTerms = 64;
+
 // convert a pattern table to a DFA state by picking a column to discriminate on, branching to subtables on that column value
 stateidx_t makeColPivotDFAState(MDFA* dfa, const PatternRows& ps) {
   stateidx_t result = nullState;
@@ -1194,6 +1361,11 @@ stateidx_t makeColPivotDFAState(MDFA* dfa, const PatternRows& ps) {
     SwitchVal::Jumps jmps;
     jmps.push_back(SwitchVal::Jump(PrimitivePtr(new Bool(true, dfa->rootLA)), addState(dfa, MStatePtr(new FinishExpr(ps[0].result)))));
 
+    // the rest of the table is copied for the state that follows a failed
+    // guard, so a run of guarded rows copies what is left of it once per row
+    // (rows with no column left to test, as a rule: see chargeTable)
+    chargeTable(dfa, ps.size() - 1, ps[0].patterns.size());
+
     PatternRows tail;
     tableTail(&tail, ps);
     if (tail.empty()) {
@@ -1205,6 +1377,14 @@ stateidx_t makeColPivotDFAState(MDFA* dfa, const PatternRows& ps) {
     LoadVars::Defs ds;
     ds.push_back(LoadVars::Def(".guardcheck", ps[0].guard));
     result = addState(dfa, MStatePtr(new LoadVars(ds, guardS)));
+
+    // a large guard gets a state of its own, with no references yet: it is
+    // given one for each state that tests it and is still part of the match
+    // when the DFA is finished (countStateUses), so that lifting can tell a
+    // guard that several states test from one that a single state does
+    if (hasMoreTermsThan(ps[0].guard, maxUnsharedTerms)) {
+      dfa->guardStates[ps[0].guard.get()] = addState(dfa, MStatePtr(new FinishExpr(ps[0].guard)), false);
+    }
   } else {
     result = addState(dfa, MStatePtr(new FinishExpr(ps[0].result)));
   }
@@ -1305,8 +1485,179 @@ stateidx_t makeColPivotDFAState(MDFA* dfa, const PatternRows& ps) {
 // is the shape of generated code more than of anything written by hand, and
 // the answer for it is to split the match (the error says so): a rejection
 // that names the limit, rather than a stack that may or may not hold.
-static const size_t maxMatchTableCells = 1000000;
+//
+// The cell budget above was first counted in one place: on entry to
+// makeDFAState, for the table a state keeps, once dropUnusedColumns had
+// stripped it. Four ways of spending memory by the square of the text went
+// around that (ANT-2026-UXZL808Z, -CL3ZL28J, -QA9VKLSI, -E92ZJ5OR), all while
+// source text is only being read:
+//
+//   * the tables a state builds for its successors were not counted until
+//     the next state was entered, with the columns that hold only wildcards
+//     already gone -- and a split builds the tables of all its branches
+//     first, each widened by a wildcard per array element or record field.
+//     One array pattern of 16,000 wildcards beside 8,000 rows was 128 million
+//     cells (2GB) and was charged for 8,001;
+//   * the values a state loads, one per element or field whether anything
+//     tests it or not, were never counted. 250 states that each reach one
+//     array pattern of 900 wildcards make 225,000 loads, which measured 580MB
+//     for 12,000 cells charged;
+//   * a row that matches anything and has a guard has no columns, so a table
+//     of such rows cost nothing, however many of them there were and however
+//     often it was copied (once per row, down a run of guards);
+//   * record patterns are padded with wildcards for the fields they leave
+//     out before there is any table to count: N rows naming N fields are N*N;
+//   * source text was copied once per pattern or per state: a record field's
+//     name into the name of every pattern under it, and again into the
+//     projection of every state that loads the field, and a variant
+//     constructor's name into every switch on it.
+//
+// So one count is kept for a whole compileMatch, from validation on
+// (MatchCost, which the DFA carries as MDFA::tableCells), and these are
+// charged to it:
+//
+//   * every row of every table the DFA construction builds: the table handed
+//     in, the tables each state builds for its successors (in makeSplitState,
+//     makeRecordState, makeCharArrayState, makeRegexState and the guard branch
+//     of makeColPivotDFAState) and, as before, the stripped copy each state
+//     keeps. A row is a cell for each column, and a row with no columns a
+//     quarter of one (chargeTable). A table is charged before it is built
+//     where its size is known beforehand; the rows of a split are charged one
+//     at a time as each is added, so at most one row is ever ahead of its
+//     charge;
+//   * every load made for an array element, a record field or eight
+//     characters of a packed string, as matchLoadCells cells (chargeLoads);
+//   * every wildcard that pads a record pattern (normalizeRecPatterns in
+//     pattern.C), as matchPaddingCells cells;
+//   * every copy of a field's or constructor's name that a state or a padding
+//     wildcard makes, as a cell for each 64 characters (chargeName);
+//   * every variable that a state folded into a function takes as a
+//     parameter, and that a call to one passes as an argument, as
+//     matchPassedVarCells cells (chargePassedVars), when the finished DFA is
+//     lifted to an expression.
+//
+// And these are not, so the count is not of everything a match costs:
+//
+//   * what makeRegexState makes besides its successor tables: the map from
+//     each result of the column's regex function to the rows it selects, and
+//     a switch case for each (ANT-2026-GMV9SUBQ);
+//   * the sub-matches of a table compiled columnwise (below);
+//   * the rest of lifting the DFA to an expression. That is not charged
+//     because it is held to writing each state once, and each row's guard
+//     and result with it, so that it is linear in the states (which the
+//     tables charged for them bound) and in the text of the rows. Four
+//     places broke that rule and are closed: a guard was written into every
+//     state that tests it (see maxUnsharedTerms: a guard of up to 64 terms
+//     still is, which is at most that for each charged state); a switch that
+//     several states lead to was merged into the 'if' of each
+//     (compressToIfCheck); a primitive match wrote its first row's result
+//     twice and shared results once per use, and made its native function
+//     again for each state that led to it (liftPrimMatchExpr,
+//     countStateUses); and the walk that finds a primitive match's rows
+//     followed every path (findRowResults). What is still written once per
+//     reference, by design, is a result that is a constant or a variable
+//     (shouldInlineState), and the switch of a primitive match that several
+//     states lead to, with those of its results that are no larger than
+//     maxUnsharedTerms (each such state was charged for a table of the rows).
+//
+// Every table a state keeps was first built, at no fewer cells, by whoever
+// handed it over, so tables are now charged twice over, and the budget is
+// twice what it was so that the same tables fit: the kept tables -- all that
+// used to be counted -- can come to no more than half of it, which is the old
+// million. Nothing the old budget refused is accepted by this one, and the
+// measurements above (which are of kept cells) stand as they are.
+//
+// The weights are what those things measured against the ~600 bytes a kept
+// cell stands for, on arm64 release builds:
+//
+//   * a load, ~2.3KB of peak memory (the 580MB above, over 225,000 loads;
+//     most of it is spent when the state is lifted to an expression and the
+//     parser copies that), so 8 cells is on the generous side of even;
+//   * a padding wildcard, ~0.9KB (965MB for the 999,000 that pad 1,000 rows
+//     naming one field each: the pattern, its name, and the type variable and
+//     record member it becomes when the rows are typed) and ~2 microseconds:
+//     N rows naming N fields took 17ms at N=100, 166ms at 300, 497ms at 500
+//     and 1.02s at 700, which is linear in the N*N wildcards. It is charged 8
+//     cells, more than its memory asks, so that the padding stops at 250,000
+//     wildcards (N=500, half a second) rather than at a second or more;
+//   * a row with no columns, ~90 bytes for each time a run of guards copies
+//     and keeps it (472MB for the 4.5 million that 300 guarded rows beside
+//     100 literals make), so four of them to a cell is again generous.
+//     The exception is a split, which holds a copy of such a row in every
+//     branch at once before any branch is kept, and is charged a whole cell
+//     for each (see chargeSplitRow). At those rates L literals beside A
+//     guarded wildcard rows cost about L*A*(A+4)/4 cells, and no more than
+//     L*(A+4)*(A+8)/4 (Matching/guardedWildcardRowsAreCharged pins 20 beside
+//     30 at 6,142): 100 x 150, 500 x 64 and 5,000 x 20 are under 610,000,
+//     620,000 and 840,000, and it is L*A*A past ~8 million that is refused
+//     -- 1,000 guarded rows beside 8 literals, 300 beside 88, 100 beside 780;
+//   * a variable passed to a folded state, ~200 bytes each time it is
+//     written: a name in a parameter list or a variable in an argument list,
+//     and the same again in the copy of the match that the parser makes. (625
+//     rows over two columns that all fall through to a result naming 625
+//     variables write 1.11 million of them; the report of that shape,
+//     ANT-2026-MGOR67HS, measured 235MB for it over the same rows naming one
+//     variable, which has not been measured again here.) It is charged a
+//     whole cell, so that a match that spends its budget on these costs about
+//     what one that spends it on tables does (~400MB) and not three times
+//     that, and takes a second or two to read: the 625 rows take 0.7s (2.0s
+//     before, when the environment was asked about each name at every fold),
+//     and 830 rows, the most that fit, 1.4s (3.9s before).
+//
+// With loads at 8 and padding at 4 the shapes of the reports stopped at a few
+// hundred MB wherever they were refused: generated at sizes from 4KB to 120KB
+// of text, the worst peaked at 410MB before its refusal (3,000 literals
+// beside 3,000 wildcard rows, which took 1,078MB to be refused before) and
+// the costliest that still compiled at 467MB (190 states x 900 loads), where
+// a bare `hi` is 64MB. Those have not been measured again since padding went
+// to 8 and empty rows to a quarter (a whole cell in a split, which refuses
+// that 3,000 x 3,000 table after 1.6 million of its 9 million rows; at a
+// quarter throughout it would have been 8 million); by the rates above, a
+// match of guarded rows that only just fits is ~360MB.
+//
+// Against what programs do: booting `hi` compiles 655 matches, the costliest
+// 143 cells. The test suite compiles 101,234, and all but two cost under
+// 10,000. Those two are Matching/largeMatchTableCompileTime at ~445,000 (it
+// kept 216,525 of the old million, so it stands where it did, at 22% of the
+// budget) and Matching/matchDFADepthBoundaryFromOneRow, which is built to sit
+// on the depth bound, at ~1,136,000 (57%; it kept 499,503).
+//
+// Variables passed to folded states are a small part of that. No match that
+// booting `hi` compiles passes more than 3 (10 between all 655). Of 101,409
+// matches the test suite compiled, all but ten pass fewer than 100:
+// largeMatchTableCompileTime passes 93,784 (536,525 cells with its tables,
+// 27% of the budget) and matchDFADepthBoundaryFromOneRow 4,460, and the rest
+// are the tests of this charge. What the charge refuses that used to compile
+// is a match whose shared states are many and whose rows name many different
+// variables at once: the 830 rows above are the most of that shape (840 are
+// refused), and one table of 60 rows and 12 columns of literals and wildcards
+// scattered at random (1,254,614 cells for its tables, and 4,684 folded
+// states; another of that shape will differ) cost about 28,000 cells for
+// each variable that its last row's result named, so that it compiled with
+// 21 and was refused with 22 (which took 1.7s to read before).
+//
+// The budget belongs to one match, and a table compiled columnwise
+// (buildColumnwiseMatches, which is off unless the host turns it on) is not
+// one match: makeColRowsetCalcExpr compiles a match for each column and one
+// to combine them, through liftDFAExpr, and each of those has a budget of its
+// own, as it had before. So such a table can cost up to a budget for each of
+// its (at most 256) columns, and if a column's patterns open into a table
+// wide enough to be compiled columnwise in turn, a budget for each of those.
+// They are kept apart because the guard chains such columns are made of are
+// charged now: measured at a cell for each empty row, a 550-row, 13-column
+// table of ints cost ~130,000 cells a column, 1.67 million in all.
+const size_t maxMatchTableCells = 2000000;
+const size_t matchLoadCells     = 8;
+const size_t matchPassedVarCells = 1;
 static const size_t maxMatchDFADepth   = 1000;
+
+void chargeMatchTableCells(size_t* charged, size_t cells, const LexicalAnnotation& la) {
+  // compared against what is left of the budget, so the sum cannot wrap
+  if (*charged > maxMatchTableCells || cells > maxMatchTableCells - *charged) {
+    throw annotated_error(la, "match expression is too complex to compile (needs more than " + str::from(maxMatchTableCells) + " pattern table cells)");
+  }
+  *charged += cells;
+}
 
 // count a state's recursion into the match being compiled, and back out again
 // however the state is left -- the budgets below are reported by throwing.
@@ -1337,12 +1688,7 @@ stateidx_t makeDFAState(MDFA* dfa, const PatternRows& xps) {
   dropUnusedColumns(&ps, xps);
 
   if (!ps.empty()) {
-    // charged against what is left of the budget, so the sum cannot wrap
-    const size_t cells = ps.size() * ps[0].patterns.size();
-    if (cells > maxMatchTableCells - dfa->tableCells) {
-      throw annotated_error(dfa->rootLA, "match expression is too complex to compile (needs more than " + str::from(maxMatchTableCells) + " pattern table cells)");
-    }
-    dfa->tableCells += cells;
+    chargeTable(dfa, ps.size(), ps[0].patterns.size());
   }
 
   // if we can deconstruct strings here, do it before anything else
@@ -1381,6 +1727,11 @@ stateidx_t makeDFA(MDFA* dfa, const PatternRows& ps, const LexicalAnnotation& la
     stateidx_t fst = addState(dfa, MStatePtr(new FinishExpr(pr.result)), false);
     finalStates.push_back(fst);
     dfa->exprIdxs[pr.result.get()] = fst;
+  }
+
+  // the table handed in was built for this as much as the ones made from it
+  if (!ps.empty()) {
+    chargeTable(dfa, ps.size(), ps[0].patterns.size());
   }
 
   // recursively add states for each step of deconstruction of the match table
@@ -1438,10 +1789,22 @@ struct liftDFAExprF : public switchMState<ExprPtr> {
     ExprPtr b = liftDFAExpr(this->dfa, x->nextState());
 
     for (auto d = ds.rbegin(); d != ds.rend(); ++d) {
-      b = let(d->first, d->second, b, dfa->rootLA);
+      b = let(d->first, guardExpr(d->second), b, dfa->rootLA);
     }
 
     return b;
+  }
+
+  // what a state loads is written into it, except for a guard that more than
+  // one state tests: that is lifted once, through the state it was given, as
+  // a function that each of them calls (see maxUnsharedTerms)
+  ExprPtr guardExpr(const ExprPtr& e) const {
+    auto gs = this->dfa->guardStates.find(e.get());
+    if (gs != this->dfa->guardStates.end() && this->dfa->states[gs->second]->refs > 1) {
+      return liftDFAExpr(this->dfa, gs->second);
+    } else {
+      return e;
+    }
   }
 
   ExprPtr with(const SwitchVal* x) const override {
@@ -1505,12 +1868,23 @@ bool compressToIfCheck(MDFA* dfa, const SwitchVal& sv, IfCheck* out) {
       out->trueb  = sv.jumps()[0].second;
       out->falseb = sv.defaultState();
 
-      if (const SwitchVal* nsv = is<SwitchVal>(dfa->states[out->trueb])) {
-        compressToIfCheck(dfa, *nsv, out);
-        return true;
-      } else {
-        return true;
+      // The next test is merged into this one only if this is all that leads
+      // to it, which is the rule that shouldInlineState writes a state in
+      // place by. A test that other states lead to as well is folded into a
+      // function and called, and the states behind it are referenced once,
+      // from it: merged here, they were written in place again in every 'if'
+      // that the shared test was merged into, so the result of the row behind
+      // it was written twice and a match nested in that result doubled at
+      // each level (ANT-2026-N4H0D9ZW: 22 levels, 1.2KB of text, ran to
+      // gigabytes while being read). The root of a primitive match is never
+      // written in place either, so it is not merged.
+      const MStatePtr& next = dfa->states[out->trueb];
+      if (next->refs <= 1 && !next->isPrimMatchRoot) {
+        if (const SwitchVal* nsv = is<SwitchVal>(next)) {
+          compressToIfCheck(dfa, *nsv, out);
+        }
       }
+      return true;
     } else {
       return false;
     }
@@ -1578,34 +1952,132 @@ bool shouldInlineState(const MDFA* dfa, stateidx_t state) {
 
 ExprPtr liftPrimMatchExpr(MDFA* dfa, stateidx_t state);
 
+// how many places lead to a state when the DFA is lifted (see countStateUses)
+static size_t usesOfState(const MDFA* dfa, stateidx_t state) {
+  auto u = dfa->stateUses.find(state);
+  return u == dfa->stateUses.end() ? 0 : u->second;
+}
+
+// A folded state takes every variable it uses as a parameter and a call to it
+// passes them all -- which makes them variables that the caller uses, and so
+// parameters of the caller where that is folded too. What folding writes out
+// is therefore (folded states and the calls to them) x (variables in use
+// across them), and neither factor is a pattern table cell: the names in a
+// row's result are not, and a call to a state that exists already builds no
+// table. A match of 2,500 rows over two columns whose last result names 2,500
+// variables is 45KB of text and about 10,000 cells; it made 2,452 functions
+// of 2,500 parameters each, and took 43 seconds and 4GB to read
+// (ANT-2026-MGOR67HS).
+//
+// So each such variable is charged to the match, as matchPassedVarCells
+// cells, where it is written out: as a parameter and as an argument of the
+// first call when a state is folded, and as an argument again at each later
+// call (the calls share one expression here, but what compileMatch returns
+// is cloned by the parser, and they are separate copies from then on). See
+// maxMatchTableCells for the weight.
+void chargePassedVars(MDFA* dfa, size_t vars) {
+  // (compared against what is left of the budget, so the product cannot wrap)
+  if (dfa->tableCells > maxMatchTableCells || vars > (maxMatchTableCells - dfa->tableCells) / matchPassedVarCells) {
+    throw annotated_error(dfa->rootLA, "match expression is too complex to compile (needs more than " + str::from(maxMatchTableCells) + " pattern table cells, counting the variables that its shared states pass to each other; use fewer different variables in the results and guards of its rows, or split it into several smaller matches)");
+  }
+  dfa->tableCells += vars * matchPassedVarCells;
+}
+
+// whether a primitive match is nothing but one row's result, and that result
+// is large and led to from several states (see liftDFAExpr)
+static bool isLargeSharedOneRowPrimMatch(const MDFA* dfa, stateidx_t state) {
+  if (usesOfState(dfa, state) <= 1) {
+    return false;
+  }
+  const FinishExpr* fe = is<FinishExpr>(dfa->states[state]);
+  return fe != nullptr && hasMoreTermsThan(fe->expr(), maxUnsharedTerms);
+}
+
+// refuse a state that has been lifted to an expression nested more deeply
+// than an expression may be (measured without recursion: see nestingDepth)
+static void checkStateNestingDepth(const MDFA* dfa, const ExprPtr& def) {
+  const size_t d = nestingDepth(def);
+  if (d > maxExprNestingDepth) {
+    throw annotated_error(dfa->rootLA, "match expression is too complex to compile (one of its states nests " + str::from(d) + " levels deep, past the limit of " + str::from(maxExprNestingDepth) + "; match fewer values at once, or split it into several smaller matches)");
+  }
+}
+
 ExprPtr liftDFAExpr(MDFA* dfa, stateidx_t state) {
   if (shouldInlineState(dfa, state)) {
     ++dfa->inlinedStates;
     return liftDFAExprWithSwitchCompression(dfa, state);
   } else {
     FoldedStateCalls::const_iterator fsc = dfa->foldedStateCalls.find(state);
+    const bool isPrimMatch = dfa->states[state]->isPrimMatchRoot;
 
     if (fsc != dfa->foldedStateCalls.end()) {
+      // one more call to this state, and one more copy of its arguments
+      if (const App* call = is<App>(fsc->second)) {
+        chargePassedVars(dfa, call->args().size());
+      }
       return fsc->second;
-    } else if (dfa->states[state]->isPrimMatchRoot) {
+    } else if (isPrimMatch && !isLargeSharedOneRowPrimMatch(dfa, state)) {
+      // A primitive match is written where it is led to from, as it always
+      // was, and never as a function of its own: its switch holds the results
+      // of its rows, and a result that is moved into a function can no longer
+      // use a local variable named like a global (see maxUnsharedTerms). When
+      // several states lead to it the switch is written for each of them, but
+      // the native function behind it is made once and the large results in
+      // it are shared (liftPrimMatchExpr), so what is repeated is a case for
+      // each row with a result of at most maxUnsharedTerms terms -- and each
+      // state that leads here was charged for a table holding those rows.
+      //
+      // The exception is a primitive match that is only one row's result (a
+      // table of unit patterns comes down to its first row), which has no
+      // state but itself to share that result through: where the result is
+      // large and several states lead to it, the whole of it is folded.
       return liftPrimMatchExpr(dfa, state);
     } else {
       // a folded state starts a function of its own, with its own room to inline into
       size_t   outerInlined = dfa->inlinedStates;
       dfa->inlinedStates = 0;
-      ExprPtr  def   = liftDFAExprWithSwitchCompression(dfa, state);
+      ExprPtr  def   = isPrimMatch ? liftPrimMatchExpr(dfa, state) : liftDFAExprWithSwitchCompression(dfa, state);
       dfa->inlinedStates = outerInlined;
+
+      // What a state lifts to can nest far more deeply than anything the
+      // match was given: a state that loads values lifts to a 'let' for each
+      // of them, around what the next state lifts to, so a run of states that
+      // each load up to the 1,000 values chargeLoads allows makes a chain of
+      // lets as long as all of them together. 60 array patterns of 999
+      // wildcards inside one array pattern are 120KB of text and a quarter of
+      // the cell budget, and one state of that match is 28,055 levels.
+      // freeVars below recurs through every level, here in the grammar
+      // action, before compileMatch or the parser can apply the nesting bound
+      // to the finished match (ANT-2026-A7QTTM1X, which reports the stack of
+      // an optimized build running out from about 20,000 levels). So the
+      // bound is applied to the state before it is walked. Nothing is refused
+      // by this that was not refused already: the state is a part of the
+      // match that compileMatch measures when it is finished.
+      checkStateNestingDepth(dfa, def);
+
       // the state function takes the variables it uses as arguments, except
       // those it can reach anyway: globals, and the state functions lifted
       // before it. Asking the environment about each free variable is much
       // cheaper than enumerating every global for every fold (boot alone
-      // folds over six hundred states against thousands of globals)
+      // folds over six hundred states against thousands of globals). For a
+      // name that is not bound it is still a search of every type class,
+      // though, and what a state passes on to the states it calls are
+      // parameters of those already, so a name found to be a parameter is
+      // remembered for the rest of the match and the environment is asked
+      // about it once rather than once per fold
       str::seq fvns;
       for (const auto& fvn : freeVars(def)) {
-        if (dfa->liftedStateFns.count(fvn) == 0 && !dfa->c->typeEnv()->hasBinding(fvn)) {
+        if (dfa->stateFnParams.count(fvn) != 0) {
+          fvns.push_back(fvn);
+        } else if (dfa->liftedStateFns.count(fvn) == 0 && !dfa->c->typeEnv()->hasBinding(fvn)) {
+          dfa->stateFnParams.insert(fvn);
           fvns.push_back(fvn);
         }
       }
+
+      // (its parameters, and the arguments of the call made below)
+      chargePassedVars(dfa, fvns.size());
+      chargePassedVars(dfa, fvns.size());
 
       std::string stateFn = ".patfs." + str::from(state);
       ExprPtr callexp = fncall(varName(dfa, stateFn), vars(fvns, dfa->rootLA), dfa->rootLA);
@@ -1619,12 +2091,117 @@ ExprPtr liftDFAExpr(MDFA* dfa, stateidx_t state) {
   }
 }
 
+// count the places that lead to each state when a DFA is lifted
+//
+// A state that several others lead to is folded into a function that they
+// share, and its reference count is what says that they do. That count
+// cannot say it for a primitive match or for the rows that one selects: the
+// states inside a primitive match become one native function and are not
+// lifted, and its results are written out by the switch on the row that the
+// function returns -- once, however many of those inner states refer to a
+// row, and once more for every other primitive match that can select the same
+// row (which takes no reference at all if the two share an inner state).
+//
+// So uses are counted here as they will be lifted: a use of a state for each
+// state that leads to it, without looking inside a primitive match, and a use
+// of a row's result for each primitive match that can select the row. A
+// result that a primitive match selects is given a reference for it as well,
+// if it is large enough to be shared (maxUnsharedTerms), so that liftDFAExpr
+// folds one with several uses rather than writing it in place
+// (shouldInlineState goes by references). A small one is left as it was.
+struct countStateUsesF : public switchMState<UnitV> {
+  MDFA* dfa;
+  std::set<stateidx_t>* seen;
+
+  countStateUsesF(MDFA* dfa, std::set<stateidx_t>* seen) : dfa(dfa), seen(seen) { }
+
+  void use(stateidx_t s) const {
+    ++this->dfa->stateUses[s];
+
+    if (this->seen->insert(s).second) {
+      const MStatePtr& ms = this->dfa->states[s];
+
+      if (ms->isPrimMatchRoot) {
+        for (const auto& r : findRowResults(this->dfa, s)) {
+          // (a table that comes down to one row can have that row's result
+          //  as its root: it does not use itself)
+          if (r.first != s) {
+            ++this->dfa->stateUses[r.first];
+            if (hasMoreTermsThan(r.second, maxUnsharedTerms)) {
+              addRef(this->dfa, r.first);
+            }
+          }
+        }
+      } else {
+        switchOf(ms, *this);
+      }
+    }
+  }
+
+  UnitV with(const SwitchVal* x) const override {
+    if (x->defaultState() != nullState) {
+      use(x->defaultState());
+    }
+    for (const auto& jmp : x->jumps()) {
+      use(jmp.second);
+    }
+    return unitv;
+  }
+
+  UnitV with(const FinishExpr*) const override {
+    return unitv;
+  }
+
+  UnitV with(const LoadVars* x) const override {
+    // (this state is walked once however many lead to it, and is written
+    //  once: it is one test of each guard it loads)
+    for (const auto& d : x->defs()) {
+      auto gs = this->dfa->guardStates.find(d.second.get());
+      if (gs != this->dfa->guardStates.end()) {
+        addRef(this->dfa, gs->second);
+      }
+    }
+    use(x->nextState());
+    return unitv;
+  }
+
+  UnitV with(const SwitchVariant* x) const override {
+    if (x->defaultState() != nullState) {
+      use(x->defaultState());
+    }
+    for (const auto& jmp : x->jumps()) {
+      use(jmp.second);
+    }
+    return unitv;
+  }
+};
+
+void countStateUses(MDFA* dfa, stateidx_t state) {
+  std::set<stateidx_t> seen;
+  countStateUsesF(dfa, &seen).use(state);
+}
+
 ExprPtr liftDFAExpr(cc* c, const PatternRows& ps, const LexicalAnnotation& rootLA) {
+  MatchCost cost;
+  return liftDFAExpr(c, ps, rootLA, &cost);
+}
+
+ExprPtr liftDFAExpr(cc* c, const PatternRows& ps, const LexicalAnnotation& rootLA, MatchCost* cost) {
   MDFA pdfa;
-  pdfa.c         = c;
-  pdfa.inPrimSel = false;
+  pdfa.c          = c;
+  pdfa.inPrimSel  = false;
+  pdfa.tableCells = cost->tableCells;
+
+  // the DFA goes on from what the match has been charged already, and what
+  // it is charged goes back however this is left
+  struct ReportCost {
+    const MDFA* dfa;
+    MatchCost*  cost;
+    ~ReportCost() { this->cost->tableCells = this->dfa->tableCells; }
+  } reportCost{&pdfa, cost};
 
   stateidx_t initState = makeDFA(&pdfa, ps, rootLA);
+  countStateUses(&pdfa, initState);
   ExprPtr    me        = liftDFAExpr(&pdfa, initState);
 
   if (pdfa.foldedStates.empty()) {
@@ -1639,20 +2216,36 @@ ExprPtr liftDFAExpr(cc* c, const PatternRows& ps, const LexicalAnnotation& rootL
 }
 
 // determine the row/expr set reachable from a DFA state
-using RowResults = std::map<size_t, ExprPtr>;
-
+//
+// States are shared (a table that comes up twice is one state: see
+// tableCfgStates), so the states are a DAG and there can be many more paths
+// through them than there are states: p pairs of columns that are each tested
+// for the same three values leave one state per pair and 4^p paths to the
+// last. Each state is therefore walked once, as the other walks over a
+// primitive match are (blockForState, mapStatesFrom, copyStateDef). Walking
+// each path instead took 14 seconds for 12 such pairs in a table of 500 rows,
+// and ten days by extrapolation for 20 (ANT-2026-FFPP883W).
 struct reachableRowExprsF : public switchMState<UnitV> {
   const MDFA* dfa;
   RowResults* results;
+  std::set<stateidx_t>* seen;
+  size_t* visits;
 
-  reachableRowExprsF(const MDFA* dfa, RowResults* results) : dfa(dfa), results(results) { }
+  reachableRowExprsF(const MDFA* dfa, RowResults* results, std::set<stateidx_t>* seen, size_t* visits) : dfa(dfa), results(results), seen(seen), visits(visits) { }
+
+  void visit(stateidx_t s) const {
+    if (this->seen->insert(s).second) {
+      ++*this->visits;
+      switchOf(this->dfa->states[s], *this);
+    }
+  }
 
   UnitV with(const SwitchVal* x) const override {
     if (x->defaultState() != nullState) {
-      switchOf(this->dfa->states[x->defaultState()], *this);
+      visit(x->defaultState());
     }
     for (const auto& jmp : x->jumps()) {
-      switchOf(this->dfa->states[jmp.second], *this);
+      visit(jmp.second);
     }
     return unitv;
   }
@@ -1668,24 +2261,29 @@ struct reachableRowExprsF : public switchMState<UnitV> {
   }
   
   UnitV with(const LoadVars* x) const override {
-    switchOf(this->dfa->states[x->nextState()], *this);
+    visit(x->nextState());
     return unitv;
   }
 
   UnitV with(const SwitchVariant* x) const override {
     if (x->defaultState() != nullState) {
-      switchOf(this->dfa->states[x->defaultState()], *this);
+      visit(x->defaultState());
     }
     for (const auto& jmp : x->jumps()) {
-      switchOf(this->dfa->states[jmp.second], *this);
+      visit(jmp.second);
     }
     return unitv;
   }
 };
 
-RowResults findRowResults(MDFA* dfa, stateidx_t s) {
+RowResults findRowResults(MDFA* dfa, stateidx_t s, size_t* visits) {
   RowResults result;
-  switchOf(dfa->states[s], reachableRowExprsF(dfa, &result));
+  std::set<stateidx_t> seen;
+  size_t visited = 0;
+  reachableRowExprsF(dfa, &result, &seen, &visited).visit(s);
+  if (visits != nullptr) {
+    *visits = visited;
+  }
   return result;
 }
 
@@ -1693,27 +2291,70 @@ long asLongRep(long*  x) { return *x; }
 long asLongRep(double x) { return asLongRep(reinterpret_cast<long*>(&x)); }
 
 // derive a primitive search function from a DFA (or sub-DFA) that contains _only_ primitive tests
-using Args = std::map<std::string, llvm::Value *>;
-using StateBranches = std::map<stateidx_t, llvm::BasicBlock *>;
+//
+// The function used to be written as LLVM code where the match was read: in
+// the grammar action, straight into the module that the next compilation
+// hands to the JIT whoever asks for it. Most text that is read is compiled
+// at once, but it need not be, and it need not even parse -- the action has
+// run by the time a syntax error is found further on. So a match that was
+// read and refused left its function behind for the next, unrelated
+// compilation to optimize and emit (601 rows over two columns, 7.6KB of
+// text, are 90,300 switch cases and stalled it for half a minute), and a
+// table that turned out not to be a primitive one after all left a function
+// that was half written, which crashed LLVM in that next compilation
+// (ANT-2026-W2M2LJ62). The function also belonged to whichever module was
+// current when the match was read, and a match compiled after something else
+// called it through a pointer into a module that had been handed over.
+//
+// So reading a match only derives what the function is generated from (a
+// PrimMatchTable: the tests and the rows they lead to, with nothing of the
+// DFA or of LLVM's module in it), and every way that a table can fail to be a
+// primitive one is still found then, as it was, by the walk that derives it.
+// The code is generated where a call to the function is compiled
+// (primdfafunc::apply), into the module being compiled, once for each module
+// that calls it.
+struct PrimMatchTable {
+  using Jump = std::pair<llvm::ConstantInt*, size_t>;
 
-struct makePrimDFASF : public switchMState<UnitV> {
-  const Args&    args;
-  StateBranches* branches;
-  MDFA*          dfa;
+  struct Node {
+    // either a row that the match has come to ...
+    bool   finish = false;
+    int    row    = 0;
 
-  makePrimDFASF(const Args& args, StateBranches* branches, MDFA* dfa) : args(args), branches(branches), dfa(dfa) {
+    // ... or a test of one argument: where to go on for each value tested
+    // for, and for any other value
+    size_t            arg        = 0;     // (its position among the function's PrimFArgs)
+    bool              asLongBits = false; // (a double is told apart by its bits)
+    std::vector<Jump> jumps;
+    size_t            def        = 0;
+  };
+
+  // (constants belong to the LLVM context, which outlives every module)
+  std::vector<Node> nodes;
+  size_t            root = 0;
+};
+
+using PrimArgPos     = std::unordered_map<std::string, size_t>;
+using PrimStateNodes = std::unordered_map<stateidx_t, size_t>;
+
+// add the node for a state (and for every state it leads to) to a table, or
+// throw if the state is not one that a primitive match can have
+size_t makePrimMatchNode(const MDFA* dfa, stateidx_t s, const PrimArgPos& argpos, PrimStateNodes* done, PrimMatchTable* table) {
+  auto d = done->find(s);
+  if (d != done->end()) {
+    return d->second;
   }
+  const MStatePtr& ms = dfa->states[s];
 
-  llvm::Value* arg(const std::string& an) const {
-    auto a = this->args.find(an);
-    if (a == this->args.end()) {
-      throw std::runtime_error("Internal error, reference to undefined variable in primitive match: " + an);
-    } else {
-      return a->second;
+  PrimMatchTable::Node node;
+  if (const FinishExpr* fe = is<FinishExpr>(ms)) {
+    auto ei = dfa->exprIdxs.find(fe->expr().get());
+    if (ei == dfa->exprIdxs.end()) {
+      throw std::runtime_error("Internal error, primitive match DFA returns non-indexed expression");
     }
-  }
-
-  UnitV with(const SwitchVal* x) const override {
+    node.finish = true;
+    node.row    = static_cast<int>(ei->second);
+  } else if (const SwitchVal* x = is<SwitchVal>(ms)) {
     if (x->defaultState() == nullState) {
       if (x->jumps().empty()) {
         throw std::runtime_error("Internal error, empty switch statement in primitive match compilation");
@@ -1722,63 +2363,45 @@ struct makePrimDFASF : public switchMState<UnitV> {
       }
     }
 
+    auto a = argpos.find(x->switchVar());
+    if (a == argpos.end()) {
+      throw std::runtime_error("Internal error, reference to undefined variable in primitive match: " + x->switchVar());
+    }
+    node.arg = a->second;
+    node.def = makePrimMatchNode(dfa, x->defaultState(), argpos, done, table);
+    node.jumps.reserve(x->jumps().size());
+
     if (!x->jumps().empty() && (is<Double>(x->jumps().begin()->first) != nullptr)) {
-      llvm::SwitchInst* s = withContext([&](auto&) {
-        return this->dfa->c->builder()->CreateSwitch(this->dfa->c->builder()->CreateBitCast(arg(x->switchVar()), longType()), blockForState(x->defaultState()), x->jumps().size());
-      });
+      node.asLongBits = true;
       for (const auto& jmp : x->jumps()) {
-        if (const Double* d = is<Double>(jmp.first)) {
-          s->addCase(civalue(asLongRep(d->value())), blockForState(jmp.second));
+        if (const Double* dv = is<Double>(jmp.first)) {
+          node.jumps.push_back(PrimMatchTable::Jump(civalue(asLongRep(dv->value())), makePrimMatchNode(dfa, jmp.second, argpos, done, table)));
         }
       }
     } else {
-      llvm::SwitchInst* s = withContext([&](auto&) {
-        return this->dfa->c->builder()->CreateSwitch(arg(x->switchVar()), blockForState(x->defaultState()), x->jumps().size());
-      });
       for (const auto& jmp : x->jumps()) {
-        s->addCase(toLLVMConstantInt(jmp.first), blockForState(jmp.second));
+        // (this is what refuses a test of a value that is not integral)
+        llvm::ConstantInt* v = toLLVMConstantInt(jmp.first);
+        node.jumps.push_back(PrimMatchTable::Jump(v, makePrimMatchNode(dfa, jmp.second, argpos, done, table)));
       }
     }
-    return unitv;
-  }
-
-  UnitV with(const FinishExpr* x) const override {
-    auto ei = this->dfa->exprIdxs.find(x->expr().get());
-    if (ei == this->dfa->exprIdxs.end()) {
-      throw std::runtime_error("Internal error, primitive match DFA returns non-indexed expression");
-    } else {
-      withContext([&](auto&) { this->dfa->c->builder()->CreateRet(cvalue(static_cast<int>(ei->second))); });
-    }
-    return unitv;
-  }
-
-  [[noreturn]] UnitV with(const LoadVars*) const override {
+  } else if (is<LoadVars>(ms) != nullptr) {
     throw std::runtime_error("Internal error, not a primitive match table (load vars)");
-  }
-
-  [[noreturn]] UnitV with(const SwitchVariant*) const override {
+  } else {
     throw std::runtime_error("Internal error, not a primitive match table (switch variant)");
   }
 
-  llvm::BasicBlock* blockForState(stateidx_t s) const {
-    auto b = this->branches->find(s);
-    if (b != this->branches->end()) {
-      return b->second;
-    } else {
-      return withContext([&](llvm::LLVMContext& ctx) {
-        llvm::BasicBlock* obb = this->dfa->c->builder()->GetInsertBlock();
-        llvm::BasicBlock* bb = llvm::BasicBlock::Create(ctx, ".pmst" + freshName(), obb->getParent());
-        this->dfa->c->builder()->SetInsertPoint(bb);
-        switchOf(this->dfa->states[s], *this);
-        (*this->branches)[s] = bb;
-        this->dfa->c->builder()->SetInsertPoint(obb);
-        return bb;
-      });
-    }
-  }
-};
+  const size_t n = table->nodes.size();
+  table->nodes.push_back(std::move(node));
+  (*done)[s] = n;
+  return n;
+}
 
-llvm::Function* makePrimMatchDFAFunc(const std::string& fname, MDFA* dfa, stateidx_t s, const PrimFArgs& args) {
+// write the search function of a primitive match into a module that is being
+// compiled. It is local to that module (as the functions made for folded
+// states are), because a match that is called out of a later module gets a
+// function of its own there.
+llvm::Function* makePrimMatchDFAFunc(jitcc* c, llvm::Module* m, const std::string& fname, const PrimMatchTable& table, const PrimFArgs& args) {
   Types atys;
   for (const auto& arg : args) {
     if (!isUnit(arg.second)) {
@@ -1786,35 +2409,73 @@ llvm::Function* makePrimMatchDFAFunc(const std::string& fname, MDFA* dfa, statei
     }
   }
 
-  llvm::Function* result   = withContext([&](auto&) {
-    return llvm::Function::Create(llvm::FunctionType::get(intType(), atys, false),
-                                  llvm::Function::ExternalLinkage, fname, dfa->c->module());
-  });
-  llvm::BasicBlock* bb     = withContext([result](llvm::LLVMContext& ctx) { return llvm::BasicBlock::Create(ctx, "entry", result); });
+  return withContext([&](llvm::LLVMContext& ctx) {
+    // this is written in the middle of writing the function that calls it,
+    // which goes on from where it was
+    llvm::BasicBlock* ibb = c->builder()->GetInsertBlock();
+    const auto goOn = [c, ibb]() {
+      if (ibb != nullptr) {
+        c->builder()->SetInsertPoint(ibb);
+      } else {
+        c->builder()->ClearInsertionPoint();
+      }
+    };
 
-  withContext([dfa, bb](auto&) { dfa->c->builder()->SetInsertPoint(bb); });
+    llvm::Function* result = llvm::Function::Create(llvm::FunctionType::get(intType(), atys, false), llvm::Function::InternalLinkage, fname, m);
 
-  Args fargs;
-  llvm::Function::arg_iterator a = result->arg_begin();
-  for (const auto &arg : args) {
-    if (isUnit(arg.second)) {
-      fargs[arg.first] = cvalue(true);
-    } else {
-      a->setName(arg.first);
-      fargs[arg.first] = &*a;
-      ++a;
+    try {
+      Values fargs;
+      llvm::Function::arg_iterator a = result->arg_begin();
+      for (const auto& arg : args) {
+        if (isUnit(arg.second)) {
+          fargs.push_back(cvalue(true));
+        } else {
+          a->setName(arg.first);
+          fargs.push_back(&*a);
+          ++a;
+        }
+      }
+
+      // a block for each node, starting in the root's (the nodes can be very
+      // many, and lead to each other every which way: no recursion here)
+      std::vector<llvm::BasicBlock*> blocks(table.nodes.size(), nullptr);
+      blocks[table.root] = llvm::BasicBlock::Create(ctx, "entry", result);
+      for (size_t n = 0; n < table.nodes.size(); ++n) {
+        if (n != table.root) {
+          blocks[n] = llvm::BasicBlock::Create(ctx, ".pmst" + str::from(n), result);
+        }
+      }
+
+      for (size_t n = 0; n < table.nodes.size(); ++n) {
+        const PrimMatchTable::Node& node = table.nodes[n];
+        c->builder()->SetInsertPoint(blocks[n]);
+
+        if (node.finish) {
+          c->builder()->CreateRet(cvalue(node.row));
+        } else {
+          llvm::Value*      v = node.asLongBits ? c->builder()->CreateBitCast(fargs[node.arg], longType()) : fargs[node.arg];
+          llvm::SwitchInst* s = c->builder()->CreateSwitch(v, blocks[node.def], static_cast<unsigned>(node.jumps.size()));
+          for (const auto& jmp : node.jumps) {
+            s->addCase(jmp.first, blocks[jmp.second]);
+          }
+        }
+      }
+    } catch (...) {
+      // a half-written function cannot stay in a module that is going to be
+      // compiled (nothing refers to it yet)
+      goOn();
+      result->eraseFromParent();
+      throw;
     }
-  }
 
-  StateBranches sb;
-  switchOf(dfa->states[s], makePrimDFASF(fargs, &sb, dfa));
-
-  return result;
+    goOn();
+    return result;
+  });
 }
 
 class primdfafunc : public op {
 public:
-  primdfafunc(llvm::Function* vfn, const PrimFArgs& args) : vfn(vfn) {
+  primdfafunc(const std::string& fname, const PrimMatchTable& table, const PrimFArgs& args) : fname(fname), table(table), args(args) {
     MonoTypes atys;
     if (args.empty()) {
       atys.push_back(MonoTypePtr(Prim::make("unit")));
@@ -1826,21 +2487,49 @@ public:
     this->ftype = polytype(functy(atys, primty("int")));
   }
 
+  // the search function is made here, where a call to it is compiled, if the
+  // module being compiled does not have it yet (see PrimMatchTable)
   llvm::Value* apply(jitcc* c, const MonoTypes&, const MonoTypePtr&, const Exprs& es) override {
-    return withContext([&](auto&) { return fncall(c->builder(), this->vfn, this->vfn->getFunctionType(), compileArgs(c, es)); });
+    return withContext([&](auto&) {
+      Values vargs = compileArgs(c, es);
+
+      // (the module that the call is written into)
+      llvm::BasicBlock* ibb = c->builder()->GetInsertBlock();
+      llvm::Module*     m   = (ibb != nullptr && ibb->getParent() != nullptr) ? ibb->getParent()->getParent() : c->module();
+
+      llvm::Function* vfn = m->getFunction(this->fname);
+      if (vfn == nullptr) {
+        vfn = makePrimMatchDFAFunc(c, m, this->fname, this->table, this->args);
+      }
+      return fncall(c->builder(), vfn, vfn->getFunctionType(), vargs);
+    });
   }
 
   PolyTypePtr type(typedb&) const override {
     return this->ftype;
   }
 private:
-  llvm::Function* vfn;
-  PolyTypePtr     ftype;
+  std::string    fname;
+  PrimMatchTable table;
+  PrimFArgs      args;
+  PolyTypePtr    ftype;
 };
 
 void makeCompiledPrimMatchFunction(const std::string& fname, MDFA* dfa, stateidx_t state) {
   const MStatePtr& mstate = dfa->states[state];
-  dfa->c->bindLLFunc(fname, new primdfafunc(makePrimMatchDFAFunc(fname, dfa, state, mstate->primFArgs), mstate->primFArgs));
+
+  PrimArgPos argpos;
+  for (size_t i = 0; i < mstate->primFArgs.size(); ++i) {
+    argpos[mstate->primFArgs[i].first] = i;
+  }
+
+  // nothing is put in the module here, and nothing is bound if the table
+  // turns out not to be a primitive one
+  PrimMatchTable table;
+  PrimStateNodes done;
+  table.root = makePrimMatchNode(dfa, state, argpos, &done, &table);
+
+  dfa->c->bindLLFunc(fname, new primdfafunc(fname, table, mstate->primFArgs));
 }
 
 // derive a primitive match DFA to run in an interpreted mode, to minimize compilation overhead
@@ -2039,13 +2728,22 @@ bool canMakeInterpretedPrimMatchFunction(MDFA* dfa, stateidx_t state) {
 // given that we want to compile a primitive DFA, decide how best to do it
 ExprPtr liftPrimMatchExpr(MDFA* dfa, stateidx_t state) {
   static size_t    c      = 0;
-  std::string      fname  = ".pm.gen." + str::from(c++);
   const MStatePtr& mstate = dfa->states[state];
 
-  if (dfa->c->buildInterpretedMatches() && canMakeInterpretedPrimMatchFunction(dfa, state)) {
-    makeInterpretedPrimMatchFunction(fname, dfa, state);
+  // the function from the matched values to a row is made once, however many
+  // states lead here (it used to be made again for each of them)
+  std::string fname;
+  auto pmf = dfa->primMatchFns.find(state);
+  if (pmf != dfa->primMatchFns.end()) {
+    fname = pmf->second;
   } else {
-    makeCompiledPrimMatchFunction(fname, dfa, state);
+    fname = ".pm.gen." + str::from(c++);
+    if (dfa->c->buildInterpretedMatches() && canMakeInterpretedPrimMatchFunction(dfa, state)) {
+      makeInterpretedPrimMatchFunction(fname, dfa, state);
+    } else {
+      makeCompiledPrimMatchFunction(fname, dfa, state);
+    }
+    dfa->primMatchFns[state] = fname;
   }
 
   Exprs findEndStateArgs;
@@ -2054,11 +2752,45 @@ ExprPtr liftPrimMatchExpr(MDFA* dfa, stateidx_t state) {
   }
 
   // defer to the primitive match, switch on the determined row
+  //
+  // Each row's result is to be written once, here as everywhere else, because
+  // the parser clones what a match compiles to and a match nested in a result
+  // that is written twice is two matches from then on, each with its own
+  // copies inside (ANT-2026-O8SL7OHM). So a result that only this primitive
+  // match leads to is written into the switch, and one that other states or
+  // other primitive matches lead to as well -- or any result, when several
+  // states lead to this primitive match and its switch is written for each
+  // -- is lifted the way a state with several references is: into a function
+  // that all of them call. Unless it is small (maxUnsharedTerms), which is
+  // written into each switch as it always was: a table of 500 rows behind 40
+  // guarded ones is led to from 81 states and written 81 times, as before,
+  // but a table nested in one of its rows is written once and not 81 times,
+  // so three of them nested are not 81^3.
+  const bool writtenAgain = usesOfState(dfa, state) > 1;
   Switch::Bindings bs;
   for (const auto& r : findRowResults(dfa, state)) {
-    bs.push_back(Switch::Binding(PrimitivePtr(new Int(static_cast<int>(r.first), dfa->rootLA)), r.second));
+    const bool shared = r.first != state && (writtenAgain || usesOfState(dfa, r.first) > 1) && hasMoreTermsThan(r.second, maxUnsharedTerms) && !shouldInlineState(dfa, r.first);
+    bs.push_back(Switch::Binding(PrimitivePtr(new Int(static_cast<int>(r.first), dfa->rootLA)), shared ? liftDFAExpr(dfa, r.first) : r.second));
   }
-  return ExprPtr(new Switch(fncall(var(fname, dfa->rootLA), findEndStateArgs, dfa->rootLA), bs, bs[0].exp, dfa->rootLA));
+  if (bs.empty()) {
+    throw annotated_error(dfa->rootLA, "Internal error, primitive match selects no row");
+  }
+
+  // The primitive match returns no row but the ones found above, so the
+  // switch has a case for each and its default is never taken. The first
+  // row's result fills the default, and used to be a case as well, which
+  // wrote it twice: it is the default only now, and means the same.
+  ExprPtr row = fncall(var(fname, dfa->rootLA), findEndStateArgs, dfa->rootLA);
+  ExprPtr def = bs[0].exp;
+  bs.erase(bs.begin());
+  if (bs.empty()) {
+    // with one row there is nothing to switch on, but the primitive match is
+    // still applied: its arguments get their types from it (it is what makes
+    // 'match 42 with | () -> 1 | _ -> 2' a type error when such a table is
+    // lowered this way)
+    return let(freshName(), row, def, dfa->rootLA);
+  }
+  return ExprPtr(new Switch(row, bs, def, dfa->rootLA));
 }
 
 }

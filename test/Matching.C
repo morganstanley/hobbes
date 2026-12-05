@@ -1,12 +1,15 @@
 
 #include "hobbes/lang/pat/pattern.H"
+#include "hobbes/lang/pat/dfa.H"
 #include "test.H"
+#include <cctype>
 #include <chrono>
 #include <ctime>
 #include <future>
 #include <hobbes/hobbes.H>
 #include <hobbes/util/perf.H>
 #include <pthread.h>
+#include <set>
 #include <thread>
 
 // compile-time bounds are skipped in sanitized builds, where instrumentation
@@ -1498,4 +1501,1406 @@ TEST(Matching, patternQueriesWalkDeepPatterns) {
   PatternPtr arr = n.nested('a', depth);
   EXPECT_TRUE(refutable(arr));
   EXPECT_TRUE(accessibleBindingNames(arr).empty());
+}
+
+// What a match costs to compile is charged to one count of pattern table
+// cells (MatchCost), and the match is refused when that passes
+// maxMatchTableCells; the comment on that in dfa.C says what is charged, what
+// is not, and where the numbers come from. The tests below take the charge
+// apart. Each builds a small table through the C++ API and holds what it was
+// charged to an exact count, so that a charge dropped and a charge made twice
+// both show; where a refusal is the point, the table is compiled again with
+// the count started just short of the limit, which refuses a small table
+// exactly as it would a large one without building the large one. Nothing
+// here asserts on time or memory.
+namespace {
+struct CostedMatch {
+  LexicalAnnotation la = LexicalAnnotation::null();
+  PatternRows rows;
+
+  PatternPtr any() const { return PatternPtr(new MatchAny("_", la)); }
+  PatternPtr lit(int i) const { return PatternPtr(new MatchLiteral(PrimitivePtr(new Int(i, la)), la)); }
+  Patterns anys(size_t n) const {
+    Patterns ps;
+    for (size_t i = 0; i < n; ++i) {
+      ps.push_back(any());
+    }
+    return ps;
+  }
+  PatternPtr array(const Patterns& ps) const { return PatternPtr(new MatchArray(ps, la)); }
+  PatternPtr string(const std::string& x) const { return PatternPtr(mkpatarray(x, la)); }
+  PatternPtr regex(const std::string& x) const { return PatternPtr(new MatchRegex(x, la)); }
+  PatternPtr tuple(const Patterns& ps) const {
+    MatchRecord::Fields fs;
+    for (size_t i = 0; i < ps.size(); ++i) {
+      fs.push_back(MatchRecord::Field(".f" + str::from(i), ps[i]));
+    }
+    return PatternPtr(new MatchRecord(fs, la));
+  }
+  PatternPtr field(const std::string& name, const PatternPtr& p) const {
+    return PatternPtr(new MatchRecord(list(MatchRecord::Field(name, p)), la));
+  }
+  PatternPtr variant(const std::string& ctor, const PatternPtr& p) const {
+    return PatternPtr(new MatchVariant(ctor, p, la));
+  }
+
+  void row(const Patterns& ps, int result) { rows.push_back(PatternRow(ps, constant(result, la))); }
+  void guardedRow(const Patterns& ps, int result) { rows.push_back(PatternRow(ps, var("g", la), constant(result, la))); }
+
+  // compile the rows as a match on x0, x1, ... with the count of cells
+  // started at `from`, and say where the count ends: that is what the match
+  // was charged (past `from`) if it compiles, and what it had been charged
+  // when it was turned away if it does not
+  bool        compiled = false;
+  std::string refusal;
+
+  size_t cells(size_t from = 0) {
+    Exprs es;
+    for (size_t i = 0; i < rows[0].patterns.size(); ++i) {
+      es.push_back(var("x" + str::from(i), la));
+    }
+    MatchCost cost;
+    cost.tableCells = from;
+    this->compiled = true;
+    this->refusal.clear();
+    try {
+      compileMatch(&c(), es, rows, la, &cost);
+    } catch (std::exception& ex) {
+      this->compiled = false;
+      this->refusal  = ex.what();
+    }
+    return cost.tableCells;
+  }
+};
+
+bool refusedForCells(const CostedMatch& m) {
+  return !m.compiled && m.refusal.find("needs more than " + str::from(maxMatchTableCells) + " pattern table cells") != std::string::npos;
+}
+
+// Compiling a match pads and names its patterns in place, so a table can be
+// compiled once. To compile the same table again -- with the count started
+// somewhere else -- the tests make it again, from a function that returns it.
+//
+// A table that costs `cells` must compile when exactly that much of the budget
+// is left and must be refused, for cells, when one cell less is.
+template <typename MakeTable>
+  bool budgetIsExact(const MakeTable& make, size_t cells) {
+    CostedMatch fits = make();
+    if (fits.cells(maxMatchTableCells - cells) != maxMatchTableCells || !fits.compiled) {
+      return false;
+    }
+    CostedMatch over = make();
+    over.cells(maxMatchTableCells - cells + 1);
+    return refusedForCells(over);
+  }
+
+std::string times(const std::string& s, size_t n, const std::string& sep = "") {
+  std::string r;
+  for (size_t i = 0; i < n; ++i) {
+    if (i > 0) { r += sep; }
+    r += s;
+  }
+  return r;
+}
+
+// | <p> 0 -> 0 | _ 1 -> 1 | ... | _ n -> 1 | _ _ -> 2
+// one pattern, beside n rows that match anything in its place
+CostedMatch besideAnyRows(const PatternPtr& p, size_t n) {
+  CostedMatch m;
+  m.row(list(p, m.lit(0)), 0);
+  for (size_t i = 1; i <= n; ++i) {
+    m.row(list(m.any(), m.lit(static_cast<int>(i))), 1);
+  }
+  m.row(m.anys(2), 2);
+  return m;
+}
+
+// | 0 _ -> 0 | _ <p> -> 0 | 1 _ -> 1 | ... | n _ -> n | _ _ -> 0
+// one pattern, reached from a state for each of n+1 values of another column
+CostedMatch reachedFromStates(const PatternPtr& p, size_t n) {
+  CostedMatch m;
+  m.row(list(m.lit(0), m.any()), 0);
+  m.row(list(m.any(), p), 0);
+  for (size_t i = 1; i <= n; ++i) {
+    m.row(list(m.lit(static_cast<int>(i)), m.any()), static_cast<int>(i));
+  }
+  m.row(m.anys(2), 0);
+  return m;
+}
+}
+
+// A column is taken apart into one table for each value it tests, and a row
+// that matches anything there goes into every one of them, widened by a
+// wildcard for each element when the column holds arrays and for each field
+// when it holds records. Those tables used to be built in full and charged
+// only afterwards, on entry to the next state and after the columns no row
+// tests had been dropped from them -- that is, never, for the wildcards: an
+// array pattern of 16,000 wildcards beside 8,000 rows was 128 million cells
+// (2GB) from 119KB of text, and was charged for 8,001.
+TEST(Matching, matchTablesAreChargedAsTheyAreBuilt) {
+  const CostedMatch pm; // (for its pattern makers)
+
+  // | [_, _, _] 0 -> 0 | _ 1 -> 1 | _ 2 -> 1 | _ _ -> 2
+  //   16  the table handed in, 4 rows x 2 columns, and the copy the first state keeps
+  //   16  the rows of the 3-element branch, each widened to 3 + 1 columns
+  //    3  the rows that match any array, for arrays of another length
+  //   24  three elements loaded, 8 cells each
+  //    7  what the next two states keep of those: one column of 4 rows and of 3
+  //   13  the rest: rows with no column left, in the tables built and kept
+  //       for each literal after that -- a cell each as a split puts them in
+  //       its branches, four to a cell otherwise
+  EXPECT_EQ(besideAnyRows(pm.array(pm.anys(3)), 2).cells(), size_t(79));
+
+  // the same with a tuple: no table for another length, and the 4 x 4 table
+  // is charged before a row of it is made
+  EXPECT_EQ(besideAnyRows(pm.tuple(pm.anys(3)), 2).cells(), size_t(68));
+
+  // and at 200 elements beside 50 rows, where the widened rows (52 x 201) are
+  // nearly all of it. The old count for this table was 259.
+  EXPECT_EQ(besideAnyRows(pm.array(pm.anys(200)), 50).cells(), size_t(12667));
+  EXPECT_EQ(besideAnyRows(pm.tuple(pm.anys(200)), 50).cells(), size_t(12440));
+  EXPECT_TRUE(budgetIsExact([&pm]() { return besideAnyRows(pm.array(pm.anys(200)), 50); }, 12667));
+  EXPECT_TRUE(budgetIsExact([&pm]() { return besideAnyRows(pm.tuple(pm.anys(200)), 50); }, 12440));
+
+  // | 0 -> 0 | 1 -> 0 | ... | _ -> 1 | _ -> 1 | ...
+  // each of 50 literals gets a table of its row and the 50 wildcard rows, and
+  // none of those rows has a column left: 200 cells for the table handed in
+  // and kept, 2,550 for the rows put in the literals' tables (a whole cell
+  // each: they are all held at once, before anything is kept), and four to a
+  // cell for the 50 of the default table and the 2,600 kept. At a quarter
+  // cell for all of them, 3,000 literals and 3,000 wildcard rows were nearly
+  // 8 million rows before they were refused.
+  // (It is "Unreachable rows" in the end. That is found when the DFA is done.)
+  const auto literalsThenWildcards = []() {
+    CostedMatch m;
+    for (int i = 0; i < 50; ++i) { m.row(list(m.lit(i)), 0); }
+    for (int i = 0; i < 50; ++i) { m.row(m.anys(1), 1); }
+    return m;
+  };
+  CostedMatch bm = literalsThenWildcards();
+  EXPECT_EQ(bm.cells(), size_t(200 + 2550 + 2650 / 4));
+  EXPECT_FALSE(refusedForCells(bm));
+  CostedMatch bmOver = literalsThenWildcards();
+  bmOver.cells(maxMatchTableCells - 3412 + 1);
+  EXPECT_TRUE(refusedForCells(bmOver));
+
+  // a string column is packed to the longest string in it, 8 characters to a
+  // column, in every row, and a load is made for each of those columns
+  // | "abcdefghijklmnop" -> 0 | "x" -> 1 | _ -> 2
+  const auto strings = []() {
+    CostedMatch m;
+    m.row(list(m.string("abcdefghijklmnop")), 0);
+    m.row(list(m.string("x")), 1);
+    m.row(m.anys(1), 2);
+    return m;
+  };
+  EXPECT_EQ(strings().cells(), size_t(85));
+  EXPECT_TRUE(budgetIsExact(strings, 85));
+
+  // an array pattern reached from many states is loaded in each of them (250
+  // states x 900 elements were 225,000 loads, and 580MB, from 12,000 cells):
+  // one more element here is one more load and three more cells of rows in
+  // each of 5 states, 55 cells, and 10 in the two states before them
+  // (7 of the cells are for the one variable, the array, that is passed to
+  //  the state the other six lead to when the match is made an expression:
+  //  its parameter, and an argument in each of six calls)
+  EXPECT_EQ(reachedFromStates(pm.array(pm.anys(20)), 5).cells(), size_t(1381 + 7));
+  EXPECT_EQ(reachedFromStates(pm.array(pm.anys(21)), 5).cells(), size_t(1381 + 7 + 65));
+}
+
+// Each value a state loads becomes a 'let' around the rest of the match, so
+// a pattern of more elements or fields than an expression may nest levels
+// makes a match that is refused once it has been built -- which, for one
+// array pattern of 120,000 wildcards, is a match of 120,000 lets, and well
+// inside the cell budget. It is refused before the loads are made instead.
+TEST(Matching, patternsThatLoadPastTheNestingLimitAreRefusedEarly) {
+  const CostedMatch pm;
+  const std::string early = "elements or fields is loaded as that many nested levels";
+
+  CostedMatch am = besideAnyRows(pm.array(pm.anys(maxExprNestingDepth + 1)), 1);
+  am.cells();
+  EXPECT_FALSE(am.compiled);
+  EXPECT_TRUE(am.refusal.find(early) != std::string::npos);
+
+  CostedMatch tm = besideAnyRows(pm.tuple(pm.anys(maxExprNestingDepth + 1)), 1);
+  EXPECT_EQ(tm.cells(), size_t(12)); // the table handed in and kept, and nothing after
+  EXPECT_FALSE(tm.compiled);
+  EXPECT_TRUE(tm.refusal.find(early) != std::string::npos);
+
+  // (a string is loaded 8 characters at a time)
+  CostedMatch sm;
+  sm.row(list(sm.string(times("a", 8 * maxExprNestingDepth))), 0);
+  sm.row(sm.anys(1), 1);
+  EXPECT_EQ(sm.cells(), size_t(4));
+  EXPECT_FALSE(sm.compiled);
+  EXPECT_TRUE(sm.refusal.find(early) != std::string::npos);
+
+  // nothing that compiles is turned away by this: a pattern at the limit is
+  // let through, and is refused for its nesting as it always was
+  CostedMatch lm = besideAnyRows(pm.array(pm.anys(maxExprNestingDepth)), 1);
+  lm.cells();
+  EXPECT_FALSE(lm.compiled);
+  EXPECT_TRUE(lm.refusal.find("Expression nests") != std::string::npos);
+
+  EXPECT_TRUE(besideAnyRows(pm.array(pm.anys(900)), 1).cells() > 0);
+}
+
+// The bound above is on what one state loads. States load one after another,
+// though, and each lifts to its lets around what the next one lifts to: two
+// array patterns of 600 wildcards inside a third, or in two columns, are 1,200
+// lets in a row from states that each load 600. A state that several others
+// lead to is made a function, and making it one walks it for its free
+// variables by recursion -- in the grammar action, before the finished match
+// is measured -- through 28,055 levels for 60 such patterns of 999 (120KB of
+// text, a quarter of the cell budget). Such a state is now measured before
+// it is walked. Only the message is new: the match it is part of nests at
+// least as deeply, and was refused for that when it was finished.
+TEST(Matching, statesThatLoadPastTheNestingLimitTogetherAreRefusedBeforeTheyAreWalked) {
+  const CostedMatch pm;
+  const std::string early = "one of its states nests";
+  const std::string late  = "Expression nests";
+
+  // | 1 1 _.. -> 1 | _ _ <ps> -> 2 | _ _ _.. -> 3
+  // (the table of the last two rows is led to both when the first column is
+  //  not 1 and when it is and the second is not, so its state is shared)
+  const auto shared = [](const Patterns& ps) {
+    CostedMatch m;
+    Patterns r0 = list(m.lit(1), m.lit(1)), r1 = m.anys(2), r2 = m.anys(2 + ps.size());
+    for (const auto& p : ps) {
+      r0.push_back(m.any());
+      r1.push_back(p);
+    }
+    m.row(r0, 1);
+    m.row(r1, 2);
+    m.row(r2, 3);
+    return m;
+  };
+  // (a tuple has to test something, or the row after it cannot be reached)
+  const auto tupleOf = [&pm](size_t n) {
+    Patterns ps = pm.anys(n - 1);
+    ps.push_back(pm.lit(7));
+    return pm.tuple(ps);
+  };
+
+  const size_t n = 600;
+  if (2 * n <= maxExprNestingDepth || n > maxExprNestingDepth) {
+    throw std::runtime_error("this test assumes that 600 loads fit in one state and 1,200 do not nest");
+  }
+
+  CostedMatch nested = shared(list(pm.array(list(pm.array(pm.anys(n)), pm.array(pm.anys(n))))));
+  nested.cells();
+  EXPECT_FALSE(nested.compiled);
+  EXPECT_TRUE(nested.refusal.find(early) != std::string::npos);
+
+  CostedMatch columns = shared(list(pm.array(pm.anys(n)), pm.array(pm.anys(n))));
+  columns.cells();
+  EXPECT_FALSE(columns.compiled);
+  EXPECT_TRUE(columns.refusal.find(early) != std::string::npos);
+
+  CostedMatch tuples = shared(list(pm.tuple(list(tupleOf(n), tupleOf(n)))));
+  tuples.cells();
+  EXPECT_FALSE(tuples.compiled);
+  EXPECT_TRUE(tuples.refusal.find(early) != std::string::npos);
+
+  CostedMatch mixed = shared(list(pm.array(pm.anys(n)), tupleOf(n)));
+  mixed.cells();
+  EXPECT_FALSE(mixed.compiled);
+  EXPECT_TRUE(mixed.refusal.find(early) != std::string::npos);
+
+  // half as many are let through, shared state and all
+  CostedMatch fits = shared(list(pm.array(list(pm.array(pm.anys(n / 2)), pm.array(pm.anys(n / 2))))));
+  EXPECT_TRUE(fits.cells() > 0);
+  EXPECT_TRUE(fits.compiled);
+
+  // The same patterns in a state that only one other leads to are written in
+  // place and not walked here, and are refused as they were, when the match
+  // is finished and before the parser copies it. So are matched expressions
+  // past the limit, which are a let each around the whole match.
+  CostedMatch unshared;
+  unshared.row(list(pm.array(list(pm.array(pm.anys(n)), pm.array(pm.anys(n))))), 2);
+  unshared.row(pm.anys(1), 3);
+  unshared.cells();
+  EXPECT_FALSE(unshared.compiled);
+  EXPECT_TRUE(unshared.refusal.find(late) != std::string::npos);
+
+  CostedMatch wide;
+  wide.row(pm.anys(maxExprNestingDepth + 1), 0);
+  wide.cells();
+  EXPECT_FALSE(wide.compiled);
+  EXPECT_TRUE(wide.refusal.find(late) != std::string::npos);
+}
+
+// A row that matches anything and has a guard leaves no column to test, and a
+// table of such rows used to cost rows x 0 cells: nothing. Each failed guard
+// goes on to a copy of the rows after it, kept as a memo key, so a run of A
+// guarded rows is A*A/2 row copies, and a literal column beside them gives
+// every literal a run of its own: 1,000 guarded rows and 200 literals were
+// 101 million rows (5.8GB) from 14KB of text and 1,202 cells.
+//
+// Such a row is 56 bytes a copy where a cell stands for ~600, so four of
+// them are charged as a cell. That refuses the report's shape many times
+// over and leaves alone what a code generator might plausibly emit: L
+// literals beside A guarded rows cost about L*A*A/4 cells for the runs of
+// guards, and L*A more for the rows the split on the literals makes.
+TEST(Matching, guardedWildcardRowsAreCharged) {
+  // | _ where g -> 1 | ... | _ -> 0
+  const auto guards = [](size_t n) {
+    CostedMatch m;
+    for (size_t i = 0; i < n; ++i) {
+      m.guardedRow(m.anys(1), 1);
+    }
+    m.row(m.anys(1), 0);
+    return m;
+  };
+  // two rows of one column handed in (2 cells). No row tests that column, so
+  // what is kept of them has no columns, and nor has the row after the guard,
+  // copied and kept: 4 rows without columns, a cell
+  EXPECT_EQ(guards(1).cells(), size_t(2 + 4 / 4));
+  // three rows in; 3 kept, then 2 and 1 copied and kept: 9 without columns
+  EXPECT_EQ(guards(2).cells(), size_t(3 + 9 / 4));
+  // 101 rows in; 101 kept, then 100 + 99 + ... + 1 copied and kept
+  // (and 2 cells for g in each function that the 201 states this makes are
+  //  written as past the first hundred states: g is the parameter of each and
+  //  the argument of the call to each. How many functions that is depends on
+  //  the order the states are lifted in, which is the order the compiler
+  //  evaluates the arguments of a call in: three with clang, one with gcc)
+  const size_t guardTables = 101 + (101 + 100 * 101) / 4;
+  const size_t guardCells  = guards(100).cells();
+  EXPECT_TRUE(guardTables + 2 <= guardCells && guardCells <= guardTables + 6 && (guardCells - guardTables) % 2 == 0);
+
+  // | 0 -> 0 | _ where g -> 1 (x 30) | 1 -> 2 | ... | 20 -> 2 | _ -> 3
+  const size_t A = 30, L = 20;
+  const auto guardsBesideLiterals = []() {
+    CostedMatch m;
+    m.row(list(m.lit(0)), 0);
+    for (size_t i = 0; i < A; ++i) {
+      m.guardedRow(m.anys(1), 1);
+    }
+    for (size_t i = 1; i <= L; ++i) {
+      m.row(list(m.lit(static_cast<int>(i))), 2);
+    }
+    m.row(m.anys(1), 3);
+    return m;
+  };
+  CostedMatch gm = guardsBesideLiterals();
+  // (6,142 for the tables, and 2 for g each time it is passed to a run of
+  //  guards that is written as a function of its own -- 42 with clang; like
+  //  the count above, how many runs are depends on the order the compiler
+  //  evaluates arguments in: see variablesPassedBetweenFoldedStatesAreCharged)
+  const size_t gmCells = gm.cells();
+  EXPECT_TRUE(6142 <= gmCells && gmCells <= 6142 + 4 * (L + 1));
+  EXPECT_TRUE(gm.compiled);
+  EXPECT_TRUE(L * A * (A + 4) / 4 <= 6142 && 6142 <= L * (A + 4) * (A + 8) / 4);
+  EXPECT_TRUE(budgetIsExact(guardsBesideLiterals, gmCells));
+
+  // by that count 100 literals beside 150 guarded rows, 500 beside 64 and
+  // 5,000 beside 20 come to under 610,000, 620,000 and 840,000 of the
+  // 2,000,000 (they are too big to build here), and this smaller one of the
+  // same shape, as source text, is ~125,000
+  std::ostringstream ss;
+  ss << "(\\x g.match x with | 0 -> 0" << times(" | _ where g -> 1", 150);
+  for (size_t i = 1; i <= 20; ++i) {
+    ss << " | " << i << " -> 2";
+  }
+  ss << " | _ -> 3)";
+  EXPECT_TRUE(static_cast<bool>(c().readExpr(ss.str())));
+}
+
+// Record patterns in one column are padded with wildcards until they all
+// name the same fields, when the match is validated and before any table is
+// made of it. N rows naming N different fields are N*N patterns, and nothing
+// counted them: 4,000 such rows were 3.6GB of padding, and under a variant
+// constructor (where the columns they become are all wildcards, and dropped
+// before the cell count) the budget never saw them at all.
+TEST(Matching, recordPatternPaddingIsCharged) {
+  const size_t n = 30;
+
+  // | {f0=_} 0 -> 0 | {f1=_} 1 -> 1 | ... | _ _ -> -1
+  // or the same under a variant constructor
+  const auto fieldPerRow = [](const std::string& prefix, bool inVariant) {
+    CostedMatch m;
+    for (size_t i = 0; i < n; ++i) {
+      const PatternPtr r = m.field(prefix + str::from(i), m.any());
+      m.row(list(inVariant ? m.variant("A", r) : r, m.lit(static_cast<int>(i))), static_cast<int>(i));
+    }
+    m.row(m.anys(2), -1);
+    return m;
+  };
+  const size_t padding = matchPaddingCells * n * (n - 1);
+
+  // 6,960 cells of padding, and 1,431 for the tables: 31 rows x 2 columns in
+  // and kept, 31 x 31 once the record is opened, 30 loads, and the rest
+  CostedMatch rm = fieldPerRow("f", false);
+  EXPECT_EQ(rm.cells(), padding + 1431);
+  EXPECT_TRUE(rm.compiled);
+  EXPECT_TRUE(budgetIsExact([&fieldPerRow]() { return fieldPerRow("f", false); }, padding + 1431));
+
+  // (the old count for this was 185)
+  CostedMatch vm = fieldPerRow("f", true);
+  EXPECT_EQ(vm.cells(), padding + 1556);
+  EXPECT_TRUE(vm.compiled);
+
+  // the wildcards of a record are charged together and before they are made:
+  // with one cell too few for the first record's 29, the match is refused
+  // with nothing charged and nothing padded
+  CostedMatch refused = fieldPerRow("f", false);
+  const size_t from = maxMatchTableCells - matchPaddingCells * (n - 1) + 1;
+  EXPECT_EQ(refused.cells(from), from);
+  EXPECT_TRUE(refusedForCells(refused));
+  EXPECT_EQ(is<MatchRecord>(refused.rows[0].patterns[0])->size(), size_t(1));
+
+  // each wildcard copies the name of the field it stands in for, and so does
+  // the state that loads the fields: a cell for every 64 characters, in each
+  // of the 870 wildcards and the 30 loads
+  EXPECT_EQ(fieldPerRow(times("f", 640), false).cells(), padding + 1431 + 10 * (n * (n - 1) + n));
+}
+
+// Source text was copied once for every state that mentions it: the name of
+// a record field into the projection that loads it, and the name of a variant
+// constructor into the switch on it (and into the stamp that state is indexed
+// by). A pattern reached from N states is N copies of each.
+TEST(Matching, fieldAndConstructorNamesAreChargedPerState) {
+  const CostedMatch pm;
+  const size_t n = 10;
+
+  // | 0 _ -> 0 | _ {f=7} -> 0 | 1 _ -> 1 | ... | 10 _ -> 10 | _ _ -> 0
+  // the record is opened in a state for each of the 11 values of the first column
+  const size_t shortField = reachedFromStates(pm.field("f", pm.lit(7)), n).cells();
+  EXPECT_EQ(shortField, size_t(324));
+  EXPECT_EQ(reachedFromStates(pm.field(times("f", 63), pm.lit(7)), n).cells(), shortField);
+  EXPECT_EQ(reachedFromStates(pm.field(times("f", 64), pm.lit(7)), n).cells(), shortField + (n + 1));
+  EXPECT_EQ(reachedFromStates(pm.field(times("f", 640), pm.lit(7)), n).cells(), shortField + 10 * (n + 1));
+
+  // | 0 _ -> 0 | _ |A=7| -> 0 | 1 _ -> 1 | ...
+  const size_t shortCtor = reachedFromStates(pm.variant("A", pm.lit(7)), n).cells();
+  EXPECT_EQ(shortCtor, size_t(247));
+  EXPECT_EQ(reachedFromStates(pm.variant(times("A", 63), pm.lit(7)), n).cells(), shortCtor);
+  EXPECT_EQ(reachedFromStates(pm.variant(times("A", 640), pm.lit(7)), n).cells(), shortCtor + 10 * (n + 1));
+
+  EXPECT_TRUE(budgetIsExact([&pm]() { return reachedFromStates(pm.field(times("f", 640), pm.lit(7)), n); }, 324 + 10 * (n + 1)));
+  EXPECT_TRUE(budgetIsExact([&pm]() { return reachedFromStates(pm.variant(times("A", 640), pm.lit(7)), n); }, 247 + 10 * (n + 1)));
+}
+
+// A regex column is split into a table for each set of rows that a result of
+// the column's regex function selects, and one for no match. Those are
+// charged like any other state's (before they are made); what else such a
+// state makes is not charged yet.
+TEST(Matching, regexStateTablesAreCharged) {
+  // | /a+/ 0 -> 0 | /b+/ 1 -> 1 | _ 2 -> 2 | _ _ -> 3
+  //   16  the table handed in, 4 x 2, and kept
+  //    8  for /a+/ and for /b+/: that row and the two wildcard rows, 3 x 1 built and kept
+  //    4  for neither: the two wildcard rows, 2 x 1 built and kept
+  //   18  the rest: rows left without columns under each literal after that,
+  //       a cell each as a split puts them in its branches, four to a cell
+  //       otherwise
+  const auto regexes = []() {
+    CostedMatch m;
+    m.row(list(m.regex("a+"), m.lit(0)), 0);
+    m.row(list(m.regex("b+"), m.lit(1)), 1);
+    m.row(list(m.any(), m.lit(2)), 2);
+    m.row(m.anys(2), 3);
+    return m;
+  };
+  CostedMatch m = regexes();
+  EXPECT_EQ(m.cells(), size_t(46));
+  EXPECT_TRUE(m.compiled);
+  EXPECT_TRUE(budgetIsExact(regexes, 46));
+}
+
+// The count belongs to whoever hands it in: it goes on from where it was,
+// and it is left where the match got to.
+TEST(Matching, matchCostCarriesAcrossCompilations) {
+  const CostedMatch pm;
+  const auto table = [&pm]() { return besideAnyRows(pm.array(pm.anys(3)), 2); };
+
+  CostedMatch first = table(), second = table();
+  const size_t once = first.cells();
+  EXPECT_EQ(once, size_t(79));
+  EXPECT_EQ(second.cells(once), 2 * once);
+  EXPECT_TRUE(second.compiled);
+
+  // a count already at the limit, or past it, buys nothing and is not changed
+  CostedMatch atLimit = table();
+  EXPECT_EQ(atLimit.cells(maxMatchTableCells), maxMatchTableCells);
+  EXPECT_TRUE(refusedForCells(atLimit));
+
+  CostedMatch pastLimit = table();
+  EXPECT_EQ(pastLimit.cells(maxMatchTableCells + 5), maxMatchTableCells + 5);
+  EXPECT_TRUE(refusedForCells(pastLimit));
+
+  // and compileMatch without a count starts from nothing each time
+  CostedMatch plain = table();
+  const LexicalAnnotation la = LexicalAnnotation::null();
+  EXPECT_TRUE(static_cast<bool>(compileMatch(&c(), list(var("x0", la), var("x1", la)), plain.rows, la)));
+}
+
+// Every sub-pattern is named after the path to the value it matches, and a
+// record field's name used to be part of that path whatever its length -- so
+// it was copied into the name of everything under the field. A field named
+// with 40,000 characters over an array of 20,000 wildcards was 800MB of names
+// from 80KB of text.
+namespace {
+size_t longestPatternName(const PatternPtr& p) {
+  size_t n = p->name().size();
+  if (const MatchRecord* r = is<MatchRecord>(p)) {
+    for (const auto& f : r->fields()) {
+      n = std::max(n, longestPatternName(f.second));
+    }
+  } else if (const MatchArray* a = is<MatchArray>(p)) {
+    for (size_t i = 0; i < a->size(); ++i) {
+      n = std::max(n, longestPatternName(a->pattern(i)));
+    }
+  } else if (const MatchVariant* v = is<MatchVariant>(p)) {
+    n = std::max(n, longestPatternName(v->value()));
+  }
+  return n;
+}
+
+const std::string& onlyFieldName(const PatternPtr& p) {
+  return is<MatchRecord>(p)->pattern(0).second->name();
+}
+}
+
+TEST(Matching, patternNamesDoNotGrowWithFieldNames) {
+  const CostedMatch pm;
+
+  // | {aaaa...={bbbb...=[_, _, ...]}} -> 1 | _ -> 0
+  CostedMatch m;
+  const PatternPtr p = m.field(times("a", 10000), m.field(times("b", 10000), m.array(m.anys(50))));
+  m.row(list(p), 1);
+  m.row(m.anys(1), 0);
+  m.cells();
+  EXPECT_TRUE(m.compiled);
+
+  // compiling a match names its patterns. A name is the matched variable's
+  // (a dozen characters), fewer than maxPatternNameFieldText characters with
+  // any field names, and a few characters for each step of the path that is
+  // not one
+  EXPECT_TRUE(longestPatternName(p) > 0);
+  EXPECT_TRUE(longestPatternName(p) < maxPatternNameFieldText + 64);
+
+  // a field is spelled out while the name so far and the field's name are
+  // fewer than maxPatternNameFieldText characters between them, and numbered
+  // by its place in the record from there on
+  EXPECT_EQ(maxPatternNameFieldText, size_t(128));
+  for (const std::string& root : {std::string("v"), std::string(".t1234.rv0")}) {
+    const size_t room = maxPatternNameFieldText - root.size();
+
+    const PatternPtr fits = pm.field(times("f", room - 1), pm.any());
+    fits->name(root);
+    EXPECT_TRUE(onlyFieldName(fits) == root + "." + times("f", room - 1));
+    EXPECT_EQ(onlyFieldName(fits).size(), maxPatternNameFieldText);
+
+    for (size_t over : {room, room + 1, room + 1000}) {
+      const PatternPtr numbered = pm.field(times("f", over), pm.any());
+      numbered->name(root);
+      EXPECT_TRUE(onlyFieldName(numbered) == root + ".#0");
+    }
+  }
+
+  // the place is the field's place among the record's fields in name order,
+  // so fields too long to spell out are still told apart
+  const PatternPtr two(new MatchRecord(list(MatchRecord::Field(times("a", 300) + "y", pm.any()), MatchRecord::Field(times("a", 300) + "x", pm.any())), pm.la));
+  two->name("v");
+  EXPECT_TRUE(is<MatchRecord>(two)->pattern(0).first == times("a", 300) + "x");
+  EXPECT_TRUE(is<MatchRecord>(two)->pattern(0).second->name() == "v.#0");
+  EXPECT_TRUE(is<MatchRecord>(two)->pattern(1).second->name() == "v.#1");
+
+  // a name that could be mistaken for a place is numbered too, and so is an empty one
+  const PatternPtr hash = pm.field("#1", pm.any());
+  hash->name("v");
+  EXPECT_TRUE(onlyFieldName(hash) == "v.#0");
+  const PatternPtr empty = pm.field("", pm.any());
+  empty->name("v");
+  EXPECT_TRUE(onlyFieldName(empty) == "v.#0");
+
+  // short names add up as well: 25-character fields under "v" are spelled out
+  // four deep (1 + 4 * 26 = 105 characters) and numbered from the fifth
+  const std::string f25 = times("f", 25);
+  const PatternPtr leaf = pm.any();
+  PatternPtr nested = leaf;
+  for (size_t i = 0; i < 6; ++i) {
+    nested = pm.field(f25, nested);
+  }
+  nested->name("v");
+  EXPECT_TRUE(leaf->name() == "v" + times("." + f25, 4) + ".#0.#0");
+
+  // which leaves the names of ordinary matches as they were
+  const PatternPtr price = pm.field("price", pm.array(pm.anys(2)));
+  price->name(".t1234.rv0");
+  EXPECT_TRUE(onlyFieldName(price) == ".t1234.rv0.price");
+  EXPECT_TRUE(is<MatchArray>(is<MatchRecord>(price)->pattern(0).second)->pattern(1)->name() == ".t1234.rv0.price.2");
+  const PatternPtr tup = pm.tuple(pm.anys(2));
+  tup->name(".t1234.rv0");
+  EXPECT_TRUE(is<MatchRecord>(tup)->pattern(1).second->name() == ".t1234.rv0..f1");
+}
+
+// A numbered field has to mean what the spelled-out one did: these run
+// matches whose fields are all too long to spell out.
+TEST(Matching, longFieldNamesStillMatch) {
+  const std::string fa = times("a", 300) + "x", fb = times("a", 300) + "y";
+
+  // two long fields of one record, written in either order
+  EXPECT_EQ(
+    c().compileFn<int()>(
+      "match {" + fa + "=1, " + fb + "=[2,3]} with | {" + fa + "=5} -> 0 | {" + fb + "=[p,q], " + fa + "=r} -> 100*r + 10*p + q | _ -> -1"
+    )(),
+    123
+  );
+
+  // long fields under different constructors of one variant: the payloads
+  // share a name (as tuples' always have), and their first fields are both
+  // numbered 0, though they are different fields of different records
+  const std::string vty = "|A:{" + fa + ":int," + fb + ":int},B:{" + fb + ":int}|";
+  const std::string rows = " with | |A={" + fb + "=q, " + fa + "=p}| -> 10*p + q | |B={" + fb + "=r}| -> r + 1";
+  EXPECT_EQ(c().compileFn<int()>("match (|A={" + fa + "=4, " + fb + "=2}| :: " + vty + ")" + rows)(), 42);
+  EXPECT_EQ(c().compileFn<int()>("match (|B={" + fb + "=6}| :: " + vty + ")" + rows)(), 7);
+
+  // a partial record pattern over long fields, padded and numbered
+  EXPECT_EQ(
+    c().compileFn<int()>(
+      "match {" + fa + "=1, " + fb + "=2} with | {" + fa + "=2} -> 0 | {" + fb + "=2} -> 1 | _ -> 2"
+    )(),
+    1
+  );
+}
+
+// What the budget is for is to leave alone the matches that programs are
+// made of. These are well past what the prelude and the rest of this suite
+// compile (the largest of those, largeMatchTableCompileTime above, costs
+// under a quarter of the budget) and each is an ordinary form of one of the
+// shapes charged above.
+TEST(Matching, largeReasonableMatchesStillCompile) {
+  // "| _ 1 -> 1 | _ 2 -> 1 ..."
+  const auto anyRows = [](size_t n) {
+    std::ostringstream ss;
+    for (size_t i = 1; i <= n; ++i) { ss << " | _ " << i << " -> 1"; }
+    return ss.str();
+  };
+
+  // an array pattern of 100 elements beside 500 other rows
+  EXPECT_TRUE(static_cast<bool>(c().readExpr("(\\x y.match x y with | [" + times("_", 100, ",") + "] 0 -> 0" + anyRows(500) + " | _ _ -> 2)")));
+
+  // 200 literals, then 200 rows that match any of them
+  {
+    std::ostringstream ss;
+    ss << "(\\x y.match x y with";
+    for (size_t i = 0; i < 200; ++i) { ss << " | " << i << " 0 -> 0"; }
+    ss << anyRows(200) << " | _ _ -> 2)";
+    EXPECT_TRUE(static_cast<bool>(c().readExpr(ss.str())));
+  }
+
+  // 60 rows that each test a different field of a record
+  {
+    std::ostringstream ss;
+    ss << "(\\x.match x with";
+    for (size_t i = 0; i < 60; ++i) { ss << " | {f" << i << "=" << i << "} -> " << i; }
+    ss << " | _ -> -1)";
+    EXPECT_TRUE(static_cast<bool>(c().readExpr(ss.str())));
+  }
+
+  // 500 strings of up to 16 characters
+  {
+    std::ostringstream ss;
+    ss << "(\\x.match x with";
+    for (size_t i = 0; i < 500; ++i) { ss << " | \"key" << i << (i % 2 == 0 ? "-padding" : "") << "\" -> " << i; }
+    ss << " | _ -> -1)";
+    EXPECT_TRUE(static_cast<bool>(c().readExpr(ss.str())));
+  }
+
+  // and they still do what they say
+  EXPECT_EQ(c().compileFn<int(int)>("x", "match [x, 2, 3] x with | [_, _, _] 0 -> 10 | _ 1 -> 11 | _ 2 -> 12 | _ _ -> 13")(1), 11);
+  EXPECT_EQ(c().compileFn<int(int)>("x", "match x with | 0 -> 0 | _ where x > 10 -> 1 | _ where x > 5 -> 2 | 1 -> 3 | _ -> 4")(7), 2);
+  EXPECT_EQ(c().compileFn<int(int)>("x", "match {a=x, b=2, c=3} with | {a=1} -> 1 | {b=3} -> 2 | {c=3} -> 3 | _ -> 4")(5), 3);
+}
+
+// The passes that turn a finished decision tree into an expression keep it
+// from growing by one rule: what several states lead to is written once, as a
+// function that they call. The parser clones what a match compiles to, so
+// anything written twice is two trees from then on, and a match nested in it
+// multiplies at every level of nesting -- while the text is only being read.
+// The tests below hold each place that broke the rule to it, by counting how
+// often a marker written once in the text occurs in what is read back.
+namespace {
+size_t occurrences(const std::string& s, const std::string& what) {
+  size_t n = 0;
+  for (size_t p = s.find(what); p != std::string::npos; p = s.find(what, p + 1)) {
+    ++n;
+  }
+  return n;
+}
+
+// how often `marker` occurs in what `level` nested in itself `levels` times
+// (around the marker) is read as
+template <typename Level>
+  size_t copiesWhenNested(const Level& level, size_t levels, const std::string& marker = "rowResult(1)") {
+    std::string e = marker;
+    for (size_t i = 0; i < levels; ++i) {
+      e = level(e);
+    }
+    return occurrences(show(c().readExpr(e)), marker);
+  }
+
+// sets compiler flags for a test and puts back the defaults when it is done
+struct MatchFlags {
+  MatchFlags(bool alwaysLowerPrim, bool interpreted = false, bool reachability = true) {
+    c().alwaysLowerPrimMatchTables(alwaysLowerPrim);
+    c().buildInterpretedMatches(interpreted);
+    c().requireMatchReachability(reachability);
+  }
+  ~MatchFlags() {
+    c().alwaysLowerPrimMatchTables(false);
+    c().buildInterpretedMatches(false);
+    c().requireMatchReachability(true);
+  }
+  MatchFlags(const MatchFlags&) = delete;
+  MatchFlags& operator=(const MatchFlags&) = delete;
+};
+}
+
+// A guarded row that does not test the column the rows around it are split on
+// is reached with several different remainders of the table, and its guard is
+// tested in a state for each. The guard was written out in every one of them
+// -- three times by the table here -- so a match nested in its own guard
+// tripled at each level, and 16 levels (1,060 bytes) ran readExpr out of
+// memory. A guard of any size (more than 64 terms) that several states test
+// is now one function that they call.
+TEST(Matching, largeGuardTestedInSeveralStatesIsShared) {
+  const auto level = [](const std::string& guard) {
+    return "(match x y with | 1 1 -> true | _ _ where " + guard + " -> false | _ 2 -> true | _ _ -> false)";
+  };
+  // (the innermost guard is three terms and one such match around it is
+  //  still under 64, so each is written into the three states that test it:
+  //  9 copies at two levels. From there on the guard is past 64 terms, and
+  //  the copies stop where they were 27, 729 and 43 million.)
+  EXPECT_EQ(copiesWhenNested(level, 1, "g(x)"), size_t(3));
+  EXPECT_EQ(copiesWhenNested(level, 2, "g(x)"), size_t(9));
+  EXPECT_EQ(copiesWhenNested(level, 3, "g(x)"), size_t(9));
+  EXPECT_EQ(copiesWhenNested(level, 6, "g(x)"), size_t(9));
+  EXPECT_EQ(copiesWhenNested(level, 16, "g(x)"), size_t(9));
+
+  // a shared guard still sees what its row binds, whichever state tests it
+  // (the guard here is over 64 terms: 33 additions of three terms each)
+  std::string sum = "x";
+  for (size_t i = 0; i < 32; ++i) {
+    sum += " + 0";
+  }
+  const auto guarded = [&sum](const std::string& term) {
+    return "match a b with | 0 7 -> 1 | 1 8 -> 2 | x y where (" + sum + " + " + term + ") > g -> 0 | 0 _ -> 5 | 1 _ -> 6 | _ _ -> 9";
+  };
+  EXPECT_EQ(occurrences(show(c().readExpr(guarded("marker(y)"))), "marker("), size_t(1));
+  const std::string table = guarded("y");
+  auto f = c().compileFn<int(int, int, int)>("a", "b", "g", table);
+  EXPECT_EQ(f(0, 7, 10), 1);
+  EXPECT_EQ(f(1, 8, 10), 2);
+  EXPECT_EQ(f(0, 20, 10), 0);
+  EXPECT_EQ(f(0, 3, 10), 5);
+  EXPECT_EQ(f(1, 20, 10), 0);
+  EXPECT_EQ(f(1, 3, 10), 6);
+  EXPECT_EQ(f(5, 20, 10), 0);
+  EXPECT_EQ(f(5, 3, 10), 9);
+
+  // and a match nested in a guard still decides the row it guards
+  auto h = c().compileFn<int(int, int)>("x", "y",
+      "match x y with | 1 1 -> 10 | _ _ where (match x y with | 1 1 -> true | _ _ where x > y -> false | _ 2 -> true | _ _ -> false) -> 20 | _ 2 -> 30 | _ _ -> 40");
+  EXPECT_EQ(h(1, 1), 10);
+  EXPECT_EQ(h(1, 2), 20);
+  EXPECT_EQ(h(3, 2), 30);
+  EXPECT_EQ(h(0, 3), 40);
+  EXPECT_EQ(h(4, 3), 40);
+}
+
+// A function made for a shared state is not passed a variable whose name is
+// also a global's, so a guard that is made into one cannot use a local
+// variable that shadows a global (a row's result that several states lead to
+// never could). Guards of the size that programs write are therefore left in
+// the states that test them: these two, whose guards are each tested in four
+// states and use a local named like the globals 'max' and 'size', evaluated
+// to 3 before guards were shared and still do.
+TEST(Matching, smallGuardsMayUseLocalsThatShadowGlobals) {
+  EXPECT_EQ(c().compileFn<int()>("(\\a b max. match a b with | 0 0 -> 1 | _ y where y > max -> 2 | 1 2 -> 3 | 2 _ -> 5 | _ _ -> 4)(1,2,10)")(), 3);
+  EXPECT_EQ(c().compileFn<int()>("(\\a b c. let size = c + 1 in match a b with | 0 0 -> 1 | _ y where size > y -> 2 | 1 2 -> 3 | 2 _ -> 5 | _ _ -> 4)(1,2,0)")(), 3);
+  EXPECT_EQ(occurrences(show(c().readExpr("\\a b max. match a b with | 0 0 -> 1 | _ y where marker(y) > max -> 2 | 1 2 -> 3 | 2 _ -> 5 | _ _ -> 4")), "marker("), size_t(4));
+}
+
+// A test that two paths of a match lead to is one state, lifted once as a
+// function that both call, and so is what follows it. A one-case switch in
+// front of it used to take it into its own 'if' all the same, which wrote the
+// result of the row behind it once per path -- and doubled a match nested in
+// that result at each level (22 levels, 1,236 bytes, ran to gigabytes).
+TEST(Matching, sharedSwitchIsNotMergedIntoTheIfBeforeIt) {
+  auto f = c().compileFn<int(int, int, int)>("a", "b", "c", "match a b c with | 0 2 2 -> 2 | _ 1 1 -> a*10 | _ _ _ -> 3");
+  EXPECT_EQ(f(0, 2, 2), 2);
+  EXPECT_EQ(f(0, 1, 1), 0);
+  EXPECT_EQ(f(0, 1, 2), 3);
+  EXPECT_EQ(f(0, 2, 1), 3);
+  EXPECT_EQ(f(7, 1, 1), 70);
+  EXPECT_EQ(f(7, 1, 2), 3);
+  EXPECT_EQ(f(7, 2, 1), 3);
+
+  const auto level = [](const std::string& result) {
+    return "match a b c with | 0 2 2 -> 2 | _ 1 1 -> (" + result + ") | _ _ _ -> 3";
+  };
+  EXPECT_EQ(copiesWhenNested(level, 1), size_t(1));
+  EXPECT_EQ(copiesWhenNested(level, 4), size_t(1));
+  EXPECT_EQ(copiesWhenNested(level, 22), size_t(1));
+
+  // a switch that only one state leads to is still merged into the 'if'
+  // before it: one test of both values, and no function for the second
+  const std::string merged = show(c().readExpr("match a b with | 1 1 -> rowResult(1) | _ _ -> 3"));
+  EXPECT_EQ(occurrences(merged, "and("), size_t(1));
+  EXPECT_EQ(occurrences(merged, ".patfs."), size_t(0));
+}
+
+// A table of 500 rows or more over primitive values is lowered to a native
+// function from the values to a row, and a switch on the row it returns. The
+// first row's result used to be written into that switch twice, as its case
+// and as the default, so matches nested in first rows doubled at each level
+// (20 levels, 88KB of text, were never read to the end).
+TEST(Matching, primitiveMatchResultsAreWrittenOnce) {
+  std::string rows;
+  for (size_t r = 1; r < 499; ++r) {
+    rows += " | " + str::from(r) + " -> " + str::from(r);
+  }
+  rows += " | _ -> 500";
+
+  auto f = c().compileFn<int(int)>("x", "match x with | 0 -> 1000" + rows);
+  EXPECT_EQ(f(0), 1000);
+  EXPECT_EQ(f(1), 1);
+  EXPECT_EQ(f(498), 498);
+  EXPECT_EQ(f(-1), 500);
+  EXPECT_EQ(f(499), 500);
+
+  const auto level = [&rows](const std::string& result) {
+    return "match x with | 0 -> (" + result + ")" + rows;
+  };
+  EXPECT_EQ(copiesWhenNested(level, 1), size_t(1));
+  EXPECT_EQ(copiesWhenNested(level, 3), size_t(1));
+
+  // the same in the small, and through the interpreter for such tables
+  for (bool interpreted : {false, true}) {
+    MatchFlags flags(true, interpreted);
+    EXPECT_EQ(occurrences(show(c().readExpr("match x with | 0L -> rowResult(1) | 1L -> 1 | _ -> 2")), "rowResult(1)"), size_t(1));
+    auto g = c().compileFn<int(long)>("x", "match x with | 0L -> 10 | 1L -> 11 | _ -> 12");
+    EXPECT_EQ(g(0), 10);
+    EXPECT_EQ(g(1), 11);
+    EXPECT_EQ(g(2), 12);
+  }
+}
+
+// The same for a row's result that more than one primitive match leads to,
+// or a primitive match and the ordinary states beside it: it is written once
+// and shared between them, as a state with several references is. And a
+// primitive match that more than one state leads to is itself lowered once
+// (it used to be lowered again, with a native function of its own, for each).
+TEST(Matching, primitiveMatchResultsAreShared) {
+  // The second row is reached from the table for arrays of one element, from
+  // the table for arrays of two (both primitive) and for any other length.
+  std::string rows1, rows2;
+  for (size_t r = 1; r <= 500; ++r) {
+    rows1 += " | [_] " + str::from(r) + " -> " + str::from(r);
+    rows2 += " | [_,_] " + str::from(r) + " -> " + str::from(1000 + r);
+  }
+  const auto twoTables = [&](const std::string& shared) {
+    return "match xs a with | [_] 0 -> 0 | _ 0 -> (" + shared + ")" + rows1 + rows2 + " | _ _ -> 0-1";
+  };
+
+  auto f = c().compileFn<int(const array<int>*, int, int)>("xs", "a", "n", twoTables("n+7"));
+  const array<int>* xs1 = makeArray<int>(1);
+  const array<int>* xs2 = makeArray<int>(2);
+  const array<int>* xs3 = makeArray<int>(3);
+  EXPECT_EQ(f(xs1, 0, 5), 0);
+  EXPECT_EQ(f(xs2, 0, 5), 12);
+  EXPECT_EQ(f(xs3, 0, 5), 12);
+  EXPECT_EQ(f(xs1, 3, 5), 3);
+  EXPECT_EQ(f(xs2, 3, 5), 1003);
+  EXPECT_EQ(f(xs3, 3, 5), -1);
+  EXPECT_EQ(f(xs1, 501, 5), -1);
+  // (a result as small as the marker is written into each primitive match
+  //  that leads to it, as it was; a match of this size nested in its place
+  //  is written once, so the copies do not multiply)
+  EXPECT_EQ(copiesWhenNested(twoTables, 1), size_t(2));
+  EXPECT_EQ(copiesWhenNested(twoTables, 2), size_t(2));
+  EXPECT_EQ(copiesWhenNested(twoTables, 3), size_t(2));
+
+  // The second row is reached from the primitive table for c=1 and from the
+  // ordinary states for any other c, by way of a state that the two share.
+  std::string rows;
+  for (size_t r = 1; r <= 500; ++r) {
+    rows += " | 1 " + str::from(r) + " _ -> " + str::from(r);
+  }
+  const auto sharedState = [&](const std::string& guard, const std::string& shared) {
+    return "match c a b with | 1 1 1 where " + guard + " -> 77 | _ 0 0 -> (" + shared + ")" + rows + " | _ _ _ -> 0-1";
+  };
+
+  auto g = c().compileFn<int(int, int, int, int)>("c", "a", "b", "n", sharedState("n == 99", "n+7"));
+  EXPECT_EQ(g(1, 0, 0, 5), 12);
+  EXPECT_EQ(g(2, 0, 0, 5), 12);
+  EXPECT_EQ(g(1, 1, 1, 99), 77);
+  EXPECT_EQ(g(1, 1, 1, 5), 1);
+  EXPECT_EQ(g(1, 3, 9, 5), 3);
+  EXPECT_EQ(g(2, 3, 9, 5), -1);
+  EXPECT_EQ(g(1, 0, 1, 5), -1);
+  const auto sharedStateLevel = [&](const std::string& shared) { return sharedState("g", shared); };
+  const size_t sharedStateOnce = copiesWhenNested(sharedStateLevel, 1);
+  EXPECT_TRUE(sharedStateOnce > 1);
+  EXPECT_EQ(copiesWhenNested(sharedStateLevel, 2), sharedStateOnce);
+  EXPECT_EQ(copiesWhenNested(sharedStateLevel, 3), sharedStateOnce);
+
+  // The primitive table for arrays of any length but 2 and 3 is reached from
+  // two states, one where the first row's guard has failed and one where it
+  // was not tried, and the third row from the tables for those lengths too.
+  std::string arows;
+  for (size_t r = 2; r < 500; ++r) {
+    arows += " | _ " + str::from(r) + " _ -> " + str::from(r);
+  }
+  const auto twoStates = [&](const std::string& guard, const std::string& shared) {
+    return "match xs a ys with | _ _ [_] where " + guard + " -> 0-2 | [_,_] 0 _ -> 0-4 | _ 1 _ -> (" + shared + ")" + arows + " | [_,_,_] _ [_] -> 0-3 | _ _ _ -> 0-1";
+  };
+
+  auto h = c().compileFn<int(const array<int>*, int, const array<int>*, int)>("xs", "a", "ys", "n", twoStates("n == 99", "n+7"));
+  EXPECT_EQ(h(xs2, 0, xs2, 5), -4);
+  EXPECT_EQ(h(xs2, 1, xs2, 5), 12);
+  EXPECT_EQ(h(xs1, 1, xs1, 5), 12);
+  EXPECT_EQ(h(xs1, 1, xs1, 99), -2);
+  EXPECT_EQ(h(xs3, 1, xs1, 5), 12);
+  EXPECT_EQ(h(xs1, 3, xs2, 5), 3);
+  EXPECT_EQ(h(xs3, 500, xs1, 5), -3);
+  EXPECT_EQ(h(xs3, 500, xs2, 5), -1);
+  const auto twoStatesLevel = [&](const std::string& shared) { return twoStates("g", shared); };
+  const size_t twoStatesOnce = copiesWhenNested(twoStatesLevel, 1);
+  EXPECT_TRUE(twoStatesOnce > 1);
+  EXPECT_EQ(copiesWhenNested(twoStatesLevel, 2), twoStatesOnce);
+  EXPECT_EQ(copiesWhenNested(twoStatesLevel, 3), twoStatesOnce);
+}
+
+// A small table lowered the same way (alwaysLowerPrimMatchTables), where a
+// primitive match that two states lead to can be seen whole. Its switch is
+// written for each of them, as it was, with the small results in place; but
+// the native function behind it is made once, and a large result is one
+// function that both switches call.
+namespace {
+// the different native row-finding functions (.pm.gen.N) an expression calls
+std::set<std::string> primMatchFnsIn(const std::string& m) {
+  std::set<std::string> r;
+  const std::string prefix = ".pm.gen.";
+  for (size_t p = m.find(prefix); p != std::string::npos; p = m.find(prefix, p + 1)) {
+    size_t e = p + prefix.size();
+    while (e < m.size() && std::isdigit(static_cast<unsigned char>(m[e])) != 0) {
+      ++e;
+    }
+    r.insert(m.substr(p, e - p));
+  }
+  return r;
+}
+}
+
+TEST(Matching, sharedPrimitiveMatchIsLoweredOnce) {
+  // the rows on b are reached when the first row's guard fails and when a
+  // is not 0, and are the same table (and so the same state) each time
+  const auto table = [](const std::string& result) {
+    return "match a b with | 0L _ where g -> 0L | _ 1L -> " + result + " | _ 2L -> smallResult(2L) | _ _ -> 3L";
+  };
+  // (over 64 terms)
+  std::string large = "a";
+  for (size_t i = 0; i < 33; ++i) {
+    large += " + 0L";
+  }
+
+  for (bool interpreted : {false, true}) {
+    MatchFlags flags(true, interpreted);
+    const std::string m = show(c().readExpr(table("rowResult(1) + " + large)));
+    EXPECT_EQ(occurrences(m, "switch ("), size_t(2));
+    EXPECT_EQ(primMatchFnsIn(m).size(), size_t(1));
+    EXPECT_EQ(occurrences(m, "rowResult(1)"), size_t(1));
+    EXPECT_EQ(occurrences(m, "smallResult("), size_t(2));
+
+    // with only small results, nothing is made a function for them
+    const std::string sm = show(c().readExpr(table("rowResult(1)")));
+    EXPECT_EQ(occurrences(sm, "switch ("), size_t(2));
+    EXPECT_EQ(primMatchFnsIn(sm).size(), size_t(1));
+    EXPECT_EQ(occurrences(sm, "rowResult(1)"), size_t(2));
+    EXPECT_EQ(occurrences(sm, ".patfs."), size_t(0));
+
+    for (const std::string& result : {std::string("10L + " + large), std::string("a + 10L")}) {
+      auto f = c().compileFn<long(long, long, bool)>("a", "b", "g",
+          "match a b with | 0L _ where g -> 0L | _ 1L -> " + result + " | _ 2L -> 2L | _ _ -> 3L");
+      EXPECT_EQ(f(0, 1, true), 0L);
+      EXPECT_EQ(f(0, 1, false), 10L);
+      EXPECT_EQ(f(5, 1, true), 15L);
+      EXPECT_EQ(f(5, 2, true), 2L);
+      EXPECT_EQ(f(0, 2, false), 2L);
+      EXPECT_EQ(f(5, 7, false), 3L);
+    }
+  }
+}
+
+// A row's result that is moved into a function made for a shared state can
+// no longer use a local variable that has the name of a global, so sharing
+// what a primitive match writes must leave small results where they were.
+// Here a table of 500 rows is led to from two states (where the first row's
+// guard fails, and where a is not 0), and a small result of one of its rows
+// uses a local named like the globals 'max' and 'size': these evaluated to 11
+// and 12 before primitive matches shared anything, and still do.
+TEST(Matching, smallResultsOfASharedPrimitiveMatchMayUseLocalsThatShadowGlobals) {
+  std::string rows;
+  for (size_t r = 2; r < 500; ++r) {
+    rows += " | _ " + str::from(r) + " -> " + str::from(r);
+  }
+  rows += " | _ _ -> 3";
+
+  EXPECT_EQ(c().compileFn<int()>("(\\a b max. match a b with | 0 _ where max > 5 -> 0 | _ 1 -> b + max" + rows + ")(1,1,10)")(), 11);
+  EXPECT_EQ(c().compileFn<int()>("(\\a b c. let size = c + 1 in match a b with | 0 _ where size > 5 -> 0 | _ 1 -> b + size" + rows + ")(1,1,10)")(), 12);
+
+  // the table is still led to from two states, and its row-finding function
+  // made once
+  const std::string m = show(c().readExpr("\\a b max. match a b with | 0 _ where max > 5 -> 0 | _ 1 -> marker(b + max)" + rows));
+  EXPECT_EQ(occurrences(m, "marker("), size_t(2));
+  EXPECT_EQ(primMatchFnsIn(m).size(), size_t(1));
+}
+
+// A primitive match can come down to one row, when a table that matches only
+// unit has its first row taken whatever the rest say. There is nothing to
+// switch on then, but the native function is still applied: the matched
+// values get their types from it.
+TEST(Matching, primitiveMatchOfOneRow) {
+  MatchFlags flags(true, false, false);
+
+  EXPECT_EQ(c().compileFn<int(int)>("x", "match x with | _ -> 7 | 1 -> 8")(1), 7);
+  EXPECT_EQ(c().compileFn<int()>("let u = () in match u with | () -> 1 | _ -> 2")(), 1);
+  EXPECT_EXCEPTION(c().compileFn<int()>("match 42 with | () -> 1 | _ -> 2"));
+
+  // the third row is reached for arrays of length 3 and for those of any
+  // other length but 1 and 2, through a table of its own each time
+  const auto oneRow = [](const std::string& shared) {
+    return "let u = () in match xs u with | [_] () -> 1 | [_,_] () -> 2 | _ () -> (" + shared + ") | [_,_,_] () -> 4 | _ _ -> 5";
+  };
+
+  auto f = c().compileFn<int(const array<int>*, int)>("xs", "n", oneRow("n+7"));
+  EXPECT_EQ(f(makeArray<int>(0), 5), 12);
+  EXPECT_EQ(f(makeArray<int>(1), 5), 1);
+  EXPECT_EQ(f(makeArray<int>(2), 5), 2);
+  EXPECT_EQ(f(makeArray<int>(3), 5), 12);
+  // (the marker is small, and is written into both tables; a match of this
+  //  shape in its place is large, and is written once however deep)
+  EXPECT_EQ(copiesWhenNested(oneRow, 1), size_t(2));
+  EXPECT_EQ(copiesWhenNested(oneRow, 2), size_t(2));
+  EXPECT_EQ(copiesWhenNested(oneRow, 3), size_t(2));
+  EXPECT_EQ(copiesWhenNested(oneRow, 6), size_t(2));
+}
+
+// A table of primitive tests is searched by a native function, which used to
+// be written into the JIT's module where the match was read. Text that is
+// read is not always compiled, and need not even parse (the match has been
+// lowered by the time a syntax error is found after it), so what was written
+// for it was left for the next compilation to pay for, whoever asked for
+// that: 7.6KB of refused text stalled it for half a minute. Reading now
+// writes no code. The function is written where a call to it is compiled,
+// into the module being compiled, and again for a call out of a later module
+// (it used to be called there through a pointer into the module it was first
+// written to, which had been handed to the JIT by then).
+TEST(Matching, readingAPrimitiveMatchWritesNoCode) {
+  const std::string m = "match x y with | 1L 10L -> 1 | 2L 20L -> 2 | 3L _ -> 3 | _ 40L -> 4 | _ _ -> 0";
+
+  // (an interpreted match never wrote any: it is here to stay that way)
+  for (bool interpreted : {false, true}) {
+    MatchFlags flags(true, interpreted);
+
+    const size_t before = c().module()->size();
+    EXPECT_EXCEPTION(c().readExpr(m + " )"));
+    const ExprPtr e = c().readExpr(m);
+    EXPECT_EQ(c().module()->size(), before);
+
+    // something else is compiled first, and the match twice after it (once
+    // if it is interpreted: the function that runs the interpreter is a
+    // global definition of the match's, and cannot be made twice)
+    EXPECT_EQ(c().compileFn<int()>("3+4")(), 7);
+    for (size_t i = 0; i < (interpreted ? 1U : 2U); ++i) {
+      auto f = c().compileFn<int(long, long)>("x", "y", e);
+      EXPECT_EQ(f(1, 10), 1);
+      EXPECT_EQ(f(2, 20), 2);
+      EXPECT_EQ(f(2, 21), 0);
+      EXPECT_EQ(f(3, 40), 3);
+      EXPECT_EQ(f(9, 40), 4);
+      EXPECT_EQ(f(9, 9), 0);
+    }
+  }
+}
+
+// A table can pass for a primitive one and turn out not to be when its
+// function is derived: a column of unit that no row leaves open has nothing
+// to switch on. That is still found where the match is read, as it was, but
+// the function had been started in the module by then and stayed there half
+// written, and the next compilation crashed in LLVM on it.
+TEST(Matching, primitiveMatchThatIsNotOneLeavesNoCode) {
+  MatchFlags flags(true);
+
+  const size_t before = c().module()->size();
+  EXPECT_EXCEPTION_MSG(c().readExpr("\\x u.match x u with | 0 () -> 0 | 1 () -> 1 | _ () -> 9"),
+                       std::exception, "not a primitive match table");
+  EXPECT_EQ(c().module()->size(), before);
+  EXPECT_EQ(c().compileFn<int()>("3+4")(), 7);
+}
+
+// The function derived for a primitive match tests each kind of primitive as
+// it did when it was written straight from the DFA: a double by its bits,
+// the rest as integers of their own width.
+TEST(Matching, primitiveMatchTestsEachPrimitiveType) {
+  MatchFlags flags(true);
+
+  auto d = c().compileFn<int(double)>("x", "match x with | 1.5 -> 1 | 2.25 -> 2 | 0.0 -> 3 | _ -> 0");
+  EXPECT_EQ(d(1.5), 1);
+  EXPECT_EQ(d(2.25), 2);
+  EXPECT_EQ(d(0.0), 3);
+  EXPECT_EQ(d(1.25), 0);
+
+  auto ch = c().compileFn<int(char, bool)>("x", "b", "match x b with | 'a' true -> 1 | 'b' false -> 2 | 'a' _ -> 3 | _ true -> 4 | _ _ -> 0");
+  EXPECT_EQ(ch('a', true), 1);
+  EXPECT_EQ(ch('b', false), 2);
+  EXPECT_EQ(ch('a', false), 3);
+  EXPECT_EQ(ch('z', true), 4);
+  EXPECT_EQ(ch('z', false), 0);
+
+  auto sh = c().compileFn<int(short, int)>("x", "y", "match x y with | 1S 70000 -> 1 | 2S _ -> 2 | _ 5 -> 3 | _ _ -> 0");
+  EXPECT_EQ(sh(1, 70000), 1);
+  EXPECT_EQ(sh(2, 9), 2);
+  EXPECT_EQ(sh(7, 5), 3);
+  EXPECT_EQ(sh(1, 7), 0);
+
+  EXPECT_EQ(c().compileFn<int()>("(\\x.match x with | 1H -> 1 | 170141183460469231731687303715884105727H -> 2 | _ -> 0)(170141183460469231731687303715884105727H)")(), 2);
+  EXPECT_EQ(c().compileFn<int()>("(\\x.match x with | 0Xff -> 1 | 0X10 -> 2 | _ -> 0)(0X10)")(), 2);
+}
+
+// The rows a primitive match can return are found by walking its states, and
+// states are shared: p pairs of columns that are each tested for the same
+// three values leave one state per pair and 4^p paths to the last. The walk
+// went down every path (14 seconds for 12 pairs in a table of 500 rows, days
+// for 20); it visits each state once now.
+TEST(Matching, primitiveMatchRowWalkVisitsEachStateOnce) {
+  MatchFlags flags(true);
+  const LexicalAnnotation la = LexicalAnnotation::null();
+  const auto any = [&la]() { return PatternPtr(new MatchAny("_", la)); };
+  const auto lit = [&la](int i) { return PatternPtr(new MatchLiteral(PrimitivePtr(new Int(i, la)), la)); };
+
+  // | 0 1 1 _ _ ... -> 0 | 0 2 2 _ _ ... -> 0 | 0 3 3 _ _ ... -> 0
+  // | 0 _ _ 1 1 ... -> 0 | ...
+  // | _ _ _ _ _ ... -> 2
+  const size_t pairs = 10, columns = 1 + 2 * pairs;
+  PatternRows rows;
+  for (size_t p = 0; p < pairs; ++p) {
+    for (int v = 1; v <= 3; ++v) {
+      Patterns ps;
+      ps.push_back(lit(0));
+      for (size_t q = 0; q < pairs; ++q) {
+        ps.push_back(q == p ? lit(v) : any());
+        ps.push_back(q == p ? lit(v) : any());
+      }
+      rows.push_back(PatternRow(ps, constant(static_cast<int>(rows.size()), la)));
+    }
+  }
+  Patterns last;
+  for (size_t i = 0; i < columns; ++i) {
+    last.push_back(any());
+  }
+  rows.push_back(PatternRow(last, constant(static_cast<int>(rows.size()), la)));
+
+  // (the names that compileMatch would have given the columns)
+  for (auto& row : rows) {
+    for (size_t i = 0; i < columns; ++i) {
+      row.patterns[i]->name("x" + str::from(i));
+    }
+  }
+
+  MDFA dfa;
+  dfa.c         = &c();
+  dfa.inPrimSel = false;
+  stateidx_t root = makeDFA(&dfa, rows, la);
+  EXPECT_TRUE(dfa.states[root]->isPrimMatchRoot);
+
+  size_t visits = 0;
+  RowResults results = findRowResults(&dfa, root, &visits);
+  EXPECT_EQ(results.size(), rows.size());
+  EXPECT_TRUE(visits <= dfa.states.size());
+
+  // and the rows behind shared states are still the ones returned
+  auto f = c().compileFn<int(int, int, int, int, int)>("a", "b", "c", "d", "e",
+      "match a b c d e with | 0 1 1 _ _ -> 1 | 0 2 2 _ _ -> 2 | 0 _ _ 1 1 -> 3 | 0 _ _ 2 2 -> 4 | _ _ _ _ _ -> 5");
+  EXPECT_EQ(f(0, 1, 1, 2, 2), 1);
+  EXPECT_EQ(f(0, 2, 2, 1, 1), 2);
+  EXPECT_EQ(f(0, 1, 2, 1, 1), 3);
+  EXPECT_EQ(f(0, 9, 9, 2, 2), 4);
+  EXPECT_EQ(f(0, 2, 1, 1, 2), 5);
+  EXPECT_EQ(f(1, 1, 1, 1, 1), 5);
+}
+
+// A state folded into a function takes every variable it uses as a
+// parameter, and each call to it passes them all, so its callers use them
+// too: what folding writes is (folded states and calls to them) x (variables
+// in use across them), and neither factor is a pattern table cell. 2,500 rows
+// over two columns whose last result named 2,500 variables were 45KB of text
+// and 10,000 cells, and took 43 seconds and 4GB to read. Each variable is
+// charged to the match now, where it is written as a parameter or argument.
+TEST(Matching, variablesPassedBetweenFoldedStatesAreCharged) {
+  // | 0 0 where g -> 0 | 1 1 -> 0 | ... | 149 149 -> 0 | _ _ -> [v0, v1, ...]
+  // every row falls through to the last, so its result is folded and called
+  // from each; the rows past the hundredth are folded as well, and pass on
+  // what it takes
+  const auto fallThrough = [](size_t names, bool different) {
+    CostedMatch m;
+    m.guardedRow(list(m.lit(0), m.lit(0)), 0);
+    for (int r = 1; r < 150; ++r) {
+      m.row(list(m.lit(r), m.lit(r)), 0);
+    }
+    Exprs vs;
+    for (size_t v = 0; v < names; ++v) {
+      vs.push_back(var("v" + str::from(different ? v : 0), m.la));
+    }
+    m.rows.push_back(PatternRow(m.anys(2), ExprPtr(new MkArray(vs, m.la))));
+    return m;
+  };
+
+  // the cost is linear in the number of different names, and the same number
+  // of uses of one name costs what one use does
+  const size_t one = fallThrough(1, true).cells();
+  const size_t perName = fallThrough(2, true).cells() - one;
+  EXPECT_TRUE(perName >= 150 * matchPassedVarCells);
+  EXPECT_EQ(fallThrough(21, true).cells(), one + 20 * perName);
+  EXPECT_EQ(fallThrough(41, true).cells(), one + 40 * perName);
+  EXPECT_EQ(fallThrough(41, false).cells(), one);
+
+  // and it is refused by the count like anything else that is charged
+  const size_t cost = one + 40 * perName;
+  CostedMatch fits = fallThrough(41, true);
+  EXPECT_EQ(fits.cells(maxMatchTableCells - cost), maxMatchTableCells);
+  EXPECT_TRUE(fits.compiled);
+  CostedMatch over = fallThrough(41, true);
+  over.cells(maxMatchTableCells - cost + 1);
+  EXPECT_FALSE(over.compiled);
+  EXPECT_TRUE(refusedForCells(over));
+  EXPECT_TRUE(over.refusal.find("counting the variables that its shared states pass to each other") != std::string::npos);
+
+  // what it compiles to is unchanged: the variables are still passed
+  auto f = c().compileFn<int(int, int, int, int)>("y", "z", "p", "q",
+      "match y z with | 0 0 where p > q -> 0 | 1 1 -> 1 | 2 2 -> 2 | _ _ -> p + q");
+  EXPECT_EQ(f(0, 0, 2, 1), 0);
+  EXPECT_EQ(f(0, 0, 1, 2), 3);
+  EXPECT_EQ(f(1, 1, 1, 2), 1);
+  EXPECT_EQ(f(2, 1, 5, 6), 11);
+}
+
+// A row's result and guard are renamed to the names of the places that its
+// patterns match by a substitution, which must leave alone whatever a binder
+// inside them binds again. It did that by carrying on below each binder with
+// a copy of the whole mapping less the binder's names, so every function,
+// let, case branch and unpack in a result cost as much as the row binds
+// variables: 10,000 variables beside 10,000 small functions, 110KB of text,
+// took over a minute to read. There is one mapping now, and a set of the
+// names hidden by the binders around the term being rewritten.
+namespace {
+// a constant that says, when the substitution reaches it (constants are
+// cloned), how many owners a mapped expression has: one more than it had
+// outside if a copy of the mapping is alive at that point
+struct MappingProbe : public Unit {
+  const ExprPtr* mapped;
+  long*          owners;
+  MappingProbe(const ExprPtr* mapped, long* owners) : Unit(LexicalAnnotation::null()), mapped(mapped), owners(owners) { }
+  Expr* clone() const override {
+    *this->owners = this->mapped->use_count();
+    return new Unit(la());
+  }
+};
+}
+
+TEST(Matching, renamingRowVariablesDoesNotCopyTheMappingAtBinders) {
+  const LexicalAnnotation la = LexicalAnnotation::null();
+  VarMapping vm;
+  vm["x"] = var("X", la);
+  vm["y"] = var("Y", la);
+  const ExprPtr mapped = vm["x"];
+
+  long owners = 0;
+  const ExprPtr probe(new MappingProbe(&mapped, &owners));
+  const auto ownersBelow = [&](const ExprPtr& e) {
+    owners = 0;
+    substitute(vm, e);
+    return owners;
+  };
+
+  // (the mapping's own reference and the one held here)
+  const long outside = ownersBelow(probe);
+  EXPECT_EQ(outside, 2L);
+
+  // below each kind of binder, whether or not it binds a mapped name
+  for (const std::string& bound : {std::string("x"), std::string("z")}) {
+    EXPECT_EQ(ownersBelow(fn(bound, probe, la)), outside);
+    EXPECT_EQ(ownersBelow(let(bound, var("y", la), probe, la)), outside);
+    EXPECT_EQ(ownersBelow(ExprPtr(new Unpack(bound, var("y", la), probe, la))), outside);
+
+    LetRec::Bindings lbs;
+    lbs.push_back(LetRec::Binding(bound, probe));
+    EXPECT_EQ(ownersBelow(ExprPtr(new LetRec(lbs, var("y", la), la))), outside);
+    lbs[0].second = var("y", la);
+    EXPECT_EQ(ownersBelow(ExprPtr(new LetRec(lbs, probe, la))), outside);
+
+    Case::Bindings cbs;
+    cbs.push_back(Case::Binding("a", bound, probe));
+    EXPECT_EQ(ownersBelow(ExprPtr(new Case(var("y", la), cbs, la))), outside);
+  }
+}
+
+TEST(Matching, rowVariablesReboundInResults) {
+  const LexicalAnnotation la = LexicalAnnotation::null();
+  VarMapping vm;
+  vm["x"] = var("X", la);
+  vm["y"] = var("Y", la);
+  const auto f = [&la](const std::string& a, const std::string& b) { return fncall(var("f", la), list(var(a, la), var(b, la)), la); };
+
+  // each kind of binder hides what it binds, below it and nowhere else
+  EXPECT_EQ(show(substitute(vm, f("x", "y"))), show(f("X", "Y")));
+  EXPECT_EQ(show(substitute(vm, fn(str::strings("x", "z"), f("x", "y"), la))), show(fn(str::strings("x", "z"), f("x", "Y"), la)));
+  EXPECT_EQ(show(substitute(vm, let("x", f("x", "y"), f("x", "y"), la))), show(let("x", f("X", "Y"), f("x", "Y"), la)));
+  EXPECT_EQ(show(substitute(vm, ExprPtr(new Unpack("y", f("x", "y"), f("x", "y"), la)))), show(ExprPtr(new Unpack("y", f("X", "Y"), f("X", "y"), la))));
+
+  // (every binding of a letrec, and its body, is in the scope of all its names)
+  LetRec::Bindings lbs, rlbs;
+  lbs.push_back(LetRec::Binding("x", f("x", "y")));
+  lbs.push_back(LetRec::Binding("g", f("x", "y")));
+  rlbs.push_back(LetRec::Binding("x", f("x", "Y")));
+  rlbs.push_back(LetRec::Binding("g", f("x", "Y")));
+  EXPECT_EQ(show(substitute(vm, ExprPtr(new LetRec(lbs, f("x", "y"), la)))), show(ExprPtr(new LetRec(rlbs, f("x", "Y"), la))));
+
+  // (a case branch binds its name in that branch only: not in the variant
+  //  switched on, the other branches or the default)
+  Case::Bindings cbs, rcbs;
+  cbs.push_back(Case::Binding("a", "x", f("x", "y")));
+  cbs.push_back(Case::Binding("b", "y", f("x", "y")));
+  rcbs.push_back(Case::Binding("a", "x", f("x", "Y")));
+  rcbs.push_back(Case::Binding("b", "y", f("X", "y")));
+  EXPECT_EQ(show(substitute(vm, ExprPtr(new Case(var("x", la), cbs, f("x", "y"), la)))), show(ExprPtr(new Case(var("X", la), rcbs, f("X", "Y"), la))));
+
+  // (a switch binds nothing)
+  Switch::Bindings sbs, rsbs;
+  sbs.push_back(Switch::Binding(PrimitivePtr(new Int(1, la)), f("x", "y")));
+  rsbs.push_back(Switch::Binding(PrimitivePtr(new Int(1, la)), f("X", "Y")));
+  EXPECT_EQ(show(substitute(vm, ExprPtr(new Switch(var("x", la), sbs, f("x", "y"), la)))), show(ExprPtr(new Switch(var("X", la), rsbs, f("X", "Y"), la))));
+
+  // a name bound again twice: leaving the inner binder does not uncover it
+  // in the rest of the outer one, and leaving the outer one does
+  EXPECT_EQ(show(substitute(vm, fn("x", let("g", fn("x", f("x", "y"), la), f("x", "y"), la), la))), show(fn("x", let("g", fn("x", f("x", "Y"), la), f("x", "Y"), la), la)));
+  EXPECT_EQ(show(substitute(vm, ExprPtr(new MkArray(list(fn(str::strings("x", "x"), fn("x", f("x", "y"), la), la), f("x", "y")), la)))),
+            show(ExprPtr(new MkArray(list(fn(str::strings("x", "x"), fn("x", f("x", "Y"), la), la), f("X", "Y")), la))));
+
+  // the flag that says whether anything was replaced is not set by a hidden name
+  bool mappedAny = false;
+  substitute(vm, fn("x", var("x", la), la), &mappedAny);
+  EXPECT_FALSE(mappedAny);
+  substitute(vm, fn("x", var("y", la), la), &mappedAny);
+  EXPECT_TRUE(mappedAny);
+
+  // and as a match reads them
+  EXPECT_EQ(c().compileFn<int()>("match 1 2 with | x y -> apply(\\x.x+y, 10)+x")(), 13);
+  EXPECT_EQ(c().compileFn<int()>("match 1 2 with | x y -> (let x = x+10 in x+y)+x")(), 14);
+  EXPECT_EQ(c().compileFn<int()>("match 1 2 with | x y -> (case (|a=10|::|a:int,b:int|) of |a:x=x+y,b:x=x|)+x")(), 13);
+  EXPECT_EQ(c().compileFn<int()>("match 1 2 with | x y -> (case (|a=10|::|a:int,b:int|) of |a:x=(case (|a=20|::|a:int,b:int|) of |a:x=x,b:x=x|)+x+y,b:x=x|)+x")(), 33);
+  EXPECT_EQ(c().compileFn<int()>("match 1 2 with | x y where (\\x.x==10)(10) and x==1 -> y | _ _ -> 0")(), 2);
 }
