@@ -1,5 +1,6 @@
 
 #include "hobbes/lang/pat/pattern.H"
+#include "hobbes/lang/pat/dfa.H"
 #include "test.H"
 #include <chrono>
 #include <ctime>
@@ -1498,4 +1499,615 @@ TEST(Matching, patternQueriesWalkDeepPatterns) {
   PatternPtr arr = n.nested('a', depth);
   EXPECT_TRUE(refutable(arr));
   EXPECT_TRUE(accessibleBindingNames(arr).empty());
+}
+
+// What a match costs to compile is charged to one count of pattern table
+// cells (MatchCost), and the match is refused when that passes
+// maxMatchTableCells; the comment on that in dfa.C says what is charged, what
+// is not, and where the numbers come from. The tests below take the charge
+// apart. Each builds a small table through the C++ API and holds what it was
+// charged to an exact count, so that a charge dropped and a charge made twice
+// both show; where a refusal is the point, the table is compiled again with
+// the count started just short of the limit, which refuses a small table
+// exactly as it would a large one without building the large one. Nothing
+// here asserts on time or memory.
+namespace {
+struct CostedMatch {
+  LexicalAnnotation la = LexicalAnnotation::null();
+  PatternRows rows;
+
+  PatternPtr any() const { return PatternPtr(new MatchAny("_", la)); }
+  PatternPtr lit(int i) const { return PatternPtr(new MatchLiteral(PrimitivePtr(new Int(i, la)), la)); }
+  Patterns anys(size_t n) const {
+    Patterns ps;
+    for (size_t i = 0; i < n; ++i) {
+      ps.push_back(any());
+    }
+    return ps;
+  }
+  PatternPtr array(const Patterns& ps) const { return PatternPtr(new MatchArray(ps, la)); }
+  PatternPtr string(const std::string& x) const { return PatternPtr(mkpatarray(x, la)); }
+  PatternPtr regex(const std::string& x) const { return PatternPtr(new MatchRegex(x, la)); }
+  PatternPtr tuple(const Patterns& ps) const {
+    MatchRecord::Fields fs;
+    for (size_t i = 0; i < ps.size(); ++i) {
+      fs.push_back(MatchRecord::Field(".f" + str::from(i), ps[i]));
+    }
+    return PatternPtr(new MatchRecord(fs, la));
+  }
+  PatternPtr field(const std::string& name, const PatternPtr& p) const {
+    return PatternPtr(new MatchRecord(list(MatchRecord::Field(name, p)), la));
+  }
+  PatternPtr variant(const std::string& ctor, const PatternPtr& p) const {
+    return PatternPtr(new MatchVariant(ctor, p, la));
+  }
+
+  void row(const Patterns& ps, int result) { rows.push_back(PatternRow(ps, constant(result, la))); }
+  void guardedRow(const Patterns& ps, int result) { rows.push_back(PatternRow(ps, var("g", la), constant(result, la))); }
+
+  // compile the rows as a match on x0, x1, ... with the count of cells
+  // started at `from`, and say where the count ends: that is what the match
+  // was charged (past `from`) if it compiles, and what it had been charged
+  // when it was turned away if it does not
+  bool        compiled = false;
+  std::string refusal;
+
+  size_t cells(size_t from = 0) {
+    Exprs es;
+    for (size_t i = 0; i < rows[0].patterns.size(); ++i) {
+      es.push_back(var("x" + str::from(i), la));
+    }
+    MatchCost cost;
+    cost.tableCells = from;
+    this->compiled = true;
+    this->refusal.clear();
+    try {
+      compileMatch(&c(), es, rows, la, &cost);
+    } catch (std::exception& ex) {
+      this->compiled = false;
+      this->refusal  = ex.what();
+    }
+    return cost.tableCells;
+  }
+};
+
+bool refusedForCells(const CostedMatch& m) {
+  return !m.compiled && m.refusal.find("needs more than " + str::from(maxMatchTableCells) + " pattern table cells") != std::string::npos;
+}
+
+// Compiling a match pads and names its patterns in place, so a table can be
+// compiled once. To compile the same table again -- with the count started
+// somewhere else -- the tests make it again, from a function that returns it.
+//
+// A table that costs `cells` must compile when exactly that much of the budget
+// is left and must be refused, for cells, when one cell less is.
+template <typename MakeTable>
+  bool budgetIsExact(const MakeTable& make, size_t cells) {
+    CostedMatch fits = make();
+    if (fits.cells(maxMatchTableCells - cells) != maxMatchTableCells || !fits.compiled) {
+      return false;
+    }
+    CostedMatch over = make();
+    over.cells(maxMatchTableCells - cells + 1);
+    return refusedForCells(over);
+  }
+
+std::string times(const std::string& s, size_t n, const std::string& sep = "") {
+  std::string r;
+  for (size_t i = 0; i < n; ++i) {
+    if (i > 0) { r += sep; }
+    r += s;
+  }
+  return r;
+}
+
+// | <p> 0 -> 0 | _ 1 -> 1 | ... | _ n -> 1 | _ _ -> 2
+// one pattern, beside n rows that match anything in its place
+CostedMatch besideAnyRows(const PatternPtr& p, size_t n) {
+  CostedMatch m;
+  m.row(list(p, m.lit(0)), 0);
+  for (size_t i = 1; i <= n; ++i) {
+    m.row(list(m.any(), m.lit(static_cast<int>(i))), 1);
+  }
+  m.row(m.anys(2), 2);
+  return m;
+}
+
+// | 0 _ -> 0 | _ <p> -> 0 | 1 _ -> 1 | ... | n _ -> n | _ _ -> 0
+// one pattern, reached from a state for each of n+1 values of another column
+CostedMatch reachedFromStates(const PatternPtr& p, size_t n) {
+  CostedMatch m;
+  m.row(list(m.lit(0), m.any()), 0);
+  m.row(list(m.any(), p), 0);
+  for (size_t i = 1; i <= n; ++i) {
+    m.row(list(m.lit(static_cast<int>(i)), m.any()), static_cast<int>(i));
+  }
+  m.row(m.anys(2), 0);
+  return m;
+}
+}
+
+// A column is taken apart into one table for each value it tests, and a row
+// that matches anything there goes into every one of them, widened by a
+// wildcard for each element when the column holds arrays and for each field
+// when it holds records. Those tables used to be built in full and charged
+// only afterwards, on entry to the next state and after the columns no row
+// tests had been dropped from them -- that is, never, for the wildcards: an
+// array pattern of 16,000 wildcards beside 8,000 rows was 128 million cells
+// (2GB) from 119KB of text, and was charged for 8,001.
+TEST(Matching, matchTablesAreChargedAsTheyAreBuilt) {
+  const CostedMatch pm; // (for its pattern makers)
+
+  // | [_, _, _] 0 -> 0 | _ 1 -> 1 | _ 2 -> 1 | _ _ -> 2
+  //   16  the table handed in, 4 rows x 2 columns, and the copy the first state keeps
+  //   16  the rows of the 3-element branch, each widened to 3 + 1 columns
+  //    3  the rows that match any array, for arrays of another length
+  //   24  three elements loaded, 8 cells each
+  //    7  what the next two states keep of those: one column of 4 rows and of 3
+  //   13  the rest: rows with no column left, in the tables built and kept
+  //       for each literal after that -- a cell each as a split puts them in
+  //       its branches, four to a cell otherwise
+  EXPECT_EQ(besideAnyRows(pm.array(pm.anys(3)), 2).cells(), size_t(79));
+
+  // the same with a tuple: no table for another length, and the 4 x 4 table
+  // is charged before a row of it is made
+  EXPECT_EQ(besideAnyRows(pm.tuple(pm.anys(3)), 2).cells(), size_t(68));
+
+  // and at 200 elements beside 50 rows, where the widened rows (52 x 201) are
+  // nearly all of it. The old count for this table was 259.
+  EXPECT_EQ(besideAnyRows(pm.array(pm.anys(200)), 50).cells(), size_t(12667));
+  EXPECT_EQ(besideAnyRows(pm.tuple(pm.anys(200)), 50).cells(), size_t(12440));
+  EXPECT_TRUE(budgetIsExact([&pm]() { return besideAnyRows(pm.array(pm.anys(200)), 50); }, 12667));
+  EXPECT_TRUE(budgetIsExact([&pm]() { return besideAnyRows(pm.tuple(pm.anys(200)), 50); }, 12440));
+
+  // | 0 -> 0 | 1 -> 0 | ... | _ -> 1 | _ -> 1 | ...
+  // each of 50 literals gets a table of its row and the 50 wildcard rows, and
+  // none of those rows has a column left: 200 cells for the table handed in
+  // and kept, 2,550 for the rows put in the literals' tables (a whole cell
+  // each: they are all held at once, before anything is kept), and four to a
+  // cell for the 50 of the default table and the 2,600 kept. At a quarter
+  // cell for all of them, 3,000 literals and 3,000 wildcard rows were nearly
+  // 8 million rows before they were refused.
+  // (It is "Unreachable rows" in the end. That is found when the DFA is done.)
+  const auto literalsThenWildcards = []() {
+    CostedMatch m;
+    for (int i = 0; i < 50; ++i) { m.row(list(m.lit(i)), 0); }
+    for (int i = 0; i < 50; ++i) { m.row(m.anys(1), 1); }
+    return m;
+  };
+  CostedMatch bm = literalsThenWildcards();
+  EXPECT_EQ(bm.cells(), size_t(200 + 2550 + 2650 / 4));
+  EXPECT_FALSE(refusedForCells(bm));
+  CostedMatch bmOver = literalsThenWildcards();
+  bmOver.cells(maxMatchTableCells - 3412 + 1);
+  EXPECT_TRUE(refusedForCells(bmOver));
+
+  // a string column is packed to the longest string in it, 8 characters to a
+  // column, in every row, and a load is made for each of those columns
+  // | "abcdefghijklmnop" -> 0 | "x" -> 1 | _ -> 2
+  const auto strings = []() {
+    CostedMatch m;
+    m.row(list(m.string("abcdefghijklmnop")), 0);
+    m.row(list(m.string("x")), 1);
+    m.row(m.anys(1), 2);
+    return m;
+  };
+  EXPECT_EQ(strings().cells(), size_t(85));
+  EXPECT_TRUE(budgetIsExact(strings, 85));
+
+  // an array pattern reached from many states is loaded in each of them (250
+  // states x 900 elements were 225,000 loads, and 580MB, from 12,000 cells):
+  // one more element here is one more load and three more cells of rows in
+  // each of 5 states, 55 cells, and 10 in the two states before them
+  EXPECT_EQ(reachedFromStates(pm.array(pm.anys(20)), 5).cells(), size_t(1381));
+  EXPECT_EQ(reachedFromStates(pm.array(pm.anys(21)), 5).cells(), size_t(1381 + 65));
+}
+
+// Each value a state loads becomes a 'let' around the rest of the match, so
+// a pattern of more elements or fields than an expression may nest levels
+// makes a match that is refused once it has been built -- which, for one
+// array pattern of 120,000 wildcards, is a match of 120,000 lets, and well
+// inside the cell budget. It is refused before the loads are made instead.
+TEST(Matching, patternsThatLoadPastTheNestingLimitAreRefusedEarly) {
+  const CostedMatch pm;
+  const std::string early = "elements or fields is loaded as that many nested levels";
+
+  CostedMatch am = besideAnyRows(pm.array(pm.anys(maxExprNestingDepth + 1)), 1);
+  am.cells();
+  EXPECT_FALSE(am.compiled);
+  EXPECT_TRUE(am.refusal.find(early) != std::string::npos);
+
+  CostedMatch tm = besideAnyRows(pm.tuple(pm.anys(maxExprNestingDepth + 1)), 1);
+  EXPECT_EQ(tm.cells(), size_t(12)); // the table handed in and kept, and nothing after
+  EXPECT_FALSE(tm.compiled);
+  EXPECT_TRUE(tm.refusal.find(early) != std::string::npos);
+
+  // (a string is loaded 8 characters at a time)
+  CostedMatch sm;
+  sm.row(list(sm.string(times("a", 8 * maxExprNestingDepth))), 0);
+  sm.row(sm.anys(1), 1);
+  EXPECT_EQ(sm.cells(), size_t(4));
+  EXPECT_FALSE(sm.compiled);
+  EXPECT_TRUE(sm.refusal.find(early) != std::string::npos);
+
+  // nothing that compiles is turned away by this: a pattern at the limit is
+  // let through, and is refused for its nesting as it always was
+  CostedMatch lm = besideAnyRows(pm.array(pm.anys(maxExprNestingDepth)), 1);
+  lm.cells();
+  EXPECT_FALSE(lm.compiled);
+  EXPECT_TRUE(lm.refusal.find("Expression nests") != std::string::npos);
+
+  EXPECT_TRUE(besideAnyRows(pm.array(pm.anys(900)), 1).cells() > 0);
+}
+
+// A row that matches anything and has a guard leaves no column to test, and a
+// table of such rows used to cost rows x 0 cells: nothing. Each failed guard
+// goes on to a copy of the rows after it, kept as a memo key, so a run of A
+// guarded rows is A*A/2 row copies, and a literal column beside them gives
+// every literal a run of its own: 1,000 guarded rows and 200 literals were
+// 101 million rows (5.8GB) from 14KB of text and 1,202 cells.
+//
+// Such a row is 56 bytes a copy where a cell stands for ~600, so four of
+// them are charged as a cell. That refuses the report's shape many times
+// over and leaves alone what a code generator might plausibly emit: L
+// literals beside A guarded rows cost about L*A*A/4 cells for the runs of
+// guards, and L*A more for the rows the split on the literals makes.
+TEST(Matching, guardedWildcardRowsAreCharged) {
+  // | _ where g -> 1 | ... | _ -> 0
+  const auto guards = [](size_t n) {
+    CostedMatch m;
+    for (size_t i = 0; i < n; ++i) {
+      m.guardedRow(m.anys(1), 1);
+    }
+    m.row(m.anys(1), 0);
+    return m;
+  };
+  // two rows of one column handed in (2 cells). No row tests that column, so
+  // what is kept of them has no columns, and nor has the row after the guard,
+  // copied and kept: 4 rows without columns, a cell
+  EXPECT_EQ(guards(1).cells(), size_t(2 + 4 / 4));
+  // three rows in; 3 kept, then 2 and 1 copied and kept: 9 without columns
+  EXPECT_EQ(guards(2).cells(), size_t(3 + 9 / 4));
+  // 101 rows in; 101 kept, then 100 + 99 + ... + 1 copied and kept
+  EXPECT_EQ(guards(100).cells(), size_t(101 + (101 + 100 * 101) / 4));
+
+  // | 0 -> 0 | _ where g -> 1 (x 30) | 1 -> 2 | ... | 20 -> 2 | _ -> 3
+  const size_t A = 30, L = 20;
+  const auto guardsBesideLiterals = []() {
+    CostedMatch m;
+    m.row(list(m.lit(0)), 0);
+    for (size_t i = 0; i < A; ++i) {
+      m.guardedRow(m.anys(1), 1);
+    }
+    for (size_t i = 1; i <= L; ++i) {
+      m.row(list(m.lit(static_cast<int>(i))), 2);
+    }
+    m.row(m.anys(1), 3);
+    return m;
+  };
+  CostedMatch gm = guardsBesideLiterals();
+  EXPECT_EQ(gm.cells(), size_t(6142));
+  EXPECT_TRUE(gm.compiled);
+  EXPECT_TRUE(L * A * (A + 4) / 4 <= 6142 && 6142 <= L * (A + 4) * (A + 8) / 4);
+  EXPECT_TRUE(budgetIsExact(guardsBesideLiterals, 6142));
+
+  // by that count 100 literals beside 150 guarded rows, 500 beside 64 and
+  // 5,000 beside 20 come to under 610,000, 620,000 and 840,000 of the
+  // 2,000,000 (they are too big to build here), and this smaller one of the
+  // same shape, as source text, is ~125,000
+  std::ostringstream ss;
+  ss << "(\\x g.match x with | 0 -> 0" << times(" | _ where g -> 1", 150);
+  for (size_t i = 1; i <= 20; ++i) {
+    ss << " | " << i << " -> 2";
+  }
+  ss << " | _ -> 3)";
+  EXPECT_TRUE(static_cast<bool>(c().readExpr(ss.str())));
+}
+
+// Record patterns in one column are padded with wildcards until they all
+// name the same fields, when the match is validated and before any table is
+// made of it. N rows naming N different fields are N*N patterns, and nothing
+// counted them: 4,000 such rows were 3.6GB of padding, and under a variant
+// constructor (where the columns they become are all wildcards, and dropped
+// before the cell count) the budget never saw them at all.
+TEST(Matching, recordPatternPaddingIsCharged) {
+  const size_t n = 30;
+
+  // | {f0=_} 0 -> 0 | {f1=_} 1 -> 1 | ... | _ _ -> -1
+  // or the same under a variant constructor
+  const auto fieldPerRow = [](const std::string& prefix, bool inVariant) {
+    CostedMatch m;
+    for (size_t i = 0; i < n; ++i) {
+      const PatternPtr r = m.field(prefix + str::from(i), m.any());
+      m.row(list(inVariant ? m.variant("A", r) : r, m.lit(static_cast<int>(i))), static_cast<int>(i));
+    }
+    m.row(m.anys(2), -1);
+    return m;
+  };
+  const size_t padding = matchPaddingCells * n * (n - 1);
+
+  // 6,960 cells of padding, and 1,431 for the tables: 31 rows x 2 columns in
+  // and kept, 31 x 31 once the record is opened, 30 loads, and the rest
+  CostedMatch rm = fieldPerRow("f", false);
+  EXPECT_EQ(rm.cells(), padding + 1431);
+  EXPECT_TRUE(rm.compiled);
+  EXPECT_TRUE(budgetIsExact([&fieldPerRow]() { return fieldPerRow("f", false); }, padding + 1431));
+
+  // (the old count for this was 185)
+  CostedMatch vm = fieldPerRow("f", true);
+  EXPECT_EQ(vm.cells(), padding + 1556);
+  EXPECT_TRUE(vm.compiled);
+
+  // the wildcards of a record are charged together and before they are made:
+  // with one cell too few for the first record's 29, the match is refused
+  // with nothing charged and nothing padded
+  CostedMatch refused = fieldPerRow("f", false);
+  const size_t from = maxMatchTableCells - matchPaddingCells * (n - 1) + 1;
+  EXPECT_EQ(refused.cells(from), from);
+  EXPECT_TRUE(refusedForCells(refused));
+  EXPECT_EQ(is<MatchRecord>(refused.rows[0].patterns[0])->size(), size_t(1));
+
+  // each wildcard copies the name of the field it stands in for, and so does
+  // the state that loads the fields: a cell for every 64 characters, in each
+  // of the 870 wildcards and the 30 loads
+  EXPECT_EQ(fieldPerRow(times("f", 640), false).cells(), padding + 1431 + 10 * (n * (n - 1) + n));
+}
+
+// Source text was copied once for every state that mentions it: the name of
+// a record field into the projection that loads it, and the name of a variant
+// constructor into the switch on it (and into the stamp that state is indexed
+// by). A pattern reached from N states is N copies of each.
+TEST(Matching, fieldAndConstructorNamesAreChargedPerState) {
+  const CostedMatch pm;
+  const size_t n = 10;
+
+  // | 0 _ -> 0 | _ {f=7} -> 0 | 1 _ -> 1 | ... | 10 _ -> 10 | _ _ -> 0
+  // the record is opened in a state for each of the 11 values of the first column
+  const size_t shortField = reachedFromStates(pm.field("f", pm.lit(7)), n).cells();
+  EXPECT_EQ(shortField, size_t(324));
+  EXPECT_EQ(reachedFromStates(pm.field(times("f", 63), pm.lit(7)), n).cells(), shortField);
+  EXPECT_EQ(reachedFromStates(pm.field(times("f", 64), pm.lit(7)), n).cells(), shortField + (n + 1));
+  EXPECT_EQ(reachedFromStates(pm.field(times("f", 640), pm.lit(7)), n).cells(), shortField + 10 * (n + 1));
+
+  // | 0 _ -> 0 | _ |A=7| -> 0 | 1 _ -> 1 | ...
+  const size_t shortCtor = reachedFromStates(pm.variant("A", pm.lit(7)), n).cells();
+  EXPECT_EQ(shortCtor, size_t(247));
+  EXPECT_EQ(reachedFromStates(pm.variant(times("A", 63), pm.lit(7)), n).cells(), shortCtor);
+  EXPECT_EQ(reachedFromStates(pm.variant(times("A", 640), pm.lit(7)), n).cells(), shortCtor + 10 * (n + 1));
+
+  EXPECT_TRUE(budgetIsExact([&pm]() { return reachedFromStates(pm.field(times("f", 640), pm.lit(7)), n); }, 324 + 10 * (n + 1)));
+  EXPECT_TRUE(budgetIsExact([&pm]() { return reachedFromStates(pm.variant(times("A", 640), pm.lit(7)), n); }, 247 + 10 * (n + 1)));
+}
+
+// A regex column is split into a table for each set of rows that a result of
+// the column's regex function selects, and one for no match. Those are
+// charged like any other state's (before they are made); what else such a
+// state makes is not charged yet.
+TEST(Matching, regexStateTablesAreCharged) {
+  // | /a+/ 0 -> 0 | /b+/ 1 -> 1 | _ 2 -> 2 | _ _ -> 3
+  //   16  the table handed in, 4 x 2, and kept
+  //    8  for /a+/ and for /b+/: that row and the two wildcard rows, 3 x 1 built and kept
+  //    4  for neither: the two wildcard rows, 2 x 1 built and kept
+  //   18  the rest: rows left without columns under each literal after that,
+  //       a cell each as a split puts them in its branches, four to a cell
+  //       otherwise
+  const auto regexes = []() {
+    CostedMatch m;
+    m.row(list(m.regex("a+"), m.lit(0)), 0);
+    m.row(list(m.regex("b+"), m.lit(1)), 1);
+    m.row(list(m.any(), m.lit(2)), 2);
+    m.row(m.anys(2), 3);
+    return m;
+  };
+  CostedMatch m = regexes();
+  EXPECT_EQ(m.cells(), size_t(46));
+  EXPECT_TRUE(m.compiled);
+  EXPECT_TRUE(budgetIsExact(regexes, 46));
+}
+
+// The count belongs to whoever hands it in: it goes on from where it was,
+// and it is left where the match got to.
+TEST(Matching, matchCostCarriesAcrossCompilations) {
+  const CostedMatch pm;
+  const auto table = [&pm]() { return besideAnyRows(pm.array(pm.anys(3)), 2); };
+
+  CostedMatch first = table(), second = table();
+  const size_t once = first.cells();
+  EXPECT_EQ(once, size_t(79));
+  EXPECT_EQ(second.cells(once), 2 * once);
+  EXPECT_TRUE(second.compiled);
+
+  // a count already at the limit, or past it, buys nothing and is not changed
+  CostedMatch atLimit = table();
+  EXPECT_EQ(atLimit.cells(maxMatchTableCells), maxMatchTableCells);
+  EXPECT_TRUE(refusedForCells(atLimit));
+
+  CostedMatch pastLimit = table();
+  EXPECT_EQ(pastLimit.cells(maxMatchTableCells + 5), maxMatchTableCells + 5);
+  EXPECT_TRUE(refusedForCells(pastLimit));
+
+  // and compileMatch without a count starts from nothing each time
+  CostedMatch plain = table();
+  const LexicalAnnotation la = LexicalAnnotation::null();
+  EXPECT_TRUE(static_cast<bool>(compileMatch(&c(), list(var("x0", la), var("x1", la)), plain.rows, la)));
+}
+
+// Every sub-pattern is named after the path to the value it matches, and a
+// record field's name used to be part of that path whatever its length -- so
+// it was copied into the name of everything under the field. A field named
+// with 40,000 characters over an array of 20,000 wildcards was 800MB of names
+// from 80KB of text.
+namespace {
+size_t longestPatternName(const PatternPtr& p) {
+  size_t n = p->name().size();
+  if (const MatchRecord* r = is<MatchRecord>(p)) {
+    for (const auto& f : r->fields()) {
+      n = std::max(n, longestPatternName(f.second));
+    }
+  } else if (const MatchArray* a = is<MatchArray>(p)) {
+    for (size_t i = 0; i < a->size(); ++i) {
+      n = std::max(n, longestPatternName(a->pattern(i)));
+    }
+  } else if (const MatchVariant* v = is<MatchVariant>(p)) {
+    n = std::max(n, longestPatternName(v->value()));
+  }
+  return n;
+}
+
+const std::string& onlyFieldName(const PatternPtr& p) {
+  return is<MatchRecord>(p)->pattern(0).second->name();
+}
+}
+
+TEST(Matching, patternNamesDoNotGrowWithFieldNames) {
+  const CostedMatch pm;
+
+  // | {aaaa...={bbbb...=[_, _, ...]}} -> 1 | _ -> 0
+  CostedMatch m;
+  const PatternPtr p = m.field(times("a", 10000), m.field(times("b", 10000), m.array(m.anys(50))));
+  m.row(list(p), 1);
+  m.row(m.anys(1), 0);
+  m.cells();
+  EXPECT_TRUE(m.compiled);
+
+  // compiling a match names its patterns. A name is the matched variable's
+  // (a dozen characters), fewer than maxPatternNameFieldText characters with
+  // any field names, and a few characters for each step of the path that is
+  // not one
+  EXPECT_TRUE(longestPatternName(p) > 0);
+  EXPECT_TRUE(longestPatternName(p) < maxPatternNameFieldText + 64);
+
+  // a field is spelled out while the name so far and the field's name are
+  // fewer than maxPatternNameFieldText characters between them, and numbered
+  // by its place in the record from there on
+  EXPECT_EQ(maxPatternNameFieldText, size_t(128));
+  for (const std::string& root : {std::string("v"), std::string(".t1234.rv0")}) {
+    const size_t room = maxPatternNameFieldText - root.size();
+
+    const PatternPtr fits = pm.field(times("f", room - 1), pm.any());
+    fits->name(root);
+    EXPECT_TRUE(onlyFieldName(fits) == root + "." + times("f", room - 1));
+    EXPECT_EQ(onlyFieldName(fits).size(), maxPatternNameFieldText);
+
+    for (size_t over : {room, room + 1, room + 1000}) {
+      const PatternPtr numbered = pm.field(times("f", over), pm.any());
+      numbered->name(root);
+      EXPECT_TRUE(onlyFieldName(numbered) == root + ".#0");
+    }
+  }
+
+  // the place is the field's place among the record's fields in name order,
+  // so fields too long to spell out are still told apart
+  const PatternPtr two(new MatchRecord(list(MatchRecord::Field(times("a", 300) + "y", pm.any()), MatchRecord::Field(times("a", 300) + "x", pm.any())), pm.la));
+  two->name("v");
+  EXPECT_TRUE(is<MatchRecord>(two)->pattern(0).first == times("a", 300) + "x");
+  EXPECT_TRUE(is<MatchRecord>(two)->pattern(0).second->name() == "v.#0");
+  EXPECT_TRUE(is<MatchRecord>(two)->pattern(1).second->name() == "v.#1");
+
+  // a name that could be mistaken for a place is numbered too, and so is an empty one
+  const PatternPtr hash = pm.field("#1", pm.any());
+  hash->name("v");
+  EXPECT_TRUE(onlyFieldName(hash) == "v.#0");
+  const PatternPtr empty = pm.field("", pm.any());
+  empty->name("v");
+  EXPECT_TRUE(onlyFieldName(empty) == "v.#0");
+
+  // short names add up as well: 25-character fields under "v" are spelled out
+  // four deep (1 + 4 * 26 = 105 characters) and numbered from the fifth
+  const std::string f25 = times("f", 25);
+  const PatternPtr leaf = pm.any();
+  PatternPtr nested = leaf;
+  for (size_t i = 0; i < 6; ++i) {
+    nested = pm.field(f25, nested);
+  }
+  nested->name("v");
+  EXPECT_TRUE(leaf->name() == "v" + times("." + f25, 4) + ".#0.#0");
+
+  // which leaves the names of ordinary matches as they were
+  const PatternPtr price = pm.field("price", pm.array(pm.anys(2)));
+  price->name(".t1234.rv0");
+  EXPECT_TRUE(onlyFieldName(price) == ".t1234.rv0.price");
+  EXPECT_TRUE(is<MatchArray>(is<MatchRecord>(price)->pattern(0).second)->pattern(1)->name() == ".t1234.rv0.price.2");
+  const PatternPtr tup = pm.tuple(pm.anys(2));
+  tup->name(".t1234.rv0");
+  EXPECT_TRUE(is<MatchRecord>(tup)->pattern(1).second->name() == ".t1234.rv0..f1");
+}
+
+// A numbered field has to mean what the spelled-out one did: these run
+// matches whose fields are all too long to spell out.
+TEST(Matching, longFieldNamesStillMatch) {
+  const std::string fa = times("a", 300) + "x", fb = times("a", 300) + "y";
+
+  // two long fields of one record, written in either order
+  EXPECT_EQ(
+    c().compileFn<int()>(
+      "match {" + fa + "=1, " + fb + "=[2,3]} with | {" + fa + "=5} -> 0 | {" + fb + "=[p,q], " + fa + "=r} -> 100*r + 10*p + q | _ -> -1"
+    )(),
+    123
+  );
+
+  // long fields under different constructors of one variant: the payloads
+  // share a name (as tuples' always have), and their first fields are both
+  // numbered 0, though they are different fields of different records
+  const std::string vty = "|A:{" + fa + ":int," + fb + ":int},B:{" + fb + ":int}|";
+  const std::string rows = " with | |A={" + fb + "=q, " + fa + "=p}| -> 10*p + q | |B={" + fb + "=r}| -> r + 1";
+  EXPECT_EQ(c().compileFn<int()>("match (|A={" + fa + "=4, " + fb + "=2}| :: " + vty + ")" + rows)(), 42);
+  EXPECT_EQ(c().compileFn<int()>("match (|B={" + fb + "=6}| :: " + vty + ")" + rows)(), 7);
+
+  // a partial record pattern over long fields, padded and numbered
+  EXPECT_EQ(
+    c().compileFn<int()>(
+      "match {" + fa + "=1, " + fb + "=2} with | {" + fa + "=2} -> 0 | {" + fb + "=2} -> 1 | _ -> 2"
+    )(),
+    1
+  );
+}
+
+// What the budget is for is to leave alone the matches that programs are
+// made of. These are well past what the prelude and the rest of this suite
+// compile (the largest of those, largeMatchTableCompileTime above, costs
+// under a quarter of the budget) and each is an ordinary form of one of the
+// shapes charged above.
+TEST(Matching, largeReasonableMatchesStillCompile) {
+  // "| _ 1 -> 1 | _ 2 -> 1 ..."
+  const auto anyRows = [](size_t n) {
+    std::ostringstream ss;
+    for (size_t i = 1; i <= n; ++i) { ss << " | _ " << i << " -> 1"; }
+    return ss.str();
+  };
+
+  // an array pattern of 100 elements beside 500 other rows
+  EXPECT_TRUE(static_cast<bool>(c().readExpr("(\\x y.match x y with | [" + times("_", 100, ",") + "] 0 -> 0" + anyRows(500) + " | _ _ -> 2)")));
+
+  // 200 literals, then 200 rows that match any of them
+  {
+    std::ostringstream ss;
+    ss << "(\\x y.match x y with";
+    for (size_t i = 0; i < 200; ++i) { ss << " | " << i << " 0 -> 0"; }
+    ss << anyRows(200) << " | _ _ -> 2)";
+    EXPECT_TRUE(static_cast<bool>(c().readExpr(ss.str())));
+  }
+
+  // 60 rows that each test a different field of a record
+  {
+    std::ostringstream ss;
+    ss << "(\\x.match x with";
+    for (size_t i = 0; i < 60; ++i) { ss << " | {f" << i << "=" << i << "} -> " << i; }
+    ss << " | _ -> -1)";
+    EXPECT_TRUE(static_cast<bool>(c().readExpr(ss.str())));
+  }
+
+  // 500 strings of up to 16 characters
+  {
+    std::ostringstream ss;
+    ss << "(\\x.match x with";
+    for (size_t i = 0; i < 500; ++i) { ss << " | \"key" << i << (i % 2 == 0 ? "-padding" : "") << "\" -> " << i; }
+    ss << " | _ -> -1)";
+    EXPECT_TRUE(static_cast<bool>(c().readExpr(ss.str())));
+  }
+
+  // and they still do what they say
+  EXPECT_EQ(c().compileFn<int(int)>("x", "match [x, 2, 3] x with | [_, _, _] 0 -> 10 | _ 1 -> 11 | _ 2 -> 12 | _ _ -> 13")(1), 11);
+  EXPECT_EQ(c().compileFn<int(int)>("x", "match x with | 0 -> 0 | _ where x > 10 -> 1 | _ where x > 5 -> 2 | 1 -> 3 | _ -> 4")(7), 2);
+  EXPECT_EQ(c().compileFn<int(int)>("x", "match {a=x, b=2, c=3} with | {a=1} -> 1 | {b=3} -> 2 | {c=3} -> 3 | _ -> 4")(5), 3);
 }

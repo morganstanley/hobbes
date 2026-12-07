@@ -97,11 +97,51 @@ read (or compile) fails with an error at a fixed limit rather than running on:
        DFA and its transitions have their own budgets
        (``cc::regexMaxExprDFASize``, ``cc::regexMaxExprDFATransitions``)
    * - Pattern-match tables
-     - 1,000,000 cells, 10,000 levels of decision depth
+     - 2,000,000 cells charged to one ``match`` (``maxMatchTableCells``; what
+       is charged is listed below); 1,000 levels of decision depth; patterns
+       nested 256 deep (``maxPatternNestingDepth``); an array, record or
+       string pattern that would load more values at once than an expression
+       may nest levels (1,000 elements or fields, about 8,000 characters)
    * - Type-class instance resolution
      - refused once 256 nested steps each ask about a larger type than the
        step before, or one step asks about a type 32× the size of the
        original request
+
+A ``match`` is charged, while it is being compiled:
+
+* a cell for each column of each row of every table its decision tree is made
+  through: the table as written, the tables each decision builds for the
+  decisions after it (where an array or record pattern widens every row by a
+  column for each element or field, and a string column is packed to the
+  longest string in it, 8 characters to a column), and the table each decision
+  keeps;
+* a quarter of a cell for a row with no columns left, which is what a
+  wildcard row with a ``where`` guard is, and a whole cell for such a row
+  while a decision on a literal is putting it into the table of each literal
+  (all of those tables exist at once). A run of *A* guarded rows beside *L*
+  literals costs about *L·A·(A+4)/4* cells: 150 guarded rows beside 100
+  literals are about 600,000, and it is past *L·A²* ≈ 8,000,000 (1,000
+  guarded rows beside 8 literals, 300 beside 88) that they are refused. *L*
+  literal rows followed by *A* plain wildcard rows in a table of one column
+  cost about *1.25·L·A*, and are refused past *L·A* ≈ 1,600,000;
+* 8 cells for each array element, record field, or 8 characters of a packed
+  string that a decision loads (``matchLoadCells``);
+* 8 cells for each wildcard that pads a partial record pattern
+  (``matchPaddingCells``): *N* rows that each name a different field of one
+  record are *N·(N-1)* wildcards, and are refused before *N* reaches 500
+  (well before, where the fields are tested against values: each row is then
+  a column of the table as well, and about 110 such rows is the most that
+  compiles, as it was before padding was charged);
+* a cell for each 64 characters of a record field's or variant constructor's
+  name, each time a decision or a padding wildcard copies it.
+
+Not charged, and so not bounded by this budget: ``where`` guard expressions
+(copied for each decision that reaches their row); what a regex column makes
+besides its tables (its switch, and the values it loads for captures); and
+the passes that turn the finished decision tree into
+an expression. A table compiled columnwise (``cc::buildColumnwiseMatches``,
+off by default and set only from C++) is compiled as one match per column and
+one to combine them, each with a budget of its own.
 
 The ``cc`` setters raise the regex budgets where a legitimate program needs
 more. These limits are on the reading and compiling side only; they do not

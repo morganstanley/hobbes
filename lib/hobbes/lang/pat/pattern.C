@@ -254,9 +254,38 @@ bool MatchRecord::operator==(const Pattern& rhs) const {
   return true;
 }
 
+// Every sub-pattern is named after the path to the value it matches, and a
+// field's name is the one step of that path that is source text: an array
+// adds an index and a variant ".1". A name is copied into every pattern below
+// it -- and from there into the variables loaded for them, the stamps of the
+// states that load them and the lets those states become -- so a field named
+// with 40,000 characters over an array of 20,000 wildcards was 800MB of names
+// from 80KB of text, and fields nested in fields add up the same way.
+//
+// So a field's name goes into the path only while the path so far and the
+// field's name are fewer than maxPatternNameFieldText characters between
+// them, and past that the field is named by its position among the record's
+// (sorted) fields. Short names nested deeply cross that line too: the path
+// starts with a dozen characters for the matched value, so fields with
+// 25-character names are spelled out four deep and numbered from the fifth.
+// Nothing in the prelude or the test suite comes near it (their longest
+// pattern name is 22 characters, outside tests that nest for the sake of it).
+//
+// A position is as good a name as the field's: the records of one column
+// have the same fields in the same order by the time names are assigned
+// (validation pads and type-checks them to agree). It is spelled with a '#',
+// which no name taken as written starts with, so the two spellings cannot
+// collide.
+const size_t maxPatternNameFieldText = 128;
+
 void MatchRecord::assignSubNames(const std::string& x) {
-  for (auto& f : this->fs) {
-    f.second->name(x + "." + f.first);
+  for (size_t i = 0; i < this->fs.size(); ++i) {
+    const std::string& fn = this->fs[i].first;
+    if (!fn.empty() && fn[0] != '#' && fn.size() <= maxPatternNameFieldText && x.size() < maxPatternNameFieldText - fn.size()) {
+      this->fs[i].second->name(x + "." + fn);
+    } else {
+      this->fs[i].second->name(x + ".#" + str::from(i));
+    }
   }
 }
 
@@ -333,18 +362,41 @@ std::string show(const PatternRow& pr) {
 }
 
 // allow incomplete sets of field patterns in record cells by expanding all such cases to 'match any' patterns for unnamed fields
-void normalizeRecPatterns(MatchRecord* r, const std::set<std::string>& fnames) {
+//
+// Each field a record pattern leaves out costs it a wildcard, so a column of N
+// records that name N different fields between them is N*N patterns after
+// this, whatever was written. They are charged to the match before they are
+// made (matchPaddingCells each, and one more for every 64 characters of the
+// field's name, which each of them copies; the comment on maxMatchTableCells
+// in dfa.C says why these numbers): 4,000 rows naming a field each were 3.6GB
+// of padding before any budget was consulted. The wildcards of one record
+// are charged together, so nothing is made for a record that cannot be paid
+// for.
+const size_t matchPaddingCells = 8;
+
+void normalizeRecPatterns(MatchRecord* r, const std::set<std::string>& fnames, MatchCost* cost, const LexicalAnnotation& la) {
+  const auto missing = setDifference(fnames, toSet(first(r->fields())));
+  if (missing.empty()) {
+    return;
+  }
+
+  size_t cells = 0;
+  for (const auto& f : missing) {
+    cells += matchPaddingCells + f.size() / 64;
+  }
+  chargeMatchTableCells(&cost->tableCells, cells, la);
+
   MatchRecord::Fields nfs = r->fields();
-  for (const auto& f : setDifference(fnames, toSet(first(r->fields())))) {
+  for (const auto& f : missing) {
     nfs.push_back(MatchRecord::Field(f, PatternPtr(new MatchAny(freshName(), r->la()))));
   }
   r->fields(nfs);
 }
 
-void normalizeRecPatterns(const Patterns& ps, const std::set<std::string>& fnames) {
+void normalizeRecPatterns(const Patterns& ps, const std::set<std::string>& fnames, MatchCost* cost, const LexicalAnnotation& la) {
   for (const auto& p : ps) {
     if (auto* r = is<MatchRecord>(p)) {
-      normalizeRecPatterns(r, fnames);
+      normalizeRecPatterns(r, fnames, cost, la);
     }
   }
 }
@@ -386,7 +438,7 @@ Patterns concatArrayPatterns(const Patterns& ps) {
   return r;
 }
 
-void normalizeRecAccess(const Patterns& ps) {
+void normalizeRecAccess(const Patterns& ps, MatchCost* cost, const LexicalAnnotation& la) {
   // a wildcard can stand beside any kind of pattern and has nothing to normalize,
   // so the first pattern that isn't one decides what has to be normalized here
   // (deciding from a leading wildcard left the partial records after it unpadded)
@@ -402,16 +454,16 @@ void normalizeRecAccess(const Patterns& ps) {
     // first recursively normalize within each field's pattern
     auto gs = groupRecordPatterns(ps);
     for (const auto& g : gs) {
-      normalizeRecAccess(g.second);
+      normalizeRecAccess(g.second, cost, la);
     }
 
     // then normalize within patterns
-    normalizeRecPatterns(ps, keys(gs));
+    normalizeRecPatterns(ps, keys(gs), cost, la);
   } else if (is<MatchArray>(ps[k]) != nullptr) {
-    normalizeRecAccess(concatArrayPatterns(ps));
+    normalizeRecAccess(concatArrayPatterns(ps), cost, la);
   } else if (is<MatchVariant>(ps[k]) != nullptr) {
     for (const auto& g : groupVariantPatterns(ps)) {
-      normalizeRecAccess(g.second);
+      normalizeRecAccess(g.second, cost, la);
     }
   } else {
     // no other cases matter
@@ -434,7 +486,7 @@ bool canHoldRecPatterns(const PatternPtr& p) {
   }
 }
 
-void normalizeRecAccess(const PatternRows& prs) {
+void normalizeRecAccess(const PatternRows& prs, MatchCost* cost, const LexicalAnnotation& la) {
   size_t maxc = (prs.empty()) ? 0 : prs[0].patterns.size();
   for (size_t c = 0; c < maxc; ++c) {
     // gather all patterns across this column, normalize record access within the column
@@ -453,7 +505,7 @@ void normalizeRecAccess(const PatternRows& prs) {
     }
 
     if (!ps.empty()) {
-      normalizeRecAccess(ps);
+      normalizeRecAccess(ps, cost, la);
     }
   }
 }
@@ -598,13 +650,13 @@ MonoTypes matchRowType(const TEnvPtr& tenv, const PatternRows& ps) {
   return u.substitute(ts);
 }
 
-void validate(const TEnvPtr& tenv, size_t c, const PatternRows& ps, const LexicalAnnotation& la) {
+void validate(const TEnvPtr& tenv, size_t c, const PatternRows& ps, const LexicalAnnotation& la, MatchCost* cost) {
   // the rows to match should be rectangular (so that we're matching against the same number of values)
   // implied types should agree at all columns
   // no row should make following rows unreachable
   // all rows together should exhaustively cover the input space
   validateDimensions(c, ps, la);
-  normalizeRecAccess(ps);
+  normalizeRecAccess(ps, cost, la);
   matchRowType(tenv, ps);
 }
 
@@ -838,6 +890,13 @@ void checkPatternNestingDepth(const PatternPtr& p, const LexicalAnnotation& la) 
 }
 
 ExprPtr compileMatch(cc* c, const Exprs& es, const PatternRows& ps, const LexicalAnnotation& rootLA) {
+  MatchCost cost;
+  return compileMatch(c, es, ps, rootLA, &cost);
+}
+
+// (one count of cells for the whole compilation, from the padding of record
+//  patterns in validation to the last table of the DFA)
+ExprPtr compileMatch(cc* c, const Exprs& es, const PatternRows& ps, const LexicalAnnotation& rootLA, MatchCost* cost) {
   // everything handed in is walked below (each row's result and guard are
   // renamed by substitution, for one), and every walk recurs through nesting.
   // This is run from grammar actions, on sub-expressions of a parse still under
@@ -856,7 +915,7 @@ ExprPtr compileMatch(cc* c, const Exprs& es, const PatternRows& ps, const Lexica
     }
   }
 
-  validate(c->typeEnv(), es.size(), ps, rootLA);
+  validate(c->typeEnv(), es.size(), ps, rootLA, cost);
 
   // make variables to store each of the expressions being matched
   str::seq vns = varNames(es.size());
@@ -866,7 +925,7 @@ ExprPtr compileMatch(cc* c, const Exprs& es, const PatternRows& ps, const Lexica
   assignNames(vns, const_cast<PatternRows&>(ps), &mappedVs);
 
   // produce a match expression from the DFA induced by these patterns
-  ExprPtr r = inLetExp(vns, es, liftDFAExpr(c, ps, rootLA), rootLA);
+  ExprPtr r = inLetExp(vns, es, liftDFAExpr(c, ps, rootLA, cost), rootLA);
 
   // what comes out can nest far more deeply than what went in: each variable a
   // pattern binds is a 'let' around the rest of the row's result, so a tuple
