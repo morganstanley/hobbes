@@ -64,6 +64,11 @@ CRegexes makeRegexFn(cc*, const Regexes&, const LexicalAnnotation&);
 std::string regexKey(const RegexPtr&);
 void rejectOversizedRegex(const RegexPtr&);
 
+// the number of terms in a regex once its shared sub-trees are unshared (what
+// rejectOversizedRegex bounds, and what a walk of the regex as a tree costs),
+// found without walking it that way
+size_t expandedRegexSize(const RegexPtr&);
+
 using CVarDef = std::pair<std::string, ExprPtr>;
 using CVarDefs = std::vector<CVarDef>;
 

@@ -8,6 +8,7 @@
 #include <future>
 #include <hobbes/hobbes.H>
 #include <hobbes/util/perf.H>
+#include <limits>
 #include <pthread.h>
 #include <set>
 #include <thread>
@@ -827,6 +828,233 @@ TEST(Matching, expressionBudgetsAreSettings) {
   c().regexMaxExprDFATransitions(guard.transitions);
 
   c().readExpr(small);
+}
+
+// The expression form of a DFA is budgeted by its states and transitions, but
+// it also holds an assignment for every capture group that begins or ends in
+// a state, each a 'let' around the rest of the state, and nothing counted
+// those: 300 empty groups are 4 states, 3 transitions and 600 nested lets,
+// and forty rows of them 24,000 (ANT-2026-SEQXAB8P: minutes to type, and
+// then the stack). The markers are charged to the transition budget, as the
+// transitions they cost as much as to type: one for each 25 pairs of markers
+// in a state, and one for each 1,000 of fields x (fields + transitions).
+namespace {
+struct TransitionBudget {
+  size_t was = c().regexMaxExprDFATransitions();
+  explicit TransitionBudget(size_t n) { c().regexMaxExprDFATransitions(n); }
+  ~TransitionBudget() { c().regexMaxExprDFATransitions(this->was); }
+};
+
+// n groups that capture nothing, all at one position: (?<p0>)(?<p1>)...
+std::string emptyGroups(const std::string& prefix, size_t n) {
+  std::string r;
+  for (size_t i = 0; i < n; ++i) {
+    r += "(?<" + prefix + str::from(i) + ">)";
+  }
+  return r;
+}
+
+// n groups of one character each, one after another: (?<p0>x)(?<p1>x)...
+std::string groupsInARow(const std::string& prefix, size_t n) {
+  std::string r;
+  for (size_t i = 0; i < n; ++i) {
+    r += "(?<" + prefix + str::from(i) + ">x)";
+  }
+  return r;
+}
+}
+
+TEST(Matching, captureMarkersAreChargedToTheExpressionBudget) {
+  {
+    // 20 empty groups are 40 markers in the first state, which is 64
+    // transitions' worth beside the 2 there are; 30 are 60 markers, and 144
+    TransitionBudget budget(100);
+    auto f = c().compileFn<long(const std::string &)>(
+        "x", "match x with | '" + emptyGroups("pa", 20) + "q0' -> 7L + length(pa0) | _ -> 0L");
+    EXPECT_EQ(f("q0"), 7L);
+    EXPECT_EQ(f("q1"), 0L);
+
+    EXPECT_EXCEPTION_MSG(c().readExpr(matchRegex(emptyGroups("pb", 30) + "q1")),
+                         std::exception, "capture markers that cost as much as");
+  }
+  {
+    // 60 groups in a row are 60 transitions, 120 fields and two markers to a
+    // state: 9 for the markers and 21 for the fields. 90 are 90 transitions,
+    // 14 for the markers and 48 for the fields, 152 between them -- so with
+    // 150 allowed it is the fields that refuse it
+    TransitionBudget budget(150);
+    c().readExpr(matchRegex(groupsInARow("pc", 60)));
+    EXPECT_EXCEPTION_MSG(c().readExpr(matchRegex(groupsInARow("pd", 90))),
+                         std::exception, "capture markers that cost as much as");
+  }
+
+  // with the default budget those are far inside it
+  c().readExpr(matchRegex(emptyGroups("pb", 30) + "q1"));
+  c().readExpr(matchRegex(groupsInARow("pd", 90)));
+
+  // and what it stops is the shape of the report: 250 empty groups, 500
+  // markers in one state (10,000 transitions' worth, of the 10,000 allowed)
+  EXPECT_EXCEPTION_MSG(c().readExpr(matchRegex(emptyGroups("pe", 250) + "q2")),
+                       std::exception, "capture markers that cost as much as");
+}
+
+// However the budget is set, the function a DFA is compiled as is held to
+// the depth of any expression before it is defined: it went to the compiler
+// unmeasured, and 24,000 levels of it ran the stack out there.
+TEST(Matching, captureMarkersAreBoundedByExpressionNesting) {
+  TransitionBudget budget(std::numeric_limits<size_t>::max());
+
+  // four rows of 300 empty groups: 2,400 markers in the first state of the
+  // function they share, refused before a 'let' is made for any of them
+  std::string rows;
+  for (size_t r = 0; r < 4; ++r) {
+    rows += " | '" + emptyGroups("n" + str::from(r) + "_", 300) + str::from(r) + "' -> " + str::from(r);
+  }
+  EXPECT_EXCEPTION_MSG(c().readExpr("match x with" + rows + " | _ -> 9"),
+                       std::exception, "begin or end at one position");
+
+  // two rows of 248: 992 markers in the first state, which is fewer than an
+  // expression may nest levels -- but they are around that state's range
+  // tests (ten ranges, one inside the other), and the function is measured
+  // with those when it has been made
+  rows.clear();
+  rows += " | '" + emptyGroups("ma", 248) + "[a-c]0' -> 0";
+  rows += " | '" + emptyGroups("mb", 248) + "[e-g]1' -> 1";
+  const char* ranges[] = {"[i-k]", "[m-o]", "[q-s]", "[u-w]", "[A-C]", "[E-G]", "[I-K]", "[M-O]"};
+  for (size_t r = 0; r < 8; ++r) {
+    rows += " | '" + std::string(ranges[r]) + str::from(r + 2) + "' -> " + str::from(r + 2);
+  }
+  EXPECT_EXCEPTION_MSG(c().readExpr("match x with" + rows + " | _ -> 99"),
+                       std::exception, "levels deep, past the limit of");
+}
+
+// A capture group's name is copied wherever the group is: into the encoding
+// a regex is found by and onto an NFA state for each path to the group, and
+// into every state of the DFA that the group begins or ends in. No limit
+// counted the name, so 98KB of name in a DFA of 8,193 states was 2.4GB, and
+// under 13 nested '+' it was an 811MB key (ANT-2026-4B3H57QG). A name counts
+// toward what its regex expands to, a term for each 8 characters, and a
+// marker copied into a DFA state is 16 determinization steps and one more
+// for each character of its name.
+TEST(Matching, captureGroupNamesAreCounted) {
+  const size_t plain = expandedRegexSize(parseRegex("(?<n>a)"));
+  EXPECT_EQ(expandedRegexSize(parseRegex("(?<nnnnnnn>a)")), plain);
+  EXPECT_EQ(expandedRegexSize(parseRegex("(?<" + repeated("n", 800) + ">a)")), plain + 100);
+
+  // ... once for each path to the group: 8 nested '+' are 256 paths, and 500
+  // terms of name on each is more than one regex may expand to
+  EXPECT_EXCEPTION_MSG(
+      c().readExpr(matchRegex(repeated("(", 8) + "(?<" + repeated("n", 4000) + ">a)" + repeated(")+", 8))),
+      std::exception, "expands to more than");
+
+  // '.*(?<m>a)............' is a DFA of 8,193 states that all hold the
+  // group's name. With a name of one character that is 12,288 markers and
+  // the regex is refused once its DFA is made, for its size; with one of
+  // 2,000 characters it is refused for its markers while the DFA is being
+  // made, some 1,300 states and 4MB of names in
+  EXPECT_EXCEPTION_MSG(c().readExpr(matchRegex(".*(?<m>a)" + repeated(".", 12))),
+                       std::exception, "its capture groups require it to be compiled as an expression");
+  EXPECT_EXCEPTION_MSG(c().readExpr(matchRegex(".*(?<" + repeated("m", 2000) + ">a)" + repeated(".", 12))),
+                       std::exception, "determinization steps");
+
+  // and so are many markers with short names: 24 groups that open together
+  // there are 300,000 of them
+  std::string open;
+  for (size_t i = 0; i < 24; ++i) {
+    open += "(?<o" + str::from(i) + ">";
+  }
+  EXPECT_EXCEPTION_MSG(c().readExpr(matchRegex(".*" + open + "a" + repeated(")", 24) + repeated(".", 12))),
+                       std::exception, "determinization steps");
+
+  // a long name where it is not multiplied still binds
+  const std::string longName = repeated("v", 300);
+  auto f = c().compileFn<long(const std::string &)>(
+      "x", "match x with | 'k(?<" + longName + ">b+)' -> length(" + longName + ") | _ -> 0L");
+  EXPECT_EQ(f("kbbb"), 3L);
+  EXPECT_EQ(f("kc"), 0L);
+}
+
+// The regexes of a column are matched by one function, but each state that
+// tested the column used to encode its rows' regexes again to find them, and
+// ask for the function again with every regex of the column encoded once
+// more -- (states) x (what the column's regexes expand to), which was 68
+// seconds for 4KB of text (ANT-2026-G97OGA1H). A regex is encoded once and
+// found by address after that, a string that the column matches as a regex
+// is translated once, and the function is made once for the match.
+TEST(Matching, regexColumnIsEncodedAndCompiledOnceForAMatch) {
+  LexicalAnnotation la = LexicalAnnotation::null();
+  const auto any = [&la]() { return PatternPtr(new MatchAny("_", la)); };
+  const auto lit = [&la](int i) { return PatternPtr(new MatchLiteral(PrimitivePtr(new Int(i, la)), la)); };
+  const auto rgx = [&la](const std::string& x) { return PatternPtr(new MatchRegex(x, la)); };
+
+  // | 0 /e(?<u>a+)/ -> 0 | 0 "str" -> 1 | 1 /f(?<v>b+)/ -> 2 | 1 "str" -> 3 | 2 /e(?<u>a+)/ -> 4 | _ _ -> 5
+  PatternRows rows;
+  rows.push_back(PatternRow(list(lit(0), rgx("e(?<u>a+)")), constant(0, la)));
+  rows.push_back(PatternRow(list(lit(0), PatternPtr(mkpatarray("str", la))), constant(1, la)));
+  rows.push_back(PatternRow(list(lit(1), rgx("f(?<v>b+)")), constant(2, la)));
+  rows.push_back(PatternRow(list(lit(1), PatternPtr(mkpatarray("str", la))), constant(3, la)));
+  rows.push_back(PatternRow(list(lit(2), rgx("e(?<u>a+)")), constant(4, la)));
+  rows.push_back(PatternRow(list(any(), any()), constant(5, la)));
+
+  // (the names that compileMatch would have given the columns)
+  for (auto& row : rows) {
+    row.patterns[0]->name("x0");
+    row.patterns[1]->name("x1");
+  }
+
+  MDFA dfa;
+  dfa.c         = &c();
+  dfa.inPrimSel = false;
+  makeDFA(&dfa, rows, la);
+
+  // three regexes in the column (the last row's is the first row's written
+  // again, and the two strings are one), each of the five patterns placed
+  // once however many states test it, and each string translated once
+  const ColumnRegexes& column = dfa.columnRegexes["x1"];
+  EXPECT_EQ(column.regexes.size(), size_t(3));
+  EXPECT_EQ(column.held.size(), size_t(5));
+  EXPECT_EQ(dfa.arrayRegexes.size(), size_t(2));
+  EXPECT_TRUE(column.fn != nullptr);
+
+  // the column is tested in a state for each value of the first column, and
+  // all of them hold what the one call for the column's function returned
+  size_t tests = 0;
+  std::set<const Expr*> captureBuffers;
+  for (const auto& state : dfa.states) {
+    if (state->case_id() == LoadVars::type_case_id) {
+      for (const auto& d : static_cast<const LoadVars*>(state.get())->defs()) {
+        if (d.first == "x1.rgxcapture") {
+          ++tests;
+          captureBuffers.insert(d.second.get());
+        }
+      }
+    }
+  }
+  EXPECT_EQ(tests, size_t(3));
+  EXPECT_EQ(captureBuffers.size(), size_t(1));
+  EXPECT_TRUE(column.fn != nullptr && captureBuffers.count(column.fn->fn.captureBuffer.get()) == 1);
+
+  // and each state still selects its own rows and binds its own captures,
+  // the string among them
+  auto f = c().compileFn<long(int, const std::string &)>(
+      "n", "s",
+      "match n s with\n"
+      "| 0 'e(?<u>a+)' -> length(u)\n"
+      "| 0 \"str\"       -> 5L\n"
+      "| 1 'f(?<v>b+)' -> 10L + length(v)\n"
+      "| 1 \"str\"       -> 15L\n"
+      "| 2 'e(?<u>a+)' -> 20L + length(u)\n"
+      "| _ _           -> -1L");
+  EXPECT_EQ(f(0, "eaa"), 2L);
+  EXPECT_EQ(f(0, "str"), 5L);
+  EXPECT_EQ(f(1, "fbbb"), 13L);
+  EXPECT_EQ(f(1, "str"), 15L);
+  EXPECT_EQ(f(2, "ea"), 21L);
+  EXPECT_EQ(f(0, "fbbb"), -1L);
+  EXPECT_EQ(f(1, "eaa"), -1L);
+  EXPECT_EQ(f(2, "str"), -1L);
+  EXPECT_EQ(f(0, "st"), -1L);
+  EXPECT_EQ(f(3, "str"), -1L);
 }
 
 // A regex literal is compiled into a matching function where it is read, and
@@ -1983,28 +2211,185 @@ TEST(Matching, fieldAndConstructorNamesAreChargedPerState) {
 
 // A regex column is split into a table for each set of rows that a result of
 // the column's regex function selects, and one for no match. Those are
-// charged like any other state's (before they are made); what else such a
-// state makes is not charged yet.
+// charged like any other state's (before they are made), and so are the
+// regexes themselves: two cells for each term a regex pattern expands to,
+// when the table's regexes are gathered.
 TEST(Matching, regexStateTablesAreCharged) {
   // | /a+/ 0 -> 0 | /b+/ 1 -> 1 | _ 2 -> 2 | _ _ -> 3
   //   16  the table handed in, 4 x 2, and kept
+  //   24  the two regexes, 6 terms each ('a+' is `a a*` after nothing)
+  //   16  a switch case for each of the two results of the column's function
   //    8  for /a+/ and for /b+/: that row and the two wildcard rows, 3 x 1 built and kept
   //    4  for neither: the two wildcard rows, 2 x 1 built and kept
   //   18  the rest: rows left without columns under each literal after that,
   //       a cell each as a split puts them in its branches, four to a cell
-  //       otherwise
-  const auto regexes = []() {
+  //       otherwise -- and the two rows the results select, at four to a cell
+  const auto regexes = [](const std::string& a) {
     CostedMatch m;
-    m.row(list(m.regex("a+"), m.lit(0)), 0);
+    m.row(list(m.regex(a), m.lit(0)), 0);
     m.row(list(m.regex("b+"), m.lit(1)), 1);
     m.row(list(m.any(), m.lit(2)), 2);
     m.row(m.anys(2), 3);
     return m;
   };
-  CostedMatch m = regexes();
-  EXPECT_EQ(m.cells(), size_t(46));
+  EXPECT_EQ(expandedRegexSize(parseRegex("a+")), size_t(6));
+  CostedMatch m = regexes("a+");
+  EXPECT_EQ(m.cells(), size_t(86));
   EXPECT_TRUE(m.compiled);
-  EXPECT_TRUE(budgetIsExact(regexes, 46));
+  EXPECT_TRUE(budgetIsExact([&regexes]() { return regexes("a+"); }, 86));
+
+  // the same table with the first regex written so that it expands to more
+  // terms (each '+' around a group doubles it) is the same but for those:
+  // it is what a regex expands to that is charged, not what is written
+  const size_t nested = expandedRegexSize(parseRegex("(((a+)+)+)+"));
+  EXPECT_TRUE(nested > 4 * 6);
+  EXPECT_EQ(regexes("(((a+)+)+)+").cells(), 86 + matchRegexTermCells * (nested - 6));
+
+  // and a table is refused for them where its regexes are gathered, when
+  // nothing has been made of them yet: this one row expands to 90,108 terms,
+  // which is inside what one regex may (11 such rows fit in a match, and 200
+  // of them were an NFA of 8 million states, ANT-2026-GXWPF3KL)
+  const std::string big = repeated("(", 13) + "042" + repeated(")+", 13);
+  EXPECT_EQ(expandedRegexSize(parseRegex(big)), size_t(90108));
+  CostedMatch over = regexes(big);
+  EXPECT_EQ(over.cells(maxMatchTableCells - matchRegexTermCells * 90108 + 1), maxMatchTableCells - matchRegexTermCells * 90108 + 1);
+  EXPECT_TRUE(refusedForCells(over));
+
+  // an array of chars in the column is matched as a regex there, but is not
+  // charged as one (it expands to two terms a character, and no further)
+  const auto withString = [](const std::string& x) {
+    CostedMatch m;
+    m.row(list(m.regex("a+")), 0);
+    m.row(list(m.string(x)), 1);
+    m.row(m.anys(1), 2);
+    return m;
+  };
+  CostedMatch shortString = withString("bc"), longString = withString("bcdefghijklmnopqrstuvwxyz");
+  EXPECT_EQ(shortString.cells(), longString.cells());
+  EXPECT_TRUE(shortString.compiled && longString.compiled);
+}
+
+// What a state that tests a regex column makes besides its tables depends on
+// the results of the column's function, and those are of every regex in the
+// column: regexes that can match together have a result for each combination
+// of them that does. Eleven of the form '.*a.*' have 2,048, of which 1,024
+// select a row testing any one of them, so that 1,600 rows each reached in a
+// state of its own made 1.6 million switch cases and were charged 6,402 cells
+// (ANT-2026-GMV9SUBQ). Each result that selects a row of the state is charged
+// for its case, and each row it selects as a row with no columns.
+TEST(Matching, regexResultsAreCharged) {
+  // | 0 /<r0>/ -> 0 | 1 /<r1>/ -> 1 | 2 /<r2>/ -> 2 | _ _ -> 3
+  const auto table = [](const std::string& r0, const std::string& r1, const std::string& r2) {
+    CostedMatch m;
+    m.row(list(m.lit(0), m.regex(r0)), 0);
+    m.row(list(m.lit(1), m.regex(r1)), 1);
+    m.row(list(m.lit(2), m.regex(r2)), 2);
+    m.row(m.anys(2), 3);
+    return m;
+  };
+  const auto terms = [](const std::string& r0, const std::string& r1, const std::string& r2) {
+    return expandedRegexSize(parseRegex(r0)) + expandedRegexSize(parseRegex(r1)) + expandedRegexSize(parseRegex(r2));
+  };
+
+  // regexes that exclude each other: three results, and each of the three
+  // states that tests the column has a case for one of them
+  CostedMatch apart = table("a.*", "b.*", "c.*");
+  const size_t apartCells = apart.cells();
+  EXPECT_TRUE(apart.compiled);
+
+  // regexes that can all match one string: seven results that say something
+  // matched, four of them for each regex, and so four cases in each state
+  // where there was one -- nine more cases, and nine more selected rows
+  CostedMatch together = table(".*a.*", ".*b.*", ".*c.*");
+  const size_t togetherCells = together.cells();
+  EXPECT_TRUE(together.compiled);
+
+  const size_t moreTerms = matchRegexTermCells * (terms(".*a.*", ".*b.*", ".*c.*") - terms("a.*", "b.*", "c.*"));
+  const size_t moreCases = matchRegexCaseCells * 9;
+  EXPECT_TRUE(togetherCells >= apartCells + moreTerms + moreCases + 9 / 4);
+  EXPECT_TRUE(togetherCells <= apartCells + moreTerms + moreCases + 9 / 4 + 1);
+
+  EXPECT_TRUE(budgetIsExact([&table]() { return table(".*a.*", ".*b.*", ".*c.*"); }, togetherCells));
+}
+
+// Several results of a regex column's function can select the same rows, and
+// then they lead to one state. A state that several lead to is written once,
+// as a function -- except a table lowered to a primitive match, which is
+// written where it is led to from because whatever leads to it was charged
+// for a table of its rows. Results past the first were not, so they are.
+TEST(Matching, regexResultsThatShareAPrimitiveTableAreCharged) {
+  // | 0 /.*a.*/ 0 -> 0 | 0 /.*a.*/ 1 -> 1 | 1 /.*b.*/ 0 -> 2 | _ _ _ -> 3
+  // where the first column is 0, two results (a alone, and a with b) select
+  // the first two rows, and what is left of them is a table of ints
+  const auto table = [](const std::string& a, const std::string& b) {
+    CostedMatch m;
+    m.row(list(m.lit(0), m.regex(a), m.lit(0)), 0);
+    m.row(list(m.lit(0), m.regex(a), m.lit(1)), 1);
+    m.row(list(m.lit(1), m.regex(b), m.lit(0)), 2);
+    m.row(m.anys(3), 3);
+    return m;
+  };
+
+  // (set for the count only: the compiler is the one the tests share)
+  struct LowerPrimTables {
+    bool was;
+    LowerPrimTables() : was(c().alwaysLowerPrimMatchTables()) { c().alwaysLowerPrimMatchTables(true); }
+    ~LowerPrimTables() { c().alwaysLowerPrimMatchTables(this->was); }
+  };
+  const auto cells = [&table](const std::string& a, const std::string& b) {
+    LowerPrimTables lowered;
+    CostedMatch m = table(a, b);
+    const size_t r = m.cells();
+    EXPECT_TRUE(m.compiled);
+    return r;
+  };
+  const auto terms = [](const std::string& a, const std::string& b) {
+    return 2 * expandedRegexSize(parseRegex(a)) + expandedRegexSize(parseRegex(b));
+  };
+
+  // Beside the same table with regexes that cannot match together, this one
+  // costs the terms it has more, a second case in each of the two states that
+  // test the column and the three rows those select (four to a cell) -- and,
+  // for each second case, the table of ints it leads to once more as built
+  // and once more as kept: three rows of one column where the first column
+  // is 0, and two where it is 1.
+  const size_t more     = cells(".*a.*", ".*b.*") - cells("a.*", "b.*");
+  const size_t expected = matchRegexTermCells * (terms(".*a.*", ".*b.*") - terms("a.*", "b.*")) + matchRegexCaseCells * 2 + (2 * 3 + 2 * 2);
+  EXPECT_TRUE(more >= expected);
+  EXPECT_TRUE(more <= expected + 1);
+}
+
+// The values a regex captures are loaded for the rows a result selects, like
+// the elements of an array pattern, and are charged like them: 8 cells for
+// each, and a cell for each 64 characters of its name.
+TEST(Matching, regexCaptureLoadsAreCharged) {
+  // | /k<x+><y+>/ 0 -> 0 | _ _ -> 1
+  const auto table = [](const std::string& x, const std::string& y) {
+    CostedMatch m;
+    m.row(list(m.regex("k" + x + y), m.lit(0)), 0);
+    m.row(m.anys(2), 1);
+    return m;
+  };
+  const auto terms = [](const std::string& x, const std::string& y) { return expandedRegexSize(parseRegex("k" + x + y)); };
+
+  CostedMatch plain = table("(x+)", "(y+)");
+  const size_t plainCells = plain.cells();
+  EXPECT_TRUE(plain.compiled);
+
+  // two groups named: two terms more, and two loads
+  CostedMatch named = table("(?<a>x+)", "(?<b>y+)");
+  EXPECT_EQ(terms("(?<a>x+)", "(?<b>y+)"), terms("(x+)", "(y+)") + 2);
+  EXPECT_EQ(named.cells(), plainCells + matchRegexTermCells * 2 + 2 * matchLoadCells);
+  EXPECT_TRUE(named.compiled);
+
+  // one of them named in 640 characters: 80 terms more, and 10 cells for the
+  // name where its load is made
+  const std::string longName = repeated("b", 640);
+  CostedMatch longNamed = table("(?<a>x+)", "(?<" + longName + ">y+)");
+  EXPECT_EQ(longNamed.cells(), plainCells + matchRegexTermCells * (2 + 80) + 2 * matchLoadCells + 10);
+  EXPECT_TRUE(longNamed.compiled);
+
+  EXPECT_TRUE(budgetIsExact([&table]() { return table("(?<a>x+)", "(?<b>y+)"); }, plainCells + matchRegexTermCells * 2 + 2 * matchLoadCells));
 }
 
 // The count belongs to whoever hands it in: it goes on from where it was,

@@ -179,12 +179,30 @@ using ExprIdxs = std::unordered_map<Expr *, size_t>; // map back from result exp
 using GuardStates = std::unordered_map<Expr *, stateidx_t>; // map row guards to the states that stand for them (for guards that have one)
 using StateUses = std::unordered_map<stateidx_t, size_t>; // how many places lead to each state when a DFA is lifted
 
+// the function that matches every regex of a column, and for each of those
+// regexes (by its position in the column) the results of the function that
+// say it matched
+struct ColumnRegexFn {
+  CRegexes                         fn;
+  std::vector<std::vector<size_t>> resultsOf;
+};
+
 // the regexes that a column of a match table can test, in the order they
 // first appear down the column, with each regex's position in that order
 // keyed by the encoding that regexKey gives it
 struct ColumnRegexes {
   Regexes regexes;
   std::unordered_map<std::string, size_t> index;
+
+  // the position of each regex that has been placed in the column, by its
+  // address, so that a regex is encoded once and not at each state that
+  // tests it (and the regexes themselves, so that no address is used twice)
+  std::unordered_map<const Regex*, size_t> placed;
+  Regexes                                  held;
+
+  // the column's function, made when the first state needs it and made again
+  // only if the column has gained a regex since
+  std::shared_ptr<const ColumnRegexFn> fn;
 };
 using ColumnRegexTables = std::unordered_map<std::string, ColumnRegexes>;
 
@@ -227,6 +245,11 @@ struct MDFA {
   // every regex a column of the match can test, keyed by the column's
   // variable name (see collectColumnRegexes)
   ColumnRegexTables columnRegexes;
+
+  // the regex that each array-of-chars pattern is matched as where its column
+  // also holds regexes, translated once for the match (with the pattern, so
+  // that no address is used twice)
+  std::unordered_map<const Pattern*, std::pair<PatternPtr, RegexPtr>> arrayRegexes;
 
   // how much of the pattern table this match has cost to compile so far, and
   // how deep the construction is currently recursing. both are bounded --
@@ -272,6 +295,12 @@ extern const size_t matchLoadCells;
 // what a variable passed between the folded states of a match is charged as,
 // each time it is written out as a parameter or as an argument
 extern const size_t matchPassedVarCells;
+
+// what a regex pattern is charged as for each term it expands to
+// (expandedRegexSize), and what a state that tests a regex column is charged
+// for each result of the column's function that it has a case for
+extern const size_t matchRegexTermCells;
+extern const size_t matchRegexCaseCells;
 
 // the rows that a state can finish in (each row's result, by the index of
 // the state that finishes in it), found by walking each state reachable from
