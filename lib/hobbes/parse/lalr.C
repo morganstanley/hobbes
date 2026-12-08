@@ -693,6 +693,8 @@ public:
     }
   }
 
+  size_t steps() const { return this->n; }
+
   void assign(terminalset* s, const terminalset& ts) {
     count(ts.size());
     *s = ts;
@@ -983,8 +985,14 @@ void lalr1lookahead(parserdef* p) {
 }
 
 void lalr1lookahead(parserdef* p, const parserlimits& limits) {
+  size_t steps = 0;
+  lalr1lookahead(p, limits, &steps);
+}
+
+void lalr1lookahead(parserdef* p, const parserlimits& limits, size_t* steps) {
   lookaheadBudget b(limits.maxLookahead);
   apply(Follow(*p, transitionIndex(transitions(*p)), &b), p, &b);
+  *steps = b.steps();
 }
 
 parserdef lalr1parser(const grammar& g, terminal* s) {
@@ -1135,11 +1143,64 @@ inline bool referencesSym(const grammar& g, const item& i, terminal* t) {
   return in(t, nthRule(aggRules(g, i.agg), i.r)) || in(t, i.la);
 }
 
+// A conflict is described by the items of the state it was found in that
+// mention the terminal in conflict, each with its rule and its lookahead set.
+// The text of a grammar chooses all of that -- how many items the state has,
+// how long their rules and lookahead sets are, and how long a name is -- and
+// the description multiplies them: 5,000 empty rules that can all be reduced
+// before one terminal with a name of 100,000 characters, 198KB of `parse {}`
+// source, were described in 500MB (and several copies of it were made on the
+// way to the caller). So a description is cut to a fixed size, saying how much
+// of each thing was left out. (Its first line still names the terminal in
+// conflict once in full, so the whole is that size plus the length of one
+// name.)
+//
+// The conflicts of the grammars people write are far inside these: the one in
+// the README is two items with a lookahead set of one terminal, and a state of
+// a grammar over characters can look ahead to a few dozen of them (a rule is
+// as long as the string literals in it, but only what is around the read
+// position says where the parser is). At the bounds, a description is under
+// 150KB.
+static const size_t maxShownItems   = 20; // the items shown for a state
+static const size_t maxShownSymbols = 32; // the symbols shown of an item's rule, and of its lookahead set
+static const size_t maxShownNameLen = 64; // the characters shown of a symbol's name
+
+// does this item take part in the conflict on a terminal (rather than just mention it)?
+//   (it does if it can shift the terminal or be reduced before it)
+inline bool conflictsOn(const grammar& g, const item& i, terminal* t) {
+  const rule& r = nthRule(aggRules(g, i.agg), i.r);
+  return i.p == r.size() ? in(t, i.la) : (r[i.p] == t);
+}
+
 void compile_table_failure::print(std::ostream& out) const {
-  for (const auto &faileditem : this->faileditems) {
+  size_t n = 0;
+  for (const auto& faileditem : this->faileditems) {
     if (referencesSym(this->g, faileditem, this->t)) {
-      print(out, faileditem);
+      ++n;
     }
+  }
+
+  if (n <= maxShownItems) {
+    for (const auto& faileditem : this->faileditems) {
+      if (referencesSym(this->g, faileditem, this->t)) {
+        print(out, faileditem);
+      }
+    }
+  } else {
+    // there are too many to show: the items in conflict come first, then the ones that just mention the terminal
+    size_t shown = 0;
+    for (int conflicting = 1; conflicting >= 0 && shown < maxShownItems; --conflicting) {
+      for (const auto& faileditem : this->faileditems) {
+        if (shown == maxShownItems) {
+          break;
+        }
+        if (referencesSym(this->g, faileditem, this->t) && conflictsOn(this->g, faileditem, this->t) == (conflicting == 1)) {
+          print(out, faileditem);
+          ++shown;
+        }
+      }
+    }
+    out << "... (" << (n - shown) << ((n - shown) == 1 ? " more item)" : " more items)") << std::endl;
   }
 }
 
@@ -1157,41 +1218,78 @@ void endHighlight(std::ostream& out) {
   out.write(rstcmd, sizeof(rstcmd));
 }
 
+// a symbol's name, cut if it is long
+inline void showTerm(std::ostream& out, terminal* x) {
+  std::ostringstream ss;
+  x->show(ss);
+  const std::string n = ss.str();
+
+  if (n.size() <= maxShownNameLen) {
+    out << n;
+  } else {
+    out << n.substr(0, maxShownNameLen) << "...(" << (n.size() - maxShownNameLen) << " more)";
+  }
+}
+
 inline void showHLTerm(std::ostream& out, terminal* x, terminal* hx) {
   if (x == hx) {
     beginHighlight(out);
-    x->show(out);
+    showTerm(out, x);
     endHighlight(out);
   } else {
-    x->show(out);
+    showTerm(out, x);
   }
 }
 
 void compile_table_failure::print(std::ostream& out, const item& i) const {
-  i.agg->show(out);
+  showTerm(out, i.agg);
   out << " ->";
 
-  const rule& r = nthRule(aggRules(this->g, i.agg), i.r);
-  for (nat k = 0; k < r.size(); ++k) {
+  // a long rule is shown around its read position
+  const rule&  r  = nthRule(aggRules(this->g, i.agg), i.r);
+  const size_t p  = i.p;
+  const size_t k0 = (r.size() <= maxShownSymbols || p <= maxShownSymbols / 2) ? 0 : std::min(p - maxShownSymbols / 2, r.size() - maxShownSymbols);
+  const size_t k1 = std::min(r.size(), k0 + maxShownSymbols);
+
+  if (k0 > 0) {
+    out << " ... (" << k0 << " more)";
+  }
+  for (size_t k = k0; k < k1; ++k) {
     out << ' ';
-    if (k == i.p) {
+    if (k == p) {
       out << '#';
       showHLTerm(out, r[k], this->t);
     } else {
-      r[k]->show(out);
+      showTerm(out, r[k]);
     }
   }
-  if (i.p == r.size()) {
+  if (k1 < r.size()) {
+    out << " ... (" << (r.size() - k1) << " more)";
+  }
+  if (p == r.size()) {
     out << "#";
     out << " [";
-    if (!i.la.empty()) {
-      auto lat = i.la.begin();
-      showHLTerm(out, *lat, this->t);
-      ++lat;
-      while (lat != i.la.end()) {
+
+    // and a large lookahead set by its first terminals, and the one in conflict
+    size_t shown = 0;
+    bool   shownT = false;
+    for (auto* lat : i.la) {
+      if (shown == maxShownSymbols) {
+        break;
+      }
+      out << (shown > 0 ? ", " : "");
+      showHLTerm(out, lat, this->t);
+      shownT = shownT || lat == this->t;
+      ++shown;
+    }
+    if (shown < i.la.size()) {
+      if (!shownT && in(this->t, i.la)) {
         out << ", ";
-        showHLTerm(out, *lat, this->t);
-        ++lat;
+        showHLTerm(out, this->t, this->t);
+        ++shown;
+      }
+      if (shown < i.la.size()) {
+        out << ", ... (" << (i.la.size() - shown) << " more)";
       }
     }
     out << "]";

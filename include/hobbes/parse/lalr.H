@@ -280,6 +280,9 @@ void lalr1lookahead(parserdef* p);
 //    each terminal copied or merged, each step of a walk and each edge counts)
 void lalr1lookahead(parserdef* p, const parserlimits& limits);
 
+// the same, and saying how many steps it took (in *steps, when it returns), for a caller that bounds several parsers together
+void lalr1lookahead(parserdef* p, const parserlimits& limits, size_t* steps);
+
 // an ambiguity conflict on a particular terminal
 class ambiguity_conflict : public std::runtime_error {
 public:

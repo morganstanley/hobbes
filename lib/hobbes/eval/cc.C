@@ -805,6 +805,9 @@ size_t cc::parserMaxItems() const { return this->maxParserItems; }
 void cc::parserMaxLookahead(size_t f) { this->maxParserLookahead = f; }
 size_t cc::parserMaxLookahead() const { return this->maxParserLookahead; }
 
+void cc::parserMaxExprSize(size_t f) { this->maxParserExprSize = f; }
+size_t cc::parserMaxExprSize() const { return this->maxParserExprSize; }
+
 void cc::throwOnHugeRegexDFA(bool f) { this->shouldThrowOnHugeRegexDFA = f; }
 bool cc::throwOnHugeRegexDFA() const { return this-> shouldThrowOnHugeRegexDFA; }
 
