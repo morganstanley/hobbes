@@ -133,15 +133,64 @@ A ``match`` is charged, while it is being compiled:
   a column of the table as well, and about 110 such rows is the most that
   compiles, as it was before padding was charged);
 * a cell for each 64 characters of a record field's or variant constructor's
-  name, each time a decision or a padding wildcard copies it.
+  name, each time a decision or a padding wildcard copies it;
+* a cell (``matchPassedVarCells``) for each variable passed to a decision
+  that has been made a function of its own, each time it is written as a
+  parameter or as an argument. A decision becomes a function when several
+  paths lead to it or when it follows a hundred others written in line, and
+  it is passed every variable that it and the decisions after it use that is
+  not a global: the names in the results and guards of the rows it can still
+  reach, and the values the match has loaded. That is (such decisions and the
+  jumps to them) × (variables in use), so *N* rows over two columns that all
+  fall through to a last row naming *N* different variables cost about
+  *2.85·N²* cells: 625 such rows are 1.1 million and compile, and about 830
+  are the most that do. Where wildcards scattered through a wide table make
+  thousands of such decisions, a few names are enough: one table of 60 rows
+  and 12 columns, each cell a wildcard or a literal at random, made about
+  4,700 of them and cost 1.25 million cells for its tables and about 28,000
+  more for each variable that its last row's result named, so that it
+  compiled with 21 and was refused with 22 (another table of that shape will
+  have other numbers).
 
-Not charged, and so not bounded by this budget: ``where`` guard expressions
-(copied for each decision that reaches their row); what a regex column makes
-besides its tables (its switch, and the values it loads for captures); and
-the passes that turn the finished decision tree into
-an expression. A table compiled columnwise (``cc::buildColumnwiseMatches``,
-off by default and set only from C++) is compiled as one match per column and
-one to combine them, each with a budget of its own.
+The passes that turn the finished decision tree into an expression are not
+charged apart from that, because they write each decision once, and each
+row's result with it: what they write is linear in the decisions (which the
+tables charged above bound) and in the text of the rows. Three things are
+written more than once, and bounded all the same:
+
+* a row's result that is a constant or a single variable, at each place that
+  leads to it;
+* a ``where`` guard of 64 terms or fewer, in each decision that tests it. A
+  larger guard that more than one decision tests is written once, as a
+  function they call;
+* the switch that a table of 500 or more rows over primitive values is
+  lowered to, with those results of its rows that are 64 terms or fewer, for
+  each decision that leads to the table (each was charged for a table of
+  those rows). The function that finds the row is made once, and a larger
+  result that is reached more than once is written once, as a function.
+
+A function made for a shared decision, guard or result is not passed a
+variable that has the name of a global, and one that uses such a variable
+fails to type-check ("Cannot unify types"; it is never compiled to use the
+global instead). That has always been so for a row's result that several
+ordinary decisions lead to. It is new, and so can turn away a program that
+compiled before, in two cases, both over 64 terms:
+
+* a guard of more than 64 terms that more than one decision tests and that
+  uses a variable of an enclosing scope named like a global: a lambda
+  parameter, a ``let``, or a variable bound by a pattern of an enclosing
+  ``match`` (the variables of the match's own patterns are not affected);
+* a result of more than 64 terms in a table of 500 or more rows over
+  primitive values, reached more than once, that uses such a variable.
+
+Guards and results of 64 terms or fewer are written where they were before
+and are not affected.
+
+Not charged, and so not bounded by this budget: what a regex column makes
+besides its tables (its switch, and the values it loads for captures). A
+table compiled columnwise (``cc::buildColumnwiseMatches``, off by default and
+set only from C++) is compiled as one match per column and one to combine
+them, each with a budget of its own.
 
 The ``cc`` setters raise the regex budgets where a legitimate program needs
 more. These limits are on the reading and compiling side only; they do not
