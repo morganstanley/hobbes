@@ -806,101 +806,176 @@ MStatePtr makeVariantState(MDFA* dfa, const PatternRows& ps, size_t c) {
 
 // gather every regex a column can test, walking nested patterns in the same
 // order that deconstruction later assigns them names. Arrays of chars are
-// counted too, since regexNormalize turns them into regexes wherever a column
-// mixes them with real ones; those that cannot be so translated are left out
-// here (the column will fail the same way it does now if it comes to one).
-struct collectColumnRegexesF : public switchPattern<UnitV> {
-  ColumnRegexTables* out;
-  explicit collectColumnRegexesF(ColumnRegexTables* out) : out(out) { }
+// counted too, since a column that mixes them with real regexes matches them
+// as regexes; those that cannot be so translated are left out here (the
+// column will fail the same way it does now if it comes to one).
+//
+// A regex is worked on as a tree -- encoded as the key it is found by here,
+// and translated to states of the NFA that its column's function is made
+// from -- and as a tree it has as many terms as expandedRegexSize says, which
+// can be thousands for each character written ('E+' is 'E E*', so every '+'
+// around a group doubles it). rejectOversizedRegex bounds that for one regex.
+// Nothing bounded it for the regexes of a table together: 200 rows of 50
+// characters that each expand to 90,108 terms, just inside that bound, were an
+// NFA of 8 million states, and 2.8GB before the regex budgets had anything to
+// measure (ANT-2026-GXWPF3KL; one row of 2,000 such columns was 885MB of
+// keys). So each regex pattern written in a table is charged to the match
+// for the terms it expands to, matchRegexTermCells cells each, where it is
+// first met and before it is encoded. An array of chars is not: it expands to
+// two terms for each character and no more.
 
-  static void add(ColumnRegexTables* out, const std::string& name, const RegexPtr& r) {
-    ColumnRegexes& crs = (*out)[name];
-    rejectOversizedRegex(r);
-    const std::string k = regexKey(r);
-    if (crs.index.find(k) == crs.index.end()) {
-      crs.index[k] = crs.regexes.size();
-      crs.regexes.push_back(r);
-    }
+// the regex that an array-of-chars pattern is matched as in a column that
+// also holds regexes. It is translated once for the match and not at every
+// state that tests the column, so that every state has the same regex for it
+// and finds its place in the column by address (columnRegexIndex)
+static RegexPtr arrayRegex(MDFA* dfa, const PatternPtr& p) {
+  auto ar = dfa->arrayRegexes.find(p.get());
+  if (ar != dfa->arrayRegexes.end()) {
+    return ar->second.second;
   }
 
-  UnitV with(const MatchAny*)     const override { return unitv; }
-  UnitV with(const MatchLiteral*) const override { return unitv; }
-  UnitV with(const MatchRegex* x) const override { add(this->out, x->name(), x->value()); return unitv; }
-  UnitV with(const MatchArray* x) const override {
+  const MatchArray* ma = is<MatchArray>(p);
+  if (ma == nullptr) {
+    throw annotated_error(*p, "Internal error, can't normalize non-array match to regex");
+  }
+  PatternPtr rp = MatchRegex::toRegex(*ma);
+  RegexPtr   r  = is<MatchRegex>(rp)->value();
+
+  dfa->arrayRegexes[p.get()] = std::make_pair(p, r);
+  return r;
+}
+
+// the position of a regex among those its column can test, adding it to them
+// if it is not there (after collectColumnRegexes it should be, but
+// correctness only asks that every regex a state tests be among them).
+//
+// A regex is encoded the first time it is seen and found by its address from
+// then on. It used to be encoded at every state that tested it -- once here,
+// once more to find its row, and once again with every other regex of the
+// column when the column's function was asked for -- so that 250 states
+// testing a column of ten regexes that expand to 42,000 terms each spent 68
+// seconds on 4KB of text (ANT-2026-G97OGA1H).
+static size_t columnRegexIndex(MDFA* dfa, const std::string& colVar, const RegexPtr& r, bool written) {
+  ColumnRegexes& crs = dfa->columnRegexes[colVar];
+
+  auto placed = crs.placed.find(r.get());
+  if (placed != crs.placed.end()) {
+    return placed->second;
+  }
+
+  rejectOversizedRegex(r);
+  if (written) {
+    chargeTable(dfa, expandedRegexSize(r), matchRegexTermCells);
+  }
+
+  const std::string k = regexKey(r);
+  auto ki = crs.index.find(k);
+  size_t i = 0;
+  if (ki != crs.index.end()) {
+    i = ki->second;
+  } else {
+    i = crs.regexes.size();
+    crs.index[k] = i;
+    crs.regexes.push_back(r);
+    crs.fn.reset();
+  }
+
+  crs.placed[r.get()] = i;
+  crs.held.push_back(r);
+  return i;
+}
+
+static void collectColumnRegexes(MDFA* dfa, const PatternPtr& p) {
+  if (const MatchRegex* mr = is<MatchRegex>(p)) {
+    columnRegexIndex(dfa, mr->name(), mr->value(), true);
+  } else if (const MatchArray* ma = is<MatchArray>(p)) {
     try {
-      PatternPtr rp = MatchRegex::toRegex(*x);
-      add(this->out, x->name(), is<MatchRegex>(rp)->value());
+      columnRegexIndex(dfa, ma->name(), arrayRegex(dfa, p), false);
     } catch (std::exception&) {
     }
-    for (size_t i = 0; i < x->size(); ++i) {
-      switchOf(x->pattern(i), *this);
+    for (size_t i = 0; i < ma->size(); ++i) {
+      collectColumnRegexes(dfa, ma->pattern(i));
     }
-    return unitv;
-  }
-  UnitV with(const MatchRecord* x) const override {
-    for (size_t i = 0; i < x->size(); ++i) {
-      switchOf(x->pattern(i).second, *this);
+  } else if (const MatchRecord* mrec = is<MatchRecord>(p)) {
+    for (size_t i = 0; i < mrec->size(); ++i) {
+      collectColumnRegexes(dfa, mrec->pattern(i).second);
     }
-    return unitv;
+  } else if (const MatchVariant* mv = is<MatchVariant>(p)) {
+    collectColumnRegexes(dfa, mv->value());
   }
-  UnitV with(const MatchVariant* x) const override {
-    switchOf(x->value(), *this);
-    return unitv;
-  }
-};
+}
 
-void collectColumnRegexes(ColumnRegexTables* out, const PatternRows& ps) {
-  collectColumnRegexesF f(out);
+void collectColumnRegexes(MDFA* dfa, const PatternRows& ps) {
   for (const auto& r : ps) {
     for (const auto& p : r.patterns) {
-      switchOf(p, f);
+      collectColumnRegexes(dfa, p);
     }
   }
 }
 
-// the regexes tested at a column, extended (it should not need to be, after
-// collectColumnRegexes, but correctness only asks that every regex the state
-// tests be among them) with any not already there
-const ColumnRegexes& columnRegexesFor(MDFA* dfa, const std::string& colVar, const Regexes& rs) {
+// the function that matches every regex of a column: made once for the
+// match, when the first state that tests the column asks for it, with the
+// results that say each regex matched
+static std::shared_ptr<const ColumnRegexFn> columnRegexFn(MDFA* dfa, const std::string& colVar) {
   ColumnRegexes& crs = dfa->columnRegexes[colVar];
-  for (const auto& r : rs) {
-    collectColumnRegexesF::add(&dfa->columnRegexes, colVar, r);
+
+  if (!crs.fn) {
+    auto crf = std::make_shared<ColumnRegexFn>();
+    crf->fn = makeRegexFn(dfa->c, crs.regexes, dfa->rootLA);
+
+    crf->resultsOf.resize(crs.regexes.size());
+    for (const auto& rstate : crf->fn.rstates) {
+      for (auto rgx : rstate.second) {
+        if (rgx < crf->resultsOf.size()) {
+          crf->resultsOf[rgx].push_back(rstate.first);
+        }
+      }
+    }
+    crs.fn = crf;
   }
-  return crs;
+  return crs.fn;
+}
+
+// charge the match being compiled for the captured values that a state is
+// about to load for the rows a regex result selects (as any other load is
+// charged: see chargeLoads). Each is a 'let' in the expression the match
+// becomes, so more of them at once than an expression may nest levels are
+// refused here, before they are made, rather than when the match is finished.
+static void chargeCaptureLoads(MDFA* dfa, size_t loads) {
+  if (loads > maxExprNestingDepth) {
+    throw annotated_error(dfa->rootLA, "match expression is too complex to compile (" + str::from(loads) + " regex capture groups are bound at once, as that many nested levels, past the limit of " + str::from(maxExprNestingDepth) + ")");
+  }
+  chargeMatchTableCells(&dfa->tableCells, loads * matchLoadCells, dfa->rootLA);
 }
 
 MStatePtr makeRegexState(MDFA* dfa, const PatternRows& ps, size_t c) {
-  // remember the match-any rows, and which column regex each other row tests
-  std::set<size_t> matchAnyRows;
-  Regexes          rowRegexes;
-  for (size_t r = 0; r < ps.size(); ++r) {
-    if (const MatchRegex* mr = is<MatchRegex>(ps[r].patterns[c])) {
-      rowRegexes.push_back(mr->value());
-    } else if (is<MatchAny>(ps[r].patterns[c]) != nullptr) {
-      matchAnyRows.insert(r);
-      rowRegexes.push_back(RegexPtr());
-    } else {
-      throw annotated_error(*ps[r].patterns[c], "Internal error, invalid pattern table received");
-    }
-  }
-
   std::string switchVar = ps[0].patterns[c]->name();
 
-  Regexes testedRegexes;
-  for (const auto& r : rowRegexes) {
-    if (r) { testedRegexes.push_back(r); }
-  }
-  const ColumnRegexes& colRegexes = columnRegexesFor(dfa, switchVar, testedRegexes);
-
+  // remember the match-any rows, and which column regex each other row tests
+  // (an array of chars beside the regexes is tested as the regex it spells)
+  std::set<size_t>    matchAnyRows;
+  std::vector<bool>   testsRegex(ps.size(), false);
   std::vector<size_t> rowRegexIdx(ps.size(), 0);
   for (size_t r = 0; r < ps.size(); ++r) {
-    if (rowRegexes[r]) {
-      rowRegexIdx[r] = colRegexes.index.find(regexKey(rowRegexes[r]))->second;
+    const PatternPtr& p = ps[r].patterns[c];
+
+    if (const MatchRegex* mr = is<MatchRegex>(p)) {
+      testsRegex[r]  = true;
+      rowRegexIdx[r] = columnRegexIndex(dfa, switchVar, mr->value(), true);
+    } else if (is<MatchArray>(p) != nullptr) {
+      testsRegex[r]  = true;
+      rowRegexIdx[r] = columnRegexIndex(dfa, switchVar, arrayRegex(dfa, p), false);
+    } else if (is<MatchAny>(p) != nullptr) {
+      matchAnyRows.insert(r);
+    } else {
+      throw annotated_error(*p, "Internal error, invalid pattern table received");
     }
   }
 
   // make (or reuse) the function that matches every regex in this column
-  CRegexes regexFn = makeRegexFn(dfa->c, colRegexes.regexes, dfa->rootLA);
+  // (held here: the states made below can come back to the column)
+  const std::shared_ptr<const ColumnRegexFn> colFn   = columnRegexFn(dfa, switchVar);
+  const CRegexes&                            regexFn = colFn->fn;
 
   // open a char array on the match value (usually this will be a no-op)
   // then call the regex function to get the set of continuation rows to follow and a buffer for captured data
@@ -925,19 +1000,43 @@ MStatePtr makeRegexState(MDFA* dfa, const PatternRows& ps, size_t c) {
 
   // each result of the column function selects the rows here whose regex it
   // matched; results that select the same rows lead to the same state, and a
-  // result that selects none of them is the same as no match at all
+  // result that selects none of them is the same as no match at all.
+  //
+  // The results are those of every regex in the column, not of the rows that
+  // are here, and regexes that can match together have a result for each
+  // combination of them that does: eleven of the form '.*a.*' have 2,048,
+  // and 1,024 of those select a row that tests one of the eleven. So what is
+  // made here is not bounded by the rows of the state, and none of it was
+  // charged: 1,600 states with one such row each made 1.6 million switch
+  // cases, for 6,402 cells, and took 1.5GB to read from 42KB of text
+  // (ANT-2026-GMV9SUBQ). Each row that a result selects is charged before it
+  // is noted, as a row with no columns is (a quarter of a cell), and each
+  // result that selects any is charged matchRegexCaseCells before a case is
+  // made for it. Only the results that select a row here are visited: a row
+  // brings the results of its own regex (ColumnRegexFn::resultsOf).
   using MatchedRows = std::vector<size_t>;
-  std::map<MatchedRows, std::vector<size_t>> resultsByRows;
-  for (const auto& rstate : regexFn.rstates) {
-    MatchedRows rows;
-    for (size_t r = 0; r < ps.size(); ++r) {
-      if (rowRegexes[r] && rstate.second.count(rowRegexIdx[r]) > 0) {
-        rows.push_back(r);
+
+  size_t selections = 0;
+  for (size_t r = 0; r < ps.size(); ++r) {
+    if (testsRegex[r]) {
+      selections += colFn->resultsOf[rowRegexIdx[r]].size();
+    }
+  }
+  chargeTable(dfa, selections, 0);
+
+  std::map<size_t, MatchedRows> rowsByResult;
+  for (size_t r = 0; r < ps.size(); ++r) {
+    if (testsRegex[r]) {
+      for (auto result : colFn->resultsOf[rowRegexIdx[r]]) {
+        rowsByResult[result].push_back(r);
       }
     }
-    if (!rows.empty()) {
-      resultsByRows[rows].push_back(rstate.first);
-    }
+  }
+  chargeTable(dfa, rowsByResult.size(), matchRegexCaseCells);
+
+  std::map<MatchedRows, std::vector<size_t>> resultsByRows;
+  for (auto& rr : rowsByResult) {
+    resultsByRows[rr.second].push_back(rr.first);
   }
 
   // based on the match result, branch to a reduced table
@@ -946,12 +1045,34 @@ MStatePtr makeRegexState(MDFA* dfa, const PatternRows& ps, size_t c) {
     // the rows this result matched and every match-any row, charged before they are copied
     chargeTable(dfa, rr.first.size() + matchAnyRows.size(), ps[0].patterns.size() - 1);
 
+    // the captured data to load: that of every regex matched here, in row
+    // order (charged before it is unpacked, with each name that is copied)
+    std::vector<size_t> unpack;
+    std::set<size_t>    unpacked;
+    size_t              loads = 0;
+    for (const auto& r : rr.first) {
+      if (unpacked.insert(rowRegexIdx[r]).second) {
+        unpack.push_back(rowRegexIdx[r]);
+
+        auto cvars = regexFn.captureVarsAt.find(rowRegexIdx[r]);
+        if (cvars != regexFn.captureVarsAt.end()) {
+          loads += cvars->second.size();
+          for (const auto& vn : cvars->second) {
+            chargeName(dfa, vn);
+          }
+        }
+      }
+    }
+    chargeCaptureLoads(dfa, loads);
+
+    CVarDefs cvds;
+    for (auto rgx : unpack) {
+      CVarDefs rcvds = unpackCaptureVars(switchVar, rcaptureVar, regexFn, rgx, dfa->rootLA);
+      cvds.insert(cvds.end(), rcvds.begin(), rcvds.end());
+    }
+
     PatternRows ktbl;
     auto anyr = matchAnyRows.begin();
-
-    // the captured data to load: that of every regex matched here, in row order
-    CVarDefs cvds;
-    std::set<size_t> unpacked;
 
     for (const auto& r : rr.first) {
       // all match-any values prior to this row must take priority
@@ -961,11 +1082,6 @@ MStatePtr makeRegexState(MDFA* dfa, const PatternRows& ps, size_t c) {
 
       // then we've matched this row at this column
       copyRowWithoutColumn(&ktbl, ps[r], c);
-
-      if (unpacked.insert(rowRegexIdx[r]).second) {
-        CVarDefs rcvds = unpackCaptureVars(switchVar, rcaptureVar, regexFn, rowRegexIdx[r], dfa->rootLA);
-        cvds.insert(cvds.end(), rcvds.begin(), rcvds.end());
-      }
     }
 
     // include all trailing match-any rows at the end of this reduced table
@@ -975,12 +1091,26 @@ MStatePtr makeRegexState(MDFA* dfa, const PatternRows& ps, size_t c) {
 
     // in this case, follow this continuation and load variables for it
     stateidx_t nextState = makeDFAState(dfa, ktbl);
+
+    // A state that several results lead to is written once, as a function
+    // they call -- except a table lowered to a primitive match, whose switch
+    // is written where it is led to from (see liftDFAExpr), on the ground
+    // that whatever leads to it was charged for a table of its rows. The
+    // results past the first here were not, so each is charged for that
+    // table now, as built and as kept.
+    const bool   rewritten = cvds.empty() && dfa->states[nextState]->isPrimMatchRoot;
+    const size_t ktblCols  = std::max<size_t>(1, ps[0].patterns.size() - 1);
+
     if (!cvds.empty()) {
       nextState = addState(dfa, MStatePtr(new LoadVars(cvds, nextState)));
     }
     // (the state was made with one reference; each further result that
     // jumps to it is another)
     for (size_t i = 0; i < rr.second.size(); ++i) {
+      if (i > 0 && rewritten) {
+        chargeTable(dfa, ktbl.size(), ktblCols);
+        chargeTable(dfa, ktbl.size(), ktblCols);
+      }
       sjmps.push_back(SwitchVal::Jump(PrimitivePtr(new Int(static_cast<int>(rr.second[i]), dfa->rootLA)), nextState));
       if (i > 0) {
         addRef(dfa, nextState);
@@ -989,10 +1119,7 @@ MStatePtr makeRegexState(MDFA* dfa, const PatternRows& ps, size_t c) {
   }
 
   // otherwise if we didn't match anything, branch to a default table containing just the match-any states (if applicable)
-  // (charged before it is made, like the tables above. That is all of this
-  //  state that is charged: the copy of the table that regexNormalize makes
-  //  for it is the size of the table the state keeps, which is; the map of
-  //  results to rows above and the switch case made for each result are not)
+  // (charged before it is made, like the tables above)
   chargeTable(dfa, matchAnyRows.size(), ps[0].patterns.size() - 1);
   PatternRows def;
   for (auto r : matchAnyRows) {
@@ -1022,31 +1149,23 @@ struct makeSuccStateF : public switchPattern<MStatePtr> {
   }
 
   MStatePtr with(const MatchLiteral*) const override { return makeLiteralState(dfa, ps, c); }
-  MStatePtr with(const MatchRegex*)   const override { return makeRegexState(dfa, regexNormalize(ps, c), c); }
+  MStatePtr with(const MatchRegex*)   const override { return makeRegexState(dfa, ps, c); }
   MStatePtr with(const MatchRecord*)  const override { return makeRecordState(dfa, ps, c); }
   MStatePtr with(const MatchVariant*) const override { return makeVariantState(dfa, ps, c); }
 
   // if we have a 'match array' column but it's got a regex somewhere, then we actually
   // need to apply regex match logic (otherwise we can match as an array)
+  // (makeRegexState reads an array of chars in the column as the regex that
+  // spells it, which is what allows literal matches and regex matches to be
+  // mixed in a single column; it does that row by row, without a copy of the
+  // table made for it)
   MStatePtr with(const MatchArray*) const override {
     for (const auto &p : ps) {
       if (is<MatchRegex>(p.patterns[c]) != nullptr) {
-        return makeRegexState(dfa, regexNormalize(ps, c), c);
+        return makeRegexState(dfa, ps, c);
       }
     }
     return makeArrayState(dfa, ps, c);
-  }
-
-  // normalize patterns in an entire column into regular expressions
-  // (this allows mixing of literal matches and regex matches in a single column)
-  static PatternRows regexNormalize(const PatternRows& ps, size_t c) {
-    PatternRows nps = ps;
-    for (auto &np : nps) {
-      if (const MatchArray* ma = is<MatchArray>(np.patterns[c])) {
-        np.patterns[c] = MatchRegex::toRegex(*ma);
-      }
-    }
-    return nps;
   }
 };
 
@@ -1534,13 +1653,31 @@ stateidx_t makeColPivotDFAState(MDFA* dfa, const PatternRows& ps) {
 //   * every variable that a state folded into a function takes as a
 //     parameter, and that a call to one passes as an argument, as
 //     matchPassedVarCells cells (chargePassedVars), when the finished DFA is
-//     lifted to an expression.
+//     lifted to an expression;
+//   * every term that a regex pattern written in the table expands to, as
+//     matchRegexTermCells cells, before the regex is encoded
+//     (columnRegexIndex);
+//   * what a state that tests a regex column makes besides its successor
+//     tables (makeRegexState): each row that a result of the column's
+//     function selects, as a row with no columns; each result that selects
+//     any, as matchRegexCaseCells cells for the switch case it becomes; each
+//     captured value loaded for the rows a result selects, as any other load
+//     (and its name, as any other name); and, where several results lead to
+//     one table that is lowered to a primitive match, that table again for
+//     each result past the first.
 //
 // And these are not, so the count is not of everything a match costs:
 //
-//   * what makeRegexState makes besides its successor tables: the map from
-//     each result of the column's regex function to the rows it selects, and
-//     a switch case for each (ANT-2026-GMV9SUBQ);
+//   * the three values every state that tests a regex column loads (the
+//     string as an array, the capture buffer and the result of the column's
+//     function): the state was charged for its table, of at least a cell;
+//   * an array of chars in a column that it shares with regexes, which is
+//     matched as a regex of two terms for each of its characters;
+//   * what the column's function costs to make. That is the business of the
+//     regex budgets in regex.C; what this count adds to them is that the
+//     regexes of one match cannot expand to more than a million terms between
+//     them (maxMatchTableCells / matchRegexTermCells), so that the NFA those
+//     budgets measure is no larger than that when they first see it;
 //   * the sub-matches of a table compiled columnwise (below);
 //   * the rest of lifting the DFA to an expression. That is not charged
 //     because it is held to writing each state once, and each row's guard
@@ -1604,6 +1741,30 @@ stateidx_t makeColPivotDFAState(MDFA* dfa, const PatternRows& ps) {
 //     before, when the environment was asked about each name at every fold),
 //     and 830 rows, the most that fit, 1.4s (3.9s before).
 //
+//   * a term of a regex, by count rather than by measurement: the key a
+//     regex is found by is 4 to 8 bytes a term, kept twice, and the NFA of
+//     its column up to a state for each term, of ~200 bytes and the sets it
+//     holds -- 150 to 500 bytes, so the two cells it is charged are generous.
+//     They are chosen for what they stop: the regexes of one match at a
+//     million terms, where the report that asked for the bound
+//     (ANT-2026-GXWPF3KL) measured ~290MB at half a million terms and ~530MB
+//     at a million for the costliest shape it found, columns of wide
+//     character classes. (Not measured again here. Eleven rows of the
+//     report's own shape, 991,188 terms, are read in 0.6s and then refused
+//     for the epsilon closure of their NFA; a twelfth is refused here.)
+//     A table of 1,000 rows of 65-character regexes is 262,000 cells;
+//   * a switch case made for a result of a regex column's function, ~0.9KB
+//     by the report of them (ANT-2026-GMV9SUBQ: 1,507MB for 1.64 million
+//     cases, with the copy the parser makes; not measured again here), and
+//     each is charged a quarter cell more for the row it selects and a cell
+//     for each variable passed to the state it calls. It is charged eight
+//     cells, as a load is, which is more than that memory asks: 300 rows of
+//     the report's shape (307,200 cases) took 3.1s to read at four, and a
+//     match is meant to be refused before it has taken that long. At eight a
+//     match that spends its budget on these makes about 215,000 of them: 210
+//     such rows are read in 1.2s, most of it making the column's function,
+//     and 215 are refused;
+//
 // With loads at 8 and padding at 4 the shapes of the reports stopped at a few
 // hundred MB wherever they were refused: generated at sizes from 4KB to 120KB
 // of text, the worst peaked at 410MB before its refusal (3,000 literals
@@ -1615,8 +1776,9 @@ stateidx_t makeColPivotDFAState(MDFA* dfa, const PatternRows& ps) {
 // quarter throughout it would have been 8 million); by the rates above, a
 // match of guarded rows that only just fits is ~360MB.
 //
-// Against what programs do: booting `hi` compiles 655 matches, the costliest
-// 143 cells. The test suite compiles 101,234, and all but two cost under
+// Against what programs do (counted before regexes were charged, for which
+// see below): booting `hi` compiles 655 matches, the costliest 143 cells. The
+// test suite compiles 101,234, and all but two cost under
 // 10,000. Those two are Matching/largeMatchTableCompileTime at ~445,000 (it
 // kept 216,525 of the old million, so it stands where it did, at 22% of the
 // budget) and Matching/matchDFADepthBoundaryFromOneRow, which is built to sit
@@ -1636,6 +1798,16 @@ stateidx_t makeColPivotDFAState(MDFA* dfa, const PatternRows& ps) {
 // each variable that its last row's result named, so that it compiled with
 // 21 and was refused with 22 (which took 1.7s to read before).
 //
+// What regexes are charged is smaller again. Booting `hi` compiles one match
+// that tests them, now its costliest at 153 cells: 104 for the terms of its
+// regexes, 16 for two cases. Of the 251 such matches the test suite compiles,
+// the costliest for its terms is 77,112 cells (a regex written to be refused
+// for the epsilon closure of its NFA), and all but one are charged under
+// 2,600 for cases and selected rows together: largeMatchTableCompileTime,
+// whose 200 regexes are charged 5,916 for their terms, 73,352 for 9,169 cases
+// and 2,352 for the rows those select, and so stands at 618,145 cells, 31% of
+// the budget.
+//
 // The budget belongs to one match, and a table compiled columnwise
 // (buildColumnwiseMatches, which is off unless the host turns it on) is not
 // one match: makeColRowsetCalcExpr compiles a match for each column and one
@@ -1649,6 +1821,8 @@ stateidx_t makeColPivotDFAState(MDFA* dfa, const PatternRows& ps) {
 const size_t maxMatchTableCells = 2000000;
 const size_t matchLoadCells     = 8;
 const size_t matchPassedVarCells = 1;
+const size_t matchRegexTermCells = 2;
+const size_t matchRegexCaseCells = 8;
 static const size_t maxMatchDFADepth   = 1000;
 
 void chargeMatchTableCells(size_t* charged, size_t cells, const LexicalAnnotation& la) {
@@ -1719,7 +1893,7 @@ stateidx_t makeDFA(MDFA* dfa, const PatternRows& ps, const LexicalAnnotation& la
   dfa->rootLA = la;
 
   // every regex column is matched by one function, over all of its regexes
-  collectColumnRegexes(&dfa->columnRegexes, ps);
+  collectColumnRegexes(dfa, ps);
 
   // start by adding 0-ref states and placeholder parameters for each final expression
   std::vector<stateidx_t> finalStates;

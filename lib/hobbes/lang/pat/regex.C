@@ -288,7 +288,17 @@ const size_t maxRegexTerms = 1000;
 // multiple of its term count here (a group is expanded at most once per '+'
 // applied to it); nothing legitimate approaches this bound, and a regex that
 // does could not compile in reasonable time even if it were allowed to.
+//
+// A capture group's name is part of that size. The name is written out again
+// wherever the group is: into the cache key and onto an NFA state once for
+// each path to the group, so that a 99,000 character name under 13 nested '+'
+// was one term of 81,916 and an 811MB key (ANT-2026-4B3H57QG). A group
+// therefore counts as a term and one more for each regexNameCharsPerTerm
+// characters of its name -- the key spends about that many bytes on a term
+// anyway -- which leaves a name of ordinary length free and holds the key and
+// the NFA's markers to a few bytes for each term counted, whatever the names.
 const size_t maxRegexExpandedSize = 100000;
+static const size_t regexNameCharsPerTerm = 8;
 
 struct TermBudget {
   size_t taken = 0;
@@ -480,7 +490,8 @@ str::seq bindingNames(const RegexPtr& rgx) {
 // its two uses, so this can be exponentially larger than the term count; it is
 // computed here in one pass over the distinct nodes by remembering each node's
 // size the first time it is reached, and saturated at size_t's max so the sum
-// cannot itself overflow on the way to being rejected.
+// cannot itself overflow on the way to being rejected. (The characters of a
+// capture group's name are counted with the group: see maxRegexExpandedSize.)
 struct expandedSizeF : public switchRegex<size_t> {
   std::unordered_map<const Regex*, size_t>* memo;
   explicit expandedSizeF(std::unordered_map<const Regex*, size_t>* memo) : memo(memo) { }
@@ -505,7 +516,7 @@ struct expandedSizeF : public switchRegex<size_t> {
   size_t with(const RStar* x)         const override { return satAdd(1, sizeOf(x->v)); }
   size_t with(const REither* x)       const override { return satAdd(1, satAdd(sizeOf(x->lhs), sizeOf(x->rhs))); }
   size_t with(const RSeq* x)          const override { return satAdd(1, satAdd(sizeOf(x->lhs), sizeOf(x->rhs))); }
-  size_t with(const RBind* x)         const override { return satAdd(1, sizeOf(x->def)); }
+  size_t with(const RBind* x)         const override { return satAdd(1 + (x->var.size() / regexNameCharsPerTerm), sizeOf(x->def)); }
 };
 
 size_t expandedRegexSize(const RegexPtr& rgx) {
@@ -784,9 +795,11 @@ static const size_t maxEpsClosureStates = 2000000;
 // reaches the end of a chain of eps edges before it closes over anything, so
 // a budget on what the closures hold cannot speak until the deepest frame is
 // already on the stack, and each frame carries a set of its own. The NFA can
-// have as many states as maxRegexExpandedSize allows, which is far more chain
-// than a stack holds. (The DFA walk in disambiguate() was made iterative for
-// the same reason.)
+// have as many states as the regexes of a column expand to terms -- up to
+// maxRegexExpandedSize for each of them, and for all of them together what
+// the match they are written in can be charged for (matchRegexTermCells in
+// dfa.C) -- which is far more chain than a stack holds. (The DFA walk in
+// disambiguate() was made iterative for the same reason.)
 //
 // Order is preserved exactly, and that matters because eps edges can form
 // cycles: a state on a cycle is combined while a state that reaches it is
@@ -974,7 +987,43 @@ state dfaState(const cc* c, const NFA& nfa, Nss2Ds* nss2ds, DFA* dfa, std::vecto
 // hugeRegexDFACompilesWithoutQuadraticBlowup) costs 1.32M steps and ordinary
 // regexes cost thousands, so triple the former still rejects the reported
 // input at an eighth of its budgeted run.
+//
+// The steps above count sets of numbers. A state of the DFA also takes a copy
+// of every capture marker of the NFA states collapsed into it, and a marker
+// is the group's name, as a string in a set: nothing counted those, so the
+// 8,193 states of '.*(?<n>a)............' each held the name, and held it
+// again in the minimized DFA, whatever its length -- 2.4GB for a name of
+// 98,304 characters (ANT-2026-4B3H57QG). A marker copied into a state is
+// charged to the same budget, as markerDisambiguationSteps steps and one more
+// for each character of its name, so that the names a DFA holds before it is
+// minimized come to no more than 4MB and its markers to no more than 250,000
+// (about 20MB of set nodes, and as much again in each of the two copies
+// that minimizing makes). Against what programs do: the one captured regex
+// that booting `hi` compiles is charged 166 steps for its markers, and of
+// those the test suite compiled before this was charged the most was 2,380
+// (8,721 for one more, which the suite expects to be refused for its states),
+// so they have the budget nearly whole.
 static const size_t maxDisambiguationSteps = 4000000;
+static const size_t markerDisambiguationSteps = 16;
+
+static void checkDisambiguationSteps(size_t steps) {
+  if (steps > maxDisambiguationSteps) {
+    throw std::runtime_error("regex is too complex to compile (needs more than " + str::from(maxDisambiguationSteps) + " determinization steps)");
+  }
+}
+
+// add the capture markers of an NFA state to those of the DFA state it is
+// collapsed into, counting each one that is copied
+static void addMarkers(srcmarkers* to, const srcmarkers& from, size_t* steps) {
+  for (const auto& m : from) {
+    str::set& names = (*to)[m.first];
+    for (const auto& v : m.second) {
+      if (names.insert(v).second) {
+        *steps += markerDisambiguationSteps + v.size();
+      }
+    }
+  }
+}
 
 void disambiguate(const cc* c, const NFA& nfa, DFA* dfa, RStates* rstates) {
   // determine eps* for this NFA
@@ -1008,9 +1057,7 @@ void disambiguate(const cc* c, const NFA& nfa, DFA* dfa, RStates* rstates) {
     // for each case, we'll go to a set of NFA states
     const CharRanges crs = usedCharRanges(nfa, ss);
     steps += ss.size() * (crs.size() + 1);
-    if (steps > maxDisambiguationSteps) {
-      throw std::runtime_error("regex is too complex to compile (needs more than " + str::from(maxDisambiguationSteps) + " determinization steps)");
-    }
+    checkDisambiguationSteps(steps);
     for (const auto& cr : crs) {
       stateset nss = nfaTransition(nfa, ec, ss, cr, &steps);
       auto ns = dfaState(c, nfa, &nss2ds, dfa, &pending, nss);
@@ -1030,13 +1077,12 @@ void disambiguate(const cc* c, const NFA& nfa, DFA* dfa, RStates* rstates) {
     }
 
     // our DFA state begins/ends subrange recording for each collapsed NFA state
+    // (checked after each NFA state rather than after all of them: one state
+    //  of the DFA can collapse every state of the NFA)
     for (state s : ss) {
-      for (const auto& b : nfa[s].begins) {
-        (*dfa)[result].begins[b.first].insert(b.second.begin(), b.second.end());
-      }
-      for (const auto& e : nfa[s].ends) {
-        (*dfa)[result].ends[e.first].insert(e.second.begin(), e.second.end());
-      }
+      addMarkers(&(*dfa)[result].begins, nfa[s].begins, &steps);
+      addMarkers(&(*dfa)[result].ends,   nfa[s].ends,   &steps);
+      checkDisambiguationSteps(steps);
     }
   }
 }
@@ -1308,6 +1354,16 @@ void makeExprDFAFunc(cc* c, const std::string& fname, const MonoTypePtr& capture
       rootLA
     );
 
+  // nothing between here and the compiler measures this function: it is not
+  // what the parser returns, and no grammar action is handed it. Everything
+  // that handles it recurs through its levels all the same (the markers of a
+  // state are a 'let' each, around the state's range tests), so it is held to
+  // the depth any expression is, before it is defined
+  const size_t depth = nestingDepth(fndef);
+  if (depth > maxExprNestingDepth) {
+    throw std::runtime_error("regex is too complex to compile (the expression its DFA is compiled as nests " + str::from(depth) + " levels deep, past the limit of " + str::from(maxExprNestingDepth) + ")");
+  }
+
   c->define(fname, assume(fndef, qualtype(qarrT->constraints(), functy(list(captureTy, arrT, primty("long"), primty("long"), primty("int")), primty("int"))), rootLA));
 }
 
@@ -1385,6 +1441,101 @@ static size_t dfaTransitions(const DFA& dfa) {
 // one with captures is rejected. The bounds are cc settings, so a caller that
 // wants a larger captured regex compiled, and will wait for it, can raise
 // them.
+//
+// States and transitions are not all of the expression, though. Each marker
+// in a state -- a capture group that begins or ends there -- is an assignment
+// to a field of the capture record, written as a 'let' around the rest of the
+// state, and neither budget counted them: 300 empty groups are a DFA of 4
+// states and 3 transitions whose first state is 600 nested lets, and since
+// the regexes of a match column share one function, forty rows of them are
+// 24,000 (ANT-2026-SEQXAB8P: minutes to type from 2.6KB of text, and from
+// 104KB the stack ran out in the compiler, which nothing had measured the
+// function for). What the markers cost to type was measured on an arm64
+// release build over DFAs of 4 to 944 states, with up to 3,836 markers and
+// 3,200 fields, as the time cc::define took. It came to two terms, beside
+// the ~270us a state and ~30us a transition that such a DFA costs there
+// without them:
+//
+//   * ~6us for each pair of markers in one state, that is for the square of
+//     each state's count, summed (every 'let' is a scope that the constraints
+//     of those inside it are carried through): 300 markers in one state took
+//     0.52s, 480 took 1.4s, and 3,836 spread 60 to a state took 1.2s;
+//   * ~0.2us for each field of the capture record times each other field
+//     and each transition (every field is a constraint on the record, and
+//     costs in proportion to the expression): 1,600 fields took 0.5s beyond
+//     the first term, 3,200 took 1.6s, and 80 fields in front of 1,365 more
+//     transitions took 18ms more.
+//
+// So the markers are charged to the transition budget, as the transitions
+// they cost as much as: one for each captureNestingPerTransition pairs of
+// markers in a state, and one for each captureFieldsPerTransition of fields x
+// (fields + transitions). Those rates are about a fifth of what was measured
+// (a transition's worth of time is ~5 of the first and ~150 of the second),
+// deliberately. At the measured rates a table that is inside the state budget
+// would be refused for its fields alone -- 30 rows of 30 one-character groups
+// are 935 states, 934 transitions and 1,800 fields, and type in a second --
+// and at these it is charged 5,062. Where markers pile up in the states that
+// the rows of a table share, because all of them begin with the same groups,
+// 60 rows of four such groups are charged 1,420. What the default budget of
+// 10,000 then stops at is about 250,000 pairs or 10 million field products,
+// one to three seconds: 500 markers in one state, about 175 groups of the
+// form '(?<x>.*)' in a row (170 compile in about three seconds, 176 are
+// refused), or 3,100 fields. A regex without capture groups
+// has no markers and is charged nothing; where its DFA goes is decided
+// exactly as before.
+//
+// Against what programs do: the one captured regex that booting `hi` compiles
+// is charged nothing (8 markers), and the costliest that the test suite
+// made before this was charged 37 (129 markers, one to a state, in a DFA
+// built to be wide, which is refused for its transitions).
+//
+// However the budget is set, no state may hold as many markers as an
+// expression may nest levels: that is refused before the lets are made (they
+// are taken apart recursively as well), and makeExprDFAFunc measures the
+// finished function, range tests and all, before it defines it.
+static const size_t captureNestingPerTransition = 25;
+static const size_t captureFieldsPerTransition  = 1000;
+
+static size_t satMul(size_t a, size_t b) {
+  return (b != 0 && a > std::numeric_limits<size_t>::max() / b) ? std::numeric_limits<size_t>::max() : (a * b);
+}
+
+struct DFAMarkers {
+  size_t count       = 0; // markers in all states
+  size_t mostAtOnce  = 0; // the most in any one state
+  size_t nestingWork = 0; // the sum over states of the square of the markers in each
+};
+
+static size_t markerCount(const srcmarkers& ms) {
+  size_t n = 0;
+  for (const auto& m : ms) {
+    n += m.second.size();
+  }
+  return n;
+}
+
+static DFAMarkers dfaMarkers(const DFA& dfa) {
+  DFAMarkers r;
+  for (const auto& s : dfa) {
+    const size_t k = markerCount(s.begins) + markerCount(s.ends);
+    r.count       = expandedSizeF::satAdd(r.count, k);
+    r.mostAtOnce  = std::max(r.mostAtOnce, k);
+    r.nestingWork = expandedSizeF::satAdd(r.nestingWork, satMul(k, k));
+  }
+  return r;
+}
+
+// what the capture markers of a DFA add to its expression, in transitions
+static size_t captureTransitions(const DFAMarkers& markers, const MonoTypePtr& captureTy, size_t transitions) {
+  const Record* cr     = is<Record>(captureTy);
+  const size_t  fields = (cr != nullptr) ? cr->members().size() : 0;
+
+  return expandedSizeF::satAdd(
+    markers.nestingWork / captureNestingPerTransition,
+    satMul(fields, expandedSizeF::satAdd(fields, transitions)) / captureFieldsPerTransition
+  );
+}
+
 void makeDFAFunc(cc* c, const std::string& fname, const MonoTypePtr& captureTy, const DFA& dfa, const LexicalAnnotation& rootLA) {
   const size_t maxStates      = c->regexMaxExprDFASize();
   const size_t maxTransitions = c->regexMaxExprDFATransitions();
@@ -1394,7 +1545,16 @@ void makeDFAFunc(cc* c, const std::string& fname, const MonoTypePtr& captureTy, 
   const bool   underStates = dfa.size() < maxStates;
   const size_t transitions = (underStates || !isUnit(captureTy)) ? dfaTransitions(dfa) : 0;
 
-  if (underStates && transitions < maxTransitions) {
+  // and the markers only for a regex that has capture groups
+  const DFAMarkers markers  = isUnit(captureTy) ? DFAMarkers() : dfaMarkers(dfa);
+  const size_t     captures = captureTransitions(markers, captureTy, transitions);
+
+  if (markers.mostAtOnce >= maxExprNestingDepth) {
+    throw std::runtime_error(
+      "regex is too complex to compile (" + str::from(markers.mostAtOnce) + " of its capture groups begin or end at one position, "
+      "which is as many nested levels in the expression it is compiled as, past the limit of " + str::from(maxExprNestingDepth) + ")"
+    );
+  } else if (underStates && expandedSizeF::satAdd(transitions, captures) < maxTransitions) {
     makeExprDFAFunc(c, fname, captureTy, dfa, rootLA);
   } else if (isUnit(captureTy)) {
     makeInterpDFAFunc(c, fname, captureTy, dfa, rootLA);
@@ -1402,6 +1562,7 @@ void makeDFAFunc(cc* c, const std::string& fname, const MonoTypePtr& captureTy, 
     throw std::runtime_error(
       "regex is too complex to compile (its capture groups require it to be compiled as an expression, "
       "but its DFA has " + str::from(dfa.size()) + " states and " + str::from(transitions) + " transitions, "
+      "and " + str::from(markers.count) + " capture markers that cost as much as " + str::from(captures) + " more, "
       "past the " + str::from(maxStates) + " states or " + str::from(maxTransitions) + " transitions "
       "an expression may hold)"
     );
