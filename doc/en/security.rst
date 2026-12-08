@@ -112,6 +112,22 @@ read (or compile) fails with an error at a fixed limit rather than running on:
        may nest levels (1,000 elements or fields, about 8,000 characters); a
        decision made a function of its own that nests more than 1,000 levels
        (below)
+   * - The parsers generated for ``parse {}`` grammars, counted over all of
+       the grammars in one read together
+     - 4,000,000 nodes of generated expression, estimated from the parse
+       table before any is made: the estimate counts the stack values each
+       entry of the table passes and the reduce expression each one holds,
+       and what is generated has measured up to 1.3 times it and can be at
+       most about twice it (``cc::parserMaxExprSize``); 500,000 items in their LR(0) states
+       (``cc::parserMaxItems``); 5,000,000 steps to find their lookahead
+       (``cc::parserMaxLookahead``). One grammar's states may also have stack
+       depths that sum to no more than 100,000
+       (``cc::parserMaxStackDepthSum``)
+   * - The description of a conflict in a ``parse {}`` grammar
+     - 20 items, each with 32 symbols of its rule and 32 terminals of its
+       lookahead set (and the terminal in conflict, if it is not among
+       them), and 64 characters of a name; the error says how much was left
+       out. Its first line names the terminal in conflict once in full
    * - Type-class instance resolution
      - refused once 256 nested steps each ask about a larger type than the
        step before, or one step asks about a type 32× the size of the
@@ -279,9 +295,13 @@ budget is set, a state with 1,000 markers or more is refused, and the
 finished function is held to the expression nesting limit before it is
 defined. A regex without capture groups is not affected.
 
-The ``cc`` setters raise the regex budgets where a legitimate program needs
-more. These limits are on the reading and compiling side only; they do not
-make evaluating an expression cheap, or type-checking it safe (above).
+The ``cc`` setters raise the regex and parser budgets where a legitimate
+program needs more. The parser budgets start again with each read
+(``cc::readExpr``, ``cc::readModule`` and the rest), so they bound what one
+piece of source text can ask for, however many grammars it holds, and not how
+many grammars a compiler may read over its lifetime. These limits are on the
+reading and compiling side only; they do not make evaluating an expression
+cheap, or type-checking it safe (above).
 
 Two more limits apply to data rather than source text. They are process-wide
 and set from C++ (``hobbes/hobbes.H``):

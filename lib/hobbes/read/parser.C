@@ -6,6 +6,7 @@
 #include <hobbes/lang/module.H>
 #include <hobbes/lang/pat/pattern.H>
 #include <hobbes/parse/grammar.H>
+#include <hobbes/parse/parser.H>
 #include <hobbes/read/parser.H>
 #include <hobbes/read/pgen/hexpr.parse.H>
 #include <hobbes/util/autorelease.H>
@@ -226,6 +227,7 @@ public:
   ParseScope(const ParseScope&) = delete;
   ParseScope& operator=(const ParseScope&) = delete;
 private:
+  ParserSizeScope parsers; // the `parse` blocks of one read are bounded together (see parse/parser.H)
   YY_BUFFER_STATE bs;
   Module*         outerModule;
   Expr*           outerExpr;

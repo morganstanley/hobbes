@@ -569,6 +569,240 @@ TEST(Parse, GrammarsWithLargeLookaheadAreRejected) {
   EXPECT_TRUE(lc.readExpr(literalGrammar(10)) != nullptr);
 }
 
+// the tests below lower the shared compiler's parser limits, and put them back
+// (a compiler of their own would cost each of them more time than the test takes)
+namespace {
+struct RestoreParserLimits {
+  size_t depthSum, items, lookahead, exprSize;
+  RestoreParserLimits() :
+    depthSum(c().parserMaxStackDepthSum()), items(c().parserMaxItems()), lookahead(c().parserMaxLookahead()), exprSize(c().parserMaxExprSize()) {
+  }
+  ~RestoreParserLimits() {
+    c().parserMaxStackDepthSum(this->depthSum);
+    c().parserMaxItems(this->items);
+    c().parserMaxLookahead(this->lookahead);
+    c().parserMaxExprSize(this->exprSize);
+  }
+};
+}
+
+// what reading an expression is refused with ("" if it is read)
+static std::string readError(const std::string& src) {
+  try {
+    c().readExpr(src);
+    return "";
+  } catch (std::exception& ex) {
+    return ex.what();
+  }
+}
+static bool contains(const std::string& s, const std::string& x) {
+  return s.find(x) != std::string::npos;
+}
+
+// the stack depth sum counts a state's stack once, but the code for a state
+// passes it once for each way on from the state: k symbols X in a row, where
+// X is one of t characters, have states of depths 0..k with t shifts and a
+// goto each, every one passing the state's stack. At 440 x 90, 1.5KB of
+// source within every other bound, that was 8.7 million stack values and
+// gigabytes to read. The expression a table will make is measured first
+// (cc::parserMaxExprSize), with each entry's stack values in it.
+static std::string wideGrammar(size_t k, size_t t) {
+  std::string r = "parse { S :=";
+  for (size_t i = 0; i < k; ++i) {
+    r += " X";
+  }
+  r += " { 1 } X := ";
+  for (size_t j = 0; j < t; ++j) {
+    r += (j == 0 ? "" : " | ") + std::string("\"") + static_cast<char>('a' + j) + "\" { 1 }";
+  }
+  return r + " }";
+}
+
+TEST(Parse, GrammarsWithLargeTablesAreRejected) {
+  RestoreParserLimits restore;
+
+  // 100 x 2 has a stack depth sum of ~5,200, a twentieth of its bound, and
+  // makes ~31,000 nodes, ~20,000 of them the stack values its entries pass
+  // (so the measure has to count those to refuse it here)
+  c().parserMaxExprSize(25000);
+  std::string err = readError(wideGrammar(100, 2));
+  EXPECT_TRUE(contains(err, "grammar is too large"));
+  EXPECT_TRUE(contains(err, "cc::parserMaxExprSize"));
+  EXPECT_FALSE(contains(err, "read before it"));
+
+  // the limit is the cc's to set, either way
+  c().parserMaxExprSize(40000);
+  EXPECT_EQ(readError(wideGrammar(100, 2)), "");
+
+  // the default refuses a table that is wide and deep (this one would make ~11 million nodes)
+  c().parserMaxExprSize(restore.exprSize);
+  EXPECT_TRUE(contains(readError(wideGrammar(440, 60)), "cc::parserMaxExprSize"));
+  EXPECT_EQ(readError(wideGrammar(4, 3)), "");
+}
+
+// a rule's reduce expression is held by every table entry that reduces by the
+// rule -- one for each terminal it can be reduced before, in each state where
+// it can be -- and the reader copies the parser it is given, so the expression
+// is copied that many times. When it is a `parse {}` block in turn, each level
+// multiplies the one inside it: this grammar's empty rule is reduced before 8
+// characters, and nested in itself 6 deep (560 bytes) it took more than 6GB to
+// read. The measure of the generated expression counts a reduce expression's
+// nodes for each entry that holds it.
+static std::string nestedGrammar(size_t levels) {
+  std::string e = "1";
+  for (size_t i = 0; i < levels; ++i) {
+    e = "parse { S := e:E Z {e} E := {" + e + "} Z := \"a\"{1}|\"b\"{1}|\"c\"{1}|\"d\"{1}|\"e\"{1}|\"f\"{1}|\"g\"{1}|\"h\"{1} }";
+  }
+  return e;
+}
+static std::string largeReductionGrammar(size_t n) {
+  std::string e = "1";
+  for (size_t i = 1; i < n; ++i) {
+    e += ",1";
+  }
+  return "parse { S := e:E Z {e} E := {[" + e + "]} Z := \"a\"{1}|\"b\"{1}|\"c\"{1}|\"d\"{1}|\"e\"{1}|\"f\"{1}|\"g\"{1}|\"h\"{1} }";
+}
+
+TEST(Parse, GrammarsWithLargeRepeatedReductionsAreRejected) {
+  RestoreParserLimits restore;
+
+  // one level makes ~720 nodes, two ~6,500 and three ~52,500: eightfold a level
+  c().parserMaxExprSize(20000);
+  EXPECT_EQ(readError(nestedGrammar(1)), "");
+  EXPECT_EQ(readError(nestedGrammar(2)), "");
+  EXPECT_TRUE(contains(readError(nestedGrammar(3)), "cc::parserMaxExprSize"));
+
+  // nesting isn't needed: an array of 500 elements, reduced before 8 characters
+  c().parserMaxExprSize(2000);
+  EXPECT_EQ(readError(largeReductionGrammar(10)), "");
+  EXPECT_TRUE(contains(readError(largeReductionGrammar(500)), "cc::parserMaxExprSize"));
+
+  // while the default has room for three levels
+  c().parserMaxExprSize(restore.exprSize);
+  EXPECT_EQ(readError(nestedGrammar(3)), "");
+}
+
+// each of the bounds on a grammar started again for the next `parse {}` block,
+// so a read of many grammars that each pass cost all of them together: 60
+// copies of a literal just inside the stack depth bound, 28KB in one array,
+// took 2GB and 13 seconds to read. The items, the lookahead steps and the
+// generated expression's size are counted over one read -- and only one, so a
+// compiler isn't refused for the grammars it has read before.
+TEST(Parse, GrammarSizeLimitsAreOnTheWholeRead) {
+  RestoreParserLimits restore;
+
+  // the generated expression: one literal of 100 makes ~9,600 nodes
+  const std::string lit = literalGrammar(100);
+  c().parserMaxExprSize(15000);
+  EXPECT_EQ(readError(lit), "");
+  std::string err = readError("[" + lit + ", " + lit + "]");
+  EXPECT_TRUE(contains(err, "with the grammars read before it"));
+  EXPECT_TRUE(contains(err, "cc::parserMaxExprSize"));
+  EXPECT_EXCEPTION_MSG(c().readModule("a = " + lit + "\nb = " + lit + "\n"), std::exception, "cc::parserMaxExprSize");
+
+  // a read doesn't count against the next one
+  for (size_t i = 0; i < 3; ++i) {
+    EXPECT_EQ(readError(lit), "");
+  }
+  c().parserMaxExprSize(restore.exprSize);
+  EXPECT_EQ(readError("[" + lit + ", " + lit + "]"), "");
+
+  // the items of its LR(0) states: ~1,900 for this one
+  const std::string cg = closureGrammar(40, 40);
+  c().parserMaxItems(3000);
+  EXPECT_EQ(readError(cg), "");
+  err = readError("(" + cg + ", " + cg + ")");
+  EXPECT_TRUE(contains(err, "with the grammars read before it"));
+  EXPECT_TRUE(contains(err, "cc::parserMaxItems"));
+  EXPECT_EQ(readError(cg), "");
+  c().parserMaxItems(restore.items);
+
+  // and the steps to find its lookahead: ~14,000 for the same one
+  c().parserMaxLookahead(20000);
+  EXPECT_EQ(readError(cg), "");
+  err = readError("(" + cg + ", " + cg + ")");
+  EXPECT_TRUE(contains(err, "with the grammars read before it"));
+  EXPECT_TRUE(contains(err, "cc::parserMaxLookahead"));
+  EXPECT_EQ(readError(cg), "");
+  c().parserMaxLookahead(restore.lookahead);
+  EXPECT_EQ(readError("(" + cg + ", " + cg + ")"), "");
+
+  // which lalr1lookahead reports, so that they can be added up
+  terminal* s = nullptr;
+  grammar   g = lookaheadGrammar(10, 10, 5, &s);
+  parserlimits limits;
+  parserdef p = lr0parser(g, s, limits);
+  size_t steps = 0;
+  lalr1lookahead(&p, limits, &steps);
+  EXPECT_TRUE(steps > 0);
+
+  limits.maxLookahead = steps;
+  parserdef q = lr0parser(g, s, limits);
+  lalr1lookahead(&q, limits);
+  limits.maxLookahead = steps - 1;
+  parserdef r = lr0parser(g, s, limits);
+  EXPECT_EXCEPTION(lalr1lookahead(&r, limits));
+}
+
+// a grammar with a conflict is refused with a description of the state the
+// conflict was found in: each item that mentions the terminal in conflict,
+// with its rule and its lookahead set. The grammar chooses how many items
+// that is, how long their rules and lookahead sets are and how long a name
+// is, and the description was the product of them (500MB, for 198KB of
+// source). It is cut to a fixed size, saying what was left out.
+TEST(Parse, GrammarConflictsAreDescribedBriefly) {
+  // an ordinary conflict is described in full, as it always was (this is the README's)
+  std::string err = readError("parse { S := \"a\" { 1 } | z:Z { z } Z := \"a\" { 2 } }");
+  EXPECT_TRUE(contains(err, "Conflict between r0 and r0 on $\n"));
+  EXPECT_TRUE(contains(err, "\nS -> 'a'# [\x1b[41m\x1b[37m$\x1b[0m]\n"));
+  EXPECT_TRUE(contains(err, "\nZ -> 'a'# [\x1b[41m\x1b[37m$\x1b[0m]\n"));
+  EXPECT_FALSE(contains(err, "more"));
+
+  // 300 empty rules that can all be reduced before a terminal with a name of
+  // 3,000 characters: 300 items, each with the name in its lookahead set
+  const std::string name(3000, 'u');
+  std::string g = "parse { S := T " + name + " {1} T := ";
+  for (size_t i = 0; i < 300; ++i) {
+    g += (i == 0 ? "" : "|") + std::string("a") + std::to_string(i) + "{1}";
+  }
+  for (size_t i = 0; i < 300; ++i) {
+    g += " a" + std::to_string(i) + " := {1}";
+  }
+  g += " }";
+  err = readError(g);
+  EXPECT_TRUE(contains(err, "Conflict between"));
+  EXPECT_TRUE(contains(err, " more items)"));
+  EXPECT_TRUE(contains(err, std::string(64, 'u') + "...(2936 more)"));
+  EXPECT_TRUE(err.size() < g.size() + 10000); // the name is given once in full, where the conflict is stated
+
+  // a lookahead set of 61 terminals is cut, but the one in conflict is still shown (highlighted)
+  g = "parse { S := a:A Z {1} | b:B Z {2} A := \"q\" {1} B := \"q\" {2} Z := ";
+  const std::string zs = "0123456789abcdefghijklmnoprstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+  for (size_t i = 0; i < zs.size(); ++i) {
+    g += (i == 0 ? "" : "|") + std::string("\"") + zs[i] + "\"{1}";
+  }
+  g += " }";
+  err = readError(g);
+  EXPECT_TRUE(contains(err, "A -> 'q'# ["));
+  EXPECT_TRUE(contains(err, "B -> 'q'# ["));
+  EXPECT_TRUE(contains(err, " more)]"));
+  EXPECT_TRUE(err.size() < 2000);
+  const size_t on = err.find(" on '");
+  EXPECT_TRUE(on != std::string::npos);
+  if (on != std::string::npos) {
+    const std::string t = err.substr(on + 4, 3);
+    EXPECT_EQ(err.find("\x1b[41m\x1b[37m" + t + "\x1b[0m"), err.find("\x1b[41m"));
+    EXPECT_TRUE(contains(err, "\x1b[41m\x1b[37m" + t + "\x1b[0m"));
+  }
+
+  // and a long rule is shown around its read position
+  const std::string lit(200, 'a');
+  err = readError("parse { S := \"" + lit + "\" {1} | \"" + lit + "\" {2} }");
+  EXPECT_TRUE(contains(err, "S -> ... (168 more) 'a' 'a'"));
+  EXPECT_TRUE(contains(err, "'a'# ["));
+  EXPECT_TRUE(err.size() < 1000);
+}
+
 // many transitions can lead to one state, which can have many transitions
 // out of it: m rules S -> b_j A, each through A -> X Z, all lead on X to one
 // state with n nullable transitions Z -> N_i -> eps, or n terminals Y -> u_l.

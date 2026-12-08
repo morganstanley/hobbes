@@ -427,6 +427,12 @@ public:
   void parserMaxLookahead(size_t f);
   size_t parserMaxLookahead() const;
 
+  // and measured as the nodes of the expression generated for it, which count the stack
+  // values each entry of its table passes and the reduce expression each one holds
+  //   (these last three bound the grammars of one read together; see parse/parser.C)
+  void parserMaxExprSize(size_t f);
+  size_t parserMaxExprSize() const;
+
   UnreachableMatchRowsPtr unreachableMatchRowsPtr;
 
   // allow low-level functions to be added
@@ -479,6 +485,7 @@ private:
   size_t maxParserStackDepthSum = {100000};
   size_t maxParserItems = {500000};
   size_t maxParserLookahead = {5000000};
+  size_t maxParserExprSize = {4000000};
   // abort compilation of regexes which translate into huge dfa transition
   // states
   bool shouldThrowOnHugeRegexDFA = false;

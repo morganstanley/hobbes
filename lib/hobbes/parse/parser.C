@@ -67,9 +67,12 @@ struct ParserEvalInfo {
 // once it is past the limit, ahead of the LALR(1) lookahead and table (whose
 // cost grows with the same states). The depths are kept, as code is made for
 // each state's transitions from them.
+static std::string parserTooLarge(const std::string& why, const char* limit, bool together) {
+  return std::string("grammar is too large to generate a parser for (") +
+         (together ? "with the grammars read before it, " : "") + why + "; see cc::" + limit + ")";
+}
 static std::string parserTooLarge(cc* c) {
-  return "grammar is too large to generate a parser for (its states' stack depths sum to more than " +
-         str::from(c->parserMaxStackDepthSum()) + "; see cc::parserMaxStackDepthSum)";
+  return parserTooLarge("its states' stack depths sum to more than " + str::from(c->parserMaxStackDepthSum()), "parserMaxStackDepthSum", false);
 }
 
 // The stack depth sum doesn't bound the LR(0) parser itself, though: a state
@@ -82,14 +85,12 @@ static std::string parserTooLarge(cc* c) {
 // relations: a grammar within both bounds can make that gigabytes, or
 // minutes. The steps taken to find it (each terminal copied or merged, each
 // step along a rule and each edge of the relations) are bounded too.
-static std::string parserTooLarge(cc* c, const parser_too_large& e) {
+static std::string parserTooLarge(cc* c, const parser_too_large& e, bool together) {
   switch (e.which()) {
   case parser_too_large::limit::items:
-    return "grammar is too large to generate a parser for (its LR(0) states hold more than " +
-           str::from(c->parserMaxItems()) + " items; see cc::parserMaxItems)";
+    return parserTooLarge("its LR(0) states hold more than " + str::from(c->parserMaxItems()) + " items", "parserMaxItems", together);
   case parser_too_large::limit::lookahead:
-    return "grammar is too large to generate a parser for (its lookahead takes more than " +
-           str::from(c->parserMaxLookahead()) + " steps; see cc::parserMaxLookahead)";
+    return parserTooLarge("its lookahead takes more than " + str::from(c->parserMaxLookahead()) + " steps", "parserMaxLookahead", together);
   default:
     return parserTooLarge(c);
   }
@@ -111,6 +112,149 @@ static void checkParserSize(cc* c, ParserEvalInfo* pei, const LexicalAnnotation&
     if (depthSum > c->parserMaxStackDepthSum()) {
       throw annotated_error(la, parserTooLarge(c));
     }
+  }
+}
+
+// The stack depth sum counts a state's stack once, which is what the code
+// for it comes to when the state has one way on, as a state inside a string
+// literal has. But the code is made from the table, an entry at a time, and
+// a state has an entry for each terminal and nonterminal it can go on by:
+//
+//  * a shift or a goto passes the stack of the state it enters, and of the
+//    state it leaves too if that one has gotos (it then goes through the
+//    state's output function), so 440 symbols X in a row, where X is one of
+//    90 characters, pass 8.7 million stack values where the depth sum counts
+//    97,000 -- 1.5KB of source that took gigabytes to read;
+//
+//  * a reduction holds its rule's reduce expression, once for each terminal
+//    the rule can be reduced before in each state where it can be, and the
+//    reader copies the parser that comes back. A reduce expression can be
+//    large, and it can be a `parse {}` block in turn: a rule reduced before 8
+//    characters, nested in itself 6 deep, is 560 bytes of source and 8^6
+//    copies of the innermost parser.
+//
+// So the expression that will be generated is measured from the table,
+// before any of it is made, in the nodes it will have: the stack values each
+// entry passes, the nodes of each reduce expression where it is held, and a
+// fixed number for each state and entry (below), which are what the generator
+// and the match compiler were counted to make of them on grammars of each
+// shape: long literals, and wide and deep rows of shifts, of gotos and of
+// reductions. The measure is within 2% of the nodes generated for most of
+// those, and up to a third under where a state has more than a few dozen
+// gotos: the match compiler folds the rows of a large match into functions,
+// which are passed the stack again (so it can be under by half, at most).
+//
+// The bound is on what one read generates, not on one grammar (see
+// ParserSizeScope, below). The README's calculator comes to 6,600 nodes, and
+// the largest grammar that the tests accepted before there was this bound to
+// 29,000 (a literal of 200 characters; one of 400, near the stack depth
+// bound, comes to 98,000; a 15-line grammar for JSON-like text, with a 90-way
+// alternative for the characters of a string, to 111,000). The default of
+// 4,000,000 is set for a module that defines a few dozen grammars of that
+// size, about 35 of them. At it the parsers of a read hold about 720MB by the
+// count (a node of a parser that has been read holds 165 to 185 bytes) and
+// take five to seven seconds to generate: forty literals of 400 characters,
+// 3.9 million nodes, were read in 6.5s and one grammar of 400 x 42 in 5.3s.
+static const size_t parserStateSize  = 25; // a state's input function: its test for the end of input and its failure row
+static const size_t parserShiftSize  = 20; // a shift entry's match row and call, without the stack values it passes
+static const size_t parserGotoSize   = 45; // a goto entry's match row, guard and calls, without the stack values it passes
+static const size_t parserReduceSize = 10; // a reduce entry's match row and the value it makes, without its reduce expression
+
+// the nodes of an expression as a copy of it has them (a sub-expression
+// reached along two paths is two), counted no further than a limit
+static size_t copiedSize(const ExprPtr& e, size_t limit) {
+  size_t n = 0;
+  Exprs  es = list(e);
+  while (!es.empty() && n <= limit) {
+    const ExprPtr x = es.back();
+    es.pop_back();
+    if (x) {
+      ++n;
+      for (const auto& sx : subExprs(x)) {
+        es.push_back(sx);
+      }
+    }
+  }
+  return n;
+}
+
+// what is left of a limit that `used` has been counted against
+static size_t leftOf(size_t limit, size_t used) {
+  return used < limit ? limit - used : 0;
+}
+
+ExprPtr evalExpr(const ParserEvalInfo& pei, terminal* s, size_t rule);
+bool needsOutputFunction(const ParserEvalInfo& pei, size_t i);
+size_t parseDepth(const ParserEvalInfo& pei, size_t i);
+
+// the size of the expression that makeParserStates will generate for a table,
+// added to what has been `used`, or an error once that is past the limit
+static size_t checkParserExprSize(cc* c, const ParserEvalInfo& pei, size_t used, bool together, const LexicalAnnotation& la) {
+  const size_t limit = c->parserMaxExprSize();
+  size_t       n     = used;
+
+  auto count = [&](size_t k) {
+    n = (k > static_cast<size_t>(-1) - n) ? static_cast<size_t>(-1) : (n + k);
+    if (n > limit) {
+      throw annotated_error(la, parserTooLarge("the expression generated for it has more than " + str::from(limit) + " nodes", "parserMaxExprSize", together));
+    }
+  };
+
+  // a rule's reduce expression is measured once, and no further than what is left of the limit
+  std::map<std::pair<terminal*, size_t>, size_t> reduceSizes;
+
+  for (size_t i = 0; i < pei.table.size(); ++i) {
+    const bool out = needsOutputFunction(pei, i);
+
+    count(parserStateSize);
+    for (const auto& te : pei.table[i]) {
+      const action& act = te.second;
+
+      if (act.isGoTo()) {
+        count(parserGotoSize);
+        count(parseDepth(pei, i) + parseDepth(pei, act.goToState()));
+      } else if (act.isShift()) {
+        count(parserShiftSize);
+        count((out ? parseDepth(pei, i) : 0) + parseDepth(pei, act.shiftState()));
+      } else if (act.isReduce()) {
+        const auto by = std::make_pair(act.reduceSym(), static_cast<size_t>(act.reduceRule()));
+        auto       rs = reduceSizes.find(by);
+        if (rs == reduceSizes.end()) {
+          rs = reduceSizes.insert(std::make_pair(by, copiedSize(evalExpr(pei, by.first, by.second), leftOf(limit, n)))).first;
+        }
+        count(parserReduceSize);
+        count(rs->second);
+      }
+    }
+  }
+  return n;
+}
+
+// None of these bounds is on one grammar alone, as each of them was at first:
+// a read can hold any number of `parse {}` blocks, and one that passes costs
+// what it costs however many came before it. 60 copies of a grammar just
+// inside the stack depth bound, 28KB of source in one array, took 2GB and 13
+// seconds to read, and a block's time to find its lookahead adds up the same
+// way. So the items, the lookahead steps and the generated expression's size
+// are counted over all of the grammars of a read together (the stack depth
+// sum is not: it stands in for the expression's size, early, for one
+// grammar). The reader opens the scope that holds the totals around each
+// read (ParseScope, in read/parser.C), which makes this a bound on a read
+// and not on a cc: the memory is the caller's to release when a read is done
+// with, and a compiler that reads small grammars for as long as it lives is
+// never refused for the ones it read before. A parser made outside of any
+// read is counted alone.
+static thread_local ParserSizeScope::Size* parserSizeTotal = nullptr;
+
+ParserSizeScope::ParserSizeScope() : outermost(parserSizeTotal == nullptr) {
+  if (this->outermost) {
+    parserSizeTotal = &this->size;
+  }
+}
+
+ParserSizeScope::~ParserSizeScope() {
+  if (this->outermost) {
+    parserSizeTotal = nullptr;
   }
 }
 
@@ -139,19 +283,32 @@ void prepareEvalInfo(cc* c, const Parser& p, terminal* root, const precedence& p
   }
 
   // compile an LALR(1) parser and table from this parser definition
-  //   (bounding its size first, from its LR(0) states, before the more costly steps that follow)
+  //   (bounding its size first, from its LR(0) states, before the more costly steps that follow,
+  //    and the size of the code for its table before any of that is made; each on top of what
+  //    the grammars read before this one have used)
+  ParserSizeScope::Size  alone;
+  ParserSizeScope::Size* total    = parserSizeTotal != nullptr ? parserSizeTotal : &alone;
+  const bool             together = total->expr != 0 || total->items != 0 || total->lookahead != 0;
+
   parserlimits limits;
   limits.maxStackDepthSum = c->parserMaxStackDepthSum();
-  limits.maxItems         = c->parserMaxItems();
-  limits.maxLookahead     = c->parserMaxLookahead();
+  limits.maxItems         = leftOf(c->parserMaxItems(),     total->items);
+  limits.maxLookahead     = leftOf(c->parserMaxLookahead(), total->lookahead);
   try {
     pei->pdef = lr0parser(extractGrammar(p), root, limits);
     checkParserSize(c, pei, la);
-    lalr1lookahead(&pei->pdef, limits);
+    for (const auto& sd : pei->pdef.state_defs) {
+      total->items += sd.second.size();
+    }
+
+    size_t steps = 0;
+    lalr1lookahead(&pei->pdef, limits, &steps);
+    total->lookahead += steps;
   } catch (const parser_too_large& e) {
-    throw annotated_error(la, parserTooLarge(c, e));
+    throw annotated_error(la, parserTooLarge(c, e, together));
   }
   pei->table = lalrTable(pei->pdef, prec);
+  total->expr = checkParserExprSize(c, *pei, total->expr, together, la);
   pei->variantTy = makeParseVariant(*pei);
 }
 
