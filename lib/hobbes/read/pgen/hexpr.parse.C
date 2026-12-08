@@ -189,12 +189,10 @@ PatternRows normPatternRules(PatternRows rs, const LexicalAnnotation& la) {
   return rs;
 }
 
+// (the bindings are compiled together rather than one at a time around the
+//  rest, which read the body once for every binding -- see compileLetMatch)
 Expr* compileNestedLetMatch(const LetBindings& bs, const ExprPtr& e, const LexicalAnnotation& la) {
-  ExprPtr r = e;
-  for (auto b = bs.rbegin(); b != bs.rend(); ++b) {
-    r = compileMatch(yyParseCC, list(b->second), list(PatternRow(list(b->first), r)), la);
-  }
-  return r->clone();
+  return compileLetMatch(yyParseCC, bs, e, la)->clone();
 }
 
 Expr* makeRefutablePatternFn(const Patterns& ps, const ExprPtr& e, const LexicalAnnotation& la) {
@@ -256,6 +254,46 @@ MonoTypePtr quotedExprType(Expr* e) {
   return TApp::make(primty("quote"), list(texpr(ep)));
 }
 
+// The parser's own stack bounds how deeply most type syntax can nest, since
+// each level of it is a symbol held there. Two things escape that, and made
+// types as deep as the text was long (or deeper), which the actions below
+// then walked by recursion while the parse was still under way -- to replace
+// aliases in a parenthesised type, to lay out a record, to print a quoted
+// expression -- and ran the stack out:
+//
+//  * 'T@?' is left-recursive, so each '@?' is reduced as it is read and
+//    'int@?@?...' nests a level for every two characters;
+//  * a type alias the compiler already knows stands for a type of any depth,
+//    and an alias with parameters multiplies: with 'type W a = a@?@?...',
+//    '(W (W (W int)))' is three times as deep as W.
+//
+// So a type is bounded where either of those makes one, by the limit that
+// expressions have (the two are levels of one nesting: see nestingDepth),
+// and before the type made is handed on. What an alias is applied to is
+// bounded before the alias is expanded as well, because expanding walks it.
+// Other type syntax (records, arrays, functions) is bounded only by the
+// parser's stack, which holds up to 10,000 symbols (YYMAXDEPTH), each of them
+// a level or two. So a type can still pass the limit by a few thousand levels
+// while it is being read, until the checks on what the parse returns see it
+// (see parser.C); the actions that build that syntax do not walk it.
+//
+// These run at every '@?' and every parenthesis, on types that contain the
+// ones measured a moment before, so the depths found are remembered for the
+// length of the read (the NestingDepthScope that each read opens: see
+// parser.C) and each check walks only what is new.
+MonoTypePtr boundedType(const MonoTypePtr& t) {
+  checkNestingDepth(t);
+  return t;
+}
+
+MonoTypePtr boundedFileRefTy(const MonoTypePtr& t) {
+  return boundedType(fileRefTy(t));
+}
+
+MonoTypePtr withoutTypeAliases(const MonoTypePtr& t) {
+  return boundedType(yyParseCC->replaceTypeAliases(boundedType(t)));
+}
+
 Expr* mkAIndex(const ExprPtr& arr, const ExprPtr& idx, const LexicalAnnotation& la) {
   return new AIndex(arr, fncall(var("arrayIndexFrom", la), list(idx), la), la);
 }
@@ -273,9 +311,9 @@ Expr* maybeArraySliceWithTime(const ExprPtr& e, const std::string& t, const Lexi
 
 MonoTypePtr monoTypeByName(const std::string& tn) {
   if (isPrimName(tn) || yyParseCC->isTypeAliasName(tn)) {
-    return yyParseCC->replaceTypeAliases(Prim::make(tn));
+    return withoutTypeAliases(Prim::make(tn));
   } else if (yyParseCC->isTypeName(tn)) {
-    return Prim::make(tn, yyParseCC->namedTypeRepresentation(tn));
+    return boundedType(Prim::make(tn, yyParseCC->namedTypeRepresentation(tn)));
   } else {
     return TVar::make(tn);
   }
@@ -300,7 +338,7 @@ MonoTypePtr tyAppFromConstraints(const Constraints& cs) {
     throw std::runtime_error("syntax error, expecting => after a list of type constraints");
   }
   const auto& c = *cs[0];
-  return yyParseCC->replaceTypeAliases(MonoTypePtr(TApp::make(monoTypeByName(c.name()), c.arguments())));
+  return withoutTypeAliases(MonoTypePtr(TApp::make(monoTypeByName(c.name()), c.arguments())));
 }
 
 MonoTypePtr makeTupleType(const MonoTypes& mts) {
@@ -385,7 +423,7 @@ extern PatVarCtorFn patVarCtorFn;
 }
 
 
-#line 389 "hexpr.parse.C"
+#line 427 "hexpr.parse.C"
 
 # ifndef YY_CAST
 #  ifdef __cplusplus
@@ -605,7 +643,7 @@ typedef enum yysymbol_kind_t yysymbol_kind_t;
 
 
 /* Unqualified %code blocks.  */
-#line 341 "hexpr.y"
+#line 379 "hexpr.y"
 
 std::exception_ptr yyParseThrown;
 
@@ -619,7 +657,7 @@ static int yylexNoThrow() {
 }
 #define yylex yylexNoThrow
 
-#line 623 "hexpr.parse.C"
+#line 661 "hexpr.parse.C"
 
 #ifdef short
 # undef short
@@ -1013,45 +1051,45 @@ static const yytype_int8 yytranslate[] =
 /* YYRLINE[YYN] -- Source line where rule number YYN was defined.  */
 static const yytype_int16 yyrline[] =
 {
-       0,   603,   603,   604,   605,   606,   609,   610,   611,   613,
-     614,   615,   617,   618,   619,   620,   621,   622,   624,   625,
-     626,   627,   628,   629,   630,   631,   632,   633,   634,   635,
-     636,   637,   638,   639,   640,   641,   642,   643,   644,   647,
-     650,   653,   654,   655,   658,   659,   662,   664,   667,   668,
-     669,   670,   671,   672,   673,   674,   676,   677,   679,   681,
-     682,   684,   687,   688,   689,   690,   692,   693,   695,   698,
-     700,   702,   703,   705,   707,   709,   710,   711,   712,   713,
-     714,   715,   716,   717,   718,   719,   720,   721,   722,   723,
-     724,   725,   726,   727,   729,   730,   732,   733,   736,   737,
-     738,   739,   741,   742,   743,   744,   745,   746,   748,   749,
-     751,   752,   753,   754,   755,   756,   757,   758,   759,   761,
-     762,   763,   764,   765,   767,   768,   769,   770,   772,   775,
-     776,   779,   782,   785,   797,   798,   801,   803,   804,   806,
-     808,   809,   811,   812,   814,   815,   817,   818,   820,   821,
-     824,   825,   828,   829,   830,   831,   832,   833,   834,   835,
-     836,   839,   840,   841,   842,   843,   846,   847,   848,   851,
-     854,   857,   858,   861,   862,   863,   864,   865,   866,   867,
-     868,   869,   870,   871,   872,   873,   874,   877,   880,   881,
-     882,   883,   884,   885,   886,   887,   888,   889,   890,   891,
-     892,   893,   894,   895,   896,   897,   900,   902,   903,   905,
-     907,   908,   910,   912,   913,   915,   916,   918,   919,   920,
-     922,   923,   925,   926,   928,   929,   931,   932,   935,   936,
-     938,   939,   940,   941,   942,   943,   944,   945,   946,   947,
-     948,   949,   950,   951,   952,   953,   954,   955,   956,   957,
-     958,   959,   960,   961,   963,   964,   965,   966,   967,   969,
-     971,   972,   974,   975,   977,   978,   980,   982,   983,   984,
+       0,   641,   641,   642,   643,   644,   647,   648,   649,   651,
+     652,   653,   655,   656,   657,   658,   659,   660,   662,   663,
+     664,   665,   666,   667,   668,   669,   670,   671,   672,   673,
+     674,   675,   676,   677,   678,   679,   680,   681,   682,   685,
+     688,   691,   692,   693,   696,   697,   700,   702,   705,   706,
+     707,   708,   709,   710,   711,   712,   714,   715,   717,   719,
+     720,   722,   725,   726,   727,   728,   730,   731,   733,   736,
+     738,   740,   741,   743,   745,   747,   748,   749,   750,   751,
+     752,   753,   754,   755,   756,   757,   758,   759,   760,   761,
+     762,   763,   764,   765,   767,   768,   770,   771,   774,   775,
+     776,   777,   779,   780,   781,   782,   783,   784,   786,   787,
+     789,   790,   791,   792,   793,   794,   795,   796,   797,   799,
+     800,   801,   802,   803,   805,   806,   807,   808,   810,   813,
+     814,   817,   820,   823,   835,   836,   839,   841,   842,   844,
+     846,   847,   849,   850,   852,   853,   855,   856,   858,   859,
+     862,   863,   866,   867,   868,   869,   870,   871,   872,   873,
+     874,   877,   878,   879,   880,   881,   884,   885,   886,   889,
+     892,   895,   896,   899,   900,   901,   902,   903,   904,   905,
+     906,   907,   908,   909,   910,   911,   912,   915,   918,   919,
+     920,   921,   922,   923,   924,   925,   926,   927,   928,   929,
+     930,   931,   932,   933,   934,   935,   938,   940,   941,   943,
+     945,   946,   948,   950,   951,   953,   954,   956,   957,   958,
+     960,   961,   963,   964,   966,   967,   969,   970,   973,   974,
+     976,   977,   978,   979,   980,   981,   982,   983,   984,   985,
      986,   987,   988,   989,   990,   991,   992,   993,   994,   995,
-     996,   997,   998,   999,  1000,  1006,  1007,  1008,  1009,  1011,
-    1012,  1014,  1015,  1016,  1018,  1019,  1020,  1022,  1023,  1024,
-    1029,  1030,  1031,  1033,  1034,  1036,  1037,  1039,  1040,  1041,
-    1044,  1046,  1047,  1049,  1050,  1051,  1052,  1053,  1054,  1055,
-    1056,  1057,  1058,  1060,  1061,  1062,  1063,  1065,  1066,  1067,
-    1068,  1070,  1071,  1072,  1074,  1075,  1077,  1078,  1080,  1081,
-    1082,  1084,  1085,  1086,  1087,  1088,  1089,  1090,  1091,  1092,
-    1093,  1094,  1095,  1096,  1097,  1098,  1099,  1100,  1101,  1102,
-    1104,  1105,  1107,  1108,  1110,  1111,  1113,  1114,  1116,  1117,
-    1119,  1120,  1122,  1123,  1125,  1126,  1127,  1128,  1130,  1131,
-    1133,  1134,  1135,  1136,  1137,  1139
+     996,   997,   998,   999,  1001,  1002,  1003,  1004,  1005,  1007,
+    1009,  1010,  1012,  1013,  1015,  1016,  1018,  1020,  1021,  1022,
+    1024,  1025,  1026,  1027,  1028,  1029,  1030,  1031,  1032,  1033,
+    1034,  1035,  1036,  1037,  1038,  1044,  1045,  1046,  1047,  1049,
+    1050,  1052,  1053,  1054,  1056,  1057,  1058,  1060,  1061,  1062,
+    1067,  1068,  1069,  1071,  1072,  1074,  1075,  1077,  1078,  1079,
+    1082,  1084,  1085,  1087,  1088,  1089,  1090,  1091,  1092,  1093,
+    1094,  1095,  1096,  1098,  1099,  1100,  1101,  1103,  1104,  1105,
+    1106,  1108,  1109,  1110,  1112,  1113,  1115,  1116,  1118,  1119,
+    1120,  1122,  1123,  1124,  1125,  1126,  1127,  1128,  1129,  1130,
+    1131,  1132,  1133,  1134,  1135,  1136,  1137,  1138,  1139,  1140,
+    1142,  1143,  1145,  1146,  1148,  1149,  1151,  1152,  1154,  1155,
+    1157,  1158,  1160,  1161,  1163,  1164,  1165,  1166,  1168,  1169,
+    1171,  1172,  1173,  1174,  1175,  1177
 };
 #endif
 
@@ -2678,165 +2716,165 @@ yydestruct (const char *yymsg,
   switch (yykind)
     {
     case YYSYMBOL_module: /* module  */
-#line 583 "hexpr.y"
+#line 621 "hexpr.y"
             { delete ((*yyvaluep).module); }
-#line 2684 "hexpr.parse.C"
+#line 2722 "hexpr.parse.C"
         break;
 
     case YYSYMBOL_def: /* def  */
-#line 583 "hexpr.y"
+#line 621 "hexpr.y"
             { delete ((*yyvaluep).mdef); }
-#line 2690 "hexpr.parse.C"
+#line 2728 "hexpr.parse.C"
         break;
 
     case YYSYMBOL_importdef: /* importdef  */
-#line 583 "hexpr.y"
+#line 621 "hexpr.y"
             { delete ((*yyvaluep).mdef); }
-#line 2696 "hexpr.parse.C"
+#line 2734 "hexpr.parse.C"
         break;
 
     case YYSYMBOL_pragmadef: /* pragmadef  */
-#line 583 "hexpr.y"
+#line 621 "hexpr.y"
             { delete ((*yyvaluep).mdef); }
-#line 2702 "hexpr.parse.C"
+#line 2740 "hexpr.parse.C"
         break;
 
     case YYSYMBOL_pragmaty: /* pragmaty  */
-#line 583 "hexpr.y"
+#line 621 "hexpr.y"
             { delete ((*yyvaluep).mdef); }
-#line 2708 "hexpr.parse.C"
+#line 2746 "hexpr.parse.C"
         break;
 
     case YYSYMBOL_tydef: /* tydef  */
-#line 583 "hexpr.y"
+#line 621 "hexpr.y"
             { delete ((*yyvaluep).mdef); }
-#line 2714 "hexpr.parse.C"
+#line 2752 "hexpr.parse.C"
         break;
 
     case YYSYMBOL_vartybind: /* vartybind  */
-#line 583 "hexpr.y"
+#line 621 "hexpr.y"
             { delete ((*yyvaluep).mvtydef); }
-#line 2720 "hexpr.parse.C"
+#line 2758 "hexpr.parse.C"
         break;
 
     case YYSYMBOL_vardef: /* vardef  */
-#line 583 "hexpr.y"
+#line 621 "hexpr.y"
             { delete ((*yyvaluep).mvdef); }
-#line 2726 "hexpr.parse.C"
+#line 2764 "hexpr.parse.C"
         break;
 
     case YYSYMBOL_classdef: /* classdef  */
-#line 583 "hexpr.y"
+#line 621 "hexpr.y"
             { delete ((*yyvaluep).mdef); }
-#line 2732 "hexpr.parse.C"
+#line 2770 "hexpr.parse.C"
         break;
 
     case YYSYMBOL_cmember: /* cmember  */
-#line 583 "hexpr.y"
+#line 621 "hexpr.y"
             { delete ((*yyvaluep).mvtydef); }
-#line 2738 "hexpr.parse.C"
+#line 2776 "hexpr.parse.C"
         break;
 
     case YYSYMBOL_instdef: /* instdef  */
-#line 583 "hexpr.y"
+#line 621 "hexpr.y"
             { delete ((*yyvaluep).mdef); }
-#line 2744 "hexpr.parse.C"
+#line 2782 "hexpr.parse.C"
         break;
 
     case YYSYMBOL_imember: /* imember  */
-#line 583 "hexpr.y"
+#line 621 "hexpr.y"
             { delete ((*yyvaluep).mvdef); }
-#line 2750 "hexpr.parse.C"
+#line 2788 "hexpr.parse.C"
         break;
 
     case YYSYMBOL_l0expr: /* l0expr  */
-#line 583 "hexpr.y"
+#line 621 "hexpr.y"
             { delete ((*yyvaluep).exp); }
-#line 2756 "hexpr.parse.C"
+#line 2794 "hexpr.parse.C"
         break;
 
     case YYSYMBOL_lhexpr: /* lhexpr  */
-#line 583 "hexpr.y"
+#line 621 "hexpr.y"
             { delete ((*yyvaluep).exp); }
-#line 2762 "hexpr.parse.C"
+#line 2800 "hexpr.parse.C"
         break;
 
     case YYSYMBOL_l1expr: /* l1expr  */
-#line 583 "hexpr.y"
+#line 621 "hexpr.y"
             { delete ((*yyvaluep).exp); }
-#line 2768 "hexpr.parse.C"
+#line 2806 "hexpr.parse.C"
         break;
 
     case YYSYMBOL_l2expr: /* l2expr  */
-#line 583 "hexpr.y"
+#line 621 "hexpr.y"
             { delete ((*yyvaluep).exp); }
-#line 2774 "hexpr.parse.C"
+#line 2812 "hexpr.parse.C"
         break;
 
     case YYSYMBOL_l3expr: /* l3expr  */
-#line 583 "hexpr.y"
+#line 621 "hexpr.y"
             { delete ((*yyvaluep).exp); }
-#line 2780 "hexpr.parse.C"
+#line 2818 "hexpr.parse.C"
         break;
 
     case YYSYMBOL_l4expr: /* l4expr  */
-#line 583 "hexpr.y"
+#line 621 "hexpr.y"
             { delete ((*yyvaluep).exp); }
-#line 2786 "hexpr.parse.C"
+#line 2824 "hexpr.parse.C"
         break;
 
     case YYSYMBOL_l5expr: /* l5expr  */
-#line 583 "hexpr.y"
+#line 621 "hexpr.y"
             { delete ((*yyvaluep).exp); }
-#line 2792 "hexpr.parse.C"
+#line 2830 "hexpr.parse.C"
         break;
 
     case YYSYMBOL_cselection: /* cselection  */
-#line 583 "hexpr.y"
+#line 621 "hexpr.y"
             { delete ((*yyvaluep).cselection); }
-#line 2798 "hexpr.parse.C"
+#line 2836 "hexpr.parse.C"
         break;
 
     case YYSYMBOL_l6expr: /* l6expr  */
-#line 583 "hexpr.y"
+#line 621 "hexpr.y"
             { delete ((*yyvaluep).exp); }
-#line 2804 "hexpr.parse.C"
+#line 2842 "hexpr.parse.C"
         break;
 
     case YYSYMBOL_pvalue: /* pvalue  */
-#line 583 "hexpr.y"
+#line 621 "hexpr.y"
             { delete ((*yyvaluep).pvalue); }
-#line 2810 "hexpr.parse.C"
+#line 2848 "hexpr.parse.C"
         break;
 
     case YYSYMBOL_refutablep: /* refutablep  */
-#line 583 "hexpr.y"
+#line 621 "hexpr.y"
             { delete ((*yyvaluep).pattern); }
-#line 2816 "hexpr.parse.C"
+#line 2854 "hexpr.parse.C"
         break;
 
     case YYSYMBOL_irrefutablep: /* irrefutablep  */
-#line 583 "hexpr.y"
+#line 621 "hexpr.y"
             { delete ((*yyvaluep).pattern); }
-#line 2822 "hexpr.parse.C"
+#line 2860 "hexpr.parse.C"
         break;
 
     case YYSYMBOL_pattern: /* pattern  */
-#line 583 "hexpr.y"
+#line 621 "hexpr.y"
             { delete ((*yyvaluep).pattern); }
-#line 2828 "hexpr.parse.C"
+#line 2866 "hexpr.parse.C"
         break;
 
     case YYSYMBOL_qtype: /* qtype  */
-#line 583 "hexpr.y"
+#line 621 "hexpr.y"
             { delete ((*yyvaluep).qualtype); }
-#line 2834 "hexpr.parse.C"
+#line 2872 "hexpr.parse.C"
         break;
 
     case YYSYMBOL_tpred: /* tpred  */
-#line 583 "hexpr.y"
+#line 621 "hexpr.y"
             { delete ((*yyvaluep).tconstraint); }
-#line 2840 "hexpr.parse.C"
+#line 2878 "hexpr.parse.C"
         break;
 
       default:
@@ -3133,793 +3171,793 @@ yyreduce:
   switch (yyn)
     {
   case 2: /* s: "domodule" module  */
-#line 603 "hexpr.y"
+#line 641 "hexpr.y"
                             { yyParsedModule = (yyvsp[0].module);                     }
-#line 3138 "hexpr.parse.C"
+#line 3176 "hexpr.parse.C"
     break;
 
   case 3: /* s: "dodefn" id "=" l0expr  */
-#line 604 "hexpr.y"
+#line 642 "hexpr.y"
                             { yyParsedVar    = *(yyvsp[-2].string); yyParsedExpr = (yyvsp[0].exp); }
-#line 3144 "hexpr.parse.C"
+#line 3182 "hexpr.parse.C"
     break;
 
   case 4: /* s: "dodefn" l0expr  */
-#line 605 "hexpr.y"
+#line 643 "hexpr.y"
                             { yyParsedVar    = "";  yyParsedExpr = (yyvsp[0].exp); }
-#line 3150 "hexpr.parse.C"
+#line 3188 "hexpr.parse.C"
     break;
 
   case 5: /* s: "doexpr" l0expr  */
-#line 606 "hexpr.y"
+#line 644 "hexpr.y"
                             { yyParsedExpr   = (yyvsp[0].exp);                     }
-#line 3156 "hexpr.parse.C"
+#line 3194 "hexpr.parse.C"
     break;
 
   case 6: /* module: "option" id module  */
-#line 609 "hexpr.y"
+#line 647 "hexpr.y"
                                  { (yyval.module) = (yyvsp[0].module); (yyval.module)->setOption(*(yyvsp[-1].string), m((yylsp[-2]))); }
-#line 3162 "hexpr.parse.C"
+#line 3200 "hexpr.parse.C"
     break;
 
   case 7: /* module: "module" id "where" defs  */
-#line 610 "hexpr.y"
+#line 648 "hexpr.y"
                                  { (yyval.module) = new Module(*(yyvsp[-2].string), *(yyvsp[0].mdefs)); }
-#line 3168 "hexpr.parse.C"
+#line 3206 "hexpr.parse.C"
     break;
 
   case 8: /* module: defs  */
-#line 611 "hexpr.y"
+#line 649 "hexpr.y"
                                  { (yyval.module) = new Module(freshName(), *(yyvsp[0].mdefs)); }
-#line 3174 "hexpr.parse.C"
+#line 3212 "hexpr.parse.C"
     break;
 
   case 9: /* defs: %empty  */
-#line 613 "hexpr.y"
+#line 651 "hexpr.y"
                     { (yyval.mdefs) = autorelease(new ModuleDefs()); }
-#line 3180 "hexpr.parse.C"
+#line 3218 "hexpr.parse.C"
     break;
 
   case 10: /* defs: def  */
-#line 614 "hexpr.y"
+#line 652 "hexpr.y"
                     { (yyval.mdefs) = autorelease(new ModuleDefs()); (yyval.mdefs)->push_back(ModuleDefPtr((yyvsp[0].mdef))); }
-#line 3186 "hexpr.parse.C"
+#line 3224 "hexpr.parse.C"
     break;
 
   case 11: /* defs: defs def  */
-#line 615 "hexpr.y"
+#line 653 "hexpr.y"
                     { (yyval.mdefs) = (yyvsp[-1].mdefs);                            (yyval.mdefs)->push_back(ModuleDefPtr((yyvsp[0].mdef))); }
-#line 3192 "hexpr.parse.C"
+#line 3230 "hexpr.parse.C"
     break;
 
   case 12: /* def: importdef  */
-#line 617 "hexpr.y"
+#line 655 "hexpr.y"
                { (yyval.mdef) = (yyvsp[0].mdef); }
-#line 3198 "hexpr.parse.C"
+#line 3236 "hexpr.parse.C"
     break;
 
   case 13: /* def: tydef  */
-#line 618 "hexpr.y"
+#line 656 "hexpr.y"
                { (yyval.mdef) = (yyvsp[0].mdef); }
-#line 3204 "hexpr.parse.C"
+#line 3242 "hexpr.parse.C"
     break;
 
   case 14: /* def: vartybind  */
-#line 619 "hexpr.y"
+#line 657 "hexpr.y"
                { (yyval.mdef) = (yyvsp[0].mvtydef); }
-#line 3210 "hexpr.parse.C"
+#line 3248 "hexpr.parse.C"
     break;
 
   case 15: /* def: classdef  */
-#line 620 "hexpr.y"
+#line 658 "hexpr.y"
                { (yyval.mdef) = (yyvsp[0].mdef); }
-#line 3216 "hexpr.parse.C"
+#line 3254 "hexpr.parse.C"
     break;
 
   case 16: /* def: instdef  */
-#line 621 "hexpr.y"
+#line 659 "hexpr.y"
                { (yyval.mdef) = (yyvsp[0].mdef); }
-#line 3222 "hexpr.parse.C"
+#line 3260 "hexpr.parse.C"
     break;
 
   case 17: /* def: pragmadef  */
-#line 622 "hexpr.y"
+#line 660 "hexpr.y"
                { (yyval.mdef) = (yyvsp[0].mdef); }
-#line 3228 "hexpr.parse.C"
+#line 3266 "hexpr.parse.C"
     break;
 
   case 18: /* def: id "=" l0expr  */
-#line 624 "hexpr.y"
+#line 662 "hexpr.y"
                    { (yyval.mdef) = new MVarDef(list(*(yyvsp[-2].string)), ExprPtr((yyvsp[0].exp)), m((yylsp[-2]), (yylsp[0]))); }
-#line 3234 "hexpr.parse.C"
+#line 3272 "hexpr.parse.C"
     break;
 
   case 19: /* def: id id "=" l0expr  */
-#line 625 "hexpr.y"
+#line 663 "hexpr.y"
                       { (yyval.mdef) = new MVarDef(list(*(yyvsp[-3].string), *(yyvsp[-2].string)), ExprPtr((yyvsp[0].exp)), m((yylsp[-3]), (yylsp[0]))); }
-#line 3240 "hexpr.parse.C"
+#line 3278 "hexpr.parse.C"
     break;
 
   case 20: /* def: id id id "=" l0expr  */
-#line 626 "hexpr.y"
+#line 664 "hexpr.y"
                          { (yyval.mdef) = new MVarDef(list(*(yyvsp[-4].string), *(yyvsp[-3].string), *(yyvsp[-2].string)), ExprPtr((yyvsp[0].exp)), m((yylsp[-4]), (yylsp[0]))); }
-#line 3246 "hexpr.parse.C"
+#line 3284 "hexpr.parse.C"
     break;
 
   case 21: /* def: id id id id "=" l0expr  */
-#line 627 "hexpr.y"
+#line 665 "hexpr.y"
                             { (yyval.mdef) = new MVarDef(list(*(yyvsp[-5].string), *(yyvsp[-4].string), *(yyvsp[-3].string), *(yyvsp[-2].string)), ExprPtr((yyvsp[0].exp)), m((yylsp[-5]), (yylsp[0]))); }
-#line 3252 "hexpr.parse.C"
+#line 3290 "hexpr.parse.C"
     break;
 
   case 22: /* def: id id id id id "=" l0expr  */
-#line 628 "hexpr.y"
+#line 666 "hexpr.y"
                                { (yyval.mdef) = new MVarDef(list(*(yyvsp[-6].string), *(yyvsp[-5].string), *(yyvsp[-4].string), *(yyvsp[-3].string), *(yyvsp[-2].string)), ExprPtr((yyvsp[0].exp)), m((yylsp[-6]), (yylsp[0]))); }
-#line 3258 "hexpr.parse.C"
+#line 3296 "hexpr.parse.C"
     break;
 
   case 23: /* def: id id id id id id "=" l0expr  */
-#line 629 "hexpr.y"
+#line 667 "hexpr.y"
                                   { (yyval.mdef) = new MVarDef(list(*(yyvsp[-7].string), *(yyvsp[-6].string), *(yyvsp[-5].string), *(yyvsp[-4].string), *(yyvsp[-3].string), *(yyvsp[-2].string)), ExprPtr((yyvsp[0].exp)), m((yylsp[-7]), (yylsp[0]))); }
-#line 3264 "hexpr.parse.C"
+#line 3302 "hexpr.parse.C"
     break;
 
   case 24: /* def: id id id id id id id "=" l0expr  */
-#line 630 "hexpr.y"
+#line 668 "hexpr.y"
                                      { (yyval.mdef) = new MVarDef(list(*(yyvsp[-8].string), *(yyvsp[-7].string), *(yyvsp[-6].string), *(yyvsp[-5].string), *(yyvsp[-4].string), *(yyvsp[-3].string), *(yyvsp[-2].string)), ExprPtr((yyvsp[0].exp)), m((yylsp[-8]), (yylsp[0]))); }
-#line 3270 "hexpr.parse.C"
+#line 3308 "hexpr.parse.C"
     break;
 
   case 25: /* def: id id id id id id id id "=" l0expr  */
-#line 631 "hexpr.y"
+#line 669 "hexpr.y"
                                         { (yyval.mdef) = new MVarDef(list(*(yyvsp[-9].string), *(yyvsp[-8].string), *(yyvsp[-7].string), *(yyvsp[-6].string), *(yyvsp[-5].string), *(yyvsp[-4].string), *(yyvsp[-3].string), *(yyvsp[-2].string)), ExprPtr((yyvsp[0].exp)), m((yylsp[-9]), (yylsp[0]))); }
-#line 3276 "hexpr.parse.C"
+#line 3314 "hexpr.parse.C"
     break;
 
   case 26: /* def: id id id id id id id id id "=" l0expr  */
-#line 632 "hexpr.y"
+#line 670 "hexpr.y"
                                            { (yyval.mdef) = new MVarDef(list(*(yyvsp[-10].string), *(yyvsp[-9].string), *(yyvsp[-8].string), *(yyvsp[-7].string), *(yyvsp[-6].string), *(yyvsp[-5].string), *(yyvsp[-4].string), *(yyvsp[-3].string), *(yyvsp[-2].string)), ExprPtr((yyvsp[0].exp)), m((yylsp[-10]), (yylsp[0]))); }
-#line 3282 "hexpr.parse.C"
+#line 3320 "hexpr.parse.C"
     break;
 
   case 27: /* def: id id id id id id id id id id "=" l0expr  */
-#line 633 "hexpr.y"
+#line 671 "hexpr.y"
                                               { (yyval.mdef) = new MVarDef(list(*(yyvsp[-11].string), *(yyvsp[-10].string), *(yyvsp[-9].string), *(yyvsp[-8].string), *(yyvsp[-7].string), *(yyvsp[-6].string), *(yyvsp[-5].string), *(yyvsp[-4].string), *(yyvsp[-3].string), *(yyvsp[-2].string)), ExprPtr((yyvsp[0].exp)), m((yylsp[-11]), (yylsp[0]))); }
-#line 3288 "hexpr.parse.C"
+#line 3326 "hexpr.parse.C"
     break;
 
   case 28: /* def: id id id id id id id id id id id "=" l0expr  */
-#line 634 "hexpr.y"
+#line 672 "hexpr.y"
                                                  { (yyval.mdef) = new MVarDef(list(*(yyvsp[-12].string), *(yyvsp[-11].string), *(yyvsp[-10].string), *(yyvsp[-9].string), *(yyvsp[-8].string), *(yyvsp[-7].string), *(yyvsp[-6].string), *(yyvsp[-5].string), *(yyvsp[-4].string), *(yyvsp[-3].string), *(yyvsp[-2].string)), ExprPtr((yyvsp[0].exp)), m((yylsp[-12]), (yylsp[0]))); }
-#line 3294 "hexpr.parse.C"
+#line 3332 "hexpr.parse.C"
     break;
 
   case 29: /* def: id id id id id id id id id id id id "=" l0expr  */
-#line 635 "hexpr.y"
+#line 673 "hexpr.y"
                                                     { (yyval.mdef) = new MVarDef(list(*(yyvsp[-13].string), *(yyvsp[-12].string), *(yyvsp[-11].string), *(yyvsp[-10].string), *(yyvsp[-9].string), *(yyvsp[-8].string), *(yyvsp[-7].string), *(yyvsp[-6].string), *(yyvsp[-5].string), *(yyvsp[-4].string), *(yyvsp[-3].string), *(yyvsp[-2].string)), ExprPtr((yyvsp[0].exp)), m((yylsp[-13]), (yylsp[0]))); }
-#line 3300 "hexpr.parse.C"
+#line 3338 "hexpr.parse.C"
     break;
 
   case 30: /* def: id id id id id id id id id id id id id "=" l0expr  */
-#line 636 "hexpr.y"
+#line 674 "hexpr.y"
                                                        { (yyval.mdef) = new MVarDef(list(*(yyvsp[-14].string), *(yyvsp[-13].string), *(yyvsp[-12].string), *(yyvsp[-11].string), *(yyvsp[-10].string), *(yyvsp[-9].string), *(yyvsp[-8].string), *(yyvsp[-7].string), *(yyvsp[-6].string), *(yyvsp[-5].string), *(yyvsp[-4].string), *(yyvsp[-3].string), *(yyvsp[-2].string)), ExprPtr((yyvsp[0].exp)), m((yylsp[-14]), (yylsp[0]))); }
-#line 3306 "hexpr.parse.C"
+#line 3344 "hexpr.parse.C"
     break;
 
   case 31: /* def: id id id id id id id id id id id id id id "=" l0expr  */
-#line 637 "hexpr.y"
+#line 675 "hexpr.y"
                                                           { (yyval.mdef) = new MVarDef(list(*(yyvsp[-15].string), *(yyvsp[-14].string), *(yyvsp[-13].string), *(yyvsp[-12].string), *(yyvsp[-11].string), *(yyvsp[-10].string), *(yyvsp[-9].string), *(yyvsp[-8].string), *(yyvsp[-7].string), *(yyvsp[-6].string), *(yyvsp[-5].string), *(yyvsp[-4].string), *(yyvsp[-3].string), *(yyvsp[-2].string)), ExprPtr((yyvsp[0].exp)), m((yylsp[-15]), (yylsp[0]))); }
-#line 3312 "hexpr.parse.C"
+#line 3350 "hexpr.parse.C"
     break;
 
   case 32: /* def: id id id id id id id id id id id id id id id "=" l0expr  */
-#line 638 "hexpr.y"
+#line 676 "hexpr.y"
                                                              { (yyval.mdef) = new MVarDef(list(*(yyvsp[-16].string), *(yyvsp[-15].string), *(yyvsp[-14].string), *(yyvsp[-13].string), *(yyvsp[-12].string), *(yyvsp[-11].string), *(yyvsp[-10].string), *(yyvsp[-9].string), *(yyvsp[-8].string), *(yyvsp[-7].string), *(yyvsp[-6].string), *(yyvsp[-5].string), *(yyvsp[-4].string), *(yyvsp[-3].string), *(yyvsp[-2].string)), ExprPtr((yyvsp[0].exp)), m((yylsp[-16]), (yylsp[0]))); }
-#line 3318 "hexpr.parse.C"
+#line 3356 "hexpr.parse.C"
     break;
 
   case 33: /* def: id id id id id id id id id id id id id id id id "=" l0expr  */
-#line 639 "hexpr.y"
+#line 677 "hexpr.y"
                                                                 { (yyval.mdef) = new MVarDef(list(*(yyvsp[-17].string), *(yyvsp[-16].string), *(yyvsp[-15].string), *(yyvsp[-14].string), *(yyvsp[-13].string), *(yyvsp[-12].string), *(yyvsp[-11].string), *(yyvsp[-10].string), *(yyvsp[-9].string), *(yyvsp[-8].string), *(yyvsp[-7].string), *(yyvsp[-6].string), *(yyvsp[-5].string), *(yyvsp[-4].string), *(yyvsp[-3].string), *(yyvsp[-2].string)), ExprPtr((yyvsp[0].exp)), m((yylsp[-17]), (yylsp[0]))); }
-#line 3324 "hexpr.parse.C"
+#line 3362 "hexpr.parse.C"
     break;
 
   case 34: /* def: id id id id id id id id id id id id id id id id id "=" l0expr  */
-#line 640 "hexpr.y"
+#line 678 "hexpr.y"
                                                                    { (yyval.mdef) = new MVarDef(list(*(yyvsp[-18].string), *(yyvsp[-17].string), *(yyvsp[-16].string), *(yyvsp[-15].string), *(yyvsp[-14].string), *(yyvsp[-13].string), *(yyvsp[-12].string), *(yyvsp[-11].string), *(yyvsp[-10].string), *(yyvsp[-9].string), *(yyvsp[-8].string), *(yyvsp[-7].string), *(yyvsp[-6].string), *(yyvsp[-5].string), *(yyvsp[-4].string), *(yyvsp[-3].string), *(yyvsp[-2].string)), ExprPtr((yyvsp[0].exp)), m((yylsp[-18]), (yylsp[0]))); }
-#line 3330 "hexpr.parse.C"
+#line 3368 "hexpr.parse.C"
     break;
 
   case 35: /* def: id id id id id id id id id id id id id id id id id id "=" l0expr  */
-#line 641 "hexpr.y"
+#line 679 "hexpr.y"
                                                                       { (yyval.mdef) = new MVarDef(list(*(yyvsp[-19].string), *(yyvsp[-18].string), *(yyvsp[-17].string), *(yyvsp[-16].string), *(yyvsp[-15].string), *(yyvsp[-14].string), *(yyvsp[-13].string), *(yyvsp[-12].string), *(yyvsp[-11].string), *(yyvsp[-10].string), *(yyvsp[-9].string), *(yyvsp[-8].string), *(yyvsp[-7].string), *(yyvsp[-6].string), *(yyvsp[-5].string), *(yyvsp[-4].string), *(yyvsp[-3].string), *(yyvsp[-2].string)), ExprPtr((yyvsp[0].exp)), m((yylsp[-19]), (yylsp[0]))); }
-#line 3336 "hexpr.parse.C"
+#line 3374 "hexpr.parse.C"
     break;
 
   case 36: /* def: id id id id id id id id id id id id id id id id id id id "=" l0expr  */
-#line 642 "hexpr.y"
+#line 680 "hexpr.y"
                                                                          { (yyval.mdef) = new MVarDef(list(*(yyvsp[-20].string), *(yyvsp[-19].string), *(yyvsp[-18].string), *(yyvsp[-17].string), *(yyvsp[-16].string), *(yyvsp[-15].string), *(yyvsp[-14].string), *(yyvsp[-13].string), *(yyvsp[-12].string), *(yyvsp[-11].string), *(yyvsp[-10].string), *(yyvsp[-9].string), *(yyvsp[-8].string), *(yyvsp[-7].string), *(yyvsp[-6].string), *(yyvsp[-5].string), *(yyvsp[-4].string), *(yyvsp[-3].string), *(yyvsp[-2].string)), ExprPtr((yyvsp[0].exp)), m((yylsp[-20]), (yylsp[0]))); }
-#line 3342 "hexpr.parse.C"
+#line 3380 "hexpr.parse.C"
     break;
 
   case 37: /* def: id id id id id id id id id id id id id id id id id id id id "=" l0expr  */
-#line 643 "hexpr.y"
+#line 681 "hexpr.y"
                                                                             { (yyval.mdef) = new MVarDef(list(*(yyvsp[-21].string), *(yyvsp[-20].string), *(yyvsp[-19].string), *(yyvsp[-18].string), *(yyvsp[-17].string), *(yyvsp[-16].string), *(yyvsp[-15].string), *(yyvsp[-14].string), *(yyvsp[-13].string), *(yyvsp[-12].string), *(yyvsp[-11].string), *(yyvsp[-10].string), *(yyvsp[-9].string), *(yyvsp[-8].string), *(yyvsp[-7].string), *(yyvsp[-6].string), *(yyvsp[-5].string), *(yyvsp[-4].string), *(yyvsp[-3].string), *(yyvsp[-2].string)), ExprPtr((yyvsp[0].exp)), m((yylsp[-21]), (yylsp[0]))); }
-#line 3348 "hexpr.parse.C"
+#line 3386 "hexpr.parse.C"
     break;
 
   case 38: /* def: id id id id id id id id id id id id id id id id id id id id id "=" l0expr  */
-#line 644 "hexpr.y"
+#line 682 "hexpr.y"
                                                                                { (yyval.mdef) = new MVarDef(list(*(yyvsp[-22].string), *(yyvsp[-21].string), *(yyvsp[-20].string), *(yyvsp[-19].string), *(yyvsp[-18].string), *(yyvsp[-17].string), *(yyvsp[-16].string), *(yyvsp[-15].string), *(yyvsp[-14].string), *(yyvsp[-13].string), *(yyvsp[-12].string), *(yyvsp[-11].string), *(yyvsp[-10].string), *(yyvsp[-9].string), *(yyvsp[-8].string), *(yyvsp[-7].string), *(yyvsp[-6].string), *(yyvsp[-5].string), *(yyvsp[-4].string), *(yyvsp[-3].string), *(yyvsp[-2].string)), ExprPtr((yyvsp[0].exp)), m((yylsp[-22]), (yylsp[0]))); }
-#line 3354 "hexpr.parse.C"
+#line 3392 "hexpr.parse.C"
     break;
 
   case 39: /* def: l5expr  */
-#line 647 "hexpr.y"
+#line 685 "hexpr.y"
             { (yyval.mdef) = new MVarDef(list(freshName()), let(freshName(), ExprPtr((yyvsp[0].exp)), mktunit(m((yylsp[0]))), m((yylsp[0]))), m((yylsp[0]))); }
-#line 3360 "hexpr.parse.C"
+#line 3398 "hexpr.parse.C"
     break;
 
   case 40: /* importdef: "import" cppid  */
-#line 650 "hexpr.y"
+#line 688 "hexpr.y"
                           { (yyval.mdef) = new MImport(yyModulePath, *(yyvsp[0].string), m((yylsp[-1]), (yylsp[0]))); }
-#line 3366 "hexpr.parse.C"
+#line 3404 "hexpr.parse.C"
     break;
 
   case 41: /* pragmadef: "{-#" pragmaty "#-}"  */
-#line 653 "hexpr.y"
+#line 691 "hexpr.y"
                                 { (yyval.mdef) = (yyvsp[-1].mdef); }
-#line 3372 "hexpr.parse.C"
+#line 3410 "hexpr.parse.C"
     break;
 
   case 42: /* pragmaty: "UNSAFE" id  */
-#line 654 "hexpr.y"
+#line 692 "hexpr.y"
                       { (yyval.mdef) = new MUnsafePragmaDef(*(yyvsp[0].string), m((yylsp[-1]), (yylsp[0]))); }
-#line 3378 "hexpr.parse.C"
+#line 3416 "hexpr.parse.C"
     break;
 
   case 43: /* pragmaty: "SAFE" id  */
-#line 655 "hexpr.y"
+#line 693 "hexpr.y"
                     { (yyval.mdef) = new MSafePragmaDef(*(yyvsp[0].string), m((yylsp[-1]), (yylsp[0]))); }
-#line 3384 "hexpr.parse.C"
+#line 3422 "hexpr.parse.C"
     break;
 
   case 44: /* tydef: "type" nameseq "=" qtype  */
-#line 658 "hexpr.y"
+#line 696 "hexpr.y"
                                 { (yyval.mdef) = new MTypeDef(MTypeDef::Transparent, hobbes::select(*(yyvsp[-2].strings), 0), hobbes::select(*(yyvsp[-2].strings), 1, (int)(yyvsp[-2].strings)->size()), QualTypePtr((yyvsp[0].qualtype)), m((yylsp[-3]), (yylsp[0]))); }
-#line 3390 "hexpr.parse.C"
+#line 3428 "hexpr.parse.C"
     break;
 
   case 45: /* tydef: "data" nameseq "=" qtype  */
-#line 659 "hexpr.y"
+#line 697 "hexpr.y"
                                 { (yyval.mdef) = new MTypeDef(MTypeDef::Opaque, hobbes::select(*(yyvsp[-2].strings), 0), hobbes::select(*(yyvsp[-2].strings), 1, (int)(yyvsp[-2].strings)->size()), QualTypePtr((yyvsp[0].qualtype)), m((yylsp[-3]), (yylsp[0]))); }
-#line 3396 "hexpr.parse.C"
+#line 3434 "hexpr.parse.C"
     break;
 
   case 46: /* vartybind: name "::" qtype  */
-#line 662 "hexpr.y"
+#line 700 "hexpr.y"
                            { (yyval.mvtydef) = new MVarTypeDef(*(yyvsp[-2].string), QualTypePtr((yyvsp[0].qualtype)), m((yylsp[-2]), (yylsp[0]))); }
-#line 3402 "hexpr.parse.C"
+#line 3440 "hexpr.parse.C"
     break;
 
   case 47: /* vardef: names "=" l0expr  */
-#line 664 "hexpr.y"
+#line 702 "hexpr.y"
                          { (yyval.mvdef) = new MVarDef(*(yyvsp[-2].strings), ExprPtr((yyvsp[0].exp)), m((yylsp[-2]), (yylsp[0]))); }
-#line 3408 "hexpr.parse.C"
+#line 3446 "hexpr.parse.C"
     break;
 
   case 48: /* classdef: "class" cst "=>" id names  */
-#line 667 "hexpr.y"
+#line 705 "hexpr.y"
                                                                  { (yyval.mdef) = new ClassDef(*(yyvsp[-3].tconstraints), *(yyvsp[-1].string), *(yyvsp[0].strings), CFunDepDefs(), MVarTypeDefs(), m((yylsp[-4]), (yylsp[0]))); wantIndent(false); }
-#line 3414 "hexpr.parse.C"
+#line 3452 "hexpr.parse.C"
     break;
 
   case 49: /* classdef: "class" cst "=>" id names "|" fundeps  */
-#line 668 "hexpr.y"
+#line 706 "hexpr.y"
                                                                  { (yyval.mdef) = new ClassDef(*(yyvsp[-5].tconstraints), *(yyvsp[-3].string), *(yyvsp[-2].strings), *(yyvsp[0].fundeps),           MVarTypeDefs(), m((yylsp[-6]), (yylsp[0]))); wantIndent(false); }
-#line 3420 "hexpr.parse.C"
+#line 3458 "hexpr.parse.C"
     break;
 
   case 50: /* classdef: "class" cst "=>" id names "where" cmembers  */
-#line 669 "hexpr.y"
+#line 707 "hexpr.y"
                                                                  { (yyval.mdef) = new ClassDef(*(yyvsp[-5].tconstraints), *(yyvsp[-3].string), *(yyvsp[-2].strings), CFunDepDefs(), *(yyvsp[0].mvtydefs), m((yylsp[-6]), (yylsp[0])));            wantIndent(false); }
-#line 3426 "hexpr.parse.C"
+#line 3464 "hexpr.parse.C"
     break;
 
   case 51: /* classdef: "class" cst "=>" id names "|" fundeps "where" cmembers  */
-#line 670 "hexpr.y"
+#line 708 "hexpr.y"
                                                                  { (yyval.mdef) = new ClassDef(*(yyvsp[-7].tconstraints), *(yyvsp[-5].string), *(yyvsp[-4].strings), *(yyvsp[-2].fundeps),           *(yyvsp[0].mvtydefs), m((yylsp[-8]), (yylsp[0])));            wantIndent(false); }
-#line 3432 "hexpr.parse.C"
+#line 3470 "hexpr.parse.C"
     break;
 
   case 52: /* classdef: "class" id names  */
-#line 671 "hexpr.y"
+#line 709 "hexpr.y"
                                                                  { (yyval.mdef) = new ClassDef(Constraints(), *(yyvsp[-1].string), *(yyvsp[0].strings), CFunDepDefs(), MVarTypeDefs(), m((yylsp[-2]), (yylsp[0]))); wantIndent(false); }
-#line 3438 "hexpr.parse.C"
+#line 3476 "hexpr.parse.C"
     break;
 
   case 53: /* classdef: "class" id names "|" fundeps  */
-#line 672 "hexpr.y"
+#line 710 "hexpr.y"
                                                                  { (yyval.mdef) = new ClassDef(Constraints(), *(yyvsp[-3].string), *(yyvsp[-2].strings), *(yyvsp[0].fundeps),           MVarTypeDefs(), m((yylsp[-4]), (yylsp[0]))); wantIndent(false); }
-#line 3444 "hexpr.parse.C"
+#line 3482 "hexpr.parse.C"
     break;
 
   case 54: /* classdef: "class" id names "where" cmembers  */
-#line 673 "hexpr.y"
+#line 711 "hexpr.y"
                                                                  { (yyval.mdef) = new ClassDef(Constraints(), *(yyvsp[-3].string), *(yyvsp[-2].strings), CFunDepDefs(), *(yyvsp[0].mvtydefs), m((yylsp[-4]), (yylsp[0])));            wantIndent(false); }
-#line 3450 "hexpr.parse.C"
+#line 3488 "hexpr.parse.C"
     break;
 
   case 55: /* classdef: "class" id names "|" fundeps "where" cmembers  */
-#line 674 "hexpr.y"
+#line 712 "hexpr.y"
                                                                  { (yyval.mdef) = new ClassDef(Constraints(), *(yyvsp[-5].string), *(yyvsp[-4].strings), *(yyvsp[-2].fundeps),           *(yyvsp[0].mvtydefs), m((yylsp[-6]), (yylsp[0])));            wantIndent(false); }
-#line 3456 "hexpr.parse.C"
+#line 3494 "hexpr.parse.C"
     break;
 
   case 56: /* fundeps: fundep  */
-#line 676 "hexpr.y"
+#line 714 "hexpr.y"
                             { (yyval.fundeps) = autorelease(new CFunDepDefs()); (yyval.fundeps)->push_back(*(yyvsp[0].fundep)); }
-#line 3462 "hexpr.parse.C"
+#line 3500 "hexpr.parse.C"
     break;
 
   case 57: /* fundeps: fundeps "," fundep  */
-#line 677 "hexpr.y"
+#line 715 "hexpr.y"
                             { (yyval.fundeps) = (yyvsp[-2].fundeps);                             (yyval.fundeps)->push_back(*(yyvsp[0].fundep)); }
-#line 3468 "hexpr.parse.C"
+#line 3506 "hexpr.parse.C"
     break;
 
   case 58: /* fundep: idseq "->" idseq  */
-#line 679 "hexpr.y"
+#line 717 "hexpr.y"
                          { (yyval.fundep) = autorelease(new CFunDepDef(*(yyvsp[-2].strings), *(yyvsp[0].strings))); }
-#line 3474 "hexpr.parse.C"
+#line 3512 "hexpr.parse.C"
     break;
 
   case 59: /* cmembers: cmember  */
-#line 681 "hexpr.y"
+#line 719 "hexpr.y"
                            { (yyval.mvtydefs) = autorelease(new MVarTypeDefs()); (yyval.mvtydefs)->push_back(MVarTypeDefPtr((yyvsp[0].mvtydef))); }
-#line 3480 "hexpr.parse.C"
+#line 3518 "hexpr.parse.C"
     break;
 
   case 60: /* cmembers: cmembers cmember  */
-#line 682 "hexpr.y"
+#line 720 "hexpr.y"
                            { (yyval.mvtydefs) = (yyvsp[-1].mvtydefs);                              (yyval.mvtydefs)->push_back(MVarTypeDefPtr((yyvsp[0].mvtydef))); }
-#line 3486 "hexpr.parse.C"
+#line 3524 "hexpr.parse.C"
     break;
 
   case 61: /* cmember: "indent" vartybind  */
-#line 684 "hexpr.y"
+#line 722 "hexpr.y"
                             { (yyval.mvtydef) = (yyvsp[0].mvtydef); }
-#line 3492 "hexpr.parse.C"
+#line 3530 "hexpr.parse.C"
     break;
 
   case 62: /* instdef: "instance" id types  */
-#line 687 "hexpr.y"
+#line 725 "hexpr.y"
                                                        { (yyval.mdef) = new InstanceDef(Constraints(), *(yyvsp[-1].string), *(yyvsp[0].mtypes), MVarDefs(), m((yylsp[-2]), (yylsp[0]))); wantIndent(false); }
-#line 3498 "hexpr.parse.C"
+#line 3536 "hexpr.parse.C"
     break;
 
   case 63: /* instdef: "instance" cst "=>" id types  */
-#line 688 "hexpr.y"
+#line 726 "hexpr.y"
                                                        { (yyval.mdef) = new InstanceDef(*(yyvsp[-3].tconstraints),           *(yyvsp[-1].string), *(yyvsp[0].mtypes), MVarDefs(), m((yylsp[-4]), (yylsp[0]))); wantIndent(false); }
-#line 3504 "hexpr.parse.C"
+#line 3542 "hexpr.parse.C"
     break;
 
   case 64: /* instdef: "instance" id types "where" imembers  */
-#line 689 "hexpr.y"
+#line 727 "hexpr.y"
                                                        { (yyval.mdef) = new InstanceDef(Constraints(), *(yyvsp[-3].string), *(yyvsp[-2].mtypes), *(yyvsp[0].mvdefs), m((yylsp[-4]), (yylsp[0])));        wantIndent(false); }
-#line 3510 "hexpr.parse.C"
+#line 3548 "hexpr.parse.C"
     break;
 
   case 65: /* instdef: "instance" cst "=>" id types "where" imembers  */
-#line 690 "hexpr.y"
+#line 728 "hexpr.y"
                                                        { (yyval.mdef) = new InstanceDef(*(yyvsp[-5].tconstraints),           *(yyvsp[-3].string), *(yyvsp[-2].mtypes), *(yyvsp[0].mvdefs), m((yylsp[-6]), (yylsp[0])));        wantIndent(false); }
-#line 3516 "hexpr.parse.C"
+#line 3554 "hexpr.parse.C"
     break;
 
   case 66: /* imembers: imember  */
-#line 692 "hexpr.y"
+#line 730 "hexpr.y"
                            { (yyval.mvdefs) = autorelease(new MVarDefs()); (yyval.mvdefs)->push_back(MVarDefPtr((yyvsp[0].mvdef))); }
-#line 3522 "hexpr.parse.C"
+#line 3560 "hexpr.parse.C"
     break;
 
   case 67: /* imembers: imembers imember  */
-#line 693 "hexpr.y"
+#line 731 "hexpr.y"
                            { (yyval.mvdefs) = (yyvsp[-1].mvdefs);                          (yyval.mvdefs)->push_back(MVarDefPtr((yyvsp[0].mvdef))); }
-#line 3528 "hexpr.parse.C"
+#line 3566 "hexpr.parse.C"
     break;
 
   case 68: /* imember: "indent" vardef  */
-#line 695 "hexpr.y"
+#line 733 "hexpr.y"
                          { (yyval.mvdef) = (yyvsp[0].mvdef); }
-#line 3534 "hexpr.parse.C"
+#line 3572 "hexpr.parse.C"
     break;
 
   case 69: /* names: nameseq  */
-#line 698 "hexpr.y"
+#line 736 "hexpr.y"
                { (yyval.strings) = (yyvsp[0].strings); }
-#line 3540 "hexpr.parse.C"
+#line 3578 "hexpr.parse.C"
     break;
 
   case 70: /* names: id opname id  */
-#line 700 "hexpr.y"
+#line 738 "hexpr.y"
                     { (yyval.strings) = autorelease(new str::seq()); (yyval.strings)->push_back(*(yyvsp[-1].string)); (yyval.strings)->push_back(*(yyvsp[-2].string)); (yyval.strings)->push_back(*(yyvsp[0].string)); }
-#line 3546 "hexpr.parse.C"
+#line 3584 "hexpr.parse.C"
     break;
 
   case 71: /* nameseq: name  */
-#line 702 "hexpr.y"
+#line 740 "hexpr.y"
                       { (yyval.strings) = autorelease(new str::seq()); (yyval.strings)->push_back(*(yyvsp[0].string)); }
-#line 3552 "hexpr.parse.C"
+#line 3590 "hexpr.parse.C"
     break;
 
   case 72: /* nameseq: nameseq name  */
-#line 703 "hexpr.y"
+#line 741 "hexpr.y"
                       { (yyval.strings) = (yyvsp[-1].strings);                          (yyval.strings)->push_back(*(yyvsp[0].string)); }
-#line 3558 "hexpr.parse.C"
+#line 3596 "hexpr.parse.C"
     break;
 
   case 73: /* name: id  */
-#line 705 "hexpr.y"
+#line 743 "hexpr.y"
          { (yyval.string) = (yyvsp[0].string); }
-#line 3564 "hexpr.parse.C"
+#line 3602 "hexpr.parse.C"
     break;
 
   case 74: /* name: "(" opname ")"  */
-#line 707 "hexpr.y"
+#line 745 "hexpr.y"
                      { (yyval.string) = (yyvsp[-1].string); }
-#line 3570 "hexpr.parse.C"
+#line 3608 "hexpr.parse.C"
     break;
 
   case 75: /* opname: "and"  */
-#line 709 "hexpr.y"
+#line 747 "hexpr.y"
               { (yyval.string) = autorelease(new std::string("and")); }
-#line 3576 "hexpr.parse.C"
+#line 3614 "hexpr.parse.C"
     break;
 
   case 76: /* opname: "or"  */
-#line 710 "hexpr.y"
+#line 748 "hexpr.y"
               { (yyval.string) = autorelease(new std::string("or")); }
-#line 3582 "hexpr.parse.C"
+#line 3620 "hexpr.parse.C"
     break;
 
   case 77: /* opname: "o"  */
-#line 711 "hexpr.y"
+#line 749 "hexpr.y"
               { (yyval.string) = autorelease(new std::string("compose")); }
-#line 3588 "hexpr.parse.C"
+#line 3626 "hexpr.parse.C"
     break;
 
   case 78: /* opname: "."  */
-#line 712 "hexpr.y"
+#line 750 "hexpr.y"
               { (yyval.string) = autorelease(new std::string("compose")); }
-#line 3594 "hexpr.parse.C"
+#line 3632 "hexpr.parse.C"
     break;
 
   case 79: /* opname: "~"  */
-#line 713 "hexpr.y"
+#line 751 "hexpr.y"
               { (yyval.string) = autorelease(new std::string("~")); }
-#line 3600 "hexpr.parse.C"
+#line 3638 "hexpr.parse.C"
     break;
 
   case 80: /* opname: "=~"  */
-#line 714 "hexpr.y"
+#line 752 "hexpr.y"
                { (yyval.string) = autorelease(new std::string("=~")); }
-#line 3606 "hexpr.parse.C"
+#line 3644 "hexpr.parse.C"
     break;
 
   case 81: /* opname: "==="  */
-#line 715 "hexpr.y"
+#line 753 "hexpr.y"
               { (yyval.string) = autorelease(new std::string("===")); }
-#line 3612 "hexpr.parse.C"
+#line 3650 "hexpr.parse.C"
     break;
 
   case 82: /* opname: "=="  */
-#line 716 "hexpr.y"
+#line 754 "hexpr.y"
               { (yyval.string) = autorelease(new std::string("==")); }
-#line 3618 "hexpr.parse.C"
+#line 3656 "hexpr.parse.C"
     break;
 
   case 83: /* opname: "<"  */
-#line 717 "hexpr.y"
+#line 755 "hexpr.y"
               { (yyval.string) = autorelease(new std::string("<")); }
-#line 3624 "hexpr.parse.C"
+#line 3662 "hexpr.parse.C"
     break;
 
   case 84: /* opname: "<="  */
-#line 718 "hexpr.y"
+#line 756 "hexpr.y"
               { (yyval.string) = autorelease(new std::string("<=")); }
-#line 3630 "hexpr.parse.C"
+#line 3668 "hexpr.parse.C"
     break;
 
   case 85: /* opname: ">"  */
-#line 719 "hexpr.y"
+#line 757 "hexpr.y"
               { (yyval.string) = autorelease(new std::string(">")); }
-#line 3636 "hexpr.parse.C"
+#line 3674 "hexpr.parse.C"
     break;
 
   case 86: /* opname: ">="  */
-#line 720 "hexpr.y"
+#line 758 "hexpr.y"
               { (yyval.string) = autorelease(new std::string(">=")); }
-#line 3642 "hexpr.parse.C"
+#line 3680 "hexpr.parse.C"
     break;
 
   case 87: /* opname: "in"  */
-#line 721 "hexpr.y"
+#line 759 "hexpr.y"
               { (yyval.string) = autorelease(new std::string("in")); }
-#line 3648 "hexpr.parse.C"
+#line 3686 "hexpr.parse.C"
     break;
 
   case 88: /* opname: "++"  */
-#line 722 "hexpr.y"
+#line 760 "hexpr.y"
               { (yyval.string) = autorelease(new std::string("append")); }
-#line 3654 "hexpr.parse.C"
+#line 3692 "hexpr.parse.C"
     break;
 
   case 89: /* opname: "+"  */
-#line 723 "hexpr.y"
+#line 761 "hexpr.y"
               { (yyval.string) = autorelease(new std::string("+")); }
-#line 3660 "hexpr.parse.C"
+#line 3698 "hexpr.parse.C"
     break;
 
   case 90: /* opname: "-"  */
-#line 724 "hexpr.y"
+#line 762 "hexpr.y"
               { (yyval.string) = autorelease(new std::string("-")); }
-#line 3666 "hexpr.parse.C"
+#line 3704 "hexpr.parse.C"
     break;
 
   case 91: /* opname: "*"  */
-#line 725 "hexpr.y"
+#line 763 "hexpr.y"
               { (yyval.string) = autorelease(new std::string("*")); }
-#line 3672 "hexpr.parse.C"
+#line 3710 "hexpr.parse.C"
     break;
 
   case 92: /* opname: "/"  */
-#line 726 "hexpr.y"
+#line 764 "hexpr.y"
               { (yyval.string) = autorelease(new std::string("/")); }
-#line 3678 "hexpr.parse.C"
+#line 3716 "hexpr.parse.C"
     break;
 
   case 93: /* opname: "%"  */
-#line 727 "hexpr.y"
+#line 765 "hexpr.y"
               { (yyval.string) = autorelease(new std::string("%")); }
-#line 3684 "hexpr.parse.C"
+#line 3722 "hexpr.parse.C"
     break;
 
   case 94: /* idseq: id  */
-#line 729 "hexpr.y"
+#line 767 "hexpr.y"
                 { (yyval.strings) = autorelease(new str::seq()); (yyval.strings)->push_back(*(yyvsp[0].string)); }
-#line 3690 "hexpr.parse.C"
+#line 3728 "hexpr.parse.C"
     break;
 
   case 95: /* idseq: idseq id  */
-#line 730 "hexpr.y"
+#line 768 "hexpr.y"
                 { (yyval.strings) = (yyvsp[-1].strings);                          (yyval.strings)->push_back(*(yyvsp[0].string)); }
-#line 3696 "hexpr.parse.C"
+#line 3734 "hexpr.parse.C"
     break;
 
   case 96: /* types: l0mtype  */
-#line 732 "hexpr.y"
+#line 770 "hexpr.y"
                      { (yyval.mtypes) = autorelease(new MonoTypes()); (yyval.mtypes)->push_back(*(yyvsp[0].mtype)); }
-#line 3702 "hexpr.parse.C"
+#line 3740 "hexpr.parse.C"
     break;
 
   case 97: /* types: types l0mtype  */
-#line 733 "hexpr.y"
+#line 771 "hexpr.y"
                      { (yyval.mtypes) = (yyvsp[-1].mtypes);                           (yyval.mtypes)->push_back(*(yyvsp[0].mtype)); }
-#line 3708 "hexpr.parse.C"
+#line 3746 "hexpr.parse.C"
     break;
 
   case 98: /* l0expr: "\\" patterns "." l0expr  */
-#line 736 "hexpr.y"
+#line 774 "hexpr.y"
                                  { (yyval.exp) = makePatternFn(*(yyvsp[-2].patterns), ExprPtr((yyvsp[0].exp)), m((yylsp[-3]), (yylsp[0]))); }
-#line 3714 "hexpr.parse.C"
+#line 3752 "hexpr.parse.C"
     break;
 
   case 99: /* l0expr: "fn" patterns "." l0expr  */
-#line 737 "hexpr.y"
+#line 775 "hexpr.y"
                                  { (yyval.exp) = makePatternFn(*(yyvsp[-2].patterns), ExprPtr((yyvsp[0].exp)), m((yylsp[-3]), (yylsp[0]))); }
-#line 3720 "hexpr.parse.C"
+#line 3758 "hexpr.parse.C"
     break;
 
   case 100: /* l0expr: lhexpr "<-" lhexpr  */
-#line 738 "hexpr.y"
+#line 776 "hexpr.y"
                                  { (yyval.exp) = new Assign(ExprPtr((yyvsp[-2].exp)), ExprPtr((yyvsp[0].exp)), m((yylsp[-2]), (yylsp[0]))); }
-#line 3726 "hexpr.parse.C"
+#line 3764 "hexpr.parse.C"
     break;
 
   case 101: /* l0expr: lhexpr  */
-#line 739 "hexpr.y"
+#line 777 "hexpr.y"
                                  { (yyval.exp) = (yyvsp[0].exp); }
-#line 3732 "hexpr.parse.C"
+#line 3770 "hexpr.parse.C"
     break;
 
   case 102: /* lhexpr: "!" l1expr  */
-#line 741 "hexpr.y"
+#line 779 "hexpr.y"
                                  { (yyval.exp) = TAPP1(var("not",m((yylsp[-1]))), (yyvsp[0].exp), m((yylsp[-1]),(yylsp[0]))); }
-#line 3738 "hexpr.parse.C"
+#line 3776 "hexpr.parse.C"
     break;
 
   case 103: /* lhexpr: lhexpr "and" lhexpr  */
-#line 742 "hexpr.y"
+#line 780 "hexpr.y"
                                  { (yyval.exp) = TAPP2(var("and",m((yylsp[-1]))), (yyvsp[-2].exp), (yyvsp[0].exp), m((yylsp[-2]),(yylsp[0]))); }
-#line 3744 "hexpr.parse.C"
+#line 3782 "hexpr.parse.C"
     break;
 
   case 104: /* lhexpr: lhexpr "or" lhexpr  */
-#line 743 "hexpr.y"
+#line 781 "hexpr.y"
                                  { (yyval.exp) = TAPP2(var("or",m((yylsp[-1]))),  (yyvsp[-2].exp), (yyvsp[0].exp), m((yylsp[-2]),(yylsp[0]))); }
-#line 3750 "hexpr.parse.C"
+#line 3788 "hexpr.parse.C"
     break;
 
   case 105: /* lhexpr: lhexpr "o" lhexpr  */
-#line 744 "hexpr.y"
+#line 782 "hexpr.y"
                                  { (yyval.exp) = TAPP2(var("compose",m((yylsp[-1]))), (yyvsp[-2].exp), (yyvsp[0].exp), m((yylsp[-2]),(yylsp[0]))); }
-#line 3756 "hexpr.parse.C"
+#line 3794 "hexpr.parse.C"
     break;
 
   case 106: /* lhexpr: l1expr "in" l1expr  */
-#line 745 "hexpr.y"
+#line 783 "hexpr.y"
                                  { (yyval.exp) = TAPP2(var("in",m((yylsp[-1]))), (yyvsp[-2].exp), (yyvsp[0].exp), m((yylsp[-2]),(yylsp[0]))); }
-#line 3762 "hexpr.parse.C"
+#line 3800 "hexpr.parse.C"
     break;
 
   case 107: /* lhexpr: l1expr  */
-#line 746 "hexpr.y"
+#line 784 "hexpr.y"
                                  { (yyval.exp) = (yyvsp[0].exp); }
-#line 3768 "hexpr.parse.C"
+#line 3806 "hexpr.parse.C"
     break;
 
   case 108: /* l1expr: "if" l0expr "then" l0expr "else" l0expr  */
-#line 748 "hexpr.y"
+#line 786 "hexpr.y"
                                                 { (yyval.exp) = TAPP3(var("if",m((yylsp[-5]))), (yyvsp[-4].exp), (yyvsp[-2].exp), (yyvsp[0].exp), m((yylsp[-5]), (yylsp[0]))); }
-#line 3774 "hexpr.parse.C"
+#line 3812 "hexpr.parse.C"
     break;
 
   case 109: /* l1expr: l2expr  */
-#line 749 "hexpr.y"
+#line 787 "hexpr.y"
                                                 { (yyval.exp) = (yyvsp[0].exp); }
-#line 3780 "hexpr.parse.C"
+#line 3818 "hexpr.parse.C"
     break;
 
   case 110: /* l2expr: l2expr "~" l2expr  */
-#line 751 "hexpr.y"
+#line 789 "hexpr.y"
                             { (yyval.exp) = TAPP2(var("~",m((yylsp[-1]))), (yyvsp[-2].exp), (yyvsp[0].exp), m((yylsp[-2]),(yylsp[0]))); }
-#line 3786 "hexpr.parse.C"
+#line 3824 "hexpr.parse.C"
     break;
 
   case 111: /* l2expr: l2expr "===" l2expr  */
-#line 752 "hexpr.y"
+#line 790 "hexpr.y"
                             { (yyval.exp) = TAPP2(var("===",m((yylsp[-1]))), (yyvsp[-2].exp), (yyvsp[0].exp), m((yylsp[-2]),(yylsp[0]))); }
-#line 3792 "hexpr.parse.C"
+#line 3830 "hexpr.parse.C"
     break;
 
   case 112: /* l2expr: l2expr "==" l2expr  */
-#line 753 "hexpr.y"
+#line 791 "hexpr.y"
                             { (yyval.exp) = TAPP2(var("==",m((yylsp[-1]))), (yyvsp[-2].exp), (yyvsp[0].exp), m((yylsp[-2]),(yylsp[0]))); }
-#line 3798 "hexpr.parse.C"
+#line 3836 "hexpr.parse.C"
     break;
 
   case 113: /* l2expr: l2expr "!=" l2expr  */
-#line 754 "hexpr.y"
+#line 792 "hexpr.y"
                             { (yyval.exp) = TAPP1(var("not",m((yylsp[-1]))), TAPP2(var("==",m((yylsp[-1]))), (yyvsp[-2].exp), (yyvsp[0].exp), m((yylsp[-2]),(yylsp[0]))), m((yylsp[-2]),(yylsp[0]))); }
-#line 3804 "hexpr.parse.C"
+#line 3842 "hexpr.parse.C"
     break;
 
   case 114: /* l2expr: l2expr "<" l2expr  */
-#line 755 "hexpr.y"
+#line 793 "hexpr.y"
                             { (yyval.exp) = TAPP2(var("<",m((yylsp[-1]))),  (yyvsp[-2].exp), (yyvsp[0].exp), m((yylsp[-2]),(yylsp[0]))); }
-#line 3810 "hexpr.parse.C"
+#line 3848 "hexpr.parse.C"
     break;
 
   case 115: /* l2expr: l2expr "<=" l2expr  */
-#line 756 "hexpr.y"
+#line 794 "hexpr.y"
                             { (yyval.exp) = TAPP2(var("<=",m((yylsp[-1]))), (yyvsp[-2].exp), (yyvsp[0].exp), m((yylsp[-2]),(yylsp[0]))); }
-#line 3816 "hexpr.parse.C"
+#line 3854 "hexpr.parse.C"
     break;
 
   case 116: /* l2expr: l2expr ">" l2expr  */
-#line 757 "hexpr.y"
+#line 795 "hexpr.y"
                             { (yyval.exp) = TAPP2(var(">",m((yylsp[-1]))),  (yyvsp[-2].exp), (yyvsp[0].exp), m((yylsp[-2]),(yylsp[0]))); }
-#line 3822 "hexpr.parse.C"
+#line 3860 "hexpr.parse.C"
     break;
 
   case 117: /* l2expr: l2expr ">=" l2expr  */
-#line 758 "hexpr.y"
+#line 796 "hexpr.y"
                             { (yyval.exp) = TAPP2(var(">=",m((yylsp[-1]))), (yyvsp[-2].exp), (yyvsp[0].exp), m((yylsp[-2]),(yylsp[0]))); }
-#line 3828 "hexpr.parse.C"
+#line 3866 "hexpr.parse.C"
     break;
 
   case 118: /* l2expr: l3expr  */
-#line 759 "hexpr.y"
+#line 797 "hexpr.y"
                             { (yyval.exp) = (yyvsp[0].exp); }
-#line 3834 "hexpr.parse.C"
+#line 3872 "hexpr.parse.C"
     break;
 
   case 119: /* l3expr: l3expr "+" l3expr  */
-#line 761 "hexpr.y"
+#line 799 "hexpr.y"
                            { (yyval.exp) = TAPP2(var("+",m((yylsp[-1]))), (yyvsp[-2].exp), (yyvsp[0].exp), m((yylsp[-2]),(yylsp[0]))); }
-#line 3840 "hexpr.parse.C"
+#line 3878 "hexpr.parse.C"
     break;
 
   case 120: /* l3expr: l3expr "-" l3expr  */
-#line 762 "hexpr.y"
+#line 800 "hexpr.y"
                            { (yyval.exp) = TAPP2(var("-",m((yylsp[-1]))), (yyvsp[-2].exp), (yyvsp[0].exp), m((yylsp[-2]),(yylsp[0]))); }
-#line 3846 "hexpr.parse.C"
+#line 3884 "hexpr.parse.C"
     break;
 
   case 121: /* l3expr: l3expr "++" l3expr  */
-#line 763 "hexpr.y"
+#line 801 "hexpr.y"
                            { (yyval.exp) = TAPP2(var("append",m((yylsp[-1]))), (yyvsp[-2].exp), (yyvsp[0].exp), m((yylsp[-2]),(yylsp[0]))); }
-#line 3852 "hexpr.parse.C"
+#line 3890 "hexpr.parse.C"
     break;
 
   case 122: /* l3expr: "-" l3expr  */
-#line 764 "hexpr.y"
+#line 802 "hexpr.y"
                            { (yyval.exp) = TAPP1(var("neg",m((yylsp[-1]))), ExprPtr((yyvsp[0].exp)), m((yylsp[-1]),(yylsp[0]))); }
-#line 3858 "hexpr.parse.C"
+#line 3896 "hexpr.parse.C"
     break;
 
   case 123: /* l3expr: l4expr  */
-#line 765 "hexpr.y"
+#line 803 "hexpr.y"
                            { (yyval.exp) = (yyvsp[0].exp); }
-#line 3864 "hexpr.parse.C"
+#line 3902 "hexpr.parse.C"
     break;
 
   case 124: /* l4expr: l4expr "*" l4expr  */
-#line 767 "hexpr.y"
+#line 805 "hexpr.y"
                           { (yyval.exp) = TAPP2(var("*", m((yylsp[-1]))), (yyvsp[-2].exp), (yyvsp[0].exp), m((yylsp[-2]), (yylsp[0]))); }
-#line 3870 "hexpr.parse.C"
+#line 3908 "hexpr.parse.C"
     break;
 
   case 125: /* l4expr: l4expr "/" l4expr  */
-#line 768 "hexpr.y"
+#line 806 "hexpr.y"
                           { (yyval.exp) = TAPP2(var("/", m((yylsp[-1]))), (yyvsp[-2].exp), (yyvsp[0].exp), m((yylsp[-2]), (yylsp[0]))); }
-#line 3876 "hexpr.parse.C"
+#line 3914 "hexpr.parse.C"
     break;
 
   case 126: /* l4expr: l4expr "%" l4expr  */
-#line 769 "hexpr.y"
+#line 807 "hexpr.y"
                           { (yyval.exp) = TAPP2(var("%", m((yylsp[-1]))), (yyvsp[-2].exp), (yyvsp[0].exp), m((yylsp[-2]), (yylsp[0]))); }
-#line 3882 "hexpr.parse.C"
+#line 3920 "hexpr.parse.C"
     break;
 
   case 127: /* l4expr: l5expr  */
-#line 770 "hexpr.y"
+#line 808 "hexpr.y"
                           { (yyval.exp) = (yyvsp[0].exp); }
-#line 3888 "hexpr.parse.C"
+#line 3926 "hexpr.parse.C"
     break;
 
   case 128: /* l5expr: l6expr  */
-#line 772 "hexpr.y"
+#line 810 "hexpr.y"
                { (yyval.exp) = (yyvsp[0].exp); }
-#line 3894 "hexpr.parse.C"
+#line 3932 "hexpr.parse.C"
     break;
 
   case 129: /* l5expr: "let" letbindings "in" l0expr  */
-#line 775 "hexpr.y"
+#line 813 "hexpr.y"
                                       { (yyval.exp) = compileNestedLetMatch(*(yyvsp[-2].letbindings), ExprPtr((yyvsp[0].exp)), m((yylsp[-3]),(yylsp[0]))); }
-#line 3900 "hexpr.parse.C"
+#line 3938 "hexpr.parse.C"
     break;
 
   case 130: /* l5expr: "let" letbindings ";" "in" l0expr  */
-#line 776 "hexpr.y"
+#line 814 "hexpr.y"
                                           { (yyval.exp) = compileNestedLetMatch(*(yyvsp[-3].letbindings), ExprPtr((yyvsp[0].exp)), m((yylsp[-4]),(yylsp[0]))); }
-#line 3906 "hexpr.parse.C"
+#line 3944 "hexpr.parse.C"
     break;
 
   case 131: /* l5expr: "match" l6exprs "with" patternexps  */
-#line 779 "hexpr.y"
+#line 817 "hexpr.y"
                                            { (yyval.exp) = compileMatch(yyParseCC, *(yyvsp[-2].exps), normPatternRules(*(yyvsp[0].patternexps), m((yylsp[-3]),(yylsp[0]))), m((yylsp[-3]),(yylsp[0])))->clone(); }
-#line 3912 "hexpr.parse.C"
+#line 3950 "hexpr.parse.C"
     break;
 
   case 132: /* l5expr: l6expr "matches" pattern  */
-#line 782 "hexpr.y"
+#line 820 "hexpr.y"
                                  { (yyval.exp) = compileMatchTest(yyParseCC, ExprPtr((yyvsp[-2].exp)), PatternPtr((yyvsp[0].pattern)), m((yylsp[-2]),(yylsp[0])))->clone(); }
-#line 3918 "hexpr.parse.C"
+#line 3956 "hexpr.parse.C"
     break;
 
   case 133: /* l5expr: "parse" "{" prules "}"  */
-#line 785 "hexpr.y"
+#line 823 "hexpr.y"
                                {
         try {
           (yyval.exp) = makeParser(yyParseCC, *(yyvsp[-1].prules), m((yylsp[-3]),(yylsp[0])))->clone();
@@ -3930,1521 +3968,1521 @@ yyreduce:
           throw annotated_error(m((yylsp[-3]),(yylsp[0])), ss.str());
         }
       }
-#line 3933 "hexpr.parse.C"
+#line 3971 "hexpr.parse.C"
     break;
 
   case 134: /* l5expr: "do" "{" dobindings "}"  */
-#line 797 "hexpr.y"
+#line 835 "hexpr.y"
                                                 { (yyval.exp) = compileNestedLetMatch(*(yyvsp[-1].letbindings), ExprPtr(new Unit(m((yylsp[-3]),(yylsp[0])))), m((yylsp[-3]),(yylsp[0]))); }
-#line 3939 "hexpr.parse.C"
+#line 3977 "hexpr.parse.C"
     break;
 
   case 135: /* l5expr: "do" "{" dobindings "return" l0expr "}"  */
-#line 798 "hexpr.y"
+#line 836 "hexpr.y"
                                                 { (yyval.exp) = compileNestedLetMatch(*(yyvsp[-3].letbindings), ExprPtr((yyvsp[-1].exp)), m((yylsp[-5]),(yylsp[0]))); }
-#line 3945 "hexpr.parse.C"
+#line 3983 "hexpr.parse.C"
     break;
 
   case 136: /* l5expr: l6expr "::" qtype  */
-#line 801 "hexpr.y"
+#line 839 "hexpr.y"
                                 { (yyval.exp) = new Assump(ExprPtr((yyvsp[-2].exp)), QualTypePtr((yyvsp[0].qualtype)), m((yylsp[-2]),(yylsp[0]))); }
-#line 3951 "hexpr.parse.C"
+#line 3989 "hexpr.parse.C"
     break;
 
   case 137: /* letbindings: letbindings ";" letbinding  */
-#line 803 "hexpr.y"
+#line 841 "hexpr.y"
                                         { (yyvsp[-2].letbindings)->push_back(*(yyvsp[0].letbinding)); (yyval.letbindings) = (yyvsp[-2].letbindings); }
-#line 3957 "hexpr.parse.C"
+#line 3995 "hexpr.parse.C"
     break;
 
   case 138: /* letbindings: letbinding  */
-#line 804 "hexpr.y"
+#line 842 "hexpr.y"
                                         { (yyval.letbindings) = autorelease(new LetBindings()); (yyval.letbindings)->push_back(*(yyvsp[0].letbinding)); }
-#line 3963 "hexpr.parse.C"
+#line 4001 "hexpr.parse.C"
     break;
 
   case 139: /* letbinding: irrefutablep "=" l1expr  */
-#line 806 "hexpr.y"
+#line 844 "hexpr.y"
                                     { (yyval.letbinding) = autorelease(new LetBinding(PatternPtr((yyvsp[-2].pattern)), ExprPtr((yyvsp[0].exp)))); }
-#line 3969 "hexpr.parse.C"
+#line 4007 "hexpr.parse.C"
     break;
 
   case 140: /* dobindings: dobindings dobinding  */
-#line 808 "hexpr.y"
+#line 846 "hexpr.y"
                                  { (yyval.letbindings) = (yyvsp[-1].letbindings); (yyval.letbindings)->push_back(*(yyvsp[0].letbinding)); }
-#line 3975 "hexpr.parse.C"
+#line 4013 "hexpr.parse.C"
     break;
 
   case 141: /* dobindings: dobinding  */
-#line 809 "hexpr.y"
+#line 847 "hexpr.y"
                                  { (yyval.letbindings) = autorelease(new LetBindings()); (yyval.letbindings)->push_back(*(yyvsp[0].letbinding)); }
-#line 3981 "hexpr.parse.C"
+#line 4019 "hexpr.parse.C"
     break;
 
   case 142: /* dobinding: irrefutablep "=" l0expr ";"  */
-#line 811 "hexpr.y"
+#line 849 "hexpr.y"
                                        { (yyval.letbinding) = autorelease(new LetBinding(PatternPtr((yyvsp[-3].pattern)), ExprPtr((yyvsp[-1].exp)))); }
-#line 3987 "hexpr.parse.C"
+#line 4025 "hexpr.parse.C"
     break;
 
   case 143: /* dobinding: l0expr ";"  */
-#line 812 "hexpr.y"
+#line 850 "hexpr.y"
                                        { (yyval.letbinding) = autorelease(new LetBinding(PatternPtr(new MatchAny("_",m((yylsp[-1])))), ExprPtr((yyvsp[-1].exp)))); }
-#line 3993 "hexpr.parse.C"
+#line 4031 "hexpr.parse.C"
     break;
 
   case 144: /* cselconds: cselconds "," lhexpr  */
-#line 814 "hexpr.y"
+#line 852 "hexpr.y"
                                 { (yyval.exps) = (yyvsp[-2].exps); (yyval.exps)->push_back(ExprPtr((yyvsp[0].exp))); }
-#line 3999 "hexpr.parse.C"
+#line 4037 "hexpr.parse.C"
     break;
 
   case 145: /* cselconds: lhexpr  */
-#line 815 "hexpr.y"
+#line 853 "hexpr.y"
                                 { (yyval.exps) = autorelease(new Exprs()); (yyval.exps)->push_back(ExprPtr((yyvsp[0].exp))); }
-#line 4005 "hexpr.parse.C"
+#line 4043 "hexpr.parse.C"
     break;
 
   case 146: /* cselection: pattern "<-" l0expr "," cselconds  */
-#line 817 "hexpr.y"
+#line 855 "hexpr.y"
                                               { (yyval.cselection) = new CSelection(); (yyval.cselection)->pat = PatternPtr((yyvsp[-4].pattern)); (yyval.cselection)->seq = ExprPtr((yyvsp[-2].exp)); (yyval.cselection)->conds = *(yyvsp[0].exps); }
-#line 4011 "hexpr.parse.C"
+#line 4049 "hexpr.parse.C"
     break;
 
   case 147: /* cselection: pattern "<-" l0expr  */
-#line 818 "hexpr.y"
+#line 856 "hexpr.y"
                                               { (yyval.cselection) = new CSelection(); (yyval.cselection)->pat = PatternPtr((yyvsp[-2].pattern)); (yyval.cselection)->seq = ExprPtr((yyvsp[0].exp)); }
-#line 4017 "hexpr.parse.C"
+#line 4055 "hexpr.parse.C"
     break;
 
   case 148: /* cselections: cselections "|" cselection  */
-#line 820 "hexpr.y"
+#line 858 "hexpr.y"
                                         { (yyval.cselections) = (yyvsp[-2].cselections); (yyval.cselections)->push_back(CSelectionPtr((yyvsp[0].cselection))); }
-#line 4023 "hexpr.parse.C"
+#line 4061 "hexpr.parse.C"
     break;
 
   case 149: /* cselections: cselection  */
-#line 821 "hexpr.y"
+#line 859 "hexpr.y"
                                         { (yyval.cselections) = autorelease(new CSelections()); (yyval.cselections)->push_back(CSelectionPtr((yyvsp[0].cselection))); }
-#line 4029 "hexpr.parse.C"
+#line 4067 "hexpr.parse.C"
     break;
 
   case 150: /* l6expr: l6expr "(" cargs ")"  */
-#line 824 "hexpr.y"
+#line 862 "hexpr.y"
                                 { (yyval.exp) = new App(ExprPtr((yyvsp[-3].exp)), *(yyvsp[-1].exps), m((yylsp[-3]), (yylsp[0]))); }
-#line 4035 "hexpr.parse.C"
+#line 4073 "hexpr.parse.C"
     break;
 
   case 151: /* l6expr: id  */
-#line 825 "hexpr.y"
+#line 863 "hexpr.y"
                                 { (yyval.exp) = varCtorFn(*(yyvsp[0].string), m((yylsp[0]))); }
-#line 4041 "hexpr.parse.C"
+#line 4079 "hexpr.parse.C"
     break;
 
   case 152: /* l6expr: "[" l0expr ".." l0expr "]"  */
-#line 828 "hexpr.y"
+#line 866 "hexpr.y"
                                                           { (yyval.exp) = new App(var("range", m((yylsp[-2]))), list(ExprPtr((yyvsp[-3].exp)), ExprPtr((yyvsp[-1].exp))), m((yylsp[-4]), (yylsp[0]))); }
-#line 4047 "hexpr.parse.C"
+#line 4085 "hexpr.parse.C"
     break;
 
   case 153: /* l6expr: "[" l0expr ".." "]"  */
-#line 829 "hexpr.y"
+#line 867 "hexpr.y"
                                                           { (yyval.exp) = new App(var("iterateS", m((yylsp[-1]))), list(ExprPtr((yyvsp[-2].exp)), fn(str::strings(".x"), fncall(var("+", m((yylsp[-1]))), list(var(".x", m((yylsp[-1]))), ExprPtr(new Int(1, m((yylsp[-1]))))), m((yylsp[-1]))), m((yylsp[-1])))), m((yylsp[-3]), (yylsp[0]))); }
-#line 4053 "hexpr.parse.C"
+#line 4091 "hexpr.parse.C"
     break;
 
   case 154: /* l6expr: "[" l0expr "|" cselections "]"  */
-#line 830 "hexpr.y"
+#line 868 "hexpr.y"
                                                           { (yyval.exp) = desugarComprehension(yyParseCC, ExprPtr((yyvsp[-3].exp)), *(yyvsp[-1].cselections), m((yylsp[-4]), (yylsp[0]))); }
-#line 4059 "hexpr.parse.C"
+#line 4097 "hexpr.parse.C"
     break;
 
   case 155: /* l6expr: "[" cargs "]"  */
-#line 831 "hexpr.y"
+#line 869 "hexpr.y"
                                                           { (yyval.exp) = new MkArray(*(yyvsp[-1].exps), m((yylsp[-2]), (yylsp[0]))); }
-#line 4065 "hexpr.parse.C"
+#line 4103 "hexpr.parse.C"
     break;
 
   case 156: /* l6expr: l6expr "[" "timeV" "]"  */
-#line 832 "hexpr.y"
+#line 870 "hexpr.y"
                                                           { (yyval.exp) = maybeArraySliceWithTime(ExprPtr((yyvsp[-3].exp)), *(yyvsp[-1].string), m((yylsp[-3]), (yylsp[0]))); }
-#line 4071 "hexpr.parse.C"
+#line 4109 "hexpr.parse.C"
     break;
 
   case 157: /* l6expr: l6expr "[" l0expr "]"  */
-#line 833 "hexpr.y"
+#line 871 "hexpr.y"
                                                           { (yyval.exp) = mkAIndex(ExprPtr((yyvsp[-3].exp)), ExprPtr((yyvsp[-1].exp)), m((yylsp[-3]), (yylsp[0]))); }
-#line 4077 "hexpr.parse.C"
+#line 4115 "hexpr.parse.C"
     break;
 
   case 158: /* l6expr: l6expr "[" l0expr ":" l0expr "]"  */
-#line 834 "hexpr.y"
+#line 872 "hexpr.y"
                                                           { (yyval.exp) = new App(var("slice", m((yylsp[-2]))), list(ExprPtr((yyvsp[-5].exp)), ExprPtr((yyvsp[-3].exp)), ExprPtr((yyvsp[-1].exp))), m((yylsp[-5]), (yylsp[0]))); }
-#line 4083 "hexpr.parse.C"
+#line 4121 "hexpr.parse.C"
     break;
 
   case 159: /* l6expr: l6expr "[" l0expr ":" "]"  */
-#line 835 "hexpr.y"
+#line 873 "hexpr.y"
                                                           { std::string vn = freshName(); (yyval.exp) = new Let(vn, ExprPtr((yyvsp[-4].exp)), fncall(var("slice",m((yylsp[-1]))), list(var(vn,m((yylsp[-4]))), ExprPtr((yyvsp[-2].exp)), fncall(var("size",m((yylsp[-1]))), list(var(vn,m((yylsp[-4])))),m((yylsp[-4])))),m((yylsp[-4]),(yylsp[0]))), m((yylsp[-4]), (yylsp[0]))); }
-#line 4089 "hexpr.parse.C"
+#line 4127 "hexpr.parse.C"
     break;
 
   case 160: /* l6expr: l6expr "[" ":" l0expr "]"  */
-#line 836 "hexpr.y"
+#line 874 "hexpr.y"
                                                           { std::string vn = freshName(); (yyval.exp) = new Let(vn, ExprPtr((yyvsp[-4].exp)), fncall(var("slice",m((yylsp[-2]))), list(var(vn,m((yylsp[-4]))), fncall(var("size",m((yylsp[-2]))), list(var(vn,m((yylsp[-2])))),m((yylsp[-4]))), ExprPtr((yyvsp[-1].exp))), m((yylsp[-4]),(yylsp[0]))), m((yylsp[-4]), (yylsp[0]))); }
-#line 4095 "hexpr.parse.C"
+#line 4133 "hexpr.parse.C"
     break;
 
   case 161: /* l6expr: "|" id "=" l0expr "|"  */
-#line 839 "hexpr.y"
+#line 877 "hexpr.y"
                                                               { (yyval.exp) = new MkVariant(*(yyvsp[-3].string), ExprPtr((yyvsp[-1].exp)), m((yylsp[-4]), (yylsp[0]))); }
-#line 4101 "hexpr.parse.C"
+#line 4139 "hexpr.parse.C"
     break;
 
   case 162: /* l6expr: "|" "intV" "=" l0expr "|"  */
-#line 840 "hexpr.y"
+#line 878 "hexpr.y"
                                                               { (yyval.exp) = new MkVariant(".f" + str::from((yyvsp[-3].intv)), ExprPtr((yyvsp[-1].exp)), m((yylsp[-4]), (yylsp[0]))); }
-#line 4107 "hexpr.parse.C"
+#line 4145 "hexpr.parse.C"
     break;
 
   case 163: /* l6expr: "|" id "|"  */
-#line 841 "hexpr.y"
+#line 879 "hexpr.y"
                                                               { (yyval.exp) = new MkVariant(*(yyvsp[-1].string), ExprPtr(new Unit(m((yylsp[-1])))), m((yylsp[-2]), (yylsp[0]))); }
-#line 4113 "hexpr.parse.C"
+#line 4151 "hexpr.parse.C"
     break;
 
   case 164: /* l6expr: "case" l0expr "of" "|" varfields "|"  */
-#line 842 "hexpr.y"
+#line 880 "hexpr.y"
                                                               { (yyval.exp) = new Case(ExprPtr((yyvsp[-4].exp)), *(yyvsp[-1].vfields), m((yylsp[-5]), (yylsp[0]))); }
-#line 4119 "hexpr.parse.C"
+#line 4157 "hexpr.parse.C"
     break;
 
   case 165: /* l6expr: "case" l0expr "of" "|" varfields "|" "default" l0expr  */
-#line 843 "hexpr.y"
+#line 881 "hexpr.y"
                                                               { (yyval.exp) = new Case(ExprPtr((yyvsp[-6].exp)), *(yyvsp[-3].vfields), ExprPtr((yyvsp[0].exp)), m((yylsp[-7]), (yylsp[0]))); }
-#line 4125 "hexpr.parse.C"
+#line 4163 "hexpr.parse.C"
     break;
 
   case 166: /* l6expr: "{" recfields "}"  */
-#line 846 "hexpr.y"
+#line 884 "hexpr.y"
                               { if ((yyvsp[-1].rfields)->size() > 0) { (yyval.exp) = new MkRecord(*(yyvsp[-1].rfields), m((yylsp[-2]), (yylsp[0]))); } else { (yyval.exp) = new Unit(m((yylsp[-2]), (yylsp[0]))); } }
-#line 4131 "hexpr.parse.C"
+#line 4169 "hexpr.parse.C"
     break;
 
   case 167: /* l6expr: "{" recfields "," "}"  */
-#line 847 "hexpr.y"
+#line 885 "hexpr.y"
                               { if ((yyvsp[-2].rfields)->size() > 0) { (yyval.exp) = new MkRecord(*(yyvsp[-2].rfields), m((yylsp[-3]), (yylsp[0]))); } else { (yyval.exp) = new Unit(m((yylsp[-3]), (yylsp[0]))); } }
-#line 4137 "hexpr.parse.C"
+#line 4175 "hexpr.parse.C"
     break;
 
   case 168: /* l6expr: l6expr recfieldpath  */
-#line 848 "hexpr.y"
+#line 886 "hexpr.y"
                               { (yyval.exp) = makeProjSeq((yyvsp[-1].exp), *(yyvsp[0].strings), m((yylsp[-1]), (yylsp[0]))); }
-#line 4143 "hexpr.parse.C"
+#line 4181 "hexpr.parse.C"
     break;
 
   case 169: /* l6expr: recfieldpath  */
-#line 851 "hexpr.y"
+#line 889 "hexpr.y"
                      { (yyval.exp) = new Fn(str::strings("x"), proj(var("x", m((yylsp[0]))), *(yyvsp[0].strings), m((yylsp[0]))), m((yylsp[0]))); }
-#line 4149 "hexpr.parse.C"
+#line 4187 "hexpr.parse.C"
     break;
 
   case 170: /* l6expr: "regexV"  */
-#line 854 "hexpr.y"
+#line 892 "hexpr.y"
                  { (yyval.exp) = compileRegexFn(yyParseCC, std::string((yyvsp[0].string)->begin() + 1, (yyvsp[0].string)->end() - 1), m((yylsp[0])))->clone(); }
-#line 4155 "hexpr.parse.C"
+#line 4193 "hexpr.parse.C"
     break;
 
   case 171: /* l6expr: "pack" l6expr  */
-#line 857 "hexpr.y"
+#line 895 "hexpr.y"
                                            { (yyval.exp) = new Pack(ExprPtr((yyvsp[0].exp)), m((yylsp[-1]), (yylsp[0]))); }
-#line 4161 "hexpr.parse.C"
+#line 4199 "hexpr.parse.C"
     break;
 
   case 172: /* l6expr: "unpack" id "=" l6expr "in" l6expr  */
-#line 858 "hexpr.y"
+#line 896 "hexpr.y"
                                            { (yyval.exp) = new Unpack(*(yyvsp[-4].string), ExprPtr((yyvsp[-2].exp)), ExprPtr((yyvsp[0].exp)), m((yylsp[-5]), (yylsp[0]))); }
-#line 4167 "hexpr.parse.C"
+#line 4205 "hexpr.parse.C"
     break;
 
   case 173: /* l6expr: "boolV"  */
-#line 861 "hexpr.y"
+#line 899 "hexpr.y"
                     { (yyval.exp) = new Bool((yyvsp[0].boolv), m((yylsp[0]))); }
-#line 4173 "hexpr.parse.C"
+#line 4211 "hexpr.parse.C"
     break;
 
   case 174: /* l6expr: "charV"  */
-#line 862 "hexpr.y"
+#line 900 "hexpr.y"
                     { (yyval.exp) = new Char(str::readCharDef(*(yyvsp[0].string)), m((yylsp[0]))); }
-#line 4179 "hexpr.parse.C"
+#line 4217 "hexpr.parse.C"
     break;
 
   case 175: /* l6expr: "byteV"  */
-#line 863 "hexpr.y"
+#line 901 "hexpr.y"
                     { (yyval.exp) = new Byte(str::dehex(*(yyvsp[0].string)), m((yylsp[0]))); }
-#line 4185 "hexpr.parse.C"
+#line 4223 "hexpr.parse.C"
     break;
 
   case 176: /* l6expr: "bytesV"  */
-#line 864 "hexpr.y"
+#line 902 "hexpr.y"
                     { (yyval.exp) = mkarray(str::dehexs(*(yyvsp[0].string)), m((yylsp[0]))); }
-#line 4191 "hexpr.parse.C"
+#line 4229 "hexpr.parse.C"
     break;
 
   case 177: /* l6expr: "shortV"  */
-#line 865 "hexpr.y"
+#line 903 "hexpr.y"
                     { (yyval.exp) = new Short((yyvsp[0].shortv), m((yylsp[0]))); }
-#line 4197 "hexpr.parse.C"
+#line 4235 "hexpr.parse.C"
     break;
 
   case 178: /* l6expr: "intV"  */
-#line 866 "hexpr.y"
+#line 904 "hexpr.y"
                     { (yyval.exp) = new Int((yyvsp[0].intv), m((yylsp[0]))); }
-#line 4203 "hexpr.parse.C"
+#line 4241 "hexpr.parse.C"
     break;
 
   case 179: /* l6expr: "longV"  */
-#line 867 "hexpr.y"
+#line 905 "hexpr.y"
                     { (yyval.exp) = new Long((yyvsp[0].longv), m((yylsp[0]))); }
-#line 4209 "hexpr.parse.C"
+#line 4247 "hexpr.parse.C"
     break;
 
   case 180: /* l6expr: "int128V"  */
-#line 868 "hexpr.y"
+#line 906 "hexpr.y"
                     { (yyval.exp) = new Int128((yyvsp[0].int128v), m((yylsp[0]))); }
-#line 4215 "hexpr.parse.C"
+#line 4253 "hexpr.parse.C"
     break;
 
   case 181: /* l6expr: "floatV"  */
-#line 869 "hexpr.y"
+#line 907 "hexpr.y"
                     { (yyval.exp) = new Float((yyvsp[0].floatv), m((yylsp[0]))); }
-#line 4221 "hexpr.parse.C"
+#line 4259 "hexpr.parse.C"
     break;
 
   case 182: /* l6expr: "doubleV"  */
-#line 870 "hexpr.y"
+#line 908 "hexpr.y"
                     { (yyval.exp) = new Double((yyvsp[0].doublev), m((yylsp[0]))); }
-#line 4227 "hexpr.parse.C"
+#line 4265 "hexpr.parse.C"
     break;
 
   case 183: /* l6expr: "stringV"  */
-#line 871 "hexpr.y"
+#line 909 "hexpr.y"
                     { (yyval.exp) = mkarray(str::unescape(str::trimq(*(yyvsp[0].string))), m((yylsp[0]))); }
-#line 4233 "hexpr.parse.C"
+#line 4271 "hexpr.parse.C"
     break;
 
   case 184: /* l6expr: tsseq  */
-#line 872 "hexpr.y"
+#line 910 "hexpr.y"
                     { (yyval.exp) = mkTimespanExpr(*(yyvsp[0].strings), m((yylsp[0])))->clone(); }
-#line 4239 "hexpr.parse.C"
+#line 4277 "hexpr.parse.C"
     break;
 
   case 185: /* l6expr: "timeV"  */
-#line 873 "hexpr.y"
+#line 911 "hexpr.y"
                     { (yyval.exp) = mkTimeExpr(*(yyvsp[0].string), m((yylsp[0])))->clone(); }
-#line 4245 "hexpr.parse.C"
+#line 4283 "hexpr.parse.C"
     break;
 
   case 186: /* l6expr: "dateTimeV"  */
-#line 874 "hexpr.y"
+#line 912 "hexpr.y"
                     { (yyval.exp) = mkDateTimeExpr(*(yyvsp[0].string), m((yylsp[0])))->clone(); }
-#line 4251 "hexpr.parse.C"
+#line 4289 "hexpr.parse.C"
     break;
 
   case 187: /* l6expr: "(" cargs ")"  */
-#line 877 "hexpr.y"
+#line 915 "hexpr.y"
                       { (yyval.exp) = pickNestedExp((yyvsp[-1].exps), m((yylsp[-2]),(yylsp[0]))); }
-#line 4257 "hexpr.parse.C"
+#line 4295 "hexpr.parse.C"
     break;
 
   case 188: /* l6expr: "(" "++" ")"  */
-#line 880 "hexpr.y"
+#line 918 "hexpr.y"
                       { (yyval.exp) = new Var("append", m((yylsp[-1]))); }
-#line 4263 "hexpr.parse.C"
+#line 4301 "hexpr.parse.C"
     break;
 
   case 189: /* l6expr: "(" "+" ")"  */
-#line 881 "hexpr.y"
+#line 919 "hexpr.y"
                       { (yyval.exp) = new Var("+",      m((yylsp[-1]))); }
-#line 4269 "hexpr.parse.C"
+#line 4307 "hexpr.parse.C"
     break;
 
   case 190: /* l6expr: "(" "-" ")"  */
-#line 882 "hexpr.y"
+#line 920 "hexpr.y"
                       { (yyval.exp) = new Var("-",      m((yylsp[-1]))); }
-#line 4275 "hexpr.parse.C"
+#line 4313 "hexpr.parse.C"
     break;
 
   case 191: /* l6expr: "(" "*" ")"  */
-#line 883 "hexpr.y"
+#line 921 "hexpr.y"
                       { (yyval.exp) = new Var("*",      m((yylsp[-1]))); }
-#line 4281 "hexpr.parse.C"
+#line 4319 "hexpr.parse.C"
     break;
 
   case 192: /* l6expr: "(" "/" ")"  */
-#line 884 "hexpr.y"
+#line 922 "hexpr.y"
                       { (yyval.exp) = new Var("/",      m((yylsp[-1]))); }
-#line 4287 "hexpr.parse.C"
+#line 4325 "hexpr.parse.C"
     break;
 
   case 193: /* l6expr: "(" "%" ")"  */
-#line 885 "hexpr.y"
+#line 923 "hexpr.y"
                       { (yyval.exp) = new Var("%",      m((yylsp[-1]))); }
-#line 4293 "hexpr.parse.C"
+#line 4331 "hexpr.parse.C"
     break;
 
   case 194: /* l6expr: "(" "~" ")"  */
-#line 886 "hexpr.y"
+#line 924 "hexpr.y"
                       { (yyval.exp) = new Var("~",      m((yylsp[-1]))); }
-#line 4299 "hexpr.parse.C"
+#line 4337 "hexpr.parse.C"
     break;
 
   case 195: /* l6expr: "(" "===" ")"  */
-#line 887 "hexpr.y"
+#line 925 "hexpr.y"
                       { (yyval.exp) = new Var("===",    m((yylsp[-1]))); }
-#line 4305 "hexpr.parse.C"
+#line 4343 "hexpr.parse.C"
     break;
 
   case 196: /* l6expr: "(" "==" ")"  */
-#line 888 "hexpr.y"
+#line 926 "hexpr.y"
                       { (yyval.exp) = new Var("==",     m((yylsp[-1]))); }
-#line 4311 "hexpr.parse.C"
+#line 4349 "hexpr.parse.C"
     break;
 
   case 197: /* l6expr: "(" "!=" ")"  */
-#line 889 "hexpr.y"
+#line 927 "hexpr.y"
                       { (yyval.exp) = new Var("!=",     m((yylsp[-1]))); }
-#line 4317 "hexpr.parse.C"
+#line 4355 "hexpr.parse.C"
     break;
 
   case 198: /* l6expr: "(" "<" ")"  */
-#line 890 "hexpr.y"
+#line 928 "hexpr.y"
                       { (yyval.exp) = new Var("<",      m((yylsp[-1]))); }
-#line 4323 "hexpr.parse.C"
+#line 4361 "hexpr.parse.C"
     break;
 
   case 199: /* l6expr: "(" ">" ")"  */
-#line 891 "hexpr.y"
+#line 929 "hexpr.y"
                       { (yyval.exp) = new Var(">",      m((yylsp[-1]))); }
-#line 4329 "hexpr.parse.C"
+#line 4367 "hexpr.parse.C"
     break;
 
   case 200: /* l6expr: "(" ">=" ")"  */
-#line 892 "hexpr.y"
+#line 930 "hexpr.y"
                       { (yyval.exp) = new Var(">=",     m((yylsp[-1]))); }
-#line 4335 "hexpr.parse.C"
+#line 4373 "hexpr.parse.C"
     break;
 
   case 201: /* l6expr: "(" "<=" ")"  */
-#line 893 "hexpr.y"
+#line 931 "hexpr.y"
                       { (yyval.exp) = new Var("<=",     m((yylsp[-1]))); }
-#line 4341 "hexpr.parse.C"
+#line 4379 "hexpr.parse.C"
     break;
 
   case 202: /* l6expr: "(" "and" ")"  */
-#line 894 "hexpr.y"
+#line 932 "hexpr.y"
                       { (yyval.exp) = new Var("and",    m((yylsp[-1]))); }
-#line 4347 "hexpr.parse.C"
+#line 4385 "hexpr.parse.C"
     break;
 
   case 203: /* l6expr: "(" "or" ")"  */
-#line 895 "hexpr.y"
+#line 933 "hexpr.y"
                       { (yyval.exp) = new Var("or",     m((yylsp[-1]))); }
-#line 4353 "hexpr.parse.C"
+#line 4391 "hexpr.parse.C"
     break;
 
   case 204: /* l6expr: "(" "in" ")"  */
-#line 896 "hexpr.y"
+#line 934 "hexpr.y"
                       { (yyval.exp) = new Var("in",     m((yylsp[-1]))); }
-#line 4359 "hexpr.parse.C"
+#line 4397 "hexpr.parse.C"
     break;
 
   case 205: /* l6expr: "(" "!" ")"  */
-#line 897 "hexpr.y"
+#line 935 "hexpr.y"
                       { (yyval.exp) = new Var("not",    m((yylsp[-1]))); }
-#line 4365 "hexpr.parse.C"
+#line 4403 "hexpr.parse.C"
     break;
 
   case 206: /* l6expr: "`" l0expr "`"  */
-#line 900 "hexpr.y"
+#line 938 "hexpr.y"
                        { (yyval.exp) = new Assump(fncall(var("unsafeCast", m((yylsp[-1]))), list(mktunit(m((yylsp[-1])))), m((yylsp[-1]))), qualtype(quotedExprType((yyvsp[-1].exp))), m((yylsp[-1]))); }
-#line 4371 "hexpr.parse.C"
+#line 4409 "hexpr.parse.C"
     break;
 
   case 207: /* prules: prules prule  */
-#line 902 "hexpr.y"
+#line 940 "hexpr.y"
                      { (yyval.prules) = (yyvsp[-1].prules); (yyval.prules)->push_back(*(yyvsp[0].prule)); }
-#line 4377 "hexpr.parse.C"
+#line 4415 "hexpr.parse.C"
     break;
 
   case 208: /* prules: prule  */
-#line 903 "hexpr.y"
+#line 941 "hexpr.y"
                      { (yyval.prules) = autorelease(new Grammar()); (yyval.prules)->push_back(*(yyvsp[0].prule)); }
-#line 4383 "hexpr.parse.C"
+#line 4421 "hexpr.parse.C"
     break;
 
   case 209: /* prule: id ":=" prdefs  */
-#line 905 "hexpr.y"
+#line 943 "hexpr.y"
                       { (yyval.prule) = autorelease(new Grammar::value_type(*(yyvsp[-2].string), *(yyvsp[0].prdefs))); }
-#line 4389 "hexpr.parse.C"
+#line 4427 "hexpr.parse.C"
     break;
 
   case 210: /* prdefs: prdefs "|" prdef  */
-#line 907 "hexpr.y"
+#line 945 "hexpr.y"
                          { (yyval.prdefs) = (yyvsp[-2].prdefs); (yyval.prdefs)->push_back(*(yyvsp[0].prdef)); }
-#line 4395 "hexpr.parse.C"
+#line 4433 "hexpr.parse.C"
     break;
 
   case 211: /* prdefs: prdef  */
-#line 908 "hexpr.y"
+#line 946 "hexpr.y"
                          { (yyval.prdefs) = autorelease(new GrammarRules()); (yyval.prdefs)->push_back(*(yyvsp[0].prdef)); }
-#line 4401 "hexpr.parse.C"
+#line 4439 "hexpr.parse.C"
     break;
 
   case 212: /* prdef: pbelems "{" l0expr "}"  */
-#line 910 "hexpr.y"
+#line 948 "hexpr.y"
                               { (yyval.prdef) = autorelease(new GrammarRule(*(yyvsp[-3].pbelems), ExprPtr((yyvsp[-1].exp)))); }
-#line 4407 "hexpr.parse.C"
+#line 4445 "hexpr.parse.C"
     break;
 
   case 213: /* pbelems: pbelems pbelem  */
-#line 912 "hexpr.y"
+#line 950 "hexpr.y"
                         { (yyval.pbelems) = (yyvsp[-1].pbelems); (yyval.pbelems)->push_back(*(yyvsp[0].pbelem)); }
-#line 4413 "hexpr.parse.C"
+#line 4451 "hexpr.parse.C"
     break;
 
   case 214: /* pbelems: %empty  */
-#line 913 "hexpr.y"
+#line 951 "hexpr.y"
                         { (yyval.pbelems) = autorelease(new BoundGrammarValues()); }
-#line 4419 "hexpr.parse.C"
+#line 4457 "hexpr.parse.C"
     break;
 
   case 215: /* pbelem: id ":" pvalue  */
-#line 915 "hexpr.y"
+#line 953 "hexpr.y"
                       { (yyval.pbelem) = autorelease(new BoundGrammarValue(*(yyvsp[-2].string), GrammarValuePtr((yyvsp[0].pvalue)))); }
-#line 4425 "hexpr.parse.C"
+#line 4463 "hexpr.parse.C"
     break;
 
   case 216: /* pbelem: pvalue  */
-#line 916 "hexpr.y"
+#line 954 "hexpr.y"
                       { (yyval.pbelem) = autorelease(new BoundGrammarValue("_", GrammarValuePtr((yyvsp[0].pvalue)))); }
-#line 4431 "hexpr.parse.C"
+#line 4469 "hexpr.parse.C"
     break;
 
   case 217: /* pvalue: id  */
-#line 918 "hexpr.y"
+#line 956 "hexpr.y"
                       { (yyval.pvalue) = new GSymRef(*(yyvsp[0].string), m((yylsp[0]))); }
-#line 4437 "hexpr.parse.C"
+#line 4475 "hexpr.parse.C"
     break;
 
   case 218: /* pvalue: "stringV"  */
-#line 919 "hexpr.y"
+#line 957 "hexpr.y"
                       { (yyval.pvalue) = new GStr(str::unescape(str::trimq(*(yyvsp[0].string))), m((yylsp[0]))); }
-#line 4443 "hexpr.parse.C"
+#line 4481 "hexpr.parse.C"
     break;
 
   case 219: /* pvalue: "charV"  */
-#line 920 "hexpr.y"
+#line 958 "hexpr.y"
                       { (yyval.pvalue) = new GStr(std::string(1, str::readCharDef(*(yyvsp[0].string))), m((yylsp[0]))); }
-#line 4449 "hexpr.parse.C"
+#line 4487 "hexpr.parse.C"
     break;
 
   case 220: /* tsseq: "timespanV"  */
-#line 922 "hexpr.y"
+#line 960 "hexpr.y"
                          { (yyval.strings) = autorelease(new str::seq()); (yyval.strings)->push_back(*(yyvsp[0].string)); }
-#line 4455 "hexpr.parse.C"
+#line 4493 "hexpr.parse.C"
     break;
 
   case 221: /* tsseq: tsseq "timespanV"  */
-#line 923 "hexpr.y"
+#line 961 "hexpr.y"
                          { (yyval.strings) = (yyvsp[-1].strings); (yyval.strings)->push_back(*(yyvsp[0].string)); }
-#line 4461 "hexpr.parse.C"
+#line 4499 "hexpr.parse.C"
     break;
 
   case 222: /* l6exprs: l6exprs l6expr  */
-#line 925 "hexpr.y"
+#line 963 "hexpr.y"
                         { (yyval.exps) = (yyvsp[-1].exps); (yyval.exps)->push_back(ExprPtr((yyvsp[0].exp))); }
-#line 4467 "hexpr.parse.C"
+#line 4505 "hexpr.parse.C"
     break;
 
   case 223: /* l6exprs: l6expr  */
-#line 926 "hexpr.y"
+#line 964 "hexpr.y"
                         { (yyval.exps) = autorelease(new Exprs()); (yyval.exps)->push_back(ExprPtr((yyvsp[0].exp))); }
-#line 4473 "hexpr.parse.C"
+#line 4511 "hexpr.parse.C"
     break;
 
   case 224: /* patternexps: patternexps patternexp  */
-#line 928 "hexpr.y"
+#line 966 "hexpr.y"
                                     { (yyval.patternexps) = (yyvsp[-1].patternexps); (yyval.patternexps)->push_back(*(yyvsp[0].patternexp)); }
-#line 4479 "hexpr.parse.C"
+#line 4517 "hexpr.parse.C"
     break;
 
   case 225: /* patternexps: patternexp  */
-#line 929 "hexpr.y"
+#line 967 "hexpr.y"
                                     { (yyval.patternexps) = autorelease(new PatternRows()); (yyval.patternexps)->push_back(*(yyvsp[0].patternexp)); }
-#line 4485 "hexpr.parse.C"
+#line 4523 "hexpr.parse.C"
     break;
 
   case 226: /* patternexp: "|" patterns "->" l0expr  */
-#line 931 "hexpr.y"
+#line 969 "hexpr.y"
                                                     { (yyval.patternexp) = autorelease(new PatternRow(*(yyvsp[-2].patterns), ExprPtr((yyvsp[0].exp)))); }
-#line 4491 "hexpr.parse.C"
+#line 4529 "hexpr.parse.C"
     break;
 
   case 227: /* patternexp: "|" patterns "where" l0expr "->" l0expr  */
-#line 932 "hexpr.y"
+#line 970 "hexpr.y"
                                                     { (yyval.patternexp) = autorelease(new PatternRow(*(yyvsp[-4].patterns), ExprPtr((yyvsp[-2].exp)), ExprPtr((yyvsp[0].exp)))); }
-#line 4497 "hexpr.parse.C"
+#line 4535 "hexpr.parse.C"
     break;
 
   case 228: /* patterns: patterns pattern  */
-#line 935 "hexpr.y"
+#line 973 "hexpr.y"
                            { (yyval.patterns) = (yyvsp[-1].patterns); (yyval.patterns)->push_back(PatternPtr((yyvsp[0].pattern))); }
-#line 4503 "hexpr.parse.C"
+#line 4541 "hexpr.parse.C"
     break;
 
   case 229: /* patterns: pattern  */
-#line 936 "hexpr.y"
+#line 974 "hexpr.y"
                            { (yyval.patterns) = autorelease(new Patterns()); (yyval.patterns)->push_back(PatternPtr((yyvsp[0].pattern))); }
-#line 4509 "hexpr.parse.C"
+#line 4547 "hexpr.parse.C"
     break;
 
   case 230: /* refutablep: "boolV"  */
-#line 938 "hexpr.y"
+#line 976 "hexpr.y"
                                        { (yyval.pattern) = new MatchLiteral(PrimitivePtr(new Bool((yyvsp[0].boolv), m((yylsp[0])))), m((yylsp[0]))); }
-#line 4515 "hexpr.parse.C"
+#line 4553 "hexpr.parse.C"
     break;
 
   case 231: /* refutablep: "charV"  */
-#line 939 "hexpr.y"
+#line 977 "hexpr.y"
                                        { (yyval.pattern) = new MatchLiteral(PrimitivePtr(new Char(str::readCharDef(*(yyvsp[0].string)), m((yylsp[0])))), m((yylsp[0]))); }
-#line 4521 "hexpr.parse.C"
+#line 4559 "hexpr.parse.C"
     break;
 
   case 232: /* refutablep: "byteV"  */
-#line 940 "hexpr.y"
+#line 978 "hexpr.y"
                                        { (yyval.pattern) = new MatchLiteral(PrimitivePtr(new Byte(str::dehex(*(yyvsp[0].string)), m((yylsp[0])))), m((yylsp[0]))); }
-#line 4527 "hexpr.parse.C"
+#line 4565 "hexpr.parse.C"
     break;
 
   case 233: /* refutablep: "shortV"  */
-#line 941 "hexpr.y"
+#line 979 "hexpr.y"
                                        { (yyval.pattern) = new MatchLiteral(PrimitivePtr(new Short((yyvsp[0].shortv), m((yylsp[0])))), m((yylsp[0]))); }
-#line 4533 "hexpr.parse.C"
+#line 4571 "hexpr.parse.C"
     break;
 
   case 234: /* refutablep: "intV"  */
-#line 942 "hexpr.y"
+#line 980 "hexpr.y"
                                        { (yyval.pattern) = new MatchLiteral(PrimitivePtr(new Int((yyvsp[0].intv), m((yylsp[0])))), m((yylsp[0]))); }
-#line 4539 "hexpr.parse.C"
+#line 4577 "hexpr.parse.C"
     break;
 
   case 235: /* refutablep: "longV"  */
-#line 943 "hexpr.y"
+#line 981 "hexpr.y"
                                        { (yyval.pattern) = new MatchLiteral(PrimitivePtr(new Long((yyvsp[0].longv), m((yylsp[0])))), m((yylsp[0]))); }
-#line 4545 "hexpr.parse.C"
+#line 4583 "hexpr.parse.C"
     break;
 
   case 236: /* refutablep: "int128V"  */
-#line 944 "hexpr.y"
+#line 982 "hexpr.y"
                                        { (yyval.pattern) = new MatchLiteral(PrimitivePtr(new Int128((yyvsp[0].int128v), m((yylsp[0])))), m((yylsp[0]))); }
-#line 4551 "hexpr.parse.C"
+#line 4589 "hexpr.parse.C"
     break;
 
   case 237: /* refutablep: "doubleV"  */
-#line 945 "hexpr.y"
+#line 983 "hexpr.y"
                                        { (yyval.pattern) = new MatchLiteral(PrimitivePtr(new Double((yyvsp[0].doublev), m((yylsp[0])))), m((yylsp[0]))); }
-#line 4557 "hexpr.parse.C"
+#line 4595 "hexpr.parse.C"
     break;
 
   case 238: /* refutablep: "bytesV"  */
-#line 946 "hexpr.y"
+#line 984 "hexpr.y"
                                        { (yyval.pattern) = mkpatarray(str::dehexs(*(yyvsp[0].string)), m((yylsp[0]))); }
-#line 4563 "hexpr.parse.C"
+#line 4601 "hexpr.parse.C"
     break;
 
   case 239: /* refutablep: "stringV"  */
-#line 947 "hexpr.y"
+#line 985 "hexpr.y"
                                        { (yyval.pattern) = mkpatarray(str::unescape(str::trimq(*(yyvsp[0].string))), m((yylsp[0]))); }
-#line 4569 "hexpr.parse.C"
+#line 4607 "hexpr.parse.C"
     break;
 
   case 240: /* refutablep: tsseq  */
-#line 948 "hexpr.y"
+#line 986 "hexpr.y"
                                        { (yyval.pattern) = new MatchLiteral(mkTimespanPrim(*(yyvsp[0].strings), m((yylsp[0]))), mkTimespanExpr(*(yyvsp[0].strings), m((yylsp[0]))), m((yylsp[0]))); }
-#line 4575 "hexpr.parse.C"
+#line 4613 "hexpr.parse.C"
     break;
 
   case 241: /* refutablep: "timeV"  */
-#line 949 "hexpr.y"
+#line 987 "hexpr.y"
                                        { (yyval.pattern) = new MatchLiteral(mkTimePrim(*(yyvsp[0].string), m((yylsp[0]))), mkTimeExpr(*(yyvsp[0].string), m((yylsp[0]))), m((yylsp[0]))); }
-#line 4581 "hexpr.parse.C"
+#line 4619 "hexpr.parse.C"
     break;
 
   case 242: /* refutablep: "dateTimeV"  */
-#line 950 "hexpr.y"
+#line 988 "hexpr.y"
                                        { (yyval.pattern) = new MatchLiteral(mkDateTimePrim(*(yyvsp[0].string), m((yylsp[0]))), mkDateTimeExpr(*(yyvsp[0].string), m((yylsp[0]))), m((yylsp[0]))); }
-#line 4587 "hexpr.parse.C"
+#line 4625 "hexpr.parse.C"
     break;
 
   case 243: /* refutablep: "regexV"  */
-#line 951 "hexpr.y"
+#line 989 "hexpr.y"
                                        { (yyval.pattern) = new MatchRegex(std::string((yyvsp[0].string)->begin() + 1, (yyvsp[0].string)->end() - 1), m((yylsp[0]))); }
-#line 4593 "hexpr.parse.C"
+#line 4631 "hexpr.parse.C"
     break;
 
   case 244: /* refutablep: "[" patternseq "]"  */
-#line 952 "hexpr.y"
+#line 990 "hexpr.y"
                                        { (yyval.pattern) = new MatchArray(*(yyvsp[-1].patterns), m((yylsp[-2]),(yylsp[0]))); }
-#line 4599 "hexpr.parse.C"
+#line 4637 "hexpr.parse.C"
     break;
 
   case 245: /* refutablep: "[" patternseq "," "]"  */
-#line 953 "hexpr.y"
+#line 991 "hexpr.y"
                                        { (yyval.pattern) = new MatchArray(*(yyvsp[-2].patterns), m((yylsp[-3]),(yylsp[0]))); }
-#line 4605 "hexpr.parse.C"
+#line 4643 "hexpr.parse.C"
     break;
 
   case 246: /* refutablep: "|" id "|"  */
-#line 954 "hexpr.y"
+#line 992 "hexpr.y"
                                        { (yyval.pattern) = new MatchVariant(*(yyvsp[-1].string), PatternPtr(new MatchLiteral(PrimitivePtr(new Unit(m((yylsp[-1])))), m((yylsp[-1])))), m((yylsp[-2]),(yylsp[0]))); }
-#line 4611 "hexpr.parse.C"
+#line 4649 "hexpr.parse.C"
     break;
 
   case 247: /* refutablep: "|" id "=" pattern "|"  */
-#line 955 "hexpr.y"
+#line 993 "hexpr.y"
                                        { (yyval.pattern) = new MatchVariant(*(yyvsp[-3].string), PatternPtr((yyvsp[-1].pattern)), m((yylsp[-4]),(yylsp[0]))); }
-#line 4617 "hexpr.parse.C"
+#line 4655 "hexpr.parse.C"
     break;
 
   case 248: /* refutablep: "|" "intV" "=" pattern "|"  */
-#line 956 "hexpr.y"
+#line 994 "hexpr.y"
                                        { (yyval.pattern) = new MatchVariant(".f" + str::from((yyvsp[-3].intv)), PatternPtr((yyvsp[-1].pattern)), m((yylsp[-4]),(yylsp[0]))); }
-#line 4623 "hexpr.parse.C"
+#line 4661 "hexpr.parse.C"
     break;
 
   case 249: /* refutablep: "(" patternseq ")"  */
-#line 957 "hexpr.y"
+#line 995 "hexpr.y"
                                        { (yyval.pattern) = pickNestedPat((yyvsp[-1].patterns), m((yylsp[-2]),(yylsp[0]))); }
-#line 4629 "hexpr.parse.C"
+#line 4667 "hexpr.parse.C"
     break;
 
   case 250: /* refutablep: "(" patternseq "," ")"  */
-#line 958 "hexpr.y"
+#line 996 "hexpr.y"
                                        { (yyval.pattern) = pickNestedPat((yyvsp[-2].patterns), m((yylsp[-3]),(yylsp[0]))); }
-#line 4635 "hexpr.parse.C"
+#line 4673 "hexpr.parse.C"
     break;
 
   case 251: /* refutablep: "{" recpatfields "}"  */
-#line 959 "hexpr.y"
+#line 997 "hexpr.y"
                                        { (yyval.pattern) = new MatchRecord(*(yyvsp[-1].recpatfields), m((yylsp[-2]),(yylsp[0]))); }
-#line 4641 "hexpr.parse.C"
+#line 4679 "hexpr.parse.C"
     break;
 
   case 252: /* refutablep: "{" recpatfields "," "}"  */
-#line 960 "hexpr.y"
+#line 998 "hexpr.y"
                                        { (yyval.pattern) = new MatchRecord(*(yyvsp[-2].recpatfields), m((yylsp[-3]),(yylsp[0]))); }
-#line 4647 "hexpr.parse.C"
+#line 4685 "hexpr.parse.C"
     break;
 
   case 253: /* refutablep: id  */
-#line 961 "hexpr.y"
+#line 999 "hexpr.y"
                                        { (yyval.pattern) = patVarCtorFn(*(yyvsp[0].string), m((yylsp[0]))); }
-#line 4653 "hexpr.parse.C"
+#line 4691 "hexpr.parse.C"
     break;
 
   case 254: /* irrefutablep: id  */
-#line 963 "hexpr.y"
+#line 1001 "hexpr.y"
                                        { (yyval.pattern) = new MatchAny(*(yyvsp[0].string), m((yylsp[0]))); }
-#line 4659 "hexpr.parse.C"
+#line 4697 "hexpr.parse.C"
     break;
 
   case 255: /* irrefutablep: "(" patternseq ")"  */
-#line 964 "hexpr.y"
+#line 1002 "hexpr.y"
                                        { (yyval.pattern) = pickNestedPat((yyvsp[-1].patterns), m((yylsp[-2]),(yylsp[0]))); }
-#line 4665 "hexpr.parse.C"
+#line 4703 "hexpr.parse.C"
     break;
 
   case 256: /* irrefutablep: "(" patternseq "," ")"  */
-#line 965 "hexpr.y"
+#line 1003 "hexpr.y"
                                        { (yyval.pattern) = pickNestedPat((yyvsp[-2].patterns), m((yylsp[-3]),(yylsp[0]))); }
-#line 4671 "hexpr.parse.C"
+#line 4709 "hexpr.parse.C"
     break;
 
   case 257: /* irrefutablep: "{" recpatfields "}"  */
-#line 966 "hexpr.y"
+#line 1004 "hexpr.y"
                                        { (yyval.pattern) = new MatchRecord(*(yyvsp[-1].recpatfields), m((yylsp[-2]),(yylsp[0]))); }
-#line 4677 "hexpr.parse.C"
+#line 4715 "hexpr.parse.C"
     break;
 
   case 258: /* irrefutablep: "{" recpatfields "," "}"  */
-#line 967 "hexpr.y"
+#line 1005 "hexpr.y"
                                        { (yyval.pattern) = new MatchRecord(*(yyvsp[-2].recpatfields), m((yylsp[-3]),(yylsp[0]))); }
-#line 4683 "hexpr.parse.C"
+#line 4721 "hexpr.parse.C"
     break;
 
   case 259: /* pattern: refutablep  */
-#line 969 "hexpr.y"
+#line 1007 "hexpr.y"
                     { (yyval.pattern) = (yyvsp[0].pattern); }
-#line 4689 "hexpr.parse.C"
+#line 4727 "hexpr.parse.C"
     break;
 
   case 260: /* patternseq: patternseqn  */
-#line 971 "hexpr.y"
+#line 1009 "hexpr.y"
                           { (yyval.patterns) = (yyvsp[0].patterns); }
-#line 4695 "hexpr.parse.C"
+#line 4733 "hexpr.parse.C"
     break;
 
   case 261: /* patternseq: %empty  */
-#line 972 "hexpr.y"
+#line 1010 "hexpr.y"
                           { (yyval.patterns) = autorelease(new Patterns()); }
-#line 4701 "hexpr.parse.C"
+#line 4739 "hexpr.parse.C"
     break;
 
   case 262: /* patternseqn: patternseqn "," pattern  */
-#line 974 "hexpr.y"
+#line 1012 "hexpr.y"
                                      { (yyval.patterns) = (yyvsp[-2].patterns); (yyval.patterns)->push_back(PatternPtr((yyvsp[0].pattern))); }
-#line 4707 "hexpr.parse.C"
+#line 4745 "hexpr.parse.C"
     break;
 
   case 263: /* patternseqn: pattern  */
-#line 975 "hexpr.y"
+#line 1013 "hexpr.y"
                                      { (yyval.patterns) = autorelease(new Patterns()); (yyval.patterns)->push_back(PatternPtr((yyvsp[0].pattern))); }
-#line 4713 "hexpr.parse.C"
+#line 4751 "hexpr.parse.C"
     break;
 
   case 264: /* recpatfields: recpatfields "," recpatfield  */
-#line 977 "hexpr.y"
+#line 1015 "hexpr.y"
                                            { (yyval.recpatfields) = (yyvsp[-2].recpatfields); (yyval.recpatfields)->push_back(*(yyvsp[0].recpatfield)); }
-#line 4719 "hexpr.parse.C"
+#line 4757 "hexpr.parse.C"
     break;
 
   case 265: /* recpatfields: recpatfield  */
-#line 978 "hexpr.y"
+#line 1016 "hexpr.y"
                                            { (yyval.recpatfields) = autorelease(new MatchRecord::Fields()); (yyval.recpatfields)->push_back(*(yyvsp[0].recpatfield)); }
-#line 4725 "hexpr.parse.C"
+#line 4763 "hexpr.parse.C"
     break;
 
   case 266: /* recpatfield: id "=" pattern  */
-#line 980 "hexpr.y"
+#line 1018 "hexpr.y"
                             { (yyval.recpatfield) = autorelease(new MatchRecord::Field(*(yyvsp[-2].string), PatternPtr((yyvsp[0].pattern)))); }
-#line 4731 "hexpr.parse.C"
+#line 4769 "hexpr.parse.C"
     break;
 
   case 267: /* recfields: %empty  */
-#line 982 "hexpr.y"
+#line 1020 "hexpr.y"
                                                  { (yyval.rfields) = autorelease(new MkRecord::FieldDefs()); }
-#line 4737 "hexpr.parse.C"
+#line 4775 "hexpr.parse.C"
     break;
 
   case 268: /* recfields: recfieldname "=" l0expr  */
-#line 983 "hexpr.y"
+#line 1021 "hexpr.y"
                                                  { (yyval.rfields) = autorelease(new MkRecord::FieldDefs()); (yyval.rfields)->push_back(MkRecord::FieldDef(*(yyvsp[-2].string), ExprPtr((yyvsp[0].exp)))); }
-#line 4743 "hexpr.parse.C"
+#line 4781 "hexpr.parse.C"
     break;
 
   case 269: /* recfields: recfields "," recfieldname "=" l0expr  */
-#line 984 "hexpr.y"
+#line 1022 "hexpr.y"
                                                  { (yyval.rfields) = (yyvsp[-4].rfields);                                     (yyval.rfields)->push_back(MkRecord::FieldDef(*(yyvsp[-2].string), ExprPtr((yyvsp[0].exp)))); }
-#line 4749 "hexpr.parse.C"
+#line 4787 "hexpr.parse.C"
     break;
 
   case 270: /* recfieldname: id  */
-#line 986 "hexpr.y"
+#line 1024 "hexpr.y"
                          { (yyval.string) = (yyvsp[0].string); }
-#line 4755 "hexpr.parse.C"
+#line 4793 "hexpr.parse.C"
     break;
 
   case 271: /* recfieldname: "data"  */
-#line 987 "hexpr.y"
+#line 1025 "hexpr.y"
                          { (yyval.string) = autorelease(new std::string("data")); }
-#line 4761 "hexpr.parse.C"
+#line 4799 "hexpr.parse.C"
     break;
 
   case 272: /* recfieldname: "type"  */
-#line 988 "hexpr.y"
+#line 1026 "hexpr.y"
                          { (yyval.string) = autorelease(new std::string("type")); }
-#line 4767 "hexpr.parse.C"
+#line 4805 "hexpr.parse.C"
     break;
 
   case 273: /* recfieldname: "where"  */
-#line 989 "hexpr.y"
+#line 1027 "hexpr.y"
                          { (yyval.string) = autorelease(new std::string("where")); }
-#line 4773 "hexpr.parse.C"
+#line 4811 "hexpr.parse.C"
     break;
 
   case 274: /* recfieldname: "class"  */
-#line 990 "hexpr.y"
+#line 1028 "hexpr.y"
                          { (yyval.string) = autorelease(new std::string("class")); wantIndent(false); }
-#line 4779 "hexpr.parse.C"
+#line 4817 "hexpr.parse.C"
     break;
 
   case 275: /* recfieldname: "instance"  */
-#line 991 "hexpr.y"
+#line 1029 "hexpr.y"
                          { (yyval.string) = autorelease(new std::string("instance")); wantIndent(false); }
-#line 4785 "hexpr.parse.C"
+#line 4823 "hexpr.parse.C"
     break;
 
   case 276: /* recfieldname: "exists"  */
-#line 992 "hexpr.y"
+#line 1030 "hexpr.y"
                          { (yyval.string) = autorelease(new std::string("exists")); }
-#line 4791 "hexpr.parse.C"
+#line 4829 "hexpr.parse.C"
     break;
 
   case 277: /* recfieldname: "import"  */
-#line 993 "hexpr.y"
+#line 1031 "hexpr.y"
                          { (yyval.string) = autorelease(new std::string("import")); }
-#line 4797 "hexpr.parse.C"
+#line 4835 "hexpr.parse.C"
     break;
 
   case 278: /* recfieldname: "module"  */
-#line 994 "hexpr.y"
+#line 1032 "hexpr.y"
                          { (yyval.string) = autorelease(new std::string("module")); }
-#line 4803 "hexpr.parse.C"
+#line 4841 "hexpr.parse.C"
     break;
 
   case 279: /* recfieldname: "parse"  */
-#line 995 "hexpr.y"
+#line 1033 "hexpr.y"
                          { (yyval.string) = autorelease(new std::string("parse")); }
-#line 4809 "hexpr.parse.C"
+#line 4847 "hexpr.parse.C"
     break;
 
   case 280: /* recfieldname: "do"  */
-#line 996 "hexpr.y"
+#line 1034 "hexpr.y"
                          { (yyval.string) = autorelease(new std::string("do")); }
-#line 4815 "hexpr.parse.C"
+#line 4853 "hexpr.parse.C"
     break;
 
   case 281: /* recfieldname: "return"  */
-#line 997 "hexpr.y"
+#line 1035 "hexpr.y"
                          { (yyval.string) = autorelease(new std::string("return")); }
-#line 4821 "hexpr.parse.C"
+#line 4859 "hexpr.parse.C"
     break;
 
   case 282: /* recfieldname: "fn"  */
-#line 998 "hexpr.y"
+#line 1036 "hexpr.y"
                          { (yyval.string) = autorelease(new std::string("fn")); }
-#line 4827 "hexpr.parse.C"
+#line 4865 "hexpr.parse.C"
     break;
 
   case 283: /* recfieldname: "intV"  */
-#line 999 "hexpr.y"
+#line 1037 "hexpr.y"
                          { (yyval.string) = autorelease(new std::string(".f" + str::from((yyvsp[0].intv)))); }
-#line 4833 "hexpr.parse.C"
+#line 4871 "hexpr.parse.C"
     break;
 
   case 284: /* recfieldname: "stringV"  */
-#line 1000 "hexpr.y"
+#line 1038 "hexpr.y"
                          { std::string stringField = str::unescape(str::trimq(*(yyvsp[0].string)));
                            if (stringField.size() > 0 && stringField[0] == '.' ) {
                              throw annotated_error(m((yylsp[0])), "Cannot define record string label with leading '.'");
                            }
                            (yyval.string) = autorelease(new std::string(str::unescape(str::trimq(*(yyvsp[0].string))))); }
-#line 4843 "hexpr.parse.C"
+#line 4881 "hexpr.parse.C"
     break;
 
   case 285: /* recfieldpath: recfieldpath "." recfieldname  */
-#line 1006 "hexpr.y"
+#line 1044 "hexpr.y"
                                             { (yyval.strings) = (yyvsp[-2].strings); (yyval.strings)->push_back(*(yyvsp[0].string)); }
-#line 4849 "hexpr.parse.C"
+#line 4887 "hexpr.parse.C"
     break;
 
   case 286: /* recfieldpath: recfieldpath "tupSection"  */
-#line 1007 "hexpr.y"
+#line 1045 "hexpr.y"
                                             { (yyval.strings) = (yyvsp[-1].strings); str::seq x = tupSectionFields(*(yyvsp[0].string)); (yyval.strings)->insert((yyval.strings)->end(), x.begin(), x.end()); }
-#line 4855 "hexpr.parse.C"
+#line 4893 "hexpr.parse.C"
     break;
 
   case 287: /* recfieldpath: "." recfieldname  */
-#line 1008 "hexpr.y"
+#line 1046 "hexpr.y"
                                             { (yyval.strings) = autorelease(new str::seq()); (yyval.strings)->push_back(*(yyvsp[0].string)); }
-#line 4861 "hexpr.parse.C"
+#line 4899 "hexpr.parse.C"
     break;
 
   case 288: /* recfieldpath: "tupSection"  */
-#line 1009 "hexpr.y"
+#line 1047 "hexpr.y"
                                             { (yyval.strings) = autorelease(new str::seq()); *(yyval.strings) = tupSectionFields(*(yyvsp[0].string)); }
-#line 4867 "hexpr.parse.C"
+#line 4905 "hexpr.parse.C"
     break;
 
   case 289: /* varfields: varbind  */
-#line 1011 "hexpr.y"
+#line 1049 "hexpr.y"
                                  { (yyval.vfields) = autorelease(new Case::Bindings()); (yyval.vfields)->push_back(*(yyvsp[0].vbind)); }
-#line 4873 "hexpr.parse.C"
+#line 4911 "hexpr.parse.C"
     break;
 
   case 290: /* varfields: varfields "," varbind  */
-#line 1012 "hexpr.y"
+#line 1050 "hexpr.y"
                                  { (yyval.vfields) = (yyvsp[-2].vfields); (yyval.vfields)->push_back(*(yyvsp[0].vbind)); }
-#line 4879 "hexpr.parse.C"
+#line 4917 "hexpr.parse.C"
     break;
 
   case 291: /* varbind: id "=" l0expr  */
-#line 1014 "hexpr.y"
+#line 1052 "hexpr.y"
                                   { (yyval.vbind) = autorelease(new Case::Binding(*(yyvsp[-2].string), *(yyvsp[-2].string), ExprPtr((yyvsp[0].exp)))); }
-#line 4885 "hexpr.parse.C"
+#line 4923 "hexpr.parse.C"
     break;
 
   case 292: /* varbind: id ":" id "=" l0expr  */
-#line 1015 "hexpr.y"
+#line 1053 "hexpr.y"
                                   { (yyval.vbind) = autorelease(new Case::Binding(*(yyvsp[-4].string), *(yyvsp[-2].string), ExprPtr((yyvsp[0].exp)))); }
-#line 4891 "hexpr.parse.C"
+#line 4929 "hexpr.parse.C"
     break;
 
   case 293: /* varbind: "intV" ":" id "=" l0expr  */
-#line 1016 "hexpr.y"
+#line 1054 "hexpr.y"
                                   { (yyval.vbind) = autorelease(new Case::Binding(".f" + str::from((yyvsp[-4].intv)), *(yyvsp[-2].string), ExprPtr((yyvsp[0].exp)))); }
-#line 4897 "hexpr.parse.C"
+#line 4935 "hexpr.parse.C"
     break;
 
   case 294: /* cargs: %empty  */
-#line 1018 "hexpr.y"
+#line 1056 "hexpr.y"
                         { (yyval.exps) = autorelease(new Exprs()); }
-#line 4903 "hexpr.parse.C"
+#line 4941 "hexpr.parse.C"
     break;
 
   case 295: /* cargs: l0expr  */
-#line 1019 "hexpr.y"
+#line 1057 "hexpr.y"
                         { (yyval.exps) = autorelease(new Exprs()); (yyval.exps)->push_back(ExprPtr((yyvsp[0].exp))); }
-#line 4909 "hexpr.parse.C"
+#line 4947 "hexpr.parse.C"
     break;
 
   case 296: /* cargs: cargs "," l0expr  */
-#line 1020 "hexpr.y"
+#line 1058 "hexpr.y"
                         { (yyvsp[-2].exps)->push_back(ExprPtr((yyvsp[0].exp))); (yyval.exps) = (yyvsp[-2].exps); }
-#line 4915 "hexpr.parse.C"
+#line 4953 "hexpr.parse.C"
     break;
 
   case 297: /* qtype: cst "=>" l0mtype  */
-#line 1022 "hexpr.y"
+#line 1060 "hexpr.y"
                          { (yyval.qualtype) = new QualType(*(yyvsp[-2].tconstraints), *(yyvsp[0].mtype)); }
-#line 4921 "hexpr.parse.C"
+#line 4959 "hexpr.parse.C"
     break;
 
   case 298: /* qtype: l0mtype  */
-#line 1023 "hexpr.y"
+#line 1061 "hexpr.y"
                          { (yyval.qualtype) = new QualType(Constraints(), *(yyvsp[0].mtype)); }
-#line 4927 "hexpr.parse.C"
+#line 4965 "hexpr.parse.C"
     break;
 
   case 299: /* qtype: pal0mtype  */
-#line 1024 "hexpr.y"
+#line 1062 "hexpr.y"
                          { (yyval.qualtype) = new QualType(Constraints(), *(yyvsp[0].mtype)); }
-#line 4933 "hexpr.parse.C"
+#line 4971 "hexpr.parse.C"
     break;
 
   case 300: /* pal1mtype: cst  */
-#line 1029 "hexpr.y"
+#line 1067 "hexpr.y"
                                { try { (yyval.mtype) = autorelease(new MonoTypePtr(tyAppFromConstraints(*(yyvsp[0].tconstraints)))); } catch (std::exception& ex) { throw annotated_error(m((yylsp[0])), ex.what()); } }
-#line 4939 "hexpr.parse.C"
+#line 4977 "hexpr.parse.C"
     break;
 
   case 301: /* pal1mtype: pal1mtype "@" l1mtype  */
-#line 1030 "hexpr.y"
+#line 1068 "hexpr.y"
                                  { (yyval.mtype) = autorelease(new MonoTypePtr(fileRefTy(*(yyvsp[-2].mtype), *(yyvsp[0].mtype)))); }
-#line 4945 "hexpr.parse.C"
+#line 4983 "hexpr.parse.C"
     break;
 
   case 302: /* pal1mtype: pal1mtype "@" "?"  */
-#line 1031 "hexpr.y"
-                                 { (yyval.mtype) = autorelease(new MonoTypePtr(fileRefTy(*(yyvsp[-2].mtype)))); }
-#line 4951 "hexpr.parse.C"
+#line 1069 "hexpr.y"
+                                 { (yyval.mtype) = autorelease(new MonoTypePtr(boundedFileRefTy(*(yyvsp[-2].mtype)))); }
+#line 4989 "hexpr.parse.C"
     break;
 
   case 303: /* pamtuplist: pal1mtype  */
-#line 1033 "hexpr.y"
+#line 1071 "hexpr.y"
                                    { (yyval.mtypes) = autorelease(new MonoTypes()); (yyval.mtypes)->push_back(*(yyvsp[0].mtype)); }
-#line 4957 "hexpr.parse.C"
+#line 4995 "hexpr.parse.C"
     break;
 
   case 304: /* pamtuplist: pamtuplist "*" l1mtype  */
-#line 1034 "hexpr.y"
+#line 1072 "hexpr.y"
                                    { (yyval.mtypes) = (yyvsp[-2].mtypes); (yyval.mtypes)->push_back(*(yyvsp[0].mtype)); }
-#line 4963 "hexpr.parse.C"
+#line 5001 "hexpr.parse.C"
     break;
 
   case 305: /* pamsumlist: pal1mtype "+" l1mtype  */
-#line 1036 "hexpr.y"
+#line 1074 "hexpr.y"
                                    { (yyval.mtypes) = autorelease(new MonoTypes()); (yyval.mtypes)->push_back(*(yyvsp[-2].mtype)); (yyval.mtypes)->push_back(*(yyvsp[0].mtype)); }
-#line 4969 "hexpr.parse.C"
+#line 5007 "hexpr.parse.C"
     break;
 
   case 306: /* pamsumlist: pamsumlist "+" l1mtype  */
-#line 1037 "hexpr.y"
+#line 1075 "hexpr.y"
                                    { (yyval.mtypes) = (yyvsp[-2].mtypes); (yyval.mtypes)->push_back(*(yyvsp[0].mtype)); }
-#line 4975 "hexpr.parse.C"
+#line 5013 "hexpr.parse.C"
     break;
 
   case 307: /* pal0mtype: pal1mtype "->" l1mtype  */
-#line 1039 "hexpr.y"
+#line 1077 "hexpr.y"
                                   { (yyval.mtype) = autorelease(new MonoTypePtr(Func::make(tuplety(list(*(yyvsp[-2].mtype))), *(yyvsp[0].mtype)))); }
-#line 4981 "hexpr.parse.C"
+#line 5019 "hexpr.parse.C"
     break;
 
   case 308: /* pal0mtype: pamtuplist  */
-#line 1040 "hexpr.y"
+#line 1078 "hexpr.y"
                                   { (yyval.mtype) = autorelease(new MonoTypePtr(makeTupleType(*(yyvsp[0].mtypes)))); }
-#line 4987 "hexpr.parse.C"
+#line 5025 "hexpr.parse.C"
     break;
 
   case 309: /* pal0mtype: pamsumlist  */
-#line 1041 "hexpr.y"
+#line 1079 "hexpr.y"
                                   { (yyval.mtype) = autorelease(new MonoTypePtr(makeSumType(*(yyvsp[0].mtypes)))); }
-#line 4993 "hexpr.parse.C"
+#line 5031 "hexpr.parse.C"
     break;
 
   case 310: /* cst: "(" tpreds ")"  */
-#line 1044 "hexpr.y"
+#line 1082 "hexpr.y"
                     { (yyval.tconstraints) = (yyvsp[-1].tconstraints); }
-#line 4999 "hexpr.parse.C"
+#line 5037 "hexpr.parse.C"
     break;
 
   case 311: /* tpreds: tpred  */
-#line 1046 "hexpr.y"
+#line 1084 "hexpr.y"
                          { (yyval.tconstraints) = autorelease(new Constraints()); (yyval.tconstraints)->push_back(ConstraintPtr((yyvsp[0].tconstraint))); }
-#line 5005 "hexpr.parse.C"
+#line 5043 "hexpr.parse.C"
     break;
 
   case 312: /* tpreds: tpreds "," tpred  */
-#line 1047 "hexpr.y"
+#line 1085 "hexpr.y"
                          { (yyvsp[-2].tconstraints)->push_back(ConstraintPtr((yyvsp[0].tconstraint))); (yyval.tconstraints) = (yyvsp[-2].tconstraints); }
-#line 5011 "hexpr.parse.C"
+#line 5049 "hexpr.parse.C"
     break;
 
   case 313: /* tpred: id l1mtargl  */
-#line 1049 "hexpr.y"
+#line 1087 "hexpr.y"
                                                       { (yyval.tconstraint) = new Constraint(*(yyvsp[-1].string), *(yyvsp[0].mtypes)); }
-#line 5017 "hexpr.parse.C"
+#line 5055 "hexpr.parse.C"
     break;
 
   case 314: /* tpred: l1mtype "==" l1mtype  */
-#line 1050 "hexpr.y"
+#line 1088 "hexpr.y"
                                                       { (yyval.tconstraint) = new Constraint(EqualTypes::constraintName(), list(*(yyvsp[-2].mtype), *(yyvsp[0].mtype))); }
-#line 5023 "hexpr.parse.C"
+#line 5061 "hexpr.parse.C"
     break;
 
   case 315: /* tpred: l1mtype "!=" l1mtype  */
-#line 1051 "hexpr.y"
+#line 1089 "hexpr.y"
                                                       { (yyval.tconstraint) = new Constraint(NotEqualTypes::constraintName(), list(*(yyvsp[-2].mtype), *(yyvsp[0].mtype))); }
-#line 5029 "hexpr.parse.C"
+#line 5067 "hexpr.parse.C"
     break;
 
   case 316: /* tpred: l1mtype "~" l1mtype  */
-#line 1052 "hexpr.y"
+#line 1090 "hexpr.y"
                                                       { (yyval.tconstraint) = new Constraint(FixIsoRecur::constraintName(), list(*(yyvsp[-2].mtype), *(yyvsp[0].mtype))); }
-#line 5035 "hexpr.parse.C"
+#line 5073 "hexpr.parse.C"
     break;
 
   case 317: /* tpred: l1mtype "=" "{" l1mtype "*" l1mtype "}"  */
-#line 1053 "hexpr.y"
+#line 1091 "hexpr.y"
                                                       { (yyval.tconstraint) = new Constraint(RecordDeconstructor::constraintName(), list(tlong(1), tlong(0), *(yyvsp[-6].mtype), freshTypeVar(),  *(yyvsp[-3].mtype), *(yyvsp[-1].mtype))); }
-#line 5041 "hexpr.parse.C"
+#line 5079 "hexpr.parse.C"
     break;
 
   case 318: /* tpred: l1mtype "=" "{" id ":" l1mtype "*" l1mtype "}"  */
-#line 1054 "hexpr.y"
+#line 1092 "hexpr.y"
                                                       { (yyval.tconstraint) = new Constraint(RecordDeconstructor::constraintName(), list(tlong(1), tlong(0), *(yyvsp[-8].mtype), TVar::make(*(yyvsp[-5].string)), *(yyvsp[-3].mtype), *(yyvsp[-1].mtype))); }
-#line 5047 "hexpr.parse.C"
+#line 5085 "hexpr.parse.C"
     break;
 
   case 319: /* tpred: l1mtype "=" "(" l1mtype "*" l1mtype ")"  */
-#line 1055 "hexpr.y"
+#line 1093 "hexpr.y"
                                                       { (yyval.tconstraint) = new Constraint(RecordDeconstructor::constraintName(), list(tlong(1), tlong(1), *(yyvsp[-6].mtype), freshTypeVar(),  *(yyvsp[-3].mtype), *(yyvsp[-1].mtype))); }
-#line 5053 "hexpr.parse.C"
+#line 5091 "hexpr.parse.C"
     break;
 
   case 320: /* tpred: "{" l1mtype "*" l1mtype "}" "=" l1mtype  */
-#line 1056 "hexpr.y"
+#line 1094 "hexpr.y"
                                                       { (yyval.tconstraint) = new Constraint(RecordDeconstructor::constraintName(), list(tlong(0), tlong(0), *(yyvsp[0].mtype), freshTypeVar(),  *(yyvsp[-5].mtype), *(yyvsp[-3].mtype))); }
-#line 5059 "hexpr.parse.C"
+#line 5097 "hexpr.parse.C"
     break;
 
   case 321: /* tpred: "{" id ":" l1mtype "*" l1mtype "}" "=" l1mtype  */
-#line 1057 "hexpr.y"
+#line 1095 "hexpr.y"
                                                       { (yyval.tconstraint) = new Constraint(RecordDeconstructor::constraintName(), list(tlong(0), tlong(0), *(yyvsp[0].mtype), TVar::make(*(yyvsp[-7].string)), *(yyvsp[-5].mtype), *(yyvsp[-3].mtype))); }
-#line 5065 "hexpr.parse.C"
+#line 5103 "hexpr.parse.C"
     break;
 
   case 322: /* tpred: "(" l1mtype "*" l1mtype ")" "=" l1mtype  */
-#line 1058 "hexpr.y"
+#line 1096 "hexpr.y"
                                                       { (yyval.tconstraint) = new Constraint(RecordDeconstructor::constraintName(), list(tlong(0), tlong(1), *(yyvsp[0].mtype), freshTypeVar(),  *(yyvsp[-5].mtype), *(yyvsp[-3].mtype))); }
-#line 5071 "hexpr.parse.C"
+#line 5109 "hexpr.parse.C"
     break;
 
   case 323: /* tpred: l1mtype "." recfieldname "::" l1mtype  */
-#line 1060 "hexpr.y"
+#line 1098 "hexpr.y"
                                                       { (yyval.tconstraint) = HasField::newConstraint(HasField::Read,  *(yyvsp[-4].mtype), TString::make(*(yyvsp[-2].string)), *(yyvsp[0].mtype)); }
-#line 5077 "hexpr.parse.C"
+#line 5115 "hexpr.parse.C"
     break;
 
   case 324: /* tpred: l1mtype "." recfieldname "<-" l1mtype  */
-#line 1061 "hexpr.y"
+#line 1099 "hexpr.y"
                                                       { (yyval.tconstraint) = HasField::newConstraint(HasField::Write, *(yyvsp[-4].mtype), TString::make(*(yyvsp[-2].string)), *(yyvsp[0].mtype)); }
-#line 5083 "hexpr.parse.C"
+#line 5121 "hexpr.parse.C"
     break;
 
   case 325: /* tpred: l1mtype "/" l1mtype "::" l1mtype  */
-#line 1062 "hexpr.y"
+#line 1100 "hexpr.y"
                                                       { (yyval.tconstraint) = HasField::newConstraint(HasField::Read,  *(yyvsp[-4].mtype), *(yyvsp[-2].mtype),                *(yyvsp[0].mtype)); }
-#line 5089 "hexpr.parse.C"
+#line 5127 "hexpr.parse.C"
     break;
 
   case 326: /* tpred: l1mtype "/" l1mtype "<-" l1mtype  */
-#line 1063 "hexpr.y"
+#line 1101 "hexpr.y"
                                                       { (yyval.tconstraint) = HasField::newConstraint(HasField::Write, *(yyvsp[-4].mtype), *(yyvsp[-2].mtype),                *(yyvsp[0].mtype)); }
-#line 5095 "hexpr.parse.C"
+#line 5133 "hexpr.parse.C"
     break;
 
   case 327: /* tpred: l1mtype "=" "|" l1mtype "+" l1mtype "|"  */
-#line 1065 "hexpr.y"
+#line 1103 "hexpr.y"
                                                       { (yyval.tconstraint) = new Constraint(VariantDeconstructor::constraintName(), list(tlong(1), *(yyvsp[-6].mtype), freshTypeVar(),  *(yyvsp[-3].mtype), *(yyvsp[-1].mtype))); }
-#line 5101 "hexpr.parse.C"
+#line 5139 "hexpr.parse.C"
     break;
 
   case 328: /* tpred: "|" l1mtype "+" l1mtype "|" "=" l1mtype  */
-#line 1066 "hexpr.y"
+#line 1104 "hexpr.y"
                                                       { (yyval.tconstraint) = new Constraint(VariantDeconstructor::constraintName(), list(tlong(0), *(yyvsp[0].mtype), freshTypeVar(),  *(yyvsp[-5].mtype), *(yyvsp[-3].mtype))); }
-#line 5107 "hexpr.parse.C"
+#line 5145 "hexpr.parse.C"
     break;
 
   case 329: /* tpred: l1mtype "=" "|" id ":" l1mtype "+" l1mtype "|"  */
-#line 1067 "hexpr.y"
+#line 1105 "hexpr.y"
                                                       { (yyval.tconstraint) = new Constraint(VariantDeconstructor::constraintName(), list(tlong(1), *(yyvsp[-8].mtype), TVar::make(*(yyvsp[-5].string)), *(yyvsp[-3].mtype), *(yyvsp[-1].mtype))); }
-#line 5113 "hexpr.parse.C"
+#line 5151 "hexpr.parse.C"
     break;
 
   case 330: /* tpred: "|" id ":" l1mtype "+" l1mtype "|" "=" l1mtype  */
-#line 1068 "hexpr.y"
+#line 1106 "hexpr.y"
                                                       { (yyval.tconstraint) = new Constraint(VariantDeconstructor::constraintName(), list(tlong(0), *(yyvsp[0].mtype), TVar::make(*(yyvsp[-7].string)), *(yyvsp[-5].mtype), *(yyvsp[-3].mtype))); }
-#line 5119 "hexpr.parse.C"
+#line 5157 "hexpr.parse.C"
     break;
 
   case 331: /* tpred: "|" id ":" l0mtype "|" "::" l1mtype  */
-#line 1070 "hexpr.y"
+#line 1108 "hexpr.y"
                                                       { (yyval.tconstraint) = new Constraint(CtorVerifier::constraintName(), list(*(yyvsp[0].mtype), TString::make(*(yyvsp[-5].string)), *(yyvsp[-3].mtype))); }
-#line 5125 "hexpr.parse.C"
+#line 5163 "hexpr.parse.C"
     break;
 
   case 332: /* tpred: "|" l1mtype "/" l0mtype "|" "::" l1mtype  */
-#line 1071 "hexpr.y"
+#line 1109 "hexpr.y"
                                                       { (yyval.tconstraint) = new Constraint(CtorVerifier::constraintName(), list(*(yyvsp[0].mtype), *(yyvsp[-5].mtype),                *(yyvsp[-3].mtype))); }
-#line 5131 "hexpr.parse.C"
+#line 5169 "hexpr.parse.C"
     break;
 
   case 333: /* tpred: l1mtype "++" l1mtype "=" l1mtype  */
-#line 1072 "hexpr.y"
+#line 1110 "hexpr.y"
                                                       { (yyval.tconstraint) = new Constraint(AppendsToUnqualifier::constraintName(), list(*(yyvsp[-4].mtype), *(yyvsp[-2].mtype), *(yyvsp[0].mtype))); }
-#line 5137 "hexpr.parse.C"
+#line 5175 "hexpr.parse.C"
     break;
 
   case 334: /* l1mtargl: l1mtype  */
-#line 1074 "hexpr.y"
+#line 1112 "hexpr.y"
                            { (yyval.mtypes) = autorelease(new MonoTypes()); (yyval.mtypes)->push_back(*(yyvsp[0].mtype)); }
-#line 5143 "hexpr.parse.C"
+#line 5181 "hexpr.parse.C"
     break;
 
   case 335: /* l1mtargl: l1mtargl l1mtype  */
-#line 1075 "hexpr.y"
+#line 1113 "hexpr.y"
                            { (yyvsp[-1].mtypes)->push_back(*(yyvsp[0].mtype)); (yyval.mtypes) = (yyvsp[-1].mtypes); }
-#line 5149 "hexpr.parse.C"
+#line 5187 "hexpr.parse.C"
     break;
 
   case 336: /* ltmtype: ltmtype l0mtype  */
-#line 1077 "hexpr.y"
+#line 1115 "hexpr.y"
                           { (yyval.mtypes) = (yyvsp[-1].mtypes); (yyval.mtypes)->push_back(*(yyvsp[0].mtype)); }
-#line 5155 "hexpr.parse.C"
+#line 5193 "hexpr.parse.C"
     break;
 
   case 337: /* ltmtype: l0mtype  */
-#line 1078 "hexpr.y"
+#line 1116 "hexpr.y"
                           { (yyval.mtypes) = autorelease(new MonoTypes()); (yyval.mtypes)->push_back(*(yyvsp[0].mtype)); }
-#line 5161 "hexpr.parse.C"
+#line 5199 "hexpr.parse.C"
     break;
 
   case 338: /* l0mtype: l0mtargl "->" l1mtype  */
-#line 1080 "hexpr.y"
+#line 1118 "hexpr.y"
                                { (yyval.mtype) = autorelease(new MonoTypePtr(Func::make(tuplety(*(yyvsp[-2].mtypes)), *(yyvsp[0].mtype)))); }
-#line 5167 "hexpr.parse.C"
+#line 5205 "hexpr.parse.C"
     break;
 
   case 339: /* l0mtype: mtuplist  */
-#line 1081 "hexpr.y"
+#line 1119 "hexpr.y"
                                { (yyval.mtype) = autorelease(new MonoTypePtr(makeTupleType(*(yyvsp[0].mtypes)))); }
-#line 5173 "hexpr.parse.C"
+#line 5211 "hexpr.parse.C"
     break;
 
   case 340: /* l0mtype: msumlist  */
-#line 1082 "hexpr.y"
+#line 1120 "hexpr.y"
                                { (yyval.mtype) = autorelease(new MonoTypePtr(makeSumType(*(yyvsp[0].mtypes)))); }
-#line 5179 "hexpr.parse.C"
+#line 5217 "hexpr.parse.C"
     break;
 
   case 341: /* l1mtype: id  */
-#line 1084 "hexpr.y"
+#line 1122 "hexpr.y"
                                            { (yyval.mtype) = autorelease(new MonoTypePtr(monoTypeByName(*(yyvsp[0].string)))); }
-#line 5185 "hexpr.parse.C"
+#line 5223 "hexpr.parse.C"
     break;
 
   case 342: /* l1mtype: "<" cppid ">"  */
-#line 1085 "hexpr.y"
+#line 1123 "hexpr.y"
                                            { (yyval.mtype) = autorelease(new MonoTypePtr(OpaquePtr::make(str::replace<char>(*(yyvsp[-1].string), ".", "::"), 0, false))); }
-#line 5191 "hexpr.parse.C"
+#line 5229 "hexpr.parse.C"
     break;
 
   case 343: /* l1mtype: "[" "]"  */
-#line 1086 "hexpr.y"
+#line 1124 "hexpr.y"
                                            { (yyval.mtype) = autorelease(new MonoTypePtr(Prim::make("[]"))); }
-#line 5197 "hexpr.parse.C"
+#line 5235 "hexpr.parse.C"
     break;
 
   case 344: /* l1mtype: "[" ltmtype "]"  */
-#line 1087 "hexpr.y"
-                                           { try { (yyval.mtype) = autorelease(new MonoTypePtr(Array::make(yyParseCC->replaceTypeAliases(accumTApp(*(yyvsp[-1].mtypes)))))); } catch (std::exception& ex) { throw annotated_error(m((yylsp[-1])), ex.what()); } }
-#line 5203 "hexpr.parse.C"
+#line 1125 "hexpr.y"
+                                           { try { (yyval.mtype) = autorelease(new MonoTypePtr(Array::make(withoutTypeAliases(accumTApp(*(yyvsp[-1].mtypes)))))); } catch (std::exception& ex) { throw annotated_error(m((yylsp[-1])), ex.what()); } }
+#line 5241 "hexpr.parse.C"
     break;
 
   case 345: /* l1mtype: "[" ":" l0mtype "|" tyind ":" "]"  */
-#line 1088 "hexpr.y"
+#line 1126 "hexpr.y"
                                            { (yyval.mtype) = autorelease(new MonoTypePtr(FixedArray::make(*(yyvsp[-4].mtype), *(yyvsp[-2].mtype)))); }
-#line 5209 "hexpr.parse.C"
+#line 5247 "hexpr.parse.C"
     break;
 
   case 346: /* l1mtype: "(" "->" ")"  */
-#line 1089 "hexpr.y"
+#line 1127 "hexpr.y"
                                            { (yyval.mtype) = autorelease(new MonoTypePtr(Prim::make("->"))); }
-#line 5215 "hexpr.parse.C"
+#line 5253 "hexpr.parse.C"
     break;
 
   case 347: /* l1mtype: "(" ltmtype ")"  */
-#line 1090 "hexpr.y"
-                                           { try { (yyval.mtype) = autorelease(new MonoTypePtr(clone(yyParseCC->replaceTypeAliases(accumTApp(*(yyvsp[-1].mtypes)))))); } catch (std::exception& ex) { throw annotated_error(m((yylsp[-1])), ex.what()); } }
-#line 5221 "hexpr.parse.C"
+#line 1128 "hexpr.y"
+                                           { try { (yyval.mtype) = autorelease(new MonoTypePtr(clone(withoutTypeAliases(accumTApp(*(yyvsp[-1].mtypes)))))); } catch (std::exception& ex) { throw annotated_error(m((yylsp[-1])), ex.what()); } }
+#line 5259 "hexpr.parse.C"
     break;
 
   case 348: /* l1mtype: "{" mreclist "}"  */
-#line 1091 "hexpr.y"
+#line 1129 "hexpr.y"
                                            { (yyval.mtype) = autorelease(new MonoTypePtr(makeRecType(*(yyvsp[-1].mreclist)))); }
-#line 5227 "hexpr.parse.C"
+#line 5265 "hexpr.parse.C"
     break;
 
   case 349: /* l1mtype: "|" mvarlist "|"  */
-#line 1092 "hexpr.y"
+#line 1130 "hexpr.y"
                                            { (yyval.mtype) = autorelease(new MonoTypePtr(makeVarType(*(yyvsp[-1].mvarlist)))); }
-#line 5233 "hexpr.parse.C"
+#line 5271 "hexpr.parse.C"
     break;
 
   case 350: /* l1mtype: "|" mpvarlist "|"  */
-#line 1093 "hexpr.y"
+#line 1131 "hexpr.y"
                                            { (yyval.mtype) = autorelease(new MonoTypePtr(makePVarType(*(yyvsp[-1].mvarlist), m((yylsp[-1]))))); }
-#line 5239 "hexpr.parse.C"
+#line 5277 "hexpr.parse.C"
     break;
 
   case 351: /* l1mtype: "(" ")"  */
-#line 1094 "hexpr.y"
+#line 1132 "hexpr.y"
                                            { (yyval.mtype) = autorelease(new MonoTypePtr(Prim::make("unit"))); }
-#line 5245 "hexpr.parse.C"
+#line 5283 "hexpr.parse.C"
     break;
 
   case 352: /* l1mtype: "intV"  */
-#line 1095 "hexpr.y"
+#line 1133 "hexpr.y"
                                            { (yyval.mtype) = autorelease(new MonoTypePtr(((yyvsp[0].intv) == 0) ? Prim::make("void") : TLong::make((yyvsp[0].intv)))); }
-#line 5251 "hexpr.parse.C"
+#line 5289 "hexpr.parse.C"
     break;
 
   case 353: /* l1mtype: "boolV"  */
-#line 1096 "hexpr.y"
+#line 1134 "hexpr.y"
                                            { (yyval.mtype) = autorelease(new MonoTypePtr((yyvsp[0].boolv) ? TLong::make(1) : TLong::make(0))); }
-#line 5257 "hexpr.parse.C"
+#line 5295 "hexpr.parse.C"
     break;
 
   case 354: /* l1mtype: "exists" id "." l1mtype  */
-#line 1097 "hexpr.y"
+#line 1135 "hexpr.y"
                                            { (yyval.mtype) = autorelease(new MonoTypePtr(Exists::make(*(yyvsp[-2].string), *(yyvsp[0].mtype)))); }
-#line 5263 "hexpr.parse.C"
+#line 5301 "hexpr.parse.C"
     break;
 
   case 355: /* l1mtype: l1mtype "@" l1mtype  */
-#line 1098 "hexpr.y"
+#line 1136 "hexpr.y"
                                            { (yyval.mtype) = autorelease(new MonoTypePtr(fileRefTy(*(yyvsp[-2].mtype), *(yyvsp[0].mtype)))); }
-#line 5269 "hexpr.parse.C"
+#line 5307 "hexpr.parse.C"
     break;
 
   case 356: /* l1mtype: l1mtype "@" "?"  */
-#line 1099 "hexpr.y"
-                                           { (yyval.mtype) = autorelease(new MonoTypePtr(fileRefTy(*(yyvsp[-2].mtype)))); }
-#line 5275 "hexpr.parse.C"
+#line 1137 "hexpr.y"
+                                           { (yyval.mtype) = autorelease(new MonoTypePtr(boundedFileRefTy(*(yyvsp[-2].mtype)))); }
+#line 5313 "hexpr.parse.C"
     break;
 
   case 357: /* l1mtype: "^" id "." l1mtype  */
-#line 1100 "hexpr.y"
+#line 1138 "hexpr.y"
                                            { (yyval.mtype) = autorelease(new MonoTypePtr(Recursive::make(*(yyvsp[-2].string), *(yyvsp[0].mtype)))); }
-#line 5281 "hexpr.parse.C"
+#line 5319 "hexpr.parse.C"
     break;
 
   case 358: /* l1mtype: "stringV"  */
-#line 1101 "hexpr.y"
+#line 1139 "hexpr.y"
                                            { (yyval.mtype) = autorelease(new MonoTypePtr(TString::make(str::unescape(str::trimq(*(yyvsp[0].string)))))); }
-#line 5287 "hexpr.parse.C"
+#line 5325 "hexpr.parse.C"
     break;
 
   case 359: /* l1mtype: "`" l0expr "`"  */
-#line 1102 "hexpr.y"
+#line 1140 "hexpr.y"
                                            { (yyval.mtype) = autorelease(new MonoTypePtr(quotedExprType((yyvsp[-1].exp)))); }
-#line 5293 "hexpr.parse.C"
+#line 5331 "hexpr.parse.C"
     break;
 
   case 360: /* tyind: id  */
-#line 1104 "hexpr.y"
+#line 1142 "hexpr.y"
               { (yyval.mtype) = autorelease(new MonoTypePtr(TVar::make(*(yyvsp[0].string)))); }
-#line 5299 "hexpr.parse.C"
+#line 5337 "hexpr.parse.C"
     break;
 
   case 361: /* tyind: "intV"  */
-#line 1105 "hexpr.y"
+#line 1143 "hexpr.y"
               { (yyval.mtype) = autorelease(new MonoTypePtr(TLong::make((yyvsp[0].intv)))); }
-#line 5305 "hexpr.parse.C"
+#line 5343 "hexpr.parse.C"
     break;
 
   case 362: /* cppid: id  */
-#line 1107 "hexpr.y"
+#line 1145 "hexpr.y"
                     { (yyval.string) = (yyvsp[0].string); }
-#line 5311 "hexpr.parse.C"
+#line 5349 "hexpr.parse.C"
     break;
 
   case 363: /* cppid: cppid "." id  */
-#line 1108 "hexpr.y"
+#line 1146 "hexpr.y"
                     { (yyval.string) = (yyvsp[-2].string); *(yyval.string) += "."; *(yyval.string) += *(yyvsp[0].string); }
-#line 5317 "hexpr.parse.C"
+#line 5355 "hexpr.parse.C"
     break;
 
   case 364: /* l0mtargl: l1mtype  */
-#line 1110 "hexpr.y"
+#line 1148 "hexpr.y"
                                         { (yyval.mtypes) = autorelease(new MonoTypes()); (yyval.mtypes)->push_back(*(yyvsp[0].mtype)); }
-#line 5323 "hexpr.parse.C"
+#line 5361 "hexpr.parse.C"
     break;
 
   case 365: /* l0mtargl: "(" l0mtype "," l0mtarglt ")"  */
-#line 1111 "hexpr.y"
+#line 1149 "hexpr.y"
                                         { (yyvsp[-1].mtypes)->insert((yyvsp[-1].mtypes)->begin(), *(yyvsp[-3].mtype)); (yyval.mtypes) = (yyvsp[-1].mtypes); }
-#line 5329 "hexpr.parse.C"
+#line 5367 "hexpr.parse.C"
     break;
 
   case 366: /* l0mtarglt: l0mtype  */
-#line 1113 "hexpr.y"
+#line 1151 "hexpr.y"
                                  { (yyval.mtypes) = autorelease(new MonoTypes()); (yyval.mtypes)->push_back(*(yyvsp[0].mtype)); }
-#line 5335 "hexpr.parse.C"
+#line 5373 "hexpr.parse.C"
     break;
 
   case 367: /* l0mtarglt: l0mtarglt "," l0mtype  */
-#line 1114 "hexpr.y"
+#line 1152 "hexpr.y"
                                  { (yyvsp[-2].mtypes)->push_back(*(yyvsp[0].mtype)); (yyval.mtypes) = (yyvsp[-2].mtypes); }
-#line 5341 "hexpr.parse.C"
+#line 5379 "hexpr.parse.C"
     break;
 
   case 368: /* mtuplist: l1mtype  */
-#line 1116 "hexpr.y"
+#line 1154 "hexpr.y"
                                { (yyval.mtypes) = autorelease(new MonoTypes()); (yyval.mtypes)->push_back(*(yyvsp[0].mtype)); }
-#line 5347 "hexpr.parse.C"
+#line 5385 "hexpr.parse.C"
     break;
 
   case 369: /* mtuplist: mtuplist "*" l1mtype  */
-#line 1117 "hexpr.y"
+#line 1155 "hexpr.y"
                                { (yyval.mtypes) = (yyvsp[-2].mtypes); (yyval.mtypes)->push_back(*(yyvsp[0].mtype)); }
-#line 5353 "hexpr.parse.C"
+#line 5391 "hexpr.parse.C"
     break;
 
   case 370: /* msumlist: l1mtype "+" l1mtype  */
-#line 1119 "hexpr.y"
+#line 1157 "hexpr.y"
                                { (yyval.mtypes) = autorelease(new MonoTypes()); (yyval.mtypes)->push_back(*(yyvsp[-2].mtype)); (yyval.mtypes)->push_back(*(yyvsp[0].mtype)); }
-#line 5359 "hexpr.parse.C"
+#line 5397 "hexpr.parse.C"
     break;
 
   case 371: /* msumlist: msumlist "+" l1mtype  */
-#line 1120 "hexpr.y"
+#line 1158 "hexpr.y"
                                { (yyval.mtypes) = (yyvsp[-2].mtypes); (yyval.mtypes)->push_back(*(yyvsp[0].mtype)); }
-#line 5365 "hexpr.parse.C"
+#line 5403 "hexpr.parse.C"
     break;
 
   case 372: /* mreclist: mreclist "," id ":" l0mtype  */
-#line 1122 "hexpr.y"
+#line 1160 "hexpr.y"
                                       { (yyval.mreclist) = (yyvsp[-4].mreclist);                                 (yyval.mreclist)->push_back(Record::Member(*(yyvsp[-2].string), *(yyvsp[0].mtype))); }
-#line 5371 "hexpr.parse.C"
+#line 5409 "hexpr.parse.C"
     break;
 
   case 373: /* mreclist: id ":" l0mtype  */
-#line 1123 "hexpr.y"
+#line 1161 "hexpr.y"
                                       { (yyval.mreclist) = autorelease(new Record::Members()); (yyval.mreclist)->push_back(Record::Member(*(yyvsp[-2].string), *(yyvsp[0].mtype))); }
-#line 5377 "hexpr.parse.C"
+#line 5415 "hexpr.parse.C"
     break;
 
   case 374: /* mvarlist: mvarlist "," id ":" l0mtype  */
-#line 1125 "hexpr.y"
+#line 1163 "hexpr.y"
                                       { (yyval.mvarlist) = (yyvsp[-4].mvarlist);                                  (yyval.mvarlist)->push_back(Variant::Member(*(yyvsp[-2].string), *(yyvsp[0].mtype),                0)); }
-#line 5383 "hexpr.parse.C"
+#line 5421 "hexpr.parse.C"
     break;
 
   case 375: /* mvarlist: mvarlist "," id  */
-#line 1126 "hexpr.y"
+#line 1164 "hexpr.y"
                                       { (yyval.mvarlist) = (yyvsp[-2].mvarlist);                                  (yyval.mvarlist)->push_back(Variant::Member(*(yyvsp[0].string), Prim::make("unit"), 0)); }
-#line 5389 "hexpr.parse.C"
+#line 5427 "hexpr.parse.C"
     break;
 
   case 376: /* mvarlist: id ":" l0mtype  */
-#line 1127 "hexpr.y"
+#line 1165 "hexpr.y"
                                       { (yyval.mvarlist) = autorelease(new Variant::Members()); (yyval.mvarlist)->push_back(Variant::Member(*(yyvsp[-2].string), *(yyvsp[0].mtype),                0)); }
-#line 5395 "hexpr.parse.C"
+#line 5433 "hexpr.parse.C"
     break;
 
   case 377: /* mvarlist: id  */
-#line 1128 "hexpr.y"
+#line 1166 "hexpr.y"
                                       { (yyval.mvarlist) = autorelease(new Variant::Members()); (yyval.mvarlist)->push_back(Variant::Member(*(yyvsp[0].string), Prim::make("unit"), 0)); }
-#line 5401 "hexpr.parse.C"
+#line 5439 "hexpr.parse.C"
     break;
 
   case 378: /* mpvarlist: mpvarlist "," mpvar  */
-#line 1130 "hexpr.y"
+#line 1168 "hexpr.y"
                                { (yyval.mvarlist) = (yyvsp[-2].mvarlist);                                  (yyval.mvarlist)->push_back(*(yyvsp[0].mpvar)); }
-#line 5407 "hexpr.parse.C"
+#line 5445 "hexpr.parse.C"
     break;
 
   case 379: /* mpvarlist: mpvar  */
-#line 1131 "hexpr.y"
+#line 1169 "hexpr.y"
                                { (yyval.mvarlist) = autorelease(new Variant::Members()); (yyval.mvarlist)->push_back(*(yyvsp[0].mpvar)); }
-#line 5413 "hexpr.parse.C"
+#line 5451 "hexpr.parse.C"
     break;
 
   case 380: /* mpvar: id "(" "intV" ")"  */
-#line 1133 "hexpr.y"
+#line 1171 "hexpr.y"
                            { (yyval.mpvar) = autorelease(new Variant::Member(*(yyvsp[-3].string), Prim::make("unit"), (yyvsp[-1].intv))); }
-#line 5419 "hexpr.parse.C"
+#line 5457 "hexpr.parse.C"
     break;
 
   case 381: /* mpvar: id "(" "shortV" ")"  */
-#line 1134 "hexpr.y"
+#line 1172 "hexpr.y"
                            { (yyval.mpvar) = autorelease(new Variant::Member(*(yyvsp[-3].string), Prim::make("unit"), (yyvsp[-1].shortv))); }
-#line 5425 "hexpr.parse.C"
+#line 5463 "hexpr.parse.C"
     break;
 
   case 382: /* mpvar: id "(" "boolV" ")"  */
-#line 1135 "hexpr.y"
+#line 1173 "hexpr.y"
                            { (yyval.mpvar) = autorelease(new Variant::Member(*(yyvsp[-3].string), Prim::make("unit"), (yyvsp[-1].boolv))); }
-#line 5431 "hexpr.parse.C"
+#line 5469 "hexpr.parse.C"
     break;
 
   case 383: /* mpvar: id "(" "byteV" ")"  */
-#line 1136 "hexpr.y"
+#line 1174 "hexpr.y"
                            { (yyval.mpvar) = autorelease(new Variant::Member(*(yyvsp[-3].string), Prim::make("unit"), str::dehex(*(yyvsp[-1].string)))); }
-#line 5437 "hexpr.parse.C"
+#line 5475 "hexpr.parse.C"
     break;
 
   case 384: /* mpvar: id "(" "charV" ")"  */
-#line 1137 "hexpr.y"
+#line 1175 "hexpr.y"
                            { (yyval.mpvar) = autorelease(new Variant::Member(*(yyvsp[-3].string), Prim::make("unit"), str::readCharDef(*(yyvsp[-1].string)))); }
-#line 5443 "hexpr.parse.C"
+#line 5481 "hexpr.parse.C"
     break;
 
 
-#line 5447 "hexpr.parse.C"
+#line 5485 "hexpr.parse.C"
 
       default: break;
     }
@@ -5678,7 +5716,7 @@ yyreturnlab:
   return yyresult;
 }
 
-#line 1141 "hexpr.y"
+#line 1179 "hexpr.y"
 
 #pragma GCC diagnostic pop
 

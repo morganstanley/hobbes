@@ -1117,3 +1117,458 @@ TEST(Parse, DeeplyNestedModuleDefinitionsAreRejected) {
     "  shallow x = " + leftNestedSum(500) + "\n"
   ) != nullptr);
 }
+
+// 'T@?' is left-recursive, so 'int@?@?...' nests one level of type per '@?'
+// while the parser's own stack stays flat
+static std::string times(size_t n, const std::string& s) {
+  std::string r;
+  for (size_t i = 0; i < n; ++i) {
+    r += s;
+  }
+  return r;
+}
+
+static std::string fileRefs(size_t n) {
+  return "int" + times(n, "@?");
+}
+
+TEST(Parse, DeeplyNestedTypesAreRejected) {
+  // nothing bounded how deeply a type nests, and the parser walks a type by
+  // recursion while it is still reading: to replace aliases in a
+  // parenthesised type, to lay out a record, to print a quoted expression.
+  // A type written as 'int@?@?...' was as deep as its text was long, and
+  // tens of thousands of levels ran the stack out in each of those. A type
+  // has the limit that an expression has now, applied as it is made deeper;
+  // the depths here are just past it, so an unfixed build reads these rather
+  // than crashing on them.
+  //
+  // 'int' under n '@?' nests n+3 levels: 'T@?' is 'fileref' applied to T, and
+  // 'fileref' is itself the name of a type function two levels deep (what a
+  // named type stands for counts under it). So 'top' of them reach the limit.
+  const size_t top = maxExprNestingDepth - 3;
+
+  // a type counts its own levels, and the levels of the expression it is ascribed to count it
+  EXPECT_EQ(nestingDepth(fileRefTy(primty("int"))), size_t(4));
+  EXPECT_EQ(nestingDepth(c().readExpr("x :: int@?@?")), size_t(6));
+  EXPECT_EQ(nestingDepth(c().readExpr("x :: " + fileRefs(900))), size_t(904));
+
+  // at the limit a type is read, wherever it is written
+  EXPECT_TRUE(c().readModule("type Q = " + fileRefs(top)) != nullptr);
+  EXPECT_TRUE(c().readModule("type Q = (maybe int)" + times(top, "@?")) != nullptr);
+
+  // and past it, it is refused: as written ...
+  EXPECT_TRUE(moduleRejectedForNesting("type Q = " + fileRefs(top + 1)));
+  EXPECT_TRUE(rejectedForNesting("x :: " + fileRefs(top + 1)));
+  // ... behind a parenthesised type application, which the grammar reads by another rule ...
+  EXPECT_TRUE(moduleRejectedForNesting("type Q = (maybe int)" + times(top + 1, "@?")));
+  EXPECT_TRUE(rejectedForNesting("x :: (maybe int)" + times(top + 1, "@?")));
+  // ... and inside each form that walked it mid-parse
+  EXPECT_TRUE(rejectedForNesting("x :: (" + fileRefs(top + 1) + ")"));
+  EXPECT_TRUE(rejectedForNesting("x :: [" + fileRefs(top + 1) + "]"));
+  EXPECT_TRUE(rejectedForNesting("x :: {a:" + fileRefs(top + 1) + "}"));
+  EXPECT_TRUE(rejectedForNesting("x :: " + fileRefs(top + 1) + " -> int"));
+  EXPECT_TRUE(rejectedForNesting("`x :: " + fileRefs(top + 1) + "`"));
+  EXPECT_TRUE(moduleRejectedForNesting("f :: " + fileRefs(top + 1) + "\nf = 1"));
+  EXPECT_TRUE(moduleRejectedForNesting("class C a where\n  cf :: a -> " + fileRefs(top + 1)));
+  EXPECT_TRUE(moduleRejectedForNesting("instance Show (" + fileRefs(top + 1) + ") where\n  show _ = \"\""));
+
+  // it is refused as it is made, not when the parse is over and what it
+  // returned is measured -- by then the type has been walked. So it is the
+  // error reported for text that would not have parsed anyway (a stray ')')
+  EXPECT_TRUE(c().readExpr("x :: " + fileRefs(top - 1)) != nullptr);
+  EXPECT_TRUE(rejectedForNesting("x :: " + fileRefs(top + 1) + " )"));
+  EXPECT_TRUE(rejectedForNesting("x :: (maybe int)" + times(top + 1, "@?") + " )"));
+  EXPECT_TRUE(moduleRejectedForNesting("type Q = " + fileRefs(top + 1) + " )"));
+
+  // one chain is not counted against the next, and two that are each within
+  // the limit read side by side
+  EXPECT_TRUE(c().readExpr("x :: (" + fileRefs(600) + ") * (" + fileRefs(600) + ")") != nullptr);
+
+  // a chain is counted on top of what it starts from, though: parentheses do
+  // not start the count again, and nor does a quoted expression
+  EXPECT_TRUE(c().readExpr("x :: ((" + fileRefs(400) + ")@?)@?") != nullptr);
+  EXPECT_TRUE(rejectedForNesting("x :: (" + fileRefs(600) + ")" + times(400, "@?")));
+  EXPECT_TRUE(rejectedForNesting("x :: `y :: " + fileRefs(600) + "`" + times(400, "@?")));
+
+  // a type outside of any expression is bounded where the module is returned,
+  // if it got past the limit some other way than by '@?' (here one level of
+  // function and one of array around a chain that is within it)
+  EXPECT_TRUE(c().readModule("f :: int -> [" + fileRefs(top - 2) + "]\nf = 1") != nullptr);
+  EXPECT_TRUE(moduleRejectedForNesting("f :: int -> [" + fileRefs(top - 1) + "]\nf = 1"));
+  EXPECT_TRUE(moduleRejectedForNesting("class C a where\n  cf :: a -> [" + fileRefs(top - 1) + "]"));
+  EXPECT_TRUE(moduleRejectedForNesting("instance Show [[" + fileRefs(top - 1) + "]] where\n  show _ = \"\""));
+  EXPECT_TRUE(moduleRejectedForNesting("type Q = [[" + fileRefs(top - 1) + "]]"));
+
+  // and the process is still usable afterwards
+  EXPECT_EQ(show(c().readExpr("(1 :: int) + 2")), "+(1::int, 2)");
+}
+
+TEST(Parse, SharedTermsAreMeasuredAtTheirFullDepth) {
+  // equal types are one type, so the same type is commonly reached by more
+  // than one path, at different depths. The walk that measures nesting took
+  // a sub-term it had already queued for one parent to be done when it met
+  // it under another, and so measured that parent as if the sub-term were
+  // not there: with T three levels deep, '(T * [[[T]]])' came out as shallow
+  // as '(T * int)' while '([[[T]]] * T)' was measured in full -- and a type
+  // past the limit was read if it was written in the first order.
+  const std::string t = fileRefs(3);
+  const size_t      d = nestingDepth(c().readExpr("x :: " + t));
+  EXPECT_EQ(nestingDepth(c().readExpr("x :: ([[[" + t + "]]] * " + t + ")")), d + 4);
+  EXPECT_EQ(nestingDepth(c().readExpr("x :: (" + t + " * [[[" + t + "]]])")), d + 4);
+  EXPECT_EQ(nestingDepth(c().readExpr("x :: (" + t + " * [[[" + t + "]]] * " + t + ")")), d + 4);
+
+  // each order is refused where either is
+  const std::string deep = fileRefs(maxExprNestingDepth - 13); // ten levels short of the limit
+  const std::string arrs = times(20, "[") + deep + times(20, "]");
+  EXPECT_TRUE(c().readExpr("x :: (" + deep + " * [[[" + deep + "]]])") != nullptr);
+  EXPECT_TRUE(rejectedForNesting("x :: (" + arrs + " * " + deep + ")"));
+  EXPECT_TRUE(rejectedForNesting("x :: (" + deep + " * " + arrs + ")"));
+
+  // and the same goes for an expression that shares a sub-expression
+  LexicalAnnotation la;
+  ExprPtr shared = fncall(var("f", la), list(var("x", la)), la);
+  ExprPtr under  = fncall(var("g", la), list(fncall(var("g", la), list(shared), la)), la);
+  EXPECT_EQ(nestingDepth(fncall(var("h", la), list(under, shared), la)), size_t(5));
+  EXPECT_EQ(nestingDepth(fncall(var("h", la), list(shared, under), la)), size_t(5));
+}
+
+// whether reading and compiling a module fails for nesting past the limit
+// (an alias that the compiler knows already is refused as the module is read,
+// one that the module defines itself when it is compiled)
+static bool compileRejectedForNesting(cc* lc, const std::string& src) {
+  try {
+    compile(lc, lc->readModule(src));
+    return false;
+  } catch (const std::exception& ex) {
+    return std::string(ex.what()).find("past the limit") != std::string::npos;
+  }
+}
+
+// read and compile a module that should be accepted (an error fails the test)
+static bool compiles(cc* lc, const std::string& src) {
+  compile(lc, lc->readModule(src));
+  return true;
+}
+
+TEST(Parse, TypeAliasesAreBoundedWhereTheyAreExpanded) {
+  // a type alias stands for a type of any depth within the limit, and one
+  // with a parameter multiplies: applied to itself four times, an alias for
+  // 300 levels is 1,200. The limit was applied to what was written, which is
+  // shallow, and the type it expands to was then walked by recursion -- by
+  // the parser, for an alias the compiler already knew, and by everything
+  // after it otherwise. Expansion is bounded now: what an alias is applied
+  // to before it is expanded, and what it expands to before it is handed on.
+  //
+  // (Each piece here is within the limit and the sums just past it, so an
+  // unfixed build reads and compiles these. Nothing deeper than about 450
+  // levels is compiled: what is past the limit is refused before anything
+  // walks it, and what is near the limit is only read.)
+  cc* lc = &c();
+  auto w300 = [](const std::string& n) { return "type " + n + " a = a" + times(300, "@?") + "\n"; };
+  auto x4   = [](const std::string& n) { return "(" + n + " (" + n + " (" + n + " (" + n + " int))))"; };
+
+  // an alias defined and used in one module is expanded when it is compiled
+  EXPECT_TRUE(compiles(lc, w300("NestWa") + "type NestDa = (NestWa int)"));
+  EXPECT_TRUE(compileRejectedForNesting(lc, w300("NestWb") + "type NestDb = " + x4("NestWb")));
+  EXPECT_TRUE(compileRejectedForNesting(lc, w300("NestWc") + "nestfc :: int -> " + x4("NestWc")));
+  EXPECT_TRUE(compileRejectedForNesting(lc, w300("NestWd") + "nestvd = newPrim() :: [" + x4("NestWd") + "]"));
+
+  // as is an alias written in terms of another
+  EXPECT_TRUE(compiles(lc, "type NestA0 = int" + times(450, "@?")));
+  EXPECT_TRUE(compileRejectedForNesting(lc, "type NestB0 = int" + times(450, "@?") + "\ntype NestB1 = [NestB0" + times(600, "@?") + "]"));
+
+  // and a named type written in terms of another, since what one stands for
+  // counts under it
+  EXPECT_TRUE(compiles(lc, "data NestD0 = int" + times(300, "@?") + "\ndata NestD1 = NestD0" + times(100, "@?")));
+  EXPECT_TRUE(compileRejectedForNesting(lc, "data NestE0 = int" + times(400, "@?") + "\ndata NestE1 = NestE0" + times(650, "@?")));
+
+  // an alias the compiler already knows is expanded as it is read, at each
+  // parenthesis. It is refused there, not when the parse is over: so that is
+  // the error for text that would not have parsed anyway (see
+  // DeeplyNestedTypesAreRejected)
+  EXPECT_TRUE(lc->readExpr("x :: (NestWa (NestWa (NestWa int)))") != nullptr);
+  EXPECT_TRUE(rejectedForNesting("x :: " + x4("NestWa")));
+  EXPECT_TRUE(rejectedForNesting("x :: " + x4("NestWa") + " )"));
+  EXPECT_TRUE(rejectedForNesting("x :: [NestWa (NestWa (NestWa (NestWa int)))] )"));
+  EXPECT_TRUE(rejectedForNesting("x :: " + x4("NestWa") + " -> int )"));
+  // (an alias without parameters, under more than is left of the limit)
+  EXPECT_TRUE(lc->readExpr("x :: [NestA0]") != nullptr);
+  EXPECT_TRUE(lc->readExpr("x :: (NestWa NestA0)") != nullptr);
+  EXPECT_TRUE(rejectedForNesting("x :: (NestA0" + times(600, "@?") + ") )"));
+  EXPECT_TRUE(rejectedForNesting("x :: (NestWa (NestWa NestA0)) )"));
+
+  // and the compiler is still usable afterwards
+  EXPECT_EQ(lc->compileFn<int()>("1+2")(), 3);
+}
+
+TEST(Parse, KnownTypesAreMeasuredOnceForARead) {
+  // what a named type stands for counts toward nesting, and so does what an
+  // alias expands to; and nesting is checked on every definition a module
+  // holds, and on expressions handed to the match compiler while the parse
+  // is under way. So a large type that the compiler knows was walked through
+  // again for each definition or binding that mentioned it: a module of N
+  // signatures over a type of N fields took N*N steps to read. Depths are
+  // remembered for the length of a read now (NestingDepthScope), which is
+  // checked here by counting the terms walked rather than by the clock: what
+  // 50 more mentions of the type cost does not depend on its size.
+  const size_t fields = 200;
+  std::string  rec;
+  for (size_t i = 0; i < fields; ++i) {
+    rec += (i == 0 ? "f" : ", f") + str::from(i) + ":int";
+  }
+  EXPECT_TRUE(compiles(&c(), "data NestBigT = {" + rec + "}\ntype NestBigA = {" + rec + ", g:int}"));
+
+  auto walkedReading = [](const std::string& src, bool module) {
+    const size_t w0 = nestingTermsMeasured();
+    if (module) {
+      c().readModule(src);
+    } else {
+      c().readExpr(src);
+    }
+    return nestingTermsMeasured() - w0;
+  };
+  const size_t perMention = 40; // a few terms, against the hundreds in the type
+
+  for (const std::string& ty : {std::string("NestBigT"), std::string("NestBigA")}) {
+    // signatures
+    auto sigs = [&](size_t n) {
+      std::string r;
+      for (size_t i = 0; i < n; ++i) {
+        r += "nestBigF" + str::from(i) + " :: " + ty + " -> " + ty + "\n";
+      }
+      return r;
+    };
+    const size_t s50  = walkedReading(sigs(50), true);
+    const size_t s100 = walkedReading(sigs(100), true);
+    EXPECT_TRUE(s50 >= fields);
+    EXPECT_TRUE(s100 - s50 < 50 * perMention);
+
+    // bindings, which are checked mid-parse as well as at the end
+    auto lets = [&](size_t n) {
+      std::string r = "let a0 = (v :: " + ty + ")";
+      for (size_t i = 1; i < n; ++i) {
+        r += "; a" + str::from(i) + " = (v :: " + ty + ")";
+      }
+      return r + " in a0";
+    };
+    const size_t l20 = walkedReading(lets(20), false);
+    const size_t l40 = walkedReading(lets(40), false);
+    EXPECT_TRUE(l20 >= fields);
+    EXPECT_TRUE(l40 - l20 < 20 * perMention);
+  }
+
+  // nothing is remembered from one read to the next, or outside of one
+  MonoTypePtr  big = Prim::make("NestBigT", c().namedTypeRepresentation("NestBigT"));
+  const size_t w0  = nestingTermsMeasured();
+  nestingDepth(big);
+  const size_t w1 = nestingTermsMeasured();
+  nestingDepth(big);
+  const size_t w2 = nestingTermsMeasured();
+  EXPECT_TRUE(w1 - w0 >= fields);
+  EXPECT_EQ(w2 - w1, w1 - w0);
+  {
+    NestingDepthScope known;
+    const size_t d = nestingDepth(big);
+    const size_t w3 = nestingTermsMeasured();
+    EXPECT_EQ(nestingDepth(big), d);
+    EXPECT_EQ(nestingTermsMeasured(), w3);
+
+    // a type that quotes an expression is not remembered (nor is a type
+    // over one), because the expression can be changed after it is measured
+    LexicalAnnotation la;
+    App*        ap = new App(var("f", la), list(var("x", la)), la);
+    ExprPtr     q(ap);
+    MonoTypePtr qt = arrayty(texpr(q));
+    const size_t qd = nestingDepth(qt);
+    ap->fn(fncall(var("g", la), list(var("h", la)), la));
+    EXPECT_EQ(nestingDepth(qt), qd + 1);
+  }
+}
+
+TEST(Parse, TypesAndQuotesCountTowardExpressionNesting) {
+  // the nesting bound on an expression did not look into the type it was
+  // ascribed, and a quoted expression is held in a type: '`e`' reads as a
+  // unit value ascribed the type 'quote e'. So a quote of any depth counted
+  // for three levels, and quotes opened inside one another -- each within the
+  // limit -- added up to a tree far past it, which printing then recurred
+  // through (the parser admits about 190 open quotes). Levels of expression
+  // and of type are one depth now. Each piece below is within the limit and
+  // the sums are just past it, so an unfixed build reads them.
+  const std::string lt400  = times(400, "<1");
+  const std::string sum400 = "y" + lt400;
+
+  // an expression over an ascribed type
+  EXPECT_TRUE(c().readExpr("(x :: " + fileRefs(400) + ")" + lt400) != nullptr);
+  EXPECT_TRUE(c().readExpr("x :: " + fileRefs(700)) != nullptr);
+  EXPECT_TRUE(rejectedForNesting("(x :: " + fileRefs(700) + ")" + lt400));
+
+  // a type in a constraint is a type the expression is ascribed, too
+  EXPECT_TRUE(rejectedForNesting("(x :: (Show " + fileRefs(700) + ") => int)" + lt400));
+
+  // quotes inside one another
+  EXPECT_EQ(nestingDepth(c().readExpr("`y`")), size_t(4));
+  EXPECT_TRUE(c().readExpr("`" + sum400 + "`") != nullptr);
+  EXPECT_TRUE(c().readExpr("``" + sum400 + "`" + lt400 + "`") != nullptr);
+  EXPECT_TRUE(rejectedForNesting("```" + sum400 + "`" + lt400 + "`" + lt400 + "`"));
+
+  // and the same quotes side by side are no deeper than one of them
+  EXPECT_TRUE(c().readExpr("[`" + sum400 + "`, `" + sum400 + "`, `" + sum400 + "`]") != nullptr);
+
+  // a quote in a module's type, around an expression that ascribes a type
+  EXPECT_TRUE(c().readModule("type Q = `x :: " + fileRefs(400) + "`") != nullptr);
+  EXPECT_TRUE(moduleRejectedForNesting("type Q = `(x :: " + fileRefs(700) + ")" + lt400 + "`"));
+
+  // and the process is still usable afterwards
+  EXPECT_EQ(show(c().readExpr("1+2")), "+(1, 2)");
+}
+
+// whether an expression holds this very node, rather than a copy of it
+static bool holdsNode(const ExprPtr& root, const Expr* node) {
+  Exprs pending = list(root);
+  while (!pending.empty()) {
+    const ExprPtr e = pending.back();
+    pending.pop_back();
+    if (e.get() == node) {
+      return true;
+    }
+    for (const auto& se : subExprs(e)) {
+      if (se) {
+        pending.push_back(se);
+      }
+    }
+  }
+  return false;
+}
+
+TEST(Parse, LetBindingsAreCompiledTogether) {
+  // the bindings of a 'let' (and of a 'do') were compiled one at a time from
+  // the last to the first, each with everything compiled so far as the result
+  // of a one-row match -- which the match compiler measures and rebuilds, to
+  // rename the variable just bound. So what follows a binding was walked and
+  // copied once for every binding before it: 950 bindings 'a=1' over a
+  // 250,000-character string took 88 seconds to read, and 0.6 with the string
+  // beside the 'let' rather than under it.
+  //
+  // Each expression is now renamed once, by all of the bindings before it
+  // together, and what follows a binding is put into its compiled match
+  // rather than compiled through it. That is checked here by identity rather
+  // than by the clock: a body that mentions none of the names bound comes out
+  // as the very node that went in, under any number of bindings, where
+  // compiling it through each binding handed back a copy (of a copy, ...).
+  LexicalAnnotation la;
+  std::vector<std::pair<PatternPtr, ExprPtr>> bs;
+  for (size_t i = 0; i < 50; ++i) {
+    bs.push_back(std::make_pair(PatternPtr(new MatchAny((i % 2) == 0 ? "a" : "b", la)), constant(static_cast<int>(i), la)));
+  }
+  ExprPtr body = fncall(var("f", la), list(var("x", la), var("y", la)), la);
+  ExprPtr r    = compileLetMatch(&c(), bs, body, la);
+  EXPECT_TRUE(holdsNode(r, body.get()));
+  EXPECT_EQ(nestingDepth(r), size_t(50) + nestingDepth(body));
+
+  // (a body that does mention them is rewritten, once)
+  ExprPtr uses = fncall(var("f", la), list(var("a", la), var("y", la)), la);
+  EXPECT_TRUE(!holdsNode(compileLetMatch(&c(), bs, uses, la), uses.get()));
+
+  // what a 'let' means is as it was: a binding is in scope for the bindings
+  // after it and for the body, the nearest one before a use is the one meant ...
+  EXPECT_EQ(c().compileFn<int()>("let a = 1; b = a + 1; a = b * 10 in a + b")(), 22);
+  EXPECT_EQ(c().compileFn<int()>("let a = 1; a = a + 1; a = a * 10 in a")(), 20);
+  // ... patterns bind as before ...
+  EXPECT_EQ(c().compileFn<int()>("let (a, b) = (1, 2); {x=y} = {x=a+b}; a = y + a in a*100 + b*10 + y")(), 423);
+  EXPECT_EQ(c().compileFn<int()>("let p = (1, (2, 3)); (a, (b, c)) = p; (c, a) = (a, c) in a*100 + b*10 + c")(), 321);
+  // ... a name bound again inside an expression is that expression's own, and
+  // only there ...
+  EXPECT_EQ(c().compileFn<int()>("let x = 1; f = (\\x.x+1); y = f(x) + x in y")(), 3);
+  EXPECT_EQ(c().compileFn<int()>("let x = 1; y = (\\x.x)(5) + x; z = (let x = y in x + 1) + x in z*10 + x")(), 81);
+  EXPECT_EQ(c().compileFn<int()>("let a = 1; b = (match 2 with | a -> a + 1) + a in b")(), 4);
+  // ... a local name is preferred to a global one ...
+  EXPECT_EQ(c().compileFn<int()>("let length = (\\x.7) in length([1,2,3])")(), 7);
+  EXPECT_EQ(c().compileFn<long()>("let size = size(\"abc\") in size")(), 3L);
+  // ... and 'do' is the same sequence
+  EXPECT_EQ(c().compileFn<int()>("do { x = 1; x + 5; y = x + 1; x = y * 10; return x + y }")(), 22);
+
+  // a sequence is as deep as it is long, and is refused where it was
+  auto lets = [](size_t n) {
+    return "let a=1" + times(n - 1, ";a=1") + " in a";
+  };
+  EXPECT_TRUE(c().readExpr(lets(maxExprNestingDepth - 1)) != nullptr);
+  EXPECT_TRUE(rejectedForNesting(lets(maxExprNestingDepth)));
+  EXPECT_TRUE(rejectedForNesting(lets(20000)));
+}
+
+TEST(Parse, ComprehensionSelectionsAreCompiledTogether) {
+  // the selections of a comprehension were compiled the way the bindings of a
+  // 'let' were, each around everything compiled for the ones after it, with
+  // the same cost: 240 selections over a 240,000-character string took 19
+  // seconds to read against a quarter of a second for one.
+  //
+  // Compiling a selection around the rest renamed the variables it bound
+  // throughout the rest, the functions the desugaring itself calls there
+  // included. That those are now left alone (where the selection's pattern
+  // is not folded into functions: see the test after this one) shows the rest
+  // is no longer rewritten by each selection before it: a selection that
+  // binds 'fmap' used to break the 'fmap' the next selection is mapped with.
+  EXPECT_EQ(c().compileFn<int()>("sum([x | fmap <- [1] | x <- [1,2]])")(), 3);
+  EXPECT_EQ(c().compileFn<int()>("sum([x + y + mflatten | mflatten <- [10] | y <- [100] | x <- [1,2], x > 1])")(), 112);
+
+  // what a comprehension means is as it was: a selection is in scope for the
+  // sources and conditions of the selections after it and for the result ...
+  EXPECT_EQ(c().compileFn<int()>("sum([x+y | x <- [1,2] | x <- [x*10, x*100] | y <- [x]])")(), 660);
+  EXPECT_EQ(c().compileFn<int()>("sum([x*y | x <- [1,2,3], x > 1 | y <- [x, x*10], y != 3])")(), 2*2 + 2*20 + 3*30);
+  // ... its conditions are in its own scope, not in that of a selection
+  // before it that bound the same name ...
+  EXPECT_EQ(c().compileFn<int()>("sum([x+y | x <- [1,5] | (x, z) <- [(x+1,2),(0,1)], x > 2, z < 3 | y <- [x+z]])")(), 14);
+  // ... a pattern that may not match selects what does match ...
+  EXPECT_EQ(c().compileFn<int()>("sum([x+y | (1,x) <- [(1,2),(2,3),(1,4)] | (y,2) <- [(x,x)]])")(), 4);
+  EXPECT_EQ(c().compileFn<int()>("sum([x | (x, y) <- [(1,2),(3,4)], x < y | (3, z) <- [(x, y)]])")(), 3);
+  // ... a name captured by a regex hides an earlier binding of it, for its
+  // own condition and for what follows ...
+  EXPECT_EQ(c().compileFn<long()>(
+    "sum([length(y) | x <- [1] | '(?<x>a+)b' <- [\"aab\",\"cb\",\"ab\"], x == \"a\" | y <- [x++\"!!\"]])"
+  )(), 3L);
+  // ... and a name bound inside an expression is that expression's own
+  EXPECT_EQ(c().compileFn<int()>("sum([x + y + z | x <- [1,2] | y <- [(\\x.x+1)(x*10)] | z <- [(\\y.y*2)(y) + x]])")(), 102);
+
+  // a comprehension is as deep as its selections make it, and is refused where it was
+  auto selections = [](size_t n) {
+    return "[1" + times(n, " | x<-y") + "]";
+  };
+  EXPECT_TRUE(c().readExpr(selections(250)) != nullptr);
+  EXPECT_TRUE(rejectedForNesting(selections(251)));
+  EXPECT_TRUE(rejectedForNesting(selections(5000)));
+}
+
+TEST(Parse, SequencePatternsFoldedIntoFunctionsCompileAsBefore) {
+  // a selection (or binding) is compiled over a placeholder for what follows
+  // it, and what follows is then put in the placeholder's place. That is not
+  // possible where the match compiler has folded the state holding the row's
+  // result into a function of its own -- the placeholder is then an argument
+  // of that function -- and such a match is compiled around what follows it,
+  // as every one used to be. A match is folded past 100 states in a row
+  // (dfaInlineThreshold in dfa.C), and 101 variant fields are that many.
+  const size_t fields = 101;
+
+  // that this is such a match shows in what follows it being rewritten:
+  // where it is put in a placeholder's place it is the node that went in
+  // (see LetBindingsAreCompiledTogether)
+  LexicalAnnotation la;
+  MatchRecord::Fields fs;
+  for (size_t i = 0; i < fields; ++i) {
+    fs.push_back(MatchRecord::Field(".f" + str::from(i), PatternPtr(new MatchVariant(".f1", PatternPtr(new MatchAny("v" + str::from(i), la)), la))));
+  }
+  std::vector<std::pair<PatternPtr, ExprPtr>> bs;
+  bs.push_back(std::make_pair(PatternPtr(new MatchAny("q", la)), constant(1, la)));
+  bs.push_back(std::make_pair(PatternPtr(new MatchRecord(fs, la)), var("p", la)));
+  ExprPtr body = fncall(var("f", la), list(var("x", la), var("y", la)), la);
+  EXPECT_TRUE(!holdsNode(compileLetMatch(&c(), bs, body, la), body.get()));
+
+  // and it means what it did
+  std::string vpat, vval;
+  for (size_t i = 0; i < fields; ++i) {
+    vpat += "|1=v" + str::from(i) + "|, ";
+    vval += "(|1=" + str::from(i) + "| :: (() + int)), ";
+  }
+  EXPECT_EQ(c().compileFn<int()>(
+    "sum([x + y + v7 | (" + vpat + "x) <- [(" + vval + "9)] | y <- [x + v100] | x <- [y + x]])"
+  )(), 234);
+}

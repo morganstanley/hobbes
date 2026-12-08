@@ -1099,10 +1099,148 @@ ExprPtr desugarComprehension(cc* c, const ExprPtr& e, const CSelection& cs, cons
   if (refutable(cs.pat)) {
     return fncall(var("ffilterMMap", la), list(rpatFunc(c, cs.pat, !cs.conds.empty() ? conjoinConds(cs.conds, la) : ExprPtr(), e, la), cs.seq), la);
   } else if (!cs.conds.empty()) {
-    return fncall(var("ffilterMap", la), list(irpatFunc(c, cs.pat, conjoinConds(cs.conds, la), la), irpatFunc(c, cs.pat, e, la), cs.seq), la);
+    // (the function over 'e' is made last, so that the names the pattern is
+    //  left with are the ones 'e' was rewritten to -- see bindInSequence)
+    ExprPtr cf = irpatFunc(c, cs.pat, conjoinConds(cs.conds, la), la);
+    ExprPtr ef = irpatFunc(c, cs.pat, e, la);
+    return fncall(var("ffilterMap", la), list(cf, ef, cs.seq), la);
   } else {
     return fncall(var("fmap", la), list(irpatFunc(c, cs.pat, e, la), cs.seq), la);
   }
+}
+
+// SEQUENCES OF PATTERNS
+//
+// The bindings of a 'let' or 'do' and the selections of a comprehension are
+// each a sequence of patterns, where what a pattern binds is in scope for
+// everything after it. Each used to be compiled from the last pattern to the
+// first, by giving compileMatch one pattern with everything compiled so far
+// as the result of its row -- and compileMatch measures a row's result, and
+// rebuilds it to rename the variables the pattern binds. So the end of the
+// sequence was measured and copied once for every pattern before it: work
+// in the number of patterns times the size of what follows them, from a few
+// bytes per pattern ('let a=1;a=1;...;a=1 in <long expression>').
+//
+// Now each expression in a sequence is measured and renamed once. A pattern
+// is compiled over a placeholder for what follows it, the renamings of the
+// patterns so far are kept together and applied to each expression as it is
+// reached, and the compiled matches are then put inside one another, which
+// walks only the match that is being filled in.
+
+// how many times a variable is used in an expression, counted up to 'most'
+static size_t countUses(const ExprPtr& root, const std::string& vn, size_t most) {
+  size_t n = 0;
+  Exprs pending = list(root);
+  while (!pending.empty() && n < most) {
+    const ExprPtr e = pending.back();
+    pending.pop_back();
+
+    if (const Var* v = is<Var>(e)) {
+      if (v->value() == vn) {
+        ++n;
+      }
+    } else {
+      for (const auto& se : subExprs(e)) {
+        if (se) {
+          pending.push_back(se);
+        }
+      }
+    }
+  }
+  return n;
+}
+
+// an expression of a sequence, as it reads in the scope of the patterns before it
+// (it is bounded first, as compileMatch would have done, since renaming recurs)
+static ExprPtr inSequenceScope(const VarMapping& scope, const ExprPtr& e) {
+  checkNestingDepth(e);
+  if (scope.empty()) {
+    return e;
+  }
+  bool    renamed = false;
+  ExprPtr r       = substitute(scope, e, &renamed);
+  return renamed ? r : e;
+}
+
+// add what a pattern just compiled binds to the scope of what follows it
+// (compileMatch leaves a pattern with the names it gave its variables),
+// and return those renamings on their own
+static VarMapping bindInSequence(VarMapping* scope, const PatternPtr& p) {
+  VarMapping vm = varMapping(list(p));
+  for (const auto& vn : accessibleBindingNames(p)) {
+    // a name that is bound without being renamed (a regex capture) hides an
+    // earlier binding of it just the same
+    scope->erase(vn);
+  }
+  for (const auto& v : vm) {
+    (*scope)[v.first] = v.second;
+  }
+  return vm;
+}
+
+// put what follows a compiled match in the place that was held for it
+//
+// The match compiler writes a row's result once where the row matches, and
+// then the placeholder is used exactly once and is replaced by the rest,
+// which is not walked. But it may instead fold the state that holds a result
+// into a function of its own (see liftDFAExpr in dfa.C), which takes the
+// placeholder as an argument, or reach a result along more than one path.
+// Then 'again' compiles the match as it used to be compiled, over the rest
+// itself with this pattern's variables under the names they were written
+// with. That walks the rest as before. The patterns seen to do it are ones
+// large enough to be folded for their size (past a hundred states in a row,
+// dfaInlineThreshold), and each of those states is a level of nesting, of
+// which a sequence has at most maxExprNestingDepth in all.
+template <typename CompileOver>
+  static ExprPtr fillSequenceMatch(const ExprPtr& match, const std::string& restName, const VarMapping& names, const ExprPtr& rest, const CompileOver& again) {
+    if (countUses(match, restName, 2) == 1) {
+      VarMapping fill;
+      fill[restName] = rest;
+      return substitute(fill, match);
+    } else {
+      VarMapping written;
+      for (const auto& n : names) {
+        if (const Var* v = is<Var>(n.second)) {
+          written[v->value()] = var(n.first, v->la());
+        }
+      }
+      checkNestingDepth(rest);
+      return again(substitute(written, rest));
+    }
+  }
+
+ExprPtr compileLetMatch(cc* c, const std::vector<std::pair<PatternPtr, ExprPtr>>& bs, const ExprPtr& e, const LexicalAnnotation& la) {
+  struct Binding {
+    PatternPtr pattern;
+    ExprPtr    value;
+    ExprPtr    match;
+    VarMapping names;
+  };
+
+  const std::string restName = freshName();
+  const ExprPtr     rest     = var(restName, la);
+
+  VarMapping           scope;
+  std::vector<Binding> cbs;
+  for (const auto& b : bs) {
+    Binding cb;
+    cb.pattern = b.first;
+    cb.value   = inSequenceScope(scope, b.second);
+    cb.match   = compileMatch(c, list(cb.value), list(PatternRow(list(cb.pattern), rest)), la);
+    cb.names   = bindInSequence(&scope, cb.pattern);
+    cbs.push_back(cb);
+  }
+
+  ExprPtr r = inSequenceScope(scope, e);
+  for (auto cb = cbs.rbegin(); cb != cbs.rend(); ++cb) {
+    r = fillSequenceMatch(cb->match, restName, cb->names, r, [&](const ExprPtr& over) {
+      return compileMatch(c, list(cb->value), list(PatternRow(list(cb->pattern), over)), la);
+    });
+  }
+
+  // each match was bounded as it was made, but not what they add up to
+  checkNestingDepth(r);
+  return r;
 }
 
 // the grammar action runs this mid-parse and takes a copy of the result, which
@@ -1111,11 +1249,44 @@ ExprPtr desugarComprehension(cc* c, const ExprPtr& e, const CSelection& cs, cons
 // the match compiler's bound, and '[1 | x <- 1+1+...]' with 50,000 terms
 // overflowed the stack in that copy
 Expr* desugarComprehension(cc* c, const ExprPtr& ex, const CSelections& cs, const LexicalAnnotation& la) {
-  ExprPtr e = ex;
-  if (!cs.empty()) {
-    e = desugarComprehension(c, ex, *cs[cs.size()-1], la);
-    for (size_t i = cs.size()-1; i > 0; --i) {
-      e = fncall(var("mflatten", la), list(desugarComprehension(c, e, *cs[i-1], la)), la);
+  struct Selection {
+    CSelection from;
+    ExprPtr    select;
+    VarMapping names;
+  };
+
+  const std::string restName = freshName();
+  const ExprPtr     rest     = var(restName, la);
+
+  // a selection's source and conditions are in the scope of the selections
+  // before it, and its conditions in its own as well: compiling it sees to
+  // that, so the names it binds are not theirs to rename here
+  VarMapping             scope;
+  std::vector<Selection> css;
+  for (const auto& s : cs) {
+    Selection sel;
+    sel.from.pat = s->pat;
+    sel.from.seq = inSequenceScope(scope, s->seq);
+    if (!s->conds.empty()) {
+      const VarMapping outer = drop(scope, accessibleBindingNames(s->pat));
+      for (const auto& cond : s->conds) {
+        sel.from.conds.push_back(inSequenceScope(outer, cond));
+      }
+    }
+    sel.select = desugarComprehension(c, rest, sel.from, la);
+    sel.names  = bindInSequence(&scope, sel.from.pat);
+    css.push_back(sel);
+  }
+
+  ExprPtr e = inSequenceScope(scope, ex);
+  for (size_t i = css.size(); i > 0; --i) {
+    const Selection& sel = css[i-1];
+
+    e = fillSequenceMatch(sel.select, restName, sel.names, e, [&](const ExprPtr& over) {
+      return desugarComprehension(c, over, sel.from, la);
+    });
+    if (i < css.size()) {
+      e = fncall(var("mflatten", la), list(e), la);
     }
   }
   checkNestingDepth(e);

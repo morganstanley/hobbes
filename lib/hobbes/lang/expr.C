@@ -1255,51 +1255,259 @@ Exprs subExprs(const ExprPtr& e) {
   return e ? switchOf(e, subExprsF()) : Exprs();
 }
 
-// the two functions below walk expressions with an explicit stack rather than
+// the functions below walk expressions with an explicit stack rather than
 // by recursion: they are what a caller reaches for when a tree may be nested
 // more deeply than the call stack can follow, so they cannot recur themselves
 
-size_t nestingDepth(const ExprPtr& root) {
-  if (!root) {
-    return 0;
+// One level of nesting is an expression or a type, since each is held in the
+// other: an expression is ascribed a type ('e :: T'), and a type quotes an
+// expression ('`e`'). Whatever walks one of them walks into the other on the
+// same stack -- printing 'e :: T' prints T, and printing a quote prints the
+// expression in it -- so levels of both add up to one depth.
+struct NestedTerm {
+  ExprPtr     e;
+  MonoTypePtr t;
+
+  NestedTerm(const ExprPtr& e)     : e(e) { }
+  NestedTerm(const MonoTypePtr& t) : t(t) { }
+
+  const void* id() const { return this->e ? static_cast<const void*>(this->e.get()) : static_cast<const void*>(this->t.get()); }
+};
+using NestedTerms = std::vector<NestedTerm>;
+
+// the types (and the quoted expression) immediately under a type
+//
+// What a named type stands for is under it too. Printing a named type prints
+// only its name, but other walks go on into what it stands for (laying it
+// out, lowering it, the walks that look for a type variable), and a named
+// type may be defined in terms of another: without counting this, a chain of
+// definitions each within the limit would add up to a type that is not.
+//
+// That covers named types without parameters. An application of one with
+// parameters ('data W a = [[..[a]..]]', then 'W (W (W int))') is not unrolled
+// here: it measures as its body or its argument, whichever is deeper, plus a
+// few levels, where unrolled it is the sum of them. So such applications can
+// still stand for a type past the limit; some walks that unroll them have a
+// guard of their own (the LLVM type translation, repTypeWithin in type.C) and
+// the rest have not been audited (sizeOfF, encodeMonoTypeF,
+// unaliasPrimTypesF).
+struct subTermsOfTypeF : public switchType<UnitV> {
+  NestedTerms* out;
+  explicit subTermsOfTypeF(NestedTerms* out) : out(out) { }
+
+  void add(const MonoTypePtr& t) const { if (t) { this->out->push_back(NestedTerm(t)); } }
+  void add(const MonoTypes& ts)  const { for (const auto& t : ts) { add(t); } }
+
+  UnitV with(const Prim* v)    const override { add(v->representation()); return unitv; }
+  UnitV with(const OpaquePtr*) const override { return unitv; }
+  UnitV with(const TVar*)      const override { return unitv; }
+  UnitV with(const TGen*)      const override { return unitv; }
+  UnitV with(const TString*)   const override { return unitv; }
+  UnitV with(const TLong*)     const override { return unitv; }
+
+  UnitV with(const TAbs* v)       const override { add(v->body()); return unitv; }
+  UnitV with(const TApp* v)       const override { add(v->fn()); add(v->args()); return unitv; }
+  UnitV with(const FixedArray* v) const override { add(v->type()); add(v->length()); return unitv; }
+  UnitV with(const Array* v)      const override { add(v->type()); return unitv; }
+  UnitV with(const Func* v)       const override { add(v->argument()); add(v->result()); return unitv; }
+  UnitV with(const Exists* v)     const override { add(v->absType()); return unitv; }
+  UnitV with(const Recursive* v)  const override { add(v->recType()); return unitv; }
+
+  UnitV with(const Variant* v) const override {
+    for (const auto& m : v->members()) {
+      add(m.type);
+    }
+    return unitv;
   }
 
-  // an expression can reach the same sub-expression by more than one path, so
-  // depths are memoized -- without that, a tree of shared sub-expressions takes
-  // exponential time to measure
-  std::unordered_map<const Expr*, size_t> depths;
-  std::unordered_set<const Expr*>         pushed;
+  UnitV with(const Record* v) const override {
+    for (const auto& m : v->members()) {
+      add(m.type);
+    }
+    return unitv;
+  }
 
-  using Frame = std::pair<ExprPtr, bool>; // the expression, and whether its children are on the stack
+  UnitV with(const TExpr* v) const override {
+    if (v->expr()) {
+      this->out->push_back(NestedTerm(v->expr()));
+    }
+    return unitv;
+  }
+};
+
+static NestedTerms subTerms(const NestedTerm& x) {
+  NestedTerms r;
+  if (x.e) {
+    for (const auto& c : subExprs(x.e)) {
+      if (c) {
+        r.push_back(NestedTerm(c));
+      }
+    }
+    if (const Assump* a = is<Assump>(x.e)) {
+      if (a->ty()) {
+        subTermsOfTypeF f(&r);
+        for (const auto& c : a->ty()->constraints()) {
+          if (c) {
+            f.add(c->arguments());
+          }
+        }
+        f.add(a->ty()->monoType());
+      }
+    }
+  } else {
+    switchOf(x.t, subTermsOfTypeF(&r));
+  }
+  return r;
+}
+
+// the depths of types already measured, kept with the types themselves so
+// that an address found here is that of a live type
+using KnownTypeDepths = std::unordered_map<const MonoType*, std::pair<MonoTypePtr, size_t>>;
+
+// The depths remembered on this thread while a NestingDepthScope is open
+// (see lang/expr.H), and how many terms have been walked to measure nesting.
+//
+// A type that quotes an expression is not remembered, nor is a type over one:
+// such a type is found by the expression's printed form, but the expression
+// inside it can be changed afterwards (its setters, the types inference
+// assigns), and a depth remembered for it could then be out of date. What
+// else is under a type cannot change once the type is made.
+static thread_local KnownTypeDepths* knownTypeDepths    = nullptr;
+static thread_local size_t           nestingTermsWalked = 0;
+
+size_t nestingTermsMeasured() {
+  return nestingTermsWalked;
+}
+
+struct NestingDepthScope::Known {
+  KnownTypeDepths depths;
+};
+
+NestingDepthScope::NestingDepthScope() : known(nullptr) {
+  if (knownTypeDepths == nullptr) {
+    this->known     = new Known();
+    knownTypeDepths = &this->known->depths;
+  }
+}
+
+NestingDepthScope::~NestingDepthScope() {
+  if (this->known != nullptr) {
+    knownTypeDepths = nullptr;
+    delete this->known;
+  }
+}
+
+static size_t nestingDepth(const NestedTerm& root) {
+  KnownTypeDepths* known = knownTypeDepths;
+
+  // A term can reach the same sub-term by more than one path (types are
+  // shared wherever they are equal), so depths are memoized -- without that,
+  // a tree of shared sub-terms takes exponential time to measure.
+  //
+  // A term is finished, and its depth known, once all of its children are.
+  // The stack is depth-first, so a child still unfinished when its parent is
+  // expanded is pushed again above that parent, whether or not it is also
+  // waiting further down for another parent: the nearer frame finishes it
+  // first, and the further one is dropped when it is reached. (Leaving it to
+  // the further frame measured the parent before the child, as if the child
+  // were not there: '(T * [[[T]]])' came out shallower than '([[[T]]] * T)'.)
+  // Each term is still expanded only once, so this pushes at most one frame
+  // per edge.
+  //
+  // A term is entered at 0, which no finished term measures, when its
+  // children are pushed. The terms in that state are the ones on the path
+  // down to the frame on top, so a child found in it is its own ancestor,
+  // and no walk over such an expression would finish (an expression can be
+  // made so through its setters; a type cannot).
+  const size_t inProgress = 0;
+  std::unordered_map<const void*, size_t> depths;
+  std::unordered_set<const void*> quoting; // the types here that have an expression somewhere under them
+
+  auto finished = [&](const NestedTerm& x, size_t* d) -> bool {
+    auto k = depths.find(x.id());
+    if (k != depths.end()) {
+      if (k->second == inProgress) {
+        throw std::runtime_error("expression contains itself as a sub-expression");
+      }
+      *d = k->second;
+      return true;
+    }
+    if (known != nullptr && x.t) {
+      auto kt = known->find(x.t.get());
+      if (kt != known->end()) {
+        *d = kt->second.second;
+        return true;
+      }
+    }
+    return false;
+  };
+
+  using Frame = std::pair<NestedTerm, bool>; // the term, and whether its children are on the stack
   std::vector<Frame> stack;
   stack.push_back(Frame(root, false));
-  pushed.insert(root.get());
 
+  size_t rootDepth = 0;
   while (!stack.empty()) {
     if (!stack.back().second) {
-      stack.back().second = true;
+      const NestedTerm x = stack.back().first;
 
-      const Exprs cs = subExprs(stack.back().first);
-      for (const auto& c : cs) {
-        if (c && pushed.insert(c.get()).second) {
+      size_t d = 0;
+      if (finished(x, &d)) {
+        // finished through another parent since this was pushed (or, for
+        // the root, known from an earlier measurement)
+        if (stack.size() == 1) {
+          rootDepth = d;
+        }
+        stack.pop_back();
+        continue;
+      }
+      stack.back().second = true;
+      depths[x.id()] = inProgress;
+      ++nestingTermsWalked;
+
+      for (const auto& c : subTerms(x)) {
+        ++nestingTermsWalked; // (a term costs what it has under it, the same sub-term 200 times or 200 of them)
+        if (!finished(c, &d)) {
           stack.push_back(Frame(c, false));
         }
       }
     } else {
-      const ExprPtr e = stack.back().first;
+      // every child was finished or pushed above this frame, and everything
+      // above it has since been popped, so every child is finished now
+      const NestedTerm x = stack.back().first;
       stack.pop_back();
 
-      size_t d = 1;
-      for (const auto& c : subExprs(e)) {
-        if (c) {
-          d = std::max(d, depths[c.get()] + 1);
+      size_t d       = 1;
+      bool   quotes  = false;
+      for (const auto& c : subTerms(x)) {
+        size_t cd = 0;
+        finished(c, &cd);
+        d = std::max(d, cd + 1);
+        quotes = quotes || !c.t || quoting.count(c.id()) != 0;
+      }
+      depths[x.id()] = d;
+      if (x.t) {
+        if (quotes) {
+          quoting.insert(x.id());
+        } else if (known != nullptr) {
+          (*known)[x.t.get()] = std::make_pair(x.t, d);
         }
       }
-      depths[e.get()] = d;
+      if (stack.empty()) {
+        rootDepth = d;
+      }
     }
   }
 
-  return depths[root.get()];
+  return rootDepth;
+}
+
+size_t nestingDepth(const ExprPtr& root) {
+  return root ? nestingDepth(NestedTerm(root)) : 0;
+}
+
+size_t nestingDepth(const MonoTypePtr& root) {
+  return root ? nestingDepth(NestedTerm(root)) : 0;
 }
 
 void releaseNesting(ExprPtr& root) {
@@ -1336,12 +1544,23 @@ void releaseNesting(ExprPtr& root) {
 
 const size_t maxExprNestingDepth = 1000;
 
+[[noreturn]] static void throwNestsTooDeep(const char* what, size_t d) {
+  throw std::runtime_error(
+    std::string(what) + " nests " + str::from(d) + " levels deep, past the limit of " + str::from(maxExprNestingDepth)
+  );
+}
+
 void checkNestingDepth(const ExprPtr& e) {
   const size_t d = nestingDepth(e);
   if (d > maxExprNestingDepth) {
-    throw std::runtime_error(
-      "Expression nests " + str::from(d) + " levels deep, past the limit of " + str::from(maxExprNestingDepth)
-    );
+    throwNestsTooDeep("Expression", d);
+  }
+}
+
+void checkNestingDepth(const MonoTypePtr& t) {
+  const size_t d = nestingDepth(t);
+  if (d > maxExprNestingDepth) {
+    throwNestsTooDeep("Type", d);
   }
 }
 

@@ -60,6 +60,16 @@ ExprPtr compileMatch(cc*, const Exprs&, const PatternRows&, const LexicalAnnotat
 // what a wildcard that pads a partial record pattern is charged as
 extern const size_t matchPaddingCells;
 
+// evaluate an expression under a sequence of irrefutable patterns, each bound to
+// its own expression and in scope for the ones after it ('let p0 = e0; p1 = e1 in e').
+// It evaluates to what a compileMatch for each binding with the rest as its row's
+// result does, and refuses what that refuses, but takes time in the size of the
+// whole rather than that for each binding: each pattern is compiled over a
+// placeholder for the rest, and the names it binds are substituted through the
+// rest once, for all of them. A binding whose match is folded into functions
+// (see dfaInlineThreshold) is still compiled around the rest itself.
+ExprPtr compileLetMatch(cc*, const std::vector<std::pair<PatternPtr, ExprPtr>>&, const ExprPtr&, const LexicalAnnotation&);
+
 // produce an expression to test whether an expression matches a single pattern
 ExprPtr compileMatchTest(cc*, const ExprPtr&, const PatternPtr&, const LexicalAnnotation&);
 

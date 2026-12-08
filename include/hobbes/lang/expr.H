@@ -75,9 +75,15 @@ std::string showAnnotated(const Definition& d);
 // the sub-expressions immediately under an expression
 Exprs subExprs(const ExprPtr&);
 
-// how many levels of expression an expression nests, determined with an
-// explicit stack so that it can be asked of a tree too deep to walk recursively
+// how many levels an expression nests, determined with an explicit stack so
+// that it can be asked of a tree too deep to walk recursively
+//
+// A level is an expression or a type: the type an expression is ascribed
+// ('e :: T') is counted under it, and so is the expression a type quotes
+// ('`e`'), because whatever walks the one walks into the other on the same
+// stack. The second form is the same measure taken from a type.
 size_t nestingDepth(const ExprPtr&);
+size_t nestingDepth(const MonoTypePtr&);
 
 // release an expression, one level at a time rather than through the recursive
 // destructor chain that dropping the root would otherwise run (so a tree of any
@@ -101,6 +107,38 @@ extern const size_t maxExprNestingDepth;
 
 // throws if the expression nests past that limit
 void checkNestingDepth(const ExprPtr&);
+
+// throws if the type does
+void checkNestingDepth(const MonoTypePtr&);
+
+// While one of these is open on a thread, the depth of each type measured on
+// it (by nestingDepth or checkNestingDepth, of a type or of an expression that
+// mentions it) is remembered, so that measuring walks only what has not been
+// measured before rather than all of it again. Equal types are one type, and
+// are measured over and over where nothing is remembered: a type built up a
+// level at a time ('T@?@?...', nested parentheses) and checked at each level,
+// or a large named type or alias that every definition of a module mentions.
+//
+// The types remembered are held for as long as the scope is, so one is opened
+// for a single read (the parse and the checks on what it returns) or a single
+// module compile, and no longer. One opened inside another shares the outer
+// one's. A type that quotes an expression is not remembered, since the
+// expression can be changed after the type is made.
+class NestingDepthScope {
+public:
+  NestingDepthScope();
+  ~NestingDepthScope();
+  NestingDepthScope(const NestingDepthScope&) = delete;
+  NestingDepthScope& operator=(const NestingDepthScope&) = delete;
+private:
+  struct Known;
+  Known* known;
+};
+
+// how many terms this thread has walked to measure nesting, counting a term
+// once for each term it is found under (so that a test can tell a type
+// measured once from one measured each time it is met)
+size_t nestingTermsMeasured();
 
 //////////////////
 // primitive constants
