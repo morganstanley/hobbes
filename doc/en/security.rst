@@ -101,7 +101,9 @@ read (or compile) fails with an error at a fixed limit rather than running on:
        is charged is listed below); 1,000 levels of decision depth; patterns
        nested 256 deep (``maxPatternNestingDepth``); an array, record or
        string pattern that would load more values at once than an expression
-       may nest levels (1,000 elements or fields, about 8,000 characters)
+       may nest levels (1,000 elements or fields, about 8,000 characters); a
+       decision made a function of its own that nests more than 1,000 levels
+       (below)
    * - Type-class instance resolution
      - refused once 256 nested steps each ask about a larger type than the
        step before, or one step asks about a type 32× the size of the
@@ -185,6 +187,34 @@ compiled before, in two cases, both over 64 terms:
 
 Guards and results of 64 terms or fewer are written where they were before
 and are not affected.
+
+Each value a decision loads is a ``let`` around the decisions after it, so
+patterns that each load fewer than 1,000 values can still nest far past the
+expression limit together: 60 array patterns of 999 wildcards inside one
+array pattern load 59,940 values from 120KB of text, for a quarter of the
+cell budget. The finished match is measured and refused for that
+before the parser copies it, as any expression is. A decision that is made a
+function is walked for its free variables before the match is finished,
+though, so it is measured first, and the match is refused there ("one of its
+states nests *N* levels deep, past the limit of 1000"). This refuses nothing
+that the finished match would not have been refused for; only the message
+differs.
+
+Reading a ``match`` writes no code. The function that finds the row in a
+table of 500 or more rows over primitive values is generated when a call to
+it is compiled, into the module being compiled, and not while the text is
+read: text that is read and then refused (the match has been lowered by the
+time a syntax error is found after it) or read and never compiled leaves
+nothing in the JIT's module for the next compilation to pay for. (A match
+that is compiled, in a definition that then fails to compile for another
+reason, can leave its finished function in the module, unused.) A table that
+turns out not to be a primitive one is still refused where it is read
+("Internal error, not a primitive match table"), and leaves no half-written
+function behind. What such a match does leave in the compiler, whether or not
+it is compiled, is the description that the function is generated from, about
+16 bytes for each case of each switch (the cases are rows of tables the match
+was charged for), under a name of its own. The cost of compiling a large
+primitive table that *is* compiled is not bounded by any of this.
 
 Not charged, and so not bounded by this budget: what a regex column makes
 besides its tables (its switch, and the values it loads for captures). A

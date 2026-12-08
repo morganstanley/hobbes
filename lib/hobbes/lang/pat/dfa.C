@@ -1993,6 +1993,15 @@ static bool isLargeSharedOneRowPrimMatch(const MDFA* dfa, stateidx_t state) {
   return fe != nullptr && hasMoreTermsThan(fe->expr(), maxUnsharedTerms);
 }
 
+// refuse a state that has been lifted to an expression nested more deeply
+// than an expression may be (measured without recursion: see nestingDepth)
+static void checkStateNestingDepth(const MDFA* dfa, const ExprPtr& def) {
+  const size_t d = nestingDepth(def);
+  if (d > maxExprNestingDepth) {
+    throw annotated_error(dfa->rootLA, "match expression is too complex to compile (one of its states nests " + str::from(d) + " levels deep, past the limit of " + str::from(maxExprNestingDepth) + "; match fewer values at once, or split it into several smaller matches)");
+  }
+}
+
 ExprPtr liftDFAExpr(MDFA* dfa, stateidx_t state) {
   if (shouldInlineState(dfa, state)) {
     ++dfa->inlinedStates;
@@ -2029,6 +2038,22 @@ ExprPtr liftDFAExpr(MDFA* dfa, stateidx_t state) {
       dfa->inlinedStates = 0;
       ExprPtr  def   = isPrimMatch ? liftPrimMatchExpr(dfa, state) : liftDFAExprWithSwitchCompression(dfa, state);
       dfa->inlinedStates = outerInlined;
+
+      // What a state lifts to can nest far more deeply than anything the
+      // match was given: a state that loads values lifts to a 'let' for each
+      // of them, around what the next state lifts to, so a run of states that
+      // each load up to the 1,000 values chargeLoads allows makes a chain of
+      // lets as long as all of them together. 60 array patterns of 999
+      // wildcards inside one array pattern are 120KB of text and a quarter of
+      // the cell budget, and one state of that match is 28,055 levels.
+      // freeVars below recurs through every level, here in the grammar
+      // action, before compileMatch or the parser can apply the nesting bound
+      // to the finished match (ANT-2026-A7QTTM1X, which reports the stack of
+      // an optimized build running out from about 20,000 levels). So the
+      // bound is applied to the state before it is walked. Nothing is refused
+      // by this that was not refused already: the state is a part of the
+      // match that compileMatch measures when it is finished.
+      checkStateNestingDepth(dfa, def);
 
       // the state function takes the variables it uses as arguments, except
       // those it can reach anyway: globals, and the state functions lifted
@@ -2266,27 +2291,70 @@ long asLongRep(long*  x) { return *x; }
 long asLongRep(double x) { return asLongRep(reinterpret_cast<long*>(&x)); }
 
 // derive a primitive search function from a DFA (or sub-DFA) that contains _only_ primitive tests
-using Args = std::map<std::string, llvm::Value *>;
-using StateBranches = std::map<stateidx_t, llvm::BasicBlock *>;
+//
+// The function used to be written as LLVM code where the match was read: in
+// the grammar action, straight into the module that the next compilation
+// hands to the JIT whoever asks for it. Most text that is read is compiled
+// at once, but it need not be, and it need not even parse -- the action has
+// run by the time a syntax error is found further on. So a match that was
+// read and refused left its function behind for the next, unrelated
+// compilation to optimize and emit (601 rows over two columns, 7.6KB of
+// text, are 90,300 switch cases and stalled it for half a minute), and a
+// table that turned out not to be a primitive one after all left a function
+// that was half written, which crashed LLVM in that next compilation
+// (ANT-2026-W2M2LJ62). The function also belonged to whichever module was
+// current when the match was read, and a match compiled after something else
+// called it through a pointer into a module that had been handed over.
+//
+// So reading a match only derives what the function is generated from (a
+// PrimMatchTable: the tests and the rows they lead to, with nothing of the
+// DFA or of LLVM's module in it), and every way that a table can fail to be a
+// primitive one is still found then, as it was, by the walk that derives it.
+// The code is generated where a call to the function is compiled
+// (primdfafunc::apply), into the module being compiled, once for each module
+// that calls it.
+struct PrimMatchTable {
+  using Jump = std::pair<llvm::ConstantInt*, size_t>;
 
-struct makePrimDFASF : public switchMState<UnitV> {
-  const Args&    args;
-  StateBranches* branches;
-  MDFA*          dfa;
+  struct Node {
+    // either a row that the match has come to ...
+    bool   finish = false;
+    int    row    = 0;
 
-  makePrimDFASF(const Args& args, StateBranches* branches, MDFA* dfa) : args(args), branches(branches), dfa(dfa) {
+    // ... or a test of one argument: where to go on for each value tested
+    // for, and for any other value
+    size_t            arg        = 0;     // (its position among the function's PrimFArgs)
+    bool              asLongBits = false; // (a double is told apart by its bits)
+    std::vector<Jump> jumps;
+    size_t            def        = 0;
+  };
+
+  // (constants belong to the LLVM context, which outlives every module)
+  std::vector<Node> nodes;
+  size_t            root = 0;
+};
+
+using PrimArgPos     = std::unordered_map<std::string, size_t>;
+using PrimStateNodes = std::unordered_map<stateidx_t, size_t>;
+
+// add the node for a state (and for every state it leads to) to a table, or
+// throw if the state is not one that a primitive match can have
+size_t makePrimMatchNode(const MDFA* dfa, stateidx_t s, const PrimArgPos& argpos, PrimStateNodes* done, PrimMatchTable* table) {
+  auto d = done->find(s);
+  if (d != done->end()) {
+    return d->second;
   }
+  const MStatePtr& ms = dfa->states[s];
 
-  llvm::Value* arg(const std::string& an) const {
-    auto a = this->args.find(an);
-    if (a == this->args.end()) {
-      throw std::runtime_error("Internal error, reference to undefined variable in primitive match: " + an);
-    } else {
-      return a->second;
+  PrimMatchTable::Node node;
+  if (const FinishExpr* fe = is<FinishExpr>(ms)) {
+    auto ei = dfa->exprIdxs.find(fe->expr().get());
+    if (ei == dfa->exprIdxs.end()) {
+      throw std::runtime_error("Internal error, primitive match DFA returns non-indexed expression");
     }
-  }
-
-  UnitV with(const SwitchVal* x) const override {
+    node.finish = true;
+    node.row    = static_cast<int>(ei->second);
+  } else if (const SwitchVal* x = is<SwitchVal>(ms)) {
     if (x->defaultState() == nullState) {
       if (x->jumps().empty()) {
         throw std::runtime_error("Internal error, empty switch statement in primitive match compilation");
@@ -2295,63 +2363,45 @@ struct makePrimDFASF : public switchMState<UnitV> {
       }
     }
 
+    auto a = argpos.find(x->switchVar());
+    if (a == argpos.end()) {
+      throw std::runtime_error("Internal error, reference to undefined variable in primitive match: " + x->switchVar());
+    }
+    node.arg = a->second;
+    node.def = makePrimMatchNode(dfa, x->defaultState(), argpos, done, table);
+    node.jumps.reserve(x->jumps().size());
+
     if (!x->jumps().empty() && (is<Double>(x->jumps().begin()->first) != nullptr)) {
-      llvm::SwitchInst* s = withContext([&](auto&) {
-        return this->dfa->c->builder()->CreateSwitch(this->dfa->c->builder()->CreateBitCast(arg(x->switchVar()), longType()), blockForState(x->defaultState()), x->jumps().size());
-      });
+      node.asLongBits = true;
       for (const auto& jmp : x->jumps()) {
-        if (const Double* d = is<Double>(jmp.first)) {
-          s->addCase(civalue(asLongRep(d->value())), blockForState(jmp.second));
+        if (const Double* dv = is<Double>(jmp.first)) {
+          node.jumps.push_back(PrimMatchTable::Jump(civalue(asLongRep(dv->value())), makePrimMatchNode(dfa, jmp.second, argpos, done, table)));
         }
       }
     } else {
-      llvm::SwitchInst* s = withContext([&](auto&) {
-        return this->dfa->c->builder()->CreateSwitch(arg(x->switchVar()), blockForState(x->defaultState()), x->jumps().size());
-      });
       for (const auto& jmp : x->jumps()) {
-        s->addCase(toLLVMConstantInt(jmp.first), blockForState(jmp.second));
+        // (this is what refuses a test of a value that is not integral)
+        llvm::ConstantInt* v = toLLVMConstantInt(jmp.first);
+        node.jumps.push_back(PrimMatchTable::Jump(v, makePrimMatchNode(dfa, jmp.second, argpos, done, table)));
       }
     }
-    return unitv;
-  }
-
-  UnitV with(const FinishExpr* x) const override {
-    auto ei = this->dfa->exprIdxs.find(x->expr().get());
-    if (ei == this->dfa->exprIdxs.end()) {
-      throw std::runtime_error("Internal error, primitive match DFA returns non-indexed expression");
-    } else {
-      withContext([&](auto&) { this->dfa->c->builder()->CreateRet(cvalue(static_cast<int>(ei->second))); });
-    }
-    return unitv;
-  }
-
-  [[noreturn]] UnitV with(const LoadVars*) const override {
+  } else if (is<LoadVars>(ms) != nullptr) {
     throw std::runtime_error("Internal error, not a primitive match table (load vars)");
-  }
-
-  [[noreturn]] UnitV with(const SwitchVariant*) const override {
+  } else {
     throw std::runtime_error("Internal error, not a primitive match table (switch variant)");
   }
 
-  llvm::BasicBlock* blockForState(stateidx_t s) const {
-    auto b = this->branches->find(s);
-    if (b != this->branches->end()) {
-      return b->second;
-    } else {
-      return withContext([&](llvm::LLVMContext& ctx) {
-        llvm::BasicBlock* obb = this->dfa->c->builder()->GetInsertBlock();
-        llvm::BasicBlock* bb = llvm::BasicBlock::Create(ctx, ".pmst" + freshName(), obb->getParent());
-        this->dfa->c->builder()->SetInsertPoint(bb);
-        switchOf(this->dfa->states[s], *this);
-        (*this->branches)[s] = bb;
-        this->dfa->c->builder()->SetInsertPoint(obb);
-        return bb;
-      });
-    }
-  }
-};
+  const size_t n = table->nodes.size();
+  table->nodes.push_back(std::move(node));
+  (*done)[s] = n;
+  return n;
+}
 
-llvm::Function* makePrimMatchDFAFunc(const std::string& fname, MDFA* dfa, stateidx_t s, const PrimFArgs& args) {
+// write the search function of a primitive match into a module that is being
+// compiled. It is local to that module (as the functions made for folded
+// states are), because a match that is called out of a later module gets a
+// function of its own there.
+llvm::Function* makePrimMatchDFAFunc(jitcc* c, llvm::Module* m, const std::string& fname, const PrimMatchTable& table, const PrimFArgs& args) {
   Types atys;
   for (const auto& arg : args) {
     if (!isUnit(arg.second)) {
@@ -2359,35 +2409,73 @@ llvm::Function* makePrimMatchDFAFunc(const std::string& fname, MDFA* dfa, statei
     }
   }
 
-  llvm::Function* result   = withContext([&](auto&) {
-    return llvm::Function::Create(llvm::FunctionType::get(intType(), atys, false),
-                                  llvm::Function::ExternalLinkage, fname, dfa->c->module());
-  });
-  llvm::BasicBlock* bb     = withContext([result](llvm::LLVMContext& ctx) { return llvm::BasicBlock::Create(ctx, "entry", result); });
+  return withContext([&](llvm::LLVMContext& ctx) {
+    // this is written in the middle of writing the function that calls it,
+    // which goes on from where it was
+    llvm::BasicBlock* ibb = c->builder()->GetInsertBlock();
+    const auto goOn = [c, ibb]() {
+      if (ibb != nullptr) {
+        c->builder()->SetInsertPoint(ibb);
+      } else {
+        c->builder()->ClearInsertionPoint();
+      }
+    };
 
-  withContext([dfa, bb](auto&) { dfa->c->builder()->SetInsertPoint(bb); });
+    llvm::Function* result = llvm::Function::Create(llvm::FunctionType::get(intType(), atys, false), llvm::Function::InternalLinkage, fname, m);
 
-  Args fargs;
-  llvm::Function::arg_iterator a = result->arg_begin();
-  for (const auto &arg : args) {
-    if (isUnit(arg.second)) {
-      fargs[arg.first] = cvalue(true);
-    } else {
-      a->setName(arg.first);
-      fargs[arg.first] = &*a;
-      ++a;
+    try {
+      Values fargs;
+      llvm::Function::arg_iterator a = result->arg_begin();
+      for (const auto& arg : args) {
+        if (isUnit(arg.second)) {
+          fargs.push_back(cvalue(true));
+        } else {
+          a->setName(arg.first);
+          fargs.push_back(&*a);
+          ++a;
+        }
+      }
+
+      // a block for each node, starting in the root's (the nodes can be very
+      // many, and lead to each other every which way: no recursion here)
+      std::vector<llvm::BasicBlock*> blocks(table.nodes.size(), nullptr);
+      blocks[table.root] = llvm::BasicBlock::Create(ctx, "entry", result);
+      for (size_t n = 0; n < table.nodes.size(); ++n) {
+        if (n != table.root) {
+          blocks[n] = llvm::BasicBlock::Create(ctx, ".pmst" + str::from(n), result);
+        }
+      }
+
+      for (size_t n = 0; n < table.nodes.size(); ++n) {
+        const PrimMatchTable::Node& node = table.nodes[n];
+        c->builder()->SetInsertPoint(blocks[n]);
+
+        if (node.finish) {
+          c->builder()->CreateRet(cvalue(node.row));
+        } else {
+          llvm::Value*      v = node.asLongBits ? c->builder()->CreateBitCast(fargs[node.arg], longType()) : fargs[node.arg];
+          llvm::SwitchInst* s = c->builder()->CreateSwitch(v, blocks[node.def], static_cast<unsigned>(node.jumps.size()));
+          for (const auto& jmp : node.jumps) {
+            s->addCase(jmp.first, blocks[jmp.second]);
+          }
+        }
+      }
+    } catch (...) {
+      // a half-written function cannot stay in a module that is going to be
+      // compiled (nothing refers to it yet)
+      goOn();
+      result->eraseFromParent();
+      throw;
     }
-  }
 
-  StateBranches sb;
-  switchOf(dfa->states[s], makePrimDFASF(fargs, &sb, dfa));
-
-  return result;
+    goOn();
+    return result;
+  });
 }
 
 class primdfafunc : public op {
 public:
-  primdfafunc(llvm::Function* vfn, const PrimFArgs& args) : vfn(vfn) {
+  primdfafunc(const std::string& fname, const PrimMatchTable& table, const PrimFArgs& args) : fname(fname), table(table), args(args) {
     MonoTypes atys;
     if (args.empty()) {
       atys.push_back(MonoTypePtr(Prim::make("unit")));
@@ -2399,21 +2487,49 @@ public:
     this->ftype = polytype(functy(atys, primty("int")));
   }
 
+  // the search function is made here, where a call to it is compiled, if the
+  // module being compiled does not have it yet (see PrimMatchTable)
   llvm::Value* apply(jitcc* c, const MonoTypes&, const MonoTypePtr&, const Exprs& es) override {
-    return withContext([&](auto&) { return fncall(c->builder(), this->vfn, this->vfn->getFunctionType(), compileArgs(c, es)); });
+    return withContext([&](auto&) {
+      Values vargs = compileArgs(c, es);
+
+      // (the module that the call is written into)
+      llvm::BasicBlock* ibb = c->builder()->GetInsertBlock();
+      llvm::Module*     m   = (ibb != nullptr && ibb->getParent() != nullptr) ? ibb->getParent()->getParent() : c->module();
+
+      llvm::Function* vfn = m->getFunction(this->fname);
+      if (vfn == nullptr) {
+        vfn = makePrimMatchDFAFunc(c, m, this->fname, this->table, this->args);
+      }
+      return fncall(c->builder(), vfn, vfn->getFunctionType(), vargs);
+    });
   }
 
   PolyTypePtr type(typedb&) const override {
     return this->ftype;
   }
 private:
-  llvm::Function* vfn;
-  PolyTypePtr     ftype;
+  std::string    fname;
+  PrimMatchTable table;
+  PrimFArgs      args;
+  PolyTypePtr    ftype;
 };
 
 void makeCompiledPrimMatchFunction(const std::string& fname, MDFA* dfa, stateidx_t state) {
   const MStatePtr& mstate = dfa->states[state];
-  dfa->c->bindLLFunc(fname, new primdfafunc(makePrimMatchDFAFunc(fname, dfa, state, mstate->primFArgs), mstate->primFArgs));
+
+  PrimArgPos argpos;
+  for (size_t i = 0; i < mstate->primFArgs.size(); ++i) {
+    argpos[mstate->primFArgs[i].first] = i;
+  }
+
+  // nothing is put in the module here, and nothing is bound if the table
+  // turns out not to be a primitive one
+  PrimMatchTable table;
+  PrimStateNodes done;
+  table.root = makePrimMatchNode(dfa, state, argpos, &done, &table);
+
+  dfa->c->bindLLFunc(fname, new primdfafunc(fname, table, mstate->primFArgs));
 }
 
 // derive a primitive match DFA to run in an interpreted mode, to minimize compilation overhead

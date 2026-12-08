@@ -1745,6 +1745,91 @@ TEST(Matching, patternsThatLoadPastTheNestingLimitAreRefusedEarly) {
   EXPECT_TRUE(besideAnyRows(pm.array(pm.anys(900)), 1).cells() > 0);
 }
 
+// The bound above is on what one state loads. States load one after another,
+// though, and each lifts to its lets around what the next one lifts to: two
+// array patterns of 600 wildcards inside a third, or in two columns, are 1,200
+// lets in a row from states that each load 600. A state that several others
+// lead to is made a function, and making it one walks it for its free
+// variables by recursion -- in the grammar action, before the finished match
+// is measured -- through 28,055 levels for 60 such patterns of 999 (120KB of
+// text, a quarter of the cell budget). Such a state is now measured before
+// it is walked. Only the message is new: the match it is part of nests at
+// least as deeply, and was refused for that when it was finished.
+TEST(Matching, statesThatLoadPastTheNestingLimitTogetherAreRefusedBeforeTheyAreWalked) {
+  const CostedMatch pm;
+  const std::string early = "one of its states nests";
+  const std::string late  = "Expression nests";
+
+  // | 1 1 _.. -> 1 | _ _ <ps> -> 2 | _ _ _.. -> 3
+  // (the table of the last two rows is led to both when the first column is
+  //  not 1 and when it is and the second is not, so its state is shared)
+  const auto shared = [](const Patterns& ps) {
+    CostedMatch m;
+    Patterns r0 = list(m.lit(1), m.lit(1)), r1 = m.anys(2), r2 = m.anys(2 + ps.size());
+    for (const auto& p : ps) {
+      r0.push_back(m.any());
+      r1.push_back(p);
+    }
+    m.row(r0, 1);
+    m.row(r1, 2);
+    m.row(r2, 3);
+    return m;
+  };
+  // (a tuple has to test something, or the row after it cannot be reached)
+  const auto tupleOf = [&pm](size_t n) {
+    Patterns ps = pm.anys(n - 1);
+    ps.push_back(pm.lit(7));
+    return pm.tuple(ps);
+  };
+
+  const size_t n = 600;
+  if (2 * n <= maxExprNestingDepth || n > maxExprNestingDepth) {
+    throw std::runtime_error("this test assumes that 600 loads fit in one state and 1,200 do not nest");
+  }
+
+  CostedMatch nested = shared(list(pm.array(list(pm.array(pm.anys(n)), pm.array(pm.anys(n))))));
+  nested.cells();
+  EXPECT_FALSE(nested.compiled);
+  EXPECT_TRUE(nested.refusal.find(early) != std::string::npos);
+
+  CostedMatch columns = shared(list(pm.array(pm.anys(n)), pm.array(pm.anys(n))));
+  columns.cells();
+  EXPECT_FALSE(columns.compiled);
+  EXPECT_TRUE(columns.refusal.find(early) != std::string::npos);
+
+  CostedMatch tuples = shared(list(pm.tuple(list(tupleOf(n), tupleOf(n)))));
+  tuples.cells();
+  EXPECT_FALSE(tuples.compiled);
+  EXPECT_TRUE(tuples.refusal.find(early) != std::string::npos);
+
+  CostedMatch mixed = shared(list(pm.array(pm.anys(n)), tupleOf(n)));
+  mixed.cells();
+  EXPECT_FALSE(mixed.compiled);
+  EXPECT_TRUE(mixed.refusal.find(early) != std::string::npos);
+
+  // half as many are let through, shared state and all
+  CostedMatch fits = shared(list(pm.array(list(pm.array(pm.anys(n / 2)), pm.array(pm.anys(n / 2))))));
+  EXPECT_TRUE(fits.cells() > 0);
+  EXPECT_TRUE(fits.compiled);
+
+  // The same patterns in a state that only one other leads to are written in
+  // place and not walked here, and are refused as they were, when the match
+  // is finished and before the parser copies it. So are matched expressions
+  // past the limit, which are a let each around the whole match.
+  CostedMatch unshared;
+  unshared.row(list(pm.array(list(pm.array(pm.anys(n)), pm.array(pm.anys(n))))), 2);
+  unshared.row(pm.anys(1), 3);
+  unshared.cells();
+  EXPECT_FALSE(unshared.compiled);
+  EXPECT_TRUE(unshared.refusal.find(late) != std::string::npos);
+
+  CostedMatch wide;
+  wide.row(pm.anys(maxExprNestingDepth + 1), 0);
+  wide.cells();
+  EXPECT_FALSE(wide.compiled);
+  EXPECT_TRUE(wide.refusal.find(late) != std::string::npos);
+}
+
 // A row that matches anything and has a guard leaves no column to test, and a
 // table of such rows used to cost rows x 0 cells: nothing. Each failed guard
 // goes on to a copy of the rows after it, kept as a memo key, so a run of A
@@ -2502,6 +2587,88 @@ TEST(Matching, primitiveMatchOfOneRow) {
   EXPECT_EQ(copiesWhenNested(oneRow, 2), size_t(2));
   EXPECT_EQ(copiesWhenNested(oneRow, 3), size_t(2));
   EXPECT_EQ(copiesWhenNested(oneRow, 6), size_t(2));
+}
+
+// A table of primitive tests is searched by a native function, which used to
+// be written into the JIT's module where the match was read. Text that is
+// read is not always compiled, and need not even parse (the match has been
+// lowered by the time a syntax error is found after it), so what was written
+// for it was left for the next compilation to pay for, whoever asked for
+// that: 7.6KB of refused text stalled it for half a minute. Reading now
+// writes no code. The function is written where a call to it is compiled,
+// into the module being compiled, and again for a call out of a later module
+// (it used to be called there through a pointer into the module it was first
+// written to, which had been handed to the JIT by then).
+TEST(Matching, readingAPrimitiveMatchWritesNoCode) {
+  const std::string m = "match x y with | 1L 10L -> 1 | 2L 20L -> 2 | 3L _ -> 3 | _ 40L -> 4 | _ _ -> 0";
+
+  // (an interpreted match never wrote any: it is here to stay that way)
+  for (bool interpreted : {false, true}) {
+    MatchFlags flags(true, interpreted);
+
+    const size_t before = c().module()->size();
+    EXPECT_EXCEPTION(c().readExpr(m + " )"));
+    const ExprPtr e = c().readExpr(m);
+    EXPECT_EQ(c().module()->size(), before);
+
+    // something else is compiled first, and the match twice after it (once
+    // if it is interpreted: the function that runs the interpreter is a
+    // global definition of the match's, and cannot be made twice)
+    EXPECT_EQ(c().compileFn<int()>("3+4")(), 7);
+    for (size_t i = 0; i < (interpreted ? 1U : 2U); ++i) {
+      auto f = c().compileFn<int(long, long)>("x", "y", e);
+      EXPECT_EQ(f(1, 10), 1);
+      EXPECT_EQ(f(2, 20), 2);
+      EXPECT_EQ(f(2, 21), 0);
+      EXPECT_EQ(f(3, 40), 3);
+      EXPECT_EQ(f(9, 40), 4);
+      EXPECT_EQ(f(9, 9), 0);
+    }
+  }
+}
+
+// A table can pass for a primitive one and turn out not to be when its
+// function is derived: a column of unit that no row leaves open has nothing
+// to switch on. That is still found where the match is read, as it was, but
+// the function had been started in the module by then and stayed there half
+// written, and the next compilation crashed in LLVM on it.
+TEST(Matching, primitiveMatchThatIsNotOneLeavesNoCode) {
+  MatchFlags flags(true);
+
+  const size_t before = c().module()->size();
+  EXPECT_EXCEPTION_MSG(c().readExpr("\\x u.match x u with | 0 () -> 0 | 1 () -> 1 | _ () -> 9"),
+                       std::exception, "not a primitive match table");
+  EXPECT_EQ(c().module()->size(), before);
+  EXPECT_EQ(c().compileFn<int()>("3+4")(), 7);
+}
+
+// The function derived for a primitive match tests each kind of primitive as
+// it did when it was written straight from the DFA: a double by its bits,
+// the rest as integers of their own width.
+TEST(Matching, primitiveMatchTestsEachPrimitiveType) {
+  MatchFlags flags(true);
+
+  auto d = c().compileFn<int(double)>("x", "match x with | 1.5 -> 1 | 2.25 -> 2 | 0.0 -> 3 | _ -> 0");
+  EXPECT_EQ(d(1.5), 1);
+  EXPECT_EQ(d(2.25), 2);
+  EXPECT_EQ(d(0.0), 3);
+  EXPECT_EQ(d(1.25), 0);
+
+  auto ch = c().compileFn<int(char, bool)>("x", "b", "match x b with | 'a' true -> 1 | 'b' false -> 2 | 'a' _ -> 3 | _ true -> 4 | _ _ -> 0");
+  EXPECT_EQ(ch('a', true), 1);
+  EXPECT_EQ(ch('b', false), 2);
+  EXPECT_EQ(ch('a', false), 3);
+  EXPECT_EQ(ch('z', true), 4);
+  EXPECT_EQ(ch('z', false), 0);
+
+  auto sh = c().compileFn<int(short, int)>("x", "y", "match x y with | 1S 70000 -> 1 | 2S _ -> 2 | _ 5 -> 3 | _ _ -> 0");
+  EXPECT_EQ(sh(1, 70000), 1);
+  EXPECT_EQ(sh(2, 9), 2);
+  EXPECT_EQ(sh(7, 5), 3);
+  EXPECT_EQ(sh(1, 7), 0);
+
+  EXPECT_EQ(c().compileFn<int()>("(\\x.match x with | 1H -> 1 | 170141183460469231731687303715884105727H -> 2 | _ -> 0)(170141183460469231731687303715884105727H)")(), 2);
+  EXPECT_EQ(c().compileFn<int()>("(\\x.match x with | 0Xff -> 1 | 0X10 -> 2 | _ -> 0)(0X10)")(), 2);
 }
 
 // The rows a primitive match can return are found by walking its states, and
