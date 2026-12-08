@@ -969,6 +969,37 @@ TEST(TypeInf, WhyNotPlainDataFindsWhatHogCannotStore) {
   EXPECT_EQ(whyNotPlainData(lift<std::string, true>::type(nulltdb)), "the opaque type <std::string>");
   EXPECT_EQ(whyNotPlainData(Recursive::make("x", sumtype(primty("unit"), tuplety(list(primty("long"), tvar("x")))))), "a recursive type");
 
+  // a type with type variables describes no value (and each one that hog decodes
+  // may build sets of variable names up to maxTypeVarSetBytes, so hog stops at
+  // the first); a name that a type function or a recursive type binds is not one
+  EXPECT_EQ(whyNotPlainData(tvar("plaindatafv")), "a type variable");
+  EXPECT_EQ(whyNotPlainData(arrayty(tuplety(list(primty("int"), tvar("plaindatafv"))))), "a type variable");
+  EXPECT_EQ(whyNotPlainData(Record::make(Record::Members{Record::Member("a", primty("long")), Record::Member("b", TGen::make(0))})), "a type variable");
+  EXPECT_EQ(whyNotPlainData(tapp(primty("x"), list(tvar("plaindatafv")))), "a type variable");
+
+  // a type function counts as having no type variables, whatever its body
+  // says, so its body's are found by looking, and it is not data itself
+  const MonoTypePtr hides = TAbs::make(str::seq(), tuplety(list(tvar("hiddenfv0"), tvar("hiddenfv1"))));
+  EXPECT_TRUE(!hasFreeVariables(hides));
+  EXPECT_EQ(whyNotPlainData(hides), "a type function");
+  EXPECT_EQ(whyNotPlainData(TAbs::make(str::seq(), primty("int"))), "a type function");
+  EXPECT_EQ(whyNotPlainData(arrayty(hides)), "a type function");
+  EXPECT_EQ(whyNotPlainData(tuplety(list(primty("int"), arrayty(hides)))), "a type function");
+  EXPECT_EQ(whyNotPlainData(primty("alias", hides)), "a type function");
+  EXPECT_EQ(whyNotPlainData(primty("penum", tabs(str::strings("r", "v"), tvar("r")))), "a type function");
+
+  // the one use that data has for a type function is a named one applied to all
+  // of its arguments (as 'penum' is above), whose body is looked at with its
+  // argument names bound; any other application is refused
+  const std::string notNamed = "an application of something other than a named type function to its arguments";
+  EXPECT_EQ(whyNotPlainData(tapp(primty("alias", tabs(str::strings("x"), tuplety(list(tvar("x"), tvar("hiddenfv0"))))), list(primty("int")))), "a type variable");
+  EXPECT_EQ(whyNotPlainData(tapp(primty("alias", tabs(str::strings("x"), arrayty(tabs(str::strings("y"), tvar("x"))))), list(primty("int")))), "a type function");
+  EXPECT_EQ(whyNotPlainData(tapp(TAbs::make(str::strings("x"), primty("int")), list(primty("long")))), notNamed);
+  EXPECT_EQ(whyNotPlainData(tapp(primty("x"), list(primty("int")))), notNamed);
+  EXPECT_EQ(whyNotPlainData(tapp(primty("penum", tabs(str::strings("r", "v"), tvar("r"))), list(primty("short")))), notNamed);
+  EXPECT_EQ(whyNotPlainData(arrayty(tapp(primty("x"), list(primty("int"))))), notNamed);
+  EXPECT_EQ(whyNotPlainData(tapp(primty("penum", tabs(str::strings("r", "v"), tvar("r"))), list(primty("short"), arrayty(primty("penum", tabs(str::strings("r", "v"), tvar("r"))))))), "a type function");
+
   // buried at every kind of child position
   MonoTypes bad = list(hiddenField, hiddenCtor, fileRefTy(arrayty(primty("char"))), functy(list(primty("int")), primty("int")), lift<std::string, true>::type(nulltdb));
   for (const auto& b : bad) {
@@ -989,6 +1020,44 @@ TEST(TypeInf, WhyNotPlainDataFindsWhatHogCannotStore) {
     EXPECT_TRUE(whyNotPlainData(decode(enc)) != "");
   }
 
+  // a function's argument names stand for types in its own body only: in the
+  // body of another named function applied in there they are type variables
+  // (reduction never substitutes into a named type's representation), whichever
+  // of the two applications is met first
+  MonoTypePtr inner   = primty("pinner", tabs(str::strings("y"), tuplety(list(tvar("y"), tvar("x")))));
+  MonoTypePtr outerFn = primty("qouter", tabs(str::strings("x"), tapp(inner, list(primty("int")))));
+  MonoTypePtr outerAp = tapp(outerFn, list(primty("long")));
+  EXPECT_EQ(whyNotPlainData(outerAp), "a type variable");
+  EXPECT_EQ(whyNotPlainData(arrayty(outerAp)), "a type variable");
+  EXPECT_EQ(whyNotPlainData(tuplety(list(arrayty(outerAp), arrayty(tapp(inner, list(primty("int"))))))), "a type variable");
+  EXPECT_EQ(whyNotPlainData(tuplety(list(arrayty(tapp(inner, list(primty("int")))), arrayty(outerAp)))), "a type variable");
+  {
+    std::vector<unsigned char> oenc;
+    encode(arrayty(outerAp), &oenc);
+    EXPECT_EQ(whyNotPlainData(decode(oenc)), "a type variable");
+  }
+  // (an inner function that uses only its own argument is fine there)
+  MonoTypePtr innerOk = primty("pinnerok", tabs(str::strings("y"), arrayty(tvar("y"))));
+  EXPECT_EQ(whyNotPlainData(tapp(primty("qouterok", tabs(str::strings("x"), tuplety(list(tvar("x"), tapp(innerOk, list(tvar("x"))))))), list(primty("long")))), "");
+
+  // nor do they stand for types in the representation of a named type that is
+  // not a function and is mentioned in the body, directly or through another
+  // named type, whichever function that mentions it is met first
+  MonoTypePtr named   = primty("qnamed", arrayty(tvar("x")));
+  MonoTypePtr namedAp = tapp(primty("fnamed", tabs(str::strings("x"), named)), list(primty("long")));
+  MonoTypePtr otherAp = tapp(primty("gnamed", tabs(str::strings("z"), named)), list(primty("long")));
+  EXPECT_EQ(whyNotPlainData(namedAp), "a type variable");
+  EXPECT_EQ(whyNotPlainData(tuplety(list(namedAp, otherAp))), "a type variable");
+  EXPECT_EQ(whyNotPlainData(tuplety(list(otherAp, namedAp))), "a type variable");
+  EXPECT_EQ(whyNotPlainData(tapp(primty("fnamed2", tabs(str::strings("x"), primty("qnamed2", named))), list(primty("long")))), "a type variable");
+  {
+    std::vector<unsigned char> nenc;
+    encode(Record::make(Record::Members{Record::Member("a", primty("long")), Record::Member("b", namedAp)}), &nenc);
+    EXPECT_EQ(whyNotPlainData(decode(nenc)), "a type variable");
+  }
+  // (a named type without variables is fine there)
+  EXPECT_EQ(whyNotPlainData(tapp(primty("fnamedok", tabs(str::strings("x"), tuplety(list(tvar("x"), primty("qnamedok", arrayty(primty("int"))))))), list(primty("long")))), "");
+
   // a stored sequence is a file reference by another name
   EXPECT_EQ(whyNotPlainData(storedStreamOf(primty("long"), 10)), "a file reference");
 
@@ -1002,6 +1071,515 @@ TEST(TypeInf, WhyNotPlainDataFindsWhatHogCannotStore) {
   std::vector<unsigned char> enc;
   encode(rec, &enc);
   EXPECT_EQ(whyNotPlainData(decode(enc)), "");
+}
+
+// show() renames a type's variables to a, b, ..., z, t0, t1, ... and a type can
+// already use those names. The renaming used to be applied to its fixed point:
+// renaming 'c' to 'b' where 'b' is itself renamed 'a' took both to 'a', and a
+// run of such names ('t3' to 't2' to 't1' ...) was followed once per name from
+// each name on it. A type description read from a file or from a peer chooses
+// its own names. The renaming is now applied in one simultaneous step.
+TEST(TypeInf, CanonicalVariableNamesDoNotChain) {
+  const MonoTypePtr bcd(tapp(primty("f"), list(tvar("b"), tvar("c"), tvar("d"))));
+  EXPECT_EQ(show(bcd), "(f a b c)");
+  EXPECT_EQ(show(qualtype(bcd)), "(f a b c)");
+  EXPECT_EQ(show(std::make_shared<Constraint>("C", list(tvar("b"), tvar("c"), tvar("d")))), "C a b c");
+  EXPECT_EQ(str::cdelim(showNoSimpl(simplifyVarNames(list(tvar("b"), tvar("c"), tvar("d")))), " "), "a b c");
+  EXPECT_EQ(show(std::make_shared<PolyType>(0, qualtype(bcd))), "(f a b c)");
+
+  Record::Members ms;
+  ms.push_back(Record::Member("x", tvar("b")));
+  ms.push_back(Record::Member("y", tvar("c")));
+  ms.push_back(Record::Member("z", tvar("d")));
+  EXPECT_EQ(show(Record::make(ms)), "{ x:a, y:b, z:c }");
+  EXPECT_EQ(show(Func::make(tvar("b"), tvar("c"))), "a -> b");
+  EXPECT_EQ(show(Func::make(tvar(".t5"), tvar("a"))), "a -> b");
+
+  // two names that swap
+  EXPECT_EQ(show(Func::make(tvar("b"), tvar("a"))), "b -> a");
+  EXPECT_EQ(show(tapp(primty("f"), list(tvar("t0"), tvar("a")))), "(f b a)");
+
+  // an instance shows its types under one renaming, applied the same way
+  std::ostringstream inst;
+  TCInstanceFn("C", list(std::make_shared<Constraint>("D", list(tvar("c")))), list(tvar("b"), tvar("c")), MemberMapping(), LexicalAnnotation::null()).show(inst);
+  EXPECT_EQ(inst.str(), "instance (D b) => C a b where\n");
+
+  // names that are not in each other's way are renamed as they always were
+  EXPECT_EQ(show(tapp(primty("f"), list(tvar("y"), tvar("a"), tvar("x")))), "(f c a b)");
+  EXPECT_EQ(show(tapp(primty("f"), list(tvar("zz"), tvar("yy")))), "(f b a)");
+  EXPECT_EQ(show(Func::make(tvar(".t12"), tvar(".t5"))), "a -> b");
+  EXPECT_EQ(show(tuplety(list(tvar(".t5"), tvar(".t7"), tvar(".t5")))), "(a * b * a)");
+
+  // and simplifying what is already simplified changes nothing, with any
+  // number of names (the canonical names do not sort as they count: 't10'
+  // comes before 't2')
+  EXPECT_TRUE(simplifyVarNames(simplifyVarNames(bcd)) == simplifyVarNames(bcd));
+  MonoTypes forty;
+  for (int k = 0; k < 40; ++k) {
+    forty.push_back(tvar("idem" + str::from(100 + k)));
+  }
+  const MonoTypePtr wide(tapp(primty("f"), forty));
+  const MonoTypePtr once = simplifyVarNames(wide);
+  EXPECT_EQ(show(once).substr(0, 12), "(f a b c d e");
+  EXPECT_EQ(show(once).substr(show(once).size() - 17), " t10 t11 t12 t13)");
+  EXPECT_TRUE(simplifyVarNames(once) == once);
+  EXPECT_EQ(show(wide), show(once));
+}
+
+TEST(TypeInf, CanonicalRenamingIsAppliedInOneStep) {
+  // The names that sort first here use up 'a' to 't998', so that 't1000' comes up
+  // where the canonical name is 't999', 't1001' where it is 't1000', and so on:
+  // followed to its fixed point, each of the 300 became the one before it and
+  // then what that one became. What is checked is the result, not how long it
+  // takes: each name gets a canonical name of its own.
+  NameSet    names;
+  MonoTypes  vars;
+  for (int k = 0; k < 1025; ++k) {
+    names.insert("a" + str::from(10000 + k));
+  }
+  for (int k = 1000; k < 1300; ++k) {
+    names.insert("t" + str::from(k));
+  }
+  for (const auto& n : names) {
+    vars.push_back(tvar(n));
+  }
+  EXPECT_EQ(canonicalName(26 + 999), "t999");
+
+  NameSet canonical;
+  for (size_t i = 0; i < names.size(); ++i) {
+    canonical.insert(canonicalName(static_cast<int>(i)));
+  }
+
+  const MonoTypePtr chained(tapp(primty("f"), vars));
+  const MonoTypePtr simple = simplifyVarNames(chained);
+  EXPECT_TRUE(tvarNames(simple) == canonical);
+  EXPECT_TRUE(tvarNames(simplifyVarNames(qualtype(chained))) == canonical);
+  EXPECT_TRUE(tvarNames(simplifyVarNames(vars)) == canonical);
+  EXPECT_TRUE(tvarNames(simplifyVarNames(std::make_shared<Constraint>("C", vars))) == canonical);
+
+  // in order: the first name is 'a' and the last is the last canonical name
+  const TApp* sapp = is<TApp>(simple);
+  EXPECT_TRUE(sapp != nullptr && sapp->args().size() == vars.size());
+  auto nameOf = [](const MonoTypePtr& t) { const TVar* v = is<TVar>(t); return v != nullptr ? v->name() : std::string(); };
+  EXPECT_EQ(nameOf(sapp->args().front()), "a");
+  EXPECT_EQ(nameOf(sapp->args()[1025]), "t999");
+  EXPECT_EQ(nameOf(sapp->args().back()), canonicalName(static_cast<int>(vars.size()) - 1));
+
+  EXPECT_TRUE(simplifyVarNames(simple) == simple);
+}
+
+// A type abstraction prints its body in place. It used to print it with show()
+// into a string of its own -- so n nested abstractions copied the body's text n
+// times -- and that show renamed the body's variables without renaming the
+// argument names in front of them: '\x.[x]' printed as '\x.[a]'. The printed
+// text is also what unification compares two abstractions by.
+TEST(TypeInf, TypeAbstractionsShowTheirBodiesInPlace) {
+  const MonoTypePtr idArr = TAbs::make(str::strings("x"), arrayty(tvar("x")));
+  EXPECT_EQ(show(idArr), "\\x.[x]");
+  EXPECT_EQ(show(TAbs::make(str::strings("x"), TAbs::make(str::strings("y"), tapp(tvar("y"), list(tvar("x")))))), "\\x.\\y.(y x)");
+  EXPECT_EQ(show(TAbs::make(str::strings("x", "y"), Func::make(tvar("y"), tvar("x")))), "\\x y.y -> x");
+  EXPECT_EQ(show(TAbs::make(str::seq(), primty("int"))), "\\().int");
+
+  // a name that the abstraction does not bind is printed as it is, too
+  EXPECT_EQ(show(TAbs::make(str::strings("x"), arrayty(tvar("elephant")))), "\\x.[elephant]");
+
+  // inside a type with variables of its own, those are renamed as ever, in the
+  // body as well, and the argument names are left alone
+  EXPECT_EQ(show(tuplety(list(tvar("q"), TAbs::make(str::strings("x"), tuplety(list(tvar("x"), tvar("q"))))))), "(a * \\x.(x * a))");
+
+  // every level writes to the stream it was given: what 400 nested abstractions
+  // around a body write is the body once and each level's own three characters
+  MonoTypePtr nested = arrayty(primty("int"));
+  std::string expect = "[int]";
+  for (size_t i = 0; i < 400; ++i) {
+    nested = TAbs::make(str::strings("x"), nested);
+    expect = "\\x." + expect;
+  }
+  std::ostringstream direct;
+  nested->show(direct);
+  EXPECT_EQ(direct.str(), expect);
+  EXPECT_EQ(show(nested), expect);
+
+}
+
+TEST(TypeInf, TypeAbstractionsUnifyByWhatTheyPrint) {
+  // unification does not look inside a type abstraction: two of them are the
+  // same type to it if they print the same (lang/typeinf.C). These two are
+  // different types that do -- 'int' is a different type when it is given a
+  // representation, and prints as 'int' either way
+  const MonoTypePtr plain = TAbs::make(str::strings("x"), arrayty(Prim::make("int")));
+  const MonoTypePtr named = TAbs::make(str::strings("x"), arrayty(Prim::make("int", primty("long"))));
+  EXPECT_TRUE(!(*plain == *named));
+  EXPECT_EQ(show(plain), show(named));
+  {
+    MonoTypeUnifier u(std::make_shared<TEnv>());
+    mgu(plain, named, &u);
+    EXPECT_EQ(u.size(), size_t(0));
+  }
+
+  // so abstractions that differ in a free variable of their bodies no longer
+  // are the same -- they both printed as '\x.[a]', and were taken as equal
+  // without 'y' and 'z' being made equal -- and neither are '\x.x' and '\x.y'
+  // (both '\x.a'), nor two with variables that inference made
+  {
+    MonoTypeUnifier u(std::make_shared<TEnv>());
+    EXPECT_EXCEPTION(mgu(TAbs::make(str::strings("x"), arrayty(tvar("y"))), TAbs::make(str::strings("x"), arrayty(tvar("z"))), &u));
+  }
+  {
+    MonoTypeUnifier u(std::make_shared<TEnv>());
+    EXPECT_EXCEPTION(mgu(TAbs::make(str::strings("x"), tvar("x")), TAbs::make(str::strings("x"), tvar("y")), &u));
+  }
+  {
+    MonoTypeUnifier u(std::make_shared<TEnv>());
+    EXPECT_EXCEPTION(mgu(TAbs::make(str::strings("x"), arrayty(tvar(".t5"))), TAbs::make(str::strings("x"), arrayty(tvar(".t7"))), &u));
+  }
+
+  // what was so before and still is: the names in the body of an abstraction
+  // are not among a type's variables, so substitution leaves an abstraction as
+  // it is, and show() names the variables around one without regard to it
+  const MonoTypePtr abs = TAbs::make(str::strings("x"), arrayty(tvar("a")));
+  EXPECT_TRUE(tvarNames(abs).empty());
+  MonoTypeSubst sub;
+  sub["a"] = primty("int");
+  EXPECT_TRUE(substitute(sub, abs) == abs);
+  EXPECT_EQ(show(tuplety(list(tvar("q"), abs))), "(a * \\x.[a])");
+}
+
+// The errors about a type's size and layout say what the type is, and are raised
+// for what a type-level application reduced to as well as for what a description
+// spelled out. Types are shared, so a type that is small in memory can print at
+// gigabytes; and a type of few nodes can be long as text. Each of these errors
+// now shows a type only if its term is small, and only the start of a long text.
+TEST(TypeInf, SizeAndLayoutErrorsBoundTheTypesTheyShow) {
+  auto errorOf = [](const std::function<void()>& f) {
+    std::string msg;
+    try {
+      f();
+    } catch (const std::exception& ex) {
+      msg = ex.what();
+    }
+    return msg;
+  };
+  const MonoTypePtr huge = TLong::make(std::numeric_limits<long>::max());
+
+  // 12 doublings: 13 records, whose term has 4,096 leaves
+  MonoTypePtr dag = primty("char");
+  for (size_t i = 0; i < 12; ++i) {
+    Record::Members ms;
+    ms.push_back(Record::Member("boundedShowA", dag));
+    ms.push_back(Record::Member("boundedShowB", dag));
+    dag = Record::make(ms);
+  }
+  EXPECT_EQ(sizeOf(dag), 4096U);
+
+  const std::string described = "a type whose term has more than 1000 nodes";
+  EXPECT_EQ(showBounded(dag), described);
+  EXPECT_EQ(showBounded(arrayty(primty("int"))), "[int]");
+  EXPECT_EQ(showBounded(std::make_shared<Constraint>("C", list(tvar("x"), dag))), "C over types whose terms have more than 1000 nodes");
+  EXPECT_EQ(showBounded(std::make_shared<Constraint>("C", list(tvar("x"), primty("int")))), "C a int");
+
+  EXPECT_EQ(errorOf([&]() { sizeOf(FixedArray::make(dag, huge)); }), "Array size exceeds the maximum representable type size: " + described);
+  EXPECT_EQ(errorOf([&]() { sizeOf(FixedArray::make(dag, TLong::make(-1))); }), "Can't determine size of array of negative length: " + described);
+  EXPECT_EQ(errorOf([&]() { sizeOf(TAbs::make(str::strings("x"), dag)); }), "Can't determine size of type abstraction: " + described);
+  EXPECT_EQ(errorOf([&]() { sizeOf(tapp(primty("boundedShowNoSuchType"), list(dag))); }), "Can't determine size of monotype: " + described);
+  EXPECT_EQ(errorOf([&]() { is<FixedArray>(FixedArray::make(primty("char"), dag))->requireLength(); }), "Cannot determine length of array from non-fixed length: " + described);
+  EXPECT_EQ(errorOf([&]() { is<Record>(dag)->member("boundedShowC"); }).find("Field 'boundedShowC'"), size_t(0));
+  EXPECT_TRUE(errorOf([&]() { is<Record>(dag)->member("boundedShowC"); }).size() < 200);
+
+  Variant::Members vms;
+  vms.push_back(Variant::Member("boundedShowL", dag, 0));
+  vms.push_back(Variant::Member("boundedShowR", dag, 1));
+  const MonoTypePtr var = Variant::make(vms);
+  EXPECT_EQ(errorOf([&]() { is<Variant>(var)->payload("nope"); }), "No selector named 'nope' in the variant '" + described + "'.");
+  EXPECT_EQ(errorOf([&]() { is<Variant>(var)->index("nope"); }),   "No selector named 'nope' in the variant '" + described + "'.");
+  EXPECT_EQ(errorOf([&]() { is<Variant>(var)->id("nope"); }),      "No selector named 'nope' in the variant '" + described + "'.");
+
+  // the members a record or variant is refused for are shown the same way
+  Record::Members dupFields;
+  dupFields.push_back(Record::Member("boundedShowDup", dag));
+  dupFields.push_back(Record::Member("boundedShowDup", dag));
+  EXPECT_EQ(errorOf([&]() { Record::make(dupFields); }), "Can't construct record with duplicate field name 'boundedShowDup': " + described);
+
+  Variant::Members dupCtors;
+  dupCtors.push_back(Variant::Member("boundedShowDup", dag, 0));
+  dupCtors.push_back(Variant::Member("boundedShowDup", dag, 1));
+  EXPECT_EQ(errorOf([&]() { Variant::make(dupCtors); }), "Can't construct variant with duplicate constructor name 'boundedShowDup': " + described);
+
+  // a small type is still shown in full
+  EXPECT_EQ(
+    errorOf([&]() { sizeOf(FixedArray::make(primty("long"), huge)); }),
+    "Array size exceeds the maximum representable type size: [:long|9223372036854775807L:]"
+  );
+
+  // 20 fields with names of 10,000 characters are 21 nodes and 200,000
+  // characters: the first 65,536 of them are shown
+  Record::Members longNames;
+  for (size_t i = 0; i < 20; ++i) {
+    longNames.push_back(Record::Member(std::string(10000, 'n') + str::from(i), primty("char")));
+  }
+  const MonoTypePtr longRecord = Record::make(longNames);
+  const std::string prefix = "Array size exceeds the maximum representable type size: ";
+  const std::string longMsg = errorOf([&]() { sizeOf(FixedArray::make(longRecord, huge)); });
+  EXPECT_EQ(longMsg.size(), prefix.size() + 65536 + 3);
+  EXPECT_EQ(longMsg.substr(0, prefix.size() + 8), prefix + "[:{ nnnn");
+  EXPECT_EQ(longMsg.substr(longMsg.size() - 4), "n...");
+  EXPECT_EQ(showBounded(longRecord).size(), size_t(65536 + 3));
+  EXPECT_TRUE(show(longRecord).size() > 200000);
+
+  // the cut does not leave part of a character behind: here it falls inside
+  // one of two bytes, and the text ends with the character before it
+  const std::string eacute = "\xC3\xA9";
+  std::string accents;
+  for (size_t i = 0; i < 5000; ++i) {
+    accents += eacute;
+  }
+  Record::Members accented;
+  for (size_t i = 0; i < 20; ++i) {
+    accented.push_back(Record::Member("x" + accents + str::from(i), primty("char")));
+  }
+  const std::string cut = showBounded(Record::make(accented));
+  EXPECT_EQ(cut.size(), size_t(65535 + 3));
+  EXPECT_EQ(cut.substr(0, 5), "{ x" + eacute);
+  EXPECT_EQ(cut.substr(cut.size() - 5), eacute + "...");
+}
+
+// Every type knows the names of the type variables free in it. A type used to own
+// a copy of that set, so a description of some variables inside some levels of
+// nesting -- as many bytes as their sum -- decoded to as many copied names as
+// their product. A type now shares the set of the part that has all of its
+// names, and the sets that still have to be built while a description is decoded
+// (or a type-level application reduced) are charged to a fixed budget.
+TEST(TypeInf, TypesShareTheirFreeVariableNames) {
+  auto built = [](const TypeVarSetStats& since) {
+    TypeVarSetStats now = typeVarSetStats();
+    now.sets  -= since.sets;
+    now.names -= since.names;
+    return now;
+  };
+
+  // all types without type variables hold one empty set
+  EXPECT_TRUE(primty("int")->freeTVars.empty());
+  EXPECT_TRUE(primty("int")->freeTVars.sharedWith(arrayty(tuplety(list(primty("char"), primty("long"))))->freeTVars));
+  EXPECT_TRUE(primty("int")->freeTVars.sharedWith(TLong::make(42)->freeTVars));
+
+  // [[[...(x v0 v1 v2 ...)...]]]: one set is built, for the application, and
+  // every level around it holds that set (the names are not used anywhere else,
+  // so that these types are new to the type memo)
+  const size_t vars = 300, levels = 200;
+  MonoTypes vs;
+  for (size_t i = 0; i < vars; ++i) {
+    vs.push_back(tvar("sharedfv" + str::from(i)));
+  }
+  TypeVarSetStats s0 = typeVarSetStats();
+  const MonoTypePtr inner = tapp(primty("x"), vs);
+  MonoTypePtr outer = inner;
+  for (size_t i = 0; i < levels; ++i) {
+    outer = arrayty(outer);
+  }
+  EXPECT_EQ(built(s0).sets, size_t(1));
+  EXPECT_EQ(built(s0).names, vars);
+  EXPECT_TRUE(outer->freeTVars.sharedWith(inner->freeTVars));
+  EXPECT_EQ(outer->freeTVars.size(), vars);
+  EXPECT_EQ(tvarNames(outer).size(), vars);
+  EXPECT_TRUE(isFreeVarNameIn("sharedfv299", outer));
+  EXPECT_TRUE(!isFreeVarNameIn("sharedfv300", outer));
+  EXPECT_TRUE(!isMonoSingular(outer));
+  EXPECT_TRUE(hasFreeVariables(outer));
+
+  // each kind of type shares with the part that has all of its names, where one
+  // does: the other parts may have none, the same set, or some of its names
+  s0 = typeVarSetStats();
+  const MonoTypePtr one = tvar("sharedfv7");
+  Record::Members rms;
+  rms.push_back(Record::Member("p", primty("int")));
+  rms.push_back(Record::Member("q", inner));
+  rms.push_back(Record::Member("r", outer));
+  rms.push_back(Record::Member("s", one));
+  Variant::Members vms;
+  vms.push_back(Variant::Member("P", one, 0));
+  vms.push_back(Variant::Member("Q", inner, 1));
+  vms.push_back(Variant::Member("R", primty("unit"), 2));
+  for (const MonoTypePtr& t : list(
+         Prim::make("sharedfvAlias", inner),
+         tapp(one, list(primty("int"), inner, one)),
+         tapp(outer, list(one)),
+         FixedArray::make(inner, one),
+         FixedArray::make(one, inner),
+         FixedArray::make(inner, TLong::make(3)),
+         Record::make(rms),
+         Variant::make(vms),
+         Func::make(inner, outer),
+         Func::make(one, inner),
+         Func::make(inner, primty("int")),
+         Exists::make("sharedfvNotThere", inner),
+         Recursive::make("sharedfvNotThere", inner))) {
+    EXPECT_TRUE(t->freeTVars.sharedWith(inner->freeTVars));
+  }
+  EXPECT_EQ(built(s0).sets, size_t(0));
+
+  // a type whose parts each have a name that the others lack has all of them,
+  // in a set of its own, which the types around it share again
+  s0 = typeVarSetStats();
+  const MonoTypePtr joined = Func::make(tvar("leftfv"), arrayty(tvar("rightfv")));
+  EXPECT_TRUE(tvarNames(joined) == toSet(str::strings("leftfv", "rightfv")));
+  EXPECT_TRUE(tuplety(list(tvar("leftfv"), joined, primty("int")))->freeTVars.sharedWith(joined->freeTVars));
+  EXPECT_EQ(built(s0).sets, size_t(1));
+  EXPECT_EQ(built(s0).names, size_t(2));
+
+  // binding a name takes it out of the set, and only then is the set not shared
+  const MonoTypePtr body = tuplety(list(tvar("boundfv"), tvar("freefv")));
+  EXPECT_TRUE(tvarNames(Recursive::make("boundfv", body)) == toSet(str::strings("freefv")));
+  EXPECT_TRUE(tvarNames(Exists::make("freefv", body)) == toSet(str::strings("boundfv")));
+  EXPECT_TRUE(isMonoSingular(Exists::make("boundfv", arrayty(tvar("boundfv")))));
+  EXPECT_TRUE(Exists::make("boundfv", arrayty(tvar("boundfv")))->freeTVars.sharedWith(primty("int")->freeTVars));
+
+  // what is decoded shares in the same way: the description below is of the
+  // nested arrays above, with names of its own
+  using bytes = std::vector<unsigned char>;
+  auto raw = [](bytes* bs, const void* p, size_t n) {
+    const auto* b = reinterpret_cast<const unsigned char*>(p);
+    bs->insert(bs->end(), b, b + n);
+  };
+  auto tag  = [&](bytes* bs, int id) { raw(bs, &id, sizeof(id)); };
+  auto text = [&](bytes* bs, const std::string& s) { const size_t n = s.size(); raw(bs, &n, sizeof(n)); raw(bs, s.data(), n); };
+
+  bytes wide;
+  for (size_t i = 0; i < levels; ++i) {
+    tag(&wide, Array::type_case_id);
+  }
+  tag(&wide, TApp::type_case_id);
+  tag(&wide, Prim::type_case_id); text(&wide, "x"); wide.push_back(0);
+  raw(&wide, &vars, sizeof(vars));
+  for (size_t i = 0; i < vars; ++i) {
+    tag(&wide, TVar::type_case_id); text(&wide, "decodedfv" + str::from(i));
+  }
+  s0 = typeVarSetStats();
+  const MonoTypePtr decoded = decode(wide);
+  EXPECT_EQ(built(s0).sets, size_t(1));
+  EXPECT_EQ(built(s0).names, vars);
+  EXPECT_EQ(tvarNames(decoded).size(), vars);
+  EXPECT_TRUE(is<Array>(decoded) != nullptr);
+  EXPECT_TRUE(decoded->freeTVars.sharedWith(is<Array>(decoded)->type()->freeTVars));
+
+}
+
+// The sets of type variable names that types can't share are charged to a fixed
+// budget while a type description is decoded, and the description refused when
+// it is spent.
+TEST(TypeInf, DecodeBoundsTheTypeVariableSetsItBuilds) {
+  auto built = [](const TypeVarSetStats& since) {
+    TypeVarSetStats now = typeVarSetStats();
+    now.sets  -= since.sets;
+    now.names -= since.names;
+    return now;
+  };
+  using bytes = std::vector<unsigned char>;
+  auto raw = [](bytes* bs, const void* p, size_t n) {
+    const auto* b = reinterpret_cast<const unsigned char*>(p);
+    bs->insert(bs->end(), b, b + n);
+  };
+  auto tag  = [&](bytes* bs, int id) { raw(bs, &id, sizeof(id)); };
+  auto text = [&](bytes* bs, const std::string& s) { const size_t n = s.size(); raw(bs, &n, sizeof(n)); raw(bs, s.data(), n); };
+
+  // v0 -> (v1 -> (v2 -> ... -> ())): every level has one more name than the
+  // level inside it, so no two can share a set, and the names copied are the
+  // square of the levels. A few levels of that are an ordinary polymorphic type
+  auto chain = [&](const std::string& prefix, size_t n) {
+    bytes bs;
+    for (size_t i = 0; i < n; ++i) {
+      tag(&bs, Func::type_case_id);
+      tag(&bs, TVar::type_case_id); text(&bs, prefix + str::from(i));
+    }
+    tag(&bs, Prim::type_case_id); text(&bs, "unit"); bs.push_back(0);
+    return bs;
+  };
+  TypeVarSetStats s0 = typeVarSetStats();
+  const MonoTypePtr fn = decode(chain("chainfv", 40));
+  EXPECT_EQ(tvarNames(fn).size(), size_t(40));
+  EXPECT_EQ(built(s0).sets, size_t(39));
+  EXPECT_EQ(built(s0).names, size_t((40 * 41) / 2 - 1));
+
+  // many levels are refused, before more is built than the budget allows (each
+  // name in each set is charged 64 bytes and its length)
+  const std::string refusal = "bytes for the sets of type variable names";
+  auto refused = [&](const bytes& bs) {
+    std::string msg;
+    try {
+      decode(bs);
+    } catch (const std::exception& ex) {
+      msg = ex.what();
+    }
+    return msg.find(refusal) != std::string::npos;
+  };
+  s0 = typeVarSetStats();
+  EXPECT_TRUE(refused(chain("longchainfv", 600)));
+  EXPECT_TRUE(built(s0).names * 64 <= maxTypeVarSetBytes);
+
+  // the budget is not in proportion to the description, so making the
+  // description larger buys nothing
+  bytes padded = chain("paddedchainfv", 600);
+  padded.resize(padded.size() + (4 << 20), 0);
+  s0 = typeVarSetStats();
+  EXPECT_TRUE(refused(padded));
+  EXPECT_TRUE(built(s0).names * 64 <= maxTypeVarSetBytes);
+
+  // and a long name is charged at its length: 100 levels over a name of 100,000
+  // characters copy that name at each level
+  bytes longName;
+  for (size_t i = 0; i < 100; ++i) {
+    tag(&longName, Func::type_case_id);
+    tag(&longName, TVar::type_case_id); text(&longName, "longnamefv" + str::from(i));
+  }
+  tag(&longName, TVar::type_case_id); text(&longName, std::string(100000, 'v'));
+  s0 = typeVarSetStats();
+  EXPECT_TRUE(refused(longName));
+  EXPECT_TRUE(built(s0).sets <= maxTypeVarSetBytes / 100000);
+
+  // a refusal leaves nothing behind for the next description (one that is new
+  // to the type memo, so that its sets are built, and charged to a full budget:
+  // 150 levels take most of one)
+  s0 = typeVarSetStats();
+  EXPECT_EQ(tvarNames(decode(chain("nextchainfv", 150))).size(), size_t(150));
+  EXPECT_EQ(built(s0).sets, size_t(149));
+
+}
+
+TEST(TypeInf, ReductionBoundsTheTypeVariableSetsItBuilds) {
+  // a type-level application is reduced by substituting into the function's
+  // body, which builds the body's types again around the argument: 60 levels
+  // that each add a name, around an argument of 2,000 names, are 60 sets of
+  // 2,000 names and more. That is charged as decoding it would be, wherever the
+  // reduction starts (here, from asking for the type's size)
+  const std::string refusal = "bytes for the sets of type variable names";
+  MonoTypes wideArgs;
+  for (size_t i = 0; i < 2000; ++i) {
+    wideArgs.push_back(tvar("reducedfv" + str::from(i)));
+  }
+  MonoTypePtr fbody = tvar("x");
+  for (size_t i = 0; i < 60; ++i) {
+    fbody = Func::make(tvar("reducedchainfv" + str::from(i)), fbody);
+  }
+  const MonoTypePtr app = tapp(TAbs::make(str::strings("x"), fbody), list(tapp(primty("x"), wideArgs)));
+  const TypeVarSetStats s0 = typeVarSetStats();
+  std::string rmsg;
+  try {
+    sizeOf(app);
+  } catch (const std::exception& ex) {
+    rmsg = ex.what();
+  }
+  EXPECT_TRUE(rmsg.find(refusal) != std::string::npos);
+  EXPECT_TRUE((typeVarSetStats().names - s0.names) * 64 <= maxTypeVarSetBytes);
+
+  // the same function applied to a type of few names reduces as ever
+  const MonoTypePtr smallApp = tapp(TAbs::make(str::strings("x"), fbody), list(arrayty(tvar("reducedfv0"))));
+  EXPECT_EQ(sizeOf(smallApp), 8U);
+
+  // types made any other way are not charged
+  MonoTypePtr byHand = primty("unit");
+  for (size_t i = 0; i < 300; ++i) {
+    byHand = Func::make(tvar("byhandfv" + str::from(i)), byHand);
+  }
+  EXPECT_EQ(tvarNames(byHand).size(), size_t(300));
 }
 
 TEST(TypeInf, DecodeRejectsDeeplyNestedDescriptions) {

@@ -393,12 +393,76 @@ peers, below), and where the decoded type is then walked:
    * - Laying out a type (its size and alignment)
      - 200 levels in one layout (``maxLayoutNesting`` in
        ``lib/hobbes/lang/type.C``)
+   * - Sets of type variable names built while ``hobbes::decode`` reads one
+       type description, or while one type-level application is reduced
+     - 1 MiB (``maxTypeVarSetBytes`` in ``hobbes/lang/type.H``), charging 64
+       bytes and its length for each name in each set; a type that needs
+       more throws ``std::runtime_error``
+   * - A type shown in an error about its size, layout, members or reduction
+       (``hobbes::showBounded``)
+     - 1,000 nodes, else the type is described and not shown; and 65,536
+       bytes, else the text is cut there and ends ``...``
 
 The first of these bounds the functions in ``hobbes/reflect.H`` and nothing
 else: a ``ty::desc`` built by hand in C++ deeper than the limit is refused by
 all of them, but letting go of it still recurs once per level (it is a chain
 of ``std::shared_ptr``), so a description built a million levels deep can run
 the stack out when it is destroyed. ``ty::decode`` never makes one.
+
+Every type holds the set of names of the type variables free in it, and
+shares that set with the part that already has all of those names (an array
+with its element type, a record with its one polymorphic field, and every
+type without type variables with every other). A set is built only where the
+parts differ, or a name is bound. The budget above is for those: a description
+of ``w0 -> (w1 -> (w2 -> ...))`` adds a name at each level, so each level needs
+its own set and the names copied are the square of the levels. About 170 such
+levels fit, or 13 levels around 1,000 other names; types made by the parser or
+by type inference are not charged, and neither is anything without type
+variables, which is every type of a stored or sent value. The budget is a
+constant so that padding a description buys nothing. It is per description:
+a consumer that reads many should refuse a type with type variables when it
+has no use for one. ``hog`` does for a statement's type
+(``hobbes::whyNotPlainData``): it refuses a type variable anywhere in it, a
+type function, and an application of anything but a named type function to
+all of its arguments. A named type function's argument names stand for types
+in its own body and nowhere else, as they do when it is reduced: not in the
+body of another named function applied there, and not in the representation
+of a named type mentioned there. That leaves
+the body of a named type function, where the function's own argument names
+can still need a set at each level, within the budget for each statement.
+
+Types are shared in memory, so a type that a type-level application reduced
+to can be a few records that print at gigabytes, which is why those errors
+do not print a type unconditionally. That is a change to the text of those
+errors only (the cut is made between characters of UTF-8 text); ``show`` and
+``MonoType::show`` print a type in full, as before.
+
+What ``show`` prints for a type has changed in two cases that were wrong. A
+type function prints its body as it is, under the names its arguments have
+(``\x.[x]``, which printed as ``\x.[a]``). And type variables that are
+already called ``a``, ``b``, ..., ``t0``, ``t1``, ... are no longer renamed
+into one another: the renaming to those names is applied in one step, so
+``{ x:b, y:c, z:d }`` prints as ``{ x:a, y:b, z:c }`` (it printed as
+``{ x:a, y:a, z:a }``), and simplifying a simplified type changes nothing.
+Variables that type inference makes are named as before. The same renaming
+is applied to the constraints an instance assumes before each is checked for
+satisfiability (``preds/class.C``), so one over ``b`` and ``c`` is now checked
+over two variables and not over one twice. An embedder that
+calls ``canonicalNameSubst`` itself has to apply the result with
+``substituteStep``, not ``substitute``; ``simplifyVarNames`` does.
+
+Type functions are still handled narrowly, and this is unchanged: the names
+in the body of a type function are not among a type's variables, so
+substitution leaves a type function as it is, ``show`` names the variables
+around one without regard to it (``(q * \x.[a])`` prints as
+``(a * \x.[a])``; likewise a variable can be given the name that an
+``exists`` or a recursive type binds, so ``exists a.(a * q)`` prints as
+``exists a.(a * a)``), and unification never looks inside one -- two type
+functions are the same type if they print the same. Since a body is no longer
+renamed when it is printed, two that differ only in a variable of their
+bodies (``\x.[.t5]`` and ``\x.[.t7]``, or ``\x.x`` and ``\x.y``) no
+longer unify, where they used to be taken as equal without those variables
+being made equal.
 
 Networking and RPC assume a trusted network
 -------------------------------------------

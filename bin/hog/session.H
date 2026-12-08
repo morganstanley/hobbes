@@ -41,7 +41,14 @@ inline bool isValidStatementName(const std::string& n) {
 // the FixedWidth instances in boot/read.hob, so a reader would check for fewer
 // bytes than it goes on to load from the transaction. And a file reference is
 // stored as a number here but loaded as a value of the type it refers to by
-// whoever reads the log, whatever that type is.
+// whoever reads the log, whatever that type is. A type with type variables
+// has no values to store either, and neither has a type function, or an
+// application of anything but a named type function to its arguments. They are
+// refused here rather than when storage is set up: an init message can declare
+// any number of statements, and a type with type variables may take up to
+// hobbes::maxTypeVarSetBytes for the sets of their names. (What is left of that
+// is a named type function whose body nests its own argument names, which is
+// held to the same budget for each statement.)
 
 // make a storage file (via appendStorageSession) and produce a function to write transactions into it
 // support optionally merging log session data where type structures are identical

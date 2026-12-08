@@ -58,7 +58,43 @@ private:
 public:
   // improves performance of identifying type variables and tgens
   using TypeVarNames = std::set<std::string>;
-  TypeVarNames freeTVars;
+
+  // the names of the type variables free in a type, read as the set they are
+  // (empty, size, find, count, begin/end, or the std::set itself).
+  //
+  // The set is shared rather than owned: a type with just the free variables
+  // of one of its parts (an array and its element type, say) holds that part's
+  // set, and every type without type variables holds the same empty one. With
+  // a copy in every type, the memory of a nested type was the product of its
+  // nesting and its variable names, where the bytes that describe it (a type
+  // description can come from a file or a network peer) are only their sum.
+  // A type's set is decided when the type is made and never changes.
+  class FreeTypeVarNames {
+  public:
+    using value_type     = TypeVarNames::value_type;
+    using const_iterator = TypeVarNames::const_iterator;
+    using iterator       = TypeVarNames::const_iterator;
+
+    FreeTypeVarNames(); // the empty set
+    explicit FreeTypeVarNames(const std::shared_ptr<const TypeVarNames>& ns) : ns(ns) { }
+
+    const TypeVarNames& names() const { return *this->ns; }
+    operator const TypeVarNames&() const { return *this->ns; }
+
+    bool           empty() const { return this->ns->empty(); }
+    size_t         size()  const { return this->ns->size(); }
+    const_iterator begin() const { return this->ns->begin(); }
+    const_iterator end()   const { return this->ns->end(); }
+    const_iterator find (const std::string& n) const { return this->ns->find(n); }
+    size_t         count(const std::string& n) const { return this->ns->count(n); }
+
+    // do two types hold one set (not just equal ones)?
+    bool sharedWith(const FreeTypeVarNames& rhs) const { return this->ns == rhs.ns; }
+    const std::shared_ptr<const TypeVarNames>& shared() const { return this->ns; }
+  private:
+    std::shared_ptr<const TypeVarNames> ns; // never null
+  };
+  FreeTypeVarNames freeTVars;
   int tgenCount;
 
   // improves performance of computing the memory size of a type
@@ -94,6 +130,31 @@ public:
 
 using MonoTypePtr = MonoType::ptr;
 using MonoTypes = std::vector<MonoTypePtr>;
+
+// Types share their sets of free type variable names (MonoType::freeTVars), and
+// a set is built only for a type whose parts can't supply one. While one type
+// description is decoded, or one type-level application reduced, the sets built
+// may take this much in all (64 bytes and its length for each name in each set),
+// and a type that needs more is refused with a std::runtime_error.
+//
+// Types that are decoded or reduced seldom have type variables at all:
+// constructing a compiler (which loads the Prelude) charges nothing, and the
+// most that one decode or reduction was charged in a run of the test suite as
+// it was before this budget's own tests were added was 325 bytes. The budget has
+// room for a type that introduces a type variable at each of about 170 nested
+// levels, or at each of 13 levels around 1,000 other names; any number of
+// levels can share one set of any size, and that is not charged.
+constexpr size_t maxTypeVarSetBytes = 1024 * 1024;
+
+// on the calling thread: how many sets of type variable names have been built
+// (not shared), how many names went into them, and the most that was charged
+// to one budget
+struct TypeVarSetStats {
+  size_t sets;
+  size_t names;
+  size_t maxBytesCharged;
+};
+TypeVarSetStats typeVarSetStats();
 
 inline std::ostream& operator<<(std::ostream& out, const MonoTypePtr& t) {
   t->show(out);
@@ -694,6 +755,14 @@ std::string show(const MonoType& e);
 std::string show(const MonoType* e);
 std::string show(const MonoTypePtr& e);
 
+// what show() prints, for an error message about a type that may have been read
+// from a file or a network peer: types are shared, so a small one can stand for
+// a term that prints at gigabytes. A term of more than a fixed number of nodes
+// is described rather than printed, and a long text is cut short (ending "...")
+std::string showBounded(const MonoType* e);
+std::string showBounded(const MonoTypePtr& e);
+std::string showBounded(const ConstraintPtr& e);
+
 str::seq showNoSimpl(const MonoTypes&);
 str::seq showNoSimpl(const Constraints&);
 std::string showNoSimpl(const PolyType& e);
@@ -963,6 +1032,13 @@ using TGenVarSet = std::set<int>;
 TGenVarSet tgenVars(const MonoTypePtr&);
 
 TVName        canonicalName(int v);
+
+// the renaming of a set of type variable names to canonical names (a, b, ...,
+// z, t0, t1, ...). Prefer simplifyVarNames, which makes and applies it. A
+// canonical name can be one of the names being renamed, so the renaming must be
+// applied in one simultaneous step, with substituteStep: applied to its fixed
+// point with substitute(), it takes distinct variables to one name and recurs
+// once per name along a run of such names.
 MonoTypeSubst canonicalNameSubst(const NameSet& ns);
 TVName        freshName();
 Names         freshNames(int vs);
@@ -1034,6 +1110,18 @@ bool embedsExpression(const MonoTypePtr&);
 //    any type at all to whoever loads it from the file
 //  * a function, an existential type, a recursive type or an opaque C++
 //    type, whose values are addresses in the memory of one process
+//  * a type variable (free, or the index of a quantified one), which no value
+//    has a layout for, wherever it is -- the body of a type function included,
+//    though a type function counts as having no type variables
+//  * a type function, or an application of anything but a named type function
+//    (a primitive whose representation is one, as 'penum' has) to as many
+//    arguments as it takes. Such an application is laid out as what it reduces
+//    to, so the function's body is looked at, with its argument names standing
+//    for types there
+// Types with type variables are what the budget maxTypeVarSetBytes is for, so a
+// consumer that reads many descriptions and refuses these is left with the
+// sets that the bodies of named type functions need for their own argument
+// names, each description still within that budget.
 // The representations of named types are looked at as well.
 std::string whyNotPlainData(const MonoTypePtr&);
 
@@ -1047,7 +1135,14 @@ MonoTypePtr   substitute(const MonoTypeSubst& s, const MonoType& mt);
 MonoTypePtr   substitute(const MonoTypeSubst& s, const MonoTypePtr& mt);
 MonoTypes     substitute(const MonoTypeSubst& s, const MonoTypes& ts);
 
-MonoTypePtr substituteStep(const MonoTypeSubst& s, const MonoTypePtr& mt);
+// one simultaneous step of a substitution: each variable is replaced by what
+// the substitution has for it, and the replacement is not substituted into
+MonoTypePtr   substituteStep(const MonoTypeSubst& s, const MonoTypePtr& mt);
+MonoTypePtr   substituteStep(const MonoTypeSubst& s, const MonoType& mt);
+MonoTypes     substituteStep(const MonoTypeSubst& s, const MonoTypes& ts);
+ConstraintPtr substituteStep(const MonoTypeSubst& s, const ConstraintPtr& p);
+Constraints   substituteStep(const MonoTypeSubst& s, const Constraints& cs);
+QualTypePtr   substituteStep(const MonoTypeSubst& s, const QualTypePtr& qt);
 
 PolyTypePtr generalize(const QualTypePtr& qt);
 

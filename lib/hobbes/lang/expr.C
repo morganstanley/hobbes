@@ -1145,11 +1145,12 @@ ExprPtr substitute(const VarMapping& vm, const ExprPtr& e, bool* mapped) {
 
 struct substTyF : public switchExprTyFn {
   const MonoTypeSubst& s;
-  substTyF(const MonoTypeSubst& s) : s(s) { }
+  bool                 step;
+  substTyF(const MonoTypeSubst& s, bool step = false) : s(s), step(step) { }
 
   QualTypePtr withTy(const QualTypePtr& qt) const override {
     if (qt) {
-      return substitute(this->s, qt);
+      return this->step ? substituteStep(this->s, qt) : substitute(this->s, qt);
     } else {
       return qt;
     }
@@ -1158,6 +1159,10 @@ struct substTyF : public switchExprTyFn {
 
 ExprPtr substitute(const MonoTypeSubst& s, const ExprPtr& e) {
   return switchOf(e, substTyF(s));
+}
+
+ExprPtr substituteStep(const MonoTypeSubst& s, const ExprPtr& e) {
+  return switchOf(e, substTyF(s, true));
 }
 
 struct isConstP : switchExprC<bool> {
