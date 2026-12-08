@@ -87,8 +87,26 @@ read (or compile) fails with an error at a fixed limit rather than running on:
 
    * - Limit
      - Default
-   * - Expression nesting, checked on every expression, definition, instance
-       member and quoted expression the parser returns
+   * - Expression and type nesting, checked on every expression, definition,
+       instance member and quoted expression the parser returns and on the
+       types in them, and on a type as it is made where one can be made
+       deeper than the text that describes it is nested: at each ``@?``, and
+       where a type alias is expanded (as it is read, for an alias the
+       compiler knows already, and when a module is compiled, for one it
+       defines). The two are counted together: the type an expression is
+       ascribed (``e :: T``) and the expression a type quotes add their
+       levels to those around them, and so does what a named type (``data``)
+       without parameters stands for, so that a chain of such definitions
+       adds up. Other type syntax is checked when the parse is over; until
+       then it is bounded only by the parser's own stack (10,000 symbols),
+       so a type can be a few thousand levels past the limit while it is
+       being read. Not bounded: an application of a named type that has
+       parameters, which is measured as written (its body or its argument,
+       whichever is deeper) but multiplies when it is unrolled; a type that
+       is computed while types are checked (a type-level function, a
+       constraint that rewrites a type); and a type that a C++ caller
+       defines directly. Some of what walks those has a limit of its own
+       (lowering to LLVM types does), and not all of it has been audited
      - 1,000 levels (``maxExprNestingDepth``)
    * - Terms in a regex literal
      - 1,000 as written, and 100,000 as expanded: a quantified group is
@@ -302,6 +320,18 @@ piece of source text can ask for, however many grammars it holds, and not how
 many grammars a compiler may read over its lifetime. These limits are on the
 reading and compiling side only; they do not make evaluating an expression
 cheap, or type-checking it safe (above).
+
+Within those limits, reading is meant to take time in proportion to the text.
+The bindings of a ``let`` or ``do`` and the selections of a comprehension
+(the nesting limit admits up to a thousand bindings in a row, or 250
+selections, which nest four levels each) are compiled as a
+whole, so that the expression under them is read once and not once for each
+binding. The exception is a binding whose pattern is large enough to be
+compiled into functions of its own (about a hundred match states), which is
+compiled around what follows it as before; a pattern like that takes a
+hundred levels of nesting or more, so the nesting limit admits about ten of
+them in a row. Reading that takes time in the product of two parts of its
+input is a defect in the same way that a crash is.
 
 Two more limits apply to data rather than source text. They are process-wide
 and set from C++ (``hobbes/hobbes.H``):

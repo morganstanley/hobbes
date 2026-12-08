@@ -309,11 +309,45 @@ Parsed runParserOnString(cc* c, int initTok, const char* s) {
 // a module's expressions get the same nesting bound as an expression read on
 // its own (see defReadExpr below): a definition's body, and the body of each
 // member of an instance, are the places a module holds an expression
+//
+// and so do the types it holds outside of any expression: a type definition,
+// a signature, the constraints and members of a class and the head of an
+// instance. (A type ascribed inside an expression is counted with it.)
+static void checkNestingDepth(const Constraints& cs) {
+  for (const auto& c : cs) {
+    if (c) {
+      for (const auto& t : c->arguments()) {
+        checkNestingDepth(t);
+      }
+    }
+  }
+}
+
+static void checkNestingDepth(const QualTypePtr& qt) {
+  if (qt) {
+    checkNestingDepth(qt->constraints());
+    checkNestingDepth(qt->monoType());
+  }
+}
+
 static void checkNestingDepth(const ModulePtr& m) {
   for (const auto& md : m->definitions()) {
     if (const MVarDef* vd = is<MVarDef>(md)) {
       checkNestingDepth(vd->varExpr());
+    } else if (const MTypeDef* td = is<MTypeDef>(md)) {
+      checkNestingDepth(td->type());
+    } else if (const MVarTypeDef* vtd = is<MVarTypeDef>(md)) {
+      checkNestingDepth(vtd->varType());
+    } else if (const ClassDef* cd = is<ClassDef>(md)) {
+      checkNestingDepth(cd->constraints());
+      for (const auto& mvtd : cd->members()) {
+        checkNestingDepth(mvtd->varType());
+      }
     } else if (const InstanceDef* id = is<InstanceDef>(md)) {
+      checkNestingDepth(id->constraints());
+      for (const auto& t : id->args()) {
+        checkNestingDepth(t);
+      }
       for (const auto& mvd : id->members()) {
         checkNestingDepth(mvd->varExpr());
       }
@@ -338,8 +372,16 @@ private:
   std::string previous;
 };
 
+// Each read opens a NestingDepthScope for the parse and the checks on what it
+// returns together: the grammar's actions measure types as they are made (see
+// boundedType in hexpr.y), and the checks here then meet the same types again
+// in every definition that mentions them. With the depths remembered, a type
+// is walked once for the read, and not once for each of those -- a module of
+// N definitions that each mention a named type of N fields would otherwise
+// take N*N steps to check.
 ModulePtr defReadModuleFile(cc* c, const std::string& file) {
   LOCK_PARSER;
+  NestingDepthScope depthsKnown;
 
   ModulePathScope modulePath(str::rsplit(file, "/").first);
   ModulePtr m = checkReturn(runParserOnFile(c, TPARSEMODULE, file).module);
@@ -349,6 +391,7 @@ ModulePtr defReadModuleFile(cc* c, const std::string& file) {
 
 ModulePtr defReadModule(cc* c, const char* text) {
   LOCK_PARSER;
+  NestingDepthScope depthsKnown;
 
   ModulePathScope modulePath("");
   ModulePtr m = checkReturn(runParserOnString(c, TPARSEMODULE, text).module);
@@ -362,6 +405,7 @@ ModulePtr defReadModule(cc* c, const std::string& text) {
 
 ExprDefn defReadExprDefn(cc* c, const std::string& expr) {
   LOCK_PARSER;
+  NestingDepthScope depthsKnown;
 
   ModulePathScope modulePath("");
   Parsed parsed = runParserOnString(c, TPARSEDEFN, expr.c_str());
@@ -373,6 +417,7 @@ ExprDefn defReadExprDefn(cc* c, const std::string& expr) {
 
 ExprPtr defReadExpr(cc* c, const std::string& expr) {
   LOCK_PARSER;
+  NestingDepthScope depthsKnown;
 
   ModulePathScope modulePath("");
   ExprPtr e = checkReturn(runParserOnString(c, TPARSEEXPR, expr.c_str()).expr);

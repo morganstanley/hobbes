@@ -120,12 +120,10 @@ PatternRows normPatternRules(PatternRows rs, const LexicalAnnotation& la) {
   return rs;
 }
 
+// (the bindings are compiled together rather than one at a time around the
+//  rest, which read the body once for every binding -- see compileLetMatch)
 Expr* compileNestedLetMatch(const LetBindings& bs, const ExprPtr& e, const LexicalAnnotation& la) {
-  ExprPtr r = e;
-  for (auto b = bs.rbegin(); b != bs.rend(); ++b) {
-    r = compileMatch(yyParseCC, list(b->second), list(PatternRow(list(b->first), r)), la);
-  }
-  return r->clone();
+  return compileLetMatch(yyParseCC, bs, e, la)->clone();
 }
 
 Expr* makeRefutablePatternFn(const Patterns& ps, const ExprPtr& e, const LexicalAnnotation& la) {
@@ -187,6 +185,46 @@ MonoTypePtr quotedExprType(Expr* e) {
   return TApp::make(primty("quote"), list(texpr(ep)));
 }
 
+// The parser's own stack bounds how deeply most type syntax can nest, since
+// each level of it is a symbol held there. Two things escape that, and made
+// types as deep as the text was long (or deeper), which the actions below
+// then walked by recursion while the parse was still under way -- to replace
+// aliases in a parenthesised type, to lay out a record, to print a quoted
+// expression -- and ran the stack out:
+//
+//  * 'T@?' is left-recursive, so each '@?' is reduced as it is read and
+//    'int@?@?...' nests a level for every two characters;
+//  * a type alias the compiler already knows stands for a type of any depth,
+//    and an alias with parameters multiplies: with 'type W a = a@?@?...',
+//    '(W (W (W int)))' is three times as deep as W.
+//
+// So a type is bounded where either of those makes one, by the limit that
+// expressions have (the two are levels of one nesting: see nestingDepth),
+// and before the type made is handed on. What an alias is applied to is
+// bounded before the alias is expanded as well, because expanding walks it.
+// Other type syntax (records, arrays, functions) is bounded only by the
+// parser's stack, which holds up to 10,000 symbols (YYMAXDEPTH), each of them
+// a level or two. So a type can still pass the limit by a few thousand levels
+// while it is being read, until the checks on what the parse returns see it
+// (see parser.C); the actions that build that syntax do not walk it.
+//
+// These run at every '@?' and every parenthesis, on types that contain the
+// ones measured a moment before, so the depths found are remembered for the
+// length of the read (the NestingDepthScope that each read opens: see
+// parser.C) and each check walks only what is new.
+MonoTypePtr boundedType(const MonoTypePtr& t) {
+  checkNestingDepth(t);
+  return t;
+}
+
+MonoTypePtr boundedFileRefTy(const MonoTypePtr& t) {
+  return boundedType(fileRefTy(t));
+}
+
+MonoTypePtr withoutTypeAliases(const MonoTypePtr& t) {
+  return boundedType(yyParseCC->replaceTypeAliases(boundedType(t)));
+}
+
 Expr* mkAIndex(const ExprPtr& arr, const ExprPtr& idx, const LexicalAnnotation& la) {
   return new AIndex(arr, fncall(var("arrayIndexFrom", la), list(idx), la), la);
 }
@@ -204,9 +242,9 @@ Expr* maybeArraySliceWithTime(const ExprPtr& e, const std::string& t, const Lexi
 
 MonoTypePtr monoTypeByName(const std::string& tn) {
   if (isPrimName(tn) || yyParseCC->isTypeAliasName(tn)) {
-    return yyParseCC->replaceTypeAliases(Prim::make(tn));
+    return withoutTypeAliases(Prim::make(tn));
   } else if (yyParseCC->isTypeName(tn)) {
-    return Prim::make(tn, yyParseCC->namedTypeRepresentation(tn));
+    return boundedType(Prim::make(tn, yyParseCC->namedTypeRepresentation(tn)));
   } else {
     return TVar::make(tn);
   }
@@ -231,7 +269,7 @@ MonoTypePtr tyAppFromConstraints(const Constraints& cs) {
     throw std::runtime_error("syntax error, expecting => after a list of type constraints");
   }
   const auto& c = *cs[0];
-  return yyParseCC->replaceTypeAliases(MonoTypePtr(TApp::make(monoTypeByName(c.name()), c.arguments())));
+  return withoutTypeAliases(MonoTypePtr(TApp::make(monoTypeByName(c.name()), c.arguments())));
 }
 
 MonoTypePtr makeTupleType(const MonoTypes& mts) {
@@ -1028,7 +1066,7 @@ qtype : cst "=>" l0mtype { $$ = new QualType(*$1, *$3); }
    no "=>" follows, so these mirror l0mtype/l1mtype with that constraint list as the head */
 pal1mtype: cst                 { try { $$ = autorelease(new MonoTypePtr(tyAppFromConstraints(*$1))); } catch (std::exception& ex) { throw annotated_error(m(@1), ex.what()); } }
          | pal1mtype "@" l1mtype { $$ = autorelease(new MonoTypePtr(fileRefTy(*$1, *$3))); }
-         | pal1mtype "@" "?"     { $$ = autorelease(new MonoTypePtr(fileRefTy(*$1))); }
+         | pal1mtype "@" "?"     { $$ = autorelease(new MonoTypePtr(boundedFileRefTy(*$1))); }
 
 pamtuplist: pal1mtype              { $$ = autorelease(new MonoTypes()); $$->push_back(*$1); }
           | pamtuplist "*" l1mtype { $$ = $1; $$->push_back(*$3); }
@@ -1084,10 +1122,10 @@ l0mtype: l0mtargl "->" l1mtype { $$ = autorelease(new MonoTypePtr(Func::make(tup
 l1mtype: id                                { $$ = autorelease(new MonoTypePtr(monoTypeByName(*$1))); }
        | "<" cppid ">"                     { $$ = autorelease(new MonoTypePtr(OpaquePtr::make(str::replace<char>(*$2, ".", "::"), 0, false))); }
        | "[" "]"                           { $$ = autorelease(new MonoTypePtr(Prim::make("[]"))); }
-       | "[" ltmtype "]"                   { try { $$ = autorelease(new MonoTypePtr(Array::make(yyParseCC->replaceTypeAliases(accumTApp(*$2))))); } catch (std::exception& ex) { throw annotated_error(m(@2), ex.what()); } }
+       | "[" ltmtype "]"                   { try { $$ = autorelease(new MonoTypePtr(Array::make(withoutTypeAliases(accumTApp(*$2))))); } catch (std::exception& ex) { throw annotated_error(m(@2), ex.what()); } }
        | "[" ":" l0mtype "|" tyind ":" "]" { $$ = autorelease(new MonoTypePtr(FixedArray::make(*$3, *$5))); }
        | "(" "->" ")"                      { $$ = autorelease(new MonoTypePtr(Prim::make("->"))); }
-       | "(" ltmtype ")"                   { try { $$ = autorelease(new MonoTypePtr(clone(yyParseCC->replaceTypeAliases(accumTApp(*$2))))); } catch (std::exception& ex) { throw annotated_error(m(@2), ex.what()); } }
+       | "(" ltmtype ")"                   { try { $$ = autorelease(new MonoTypePtr(clone(withoutTypeAliases(accumTApp(*$2))))); } catch (std::exception& ex) { throw annotated_error(m(@2), ex.what()); } }
        | "{" mreclist "}"                  { $$ = autorelease(new MonoTypePtr(makeRecType(*$2))); }
        | "|" mvarlist "|"                  { $$ = autorelease(new MonoTypePtr(makeVarType(*$2))); }
        | "|" mpvarlist "|"                 { $$ = autorelease(new MonoTypePtr(makePVarType(*$2, m(@2)))); }
@@ -1096,7 +1134,7 @@ l1mtype: id                                { $$ = autorelease(new MonoTypePtr(mo
        | "boolV"                           { $$ = autorelease(new MonoTypePtr($1 ? TLong::make(1) : TLong::make(0))); }
        | "exists" id "." l1mtype           { $$ = autorelease(new MonoTypePtr(Exists::make(*$2, *$4))); }
        | l1mtype "@" l1mtype               { $$ = autorelease(new MonoTypePtr(fileRefTy(*$1, *$3))); }
-       | l1mtype "@" "?"                   { $$ = autorelease(new MonoTypePtr(fileRefTy(*$1))); }
+       | l1mtype "@" "?"                   { $$ = autorelease(new MonoTypePtr(boundedFileRefTy(*$1))); }
        | "^" id "." l1mtype                { $$ = autorelease(new MonoTypePtr(Recursive::make(*$2, *$4))); }
        | "stringV"                         { $$ = autorelease(new MonoTypePtr(TString::make(str::unescape(str::trimq(*$1))))); }
        | "`" l0expr "`"                    { $$ = autorelease(new MonoTypePtr(quotedExprType($2))); }

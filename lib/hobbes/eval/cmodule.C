@@ -94,7 +94,31 @@ void import(cc *e, const std::string &mname) {
 
 // replace type variable references with expanded aliases or opaque definitions
 // as necessary
+//
+// Expanding an alias can make a type far deeper than anything written: an
+// alias stands for a type of any depth within the nesting limit, and one with
+// parameters multiplies ('type W a = a@?@?...' applied to itself eight times
+// is eight times as deep as W). The parser bounded what was written, and
+// everything after this walks what it expands to by recursion. So the same
+// limit is applied here (see checkNestingDepth in lang/expr.H): to what an
+// alias is applied to, before it is expanded, since expanding walks that; to
+// what it expands to; and to each type and expression as a whole once its
+// definitions have been applied.
+//
+// A module names the same types over and over, so the depths measured are
+// remembered while it is compiled (the NestingDepthScope in compile, below),
+// and a check walks only what is new to it.
 ExprPtr applyTypeDefns(const ModulePtr &, cc *, const ExprPtr &);
+
+static const MonoTypePtr &boundedAppliedType(const MonoTypePtr &t) {
+  checkNestingDepth(t);
+  return t;
+}
+
+static const ExprPtr &boundedAppliedExpr(const ExprPtr &x) {
+  checkNestingDepth(x);
+  return x;
+}
 
 struct appTyDefnF : public switchTyFn {
   ModulePtr m;
@@ -136,7 +160,11 @@ struct appTyDefnF : public switchTyFn {
     if (!f) {
       f = switchOf(ap->fn(), *this);
     }
-    return e->replaceTypeAliases(TApp::make(f, switchOf(ap->args(), *this)));
+    MonoTypes args = switchOf(ap->args(), *this);
+    for (const auto &arg : args) {
+      boundedAppliedType(arg);
+    }
+    return boundedAppliedType(e->replaceTypeAliases(TApp::make(f, args)));
   }
 
   MonoTypePtr with(const TExpr *x) const override {
@@ -149,7 +177,7 @@ MonoTypePtr applyTypeDefns(const ModulePtr &m, cc *e, const MonoTypePtr &t) {
   if (ua != e->unappTyDefns.end())
     return ua->second;
 
-  MonoTypePtr r = switchOf(t, appTyDefnF(m, e));
+  MonoTypePtr r = boundedAppliedType(switchOf(t, appTyDefnF(m, e)));
   e->unappTyDefns[t] = r;
   return r;
 }
@@ -183,7 +211,8 @@ struct appTyDefnEF : public switchExprTyFn {
   }
 };
 ExprPtr applyTypeDefns(const ModulePtr &m, cc *e, const ExprPtr &x) {
-  return switchOf(x, appTyDefnEF(m, e));
+  // (the types ascribed in an expression count with its own levels)
+  return boundedAppliedExpr(switchOf(x, appTyDefnEF(m, e)));
 }
 
 struct appTyDefnMF : public switchMDefTyFn {
@@ -988,6 +1017,7 @@ static bool safeInEffect(const ModulePtr& m) {
 
 void compile(cc *e, const ModulePtr &m, std::function<bool()> stopFn) {
   ScopedModuleOptions _opts(e, m);
+  NestingDepthScope depthsKnown;
 
   for (const auto& tmd : m->definitions()) {
     if (stopFn()) {
