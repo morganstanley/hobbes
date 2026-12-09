@@ -17,7 +17,9 @@
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <streambuf>
 #include <unordered_map>
+#include <vector>
 
 namespace hobbes {
 
@@ -241,7 +243,7 @@ void TEnv::alias(const std::string& tn, const MonoTypePtr& t) {
     auto ta = this->typeAliases.find(tn);
     if (ta != this->typeAliases.end()) {
       if (!(*ta->second == *t)) {
-        throw std::runtime_error("Can't redefine type alias " + tn + "=" + show(ta->second) + " to incompatible " + show(t));
+        throw std::runtime_error("Can't redefine type alias " + tn + "=" + showBounded(ta->second) + " to incompatible " + showBounded(t));
       }
     } else {
       this->typeAliases[tn] = t;
@@ -493,6 +495,177 @@ bool Constraint::operator==(const Constraint& rhs) const {
 ////////
 // monotypes
 ////////
+using TypeVarNamesPtr = std::shared_ptr<const MonoType::TypeVarNames>;
+
+// the set of every type without type variables (which is most types)
+static const TypeVarNamesPtr& noFreeTVars() {
+  static const TypeVarNamesPtr* x = new TypeVarNamesPtr(new MonoType::TypeVarNames());
+  return *x;
+}
+
+MonoType::FreeTypeVarNames::FreeTypeVarNames() : ns(noFreeTVars()) { }
+
+// Types share their sets of free variable names where they can (see
+// MonoType::freeTVars), but a type whose parts each have a name the others lack
+// needs a set of its own, and so does a type that binds one of its body's names.
+// Those sets can still add up to far more than the bytes that describe the type:
+// 'w0 -> (w1 -> (w2 -> ...))' has one more name at each level than at the level
+// inside it, so no two levels can share, and the names copied are the product of
+// the levels and the names where the description is their sum.
+//
+// So the sets built while one type description is decoded, or while one
+// type-level application is reduced (which substitutes into such a type and so
+// builds it again), are charged to a budget, and the type is refused when it is
+// spent. The budget is a constant: one in proportion to the size of the
+// description could be had for nothing, by padding it. Each name copied into a
+// set is charged roughly what the copy takes (typeVarSetNameCharge and its
+// length); the set of a type variable itself is not charged, as a description
+// has to spell each of those out.
+//
+// Types made any other way (by the parser, by type inference) are not charged,
+// and neither is a type without type variables, which is every type of a stored
+// or sent value.
+static const size_t typeVarSetNameCharge = 64;
+
+// (counted per thread, so that what one thread reads is what it built)
+static thread_local TypeVarSetStats typeVarSetsBuilt = {0, 0, 0};
+
+TypeVarSetStats typeVarSetStats() {
+  return typeVarSetsBuilt;
+}
+
+static thread_local size_t* typeVarSetBudget = nullptr;
+
+// the budget of the outermost decode or reduction on this thread, while it runs
+namespace {
+class typeVarSetBytesBudget {
+public:
+  typeVarSetBytesBudget() : bytes(maxTypeVarSetBytes), outermost(typeVarSetBudget == nullptr) {
+    if (this->outermost) {
+      typeVarSetBudget = &this->bytes;
+    }
+  }
+  ~typeVarSetBytesBudget() {
+    if (this->outermost) {
+      typeVarSetBudget = nullptr;
+
+      typeVarSetsBuilt.maxBytesCharged = std::max(typeVarSetsBuilt.maxBytesCharged, maxTypeVarSetBytes - this->bytes);
+    }
+  }
+  typeVarSetBytesBudget(const typeVarSetBytesBudget&) = delete;
+  typeVarSetBytesBudget& operator=(const typeVarSetBytesBudget&) = delete;
+private:
+  size_t bytes;
+  bool   outermost;
+};
+}
+
+// a set of names that no part of a type has already
+static TypeVarNamesPtr newFreeTVars(MonoType::TypeVarNames&& ns) {
+  if (ns.empty()) {
+    return noFreeTVars();
+  }
+  if (typeVarSetBudget != nullptr) {
+    size_t c = 0;
+    for (const auto& n : ns) {
+      c += typeVarSetNameCharge + n.size();
+    }
+    if (c > *typeVarSetBudget) {
+      *typeVarSetBudget = 0;
+      throw std::runtime_error(
+        "Type needs more than " + str::from(maxTypeVarSetBytes) + " bytes for the sets of type variable names "
+        "that its nested types can't share (a type that adds or binds a type variable at each of many levels?)"
+      );
+    }
+    *typeVarSetBudget -= c;
+  }
+  typeVarSetsBuilt.sets  += 1;
+  typeVarSetsBuilt.names += ns.size();
+  return TypeVarNamesPtr(new MonoType::TypeVarNames(std::move(ns)));
+}
+
+// does 'big' have every name of 'small'?
+static bool hasAllNames(const MonoType::TypeVarNames& big, const MonoType::TypeVarNames& small) {
+  if (small.size() > big.size()) {
+    return false;
+  }
+  // a lookup per name where 'small' is much the smaller, else one pass over both
+  size_t lg = 1;
+  for (size_t n = big.size(); n > 1; n >>= 1) { ++lg; }
+  if (small.size() * lg < big.size()) {
+    for (const auto& n : small) {
+      if (big.find(n) == big.end()) {
+        return false;
+      }
+    }
+    return true;
+  }
+  return std::includes(big.begin(), big.end(), small.begin(), small.end());
+}
+
+// the names free in any part of a type: the set of the part that has all of them
+// if there is one (only a largest part can), else a new set. Finding out costs no
+// more than the copies that every type used to make of its parts' sets.
+namespace {
+class freeTVarsIn {
+public:
+  freeTVarsIn& part(const MonoTypePtr& t) {
+    const TypeVarNamesPtr& ns = t->freeTVars.shared();
+    if (!ns->empty() && (this->sets.empty() || this->sets.back() != ns.get())) {
+      if (this->largest == nullptr || ns->size() > this->largest->size()) {
+        this->largest = ns;
+      }
+      this->sets.push_back(ns.get());
+    }
+    return *this;
+  }
+
+  freeTVarsIn& parts(const MonoTypes& ts) {
+    for (const auto& t : ts) {
+      part(t);
+    }
+    return *this;
+  }
+
+  MonoType::FreeTypeVarNames names() {
+    if (this->largest == nullptr) {
+      return MonoType::FreeTypeVarNames();
+    }
+
+    // (each distinct set is looked at once, however many parts hold it)
+    std::sort(this->sets.begin(), this->sets.end());
+    this->sets.erase(std::unique(this->sets.begin(), this->sets.end()), this->sets.end());
+
+    for (const MonoType::TypeVarNames* p : this->sets) {
+      if (p != this->largest.get() && !hasAllNames(*this->largest, *p)) {
+        MonoType::TypeVarNames ns(*this->largest);
+        for (const MonoType::TypeVarNames* q : this->sets) {
+          if (q != this->largest.get()) {
+            ns.insert(q->begin(), q->end());
+          }
+        }
+        return MonoType::FreeTypeVarNames(newFreeTVars(std::move(ns)));
+      }
+    }
+    return MonoType::FreeTypeVarNames(this->largest);
+  }
+private:
+  // (the parts outlive this, and they hold their sets)
+  std::vector<const MonoType::TypeVarNames*> sets;
+  TypeVarNamesPtr                            largest;
+};
+}
+
+// the names free in a type that binds one
+static MonoType::FreeTypeVarNames freeTVarsWithout(const MonoTypePtr& ty, const std::string& bound) {
+  if (ty->freeTVars.count(bound) == 0) {
+    return ty->freeTVars;
+  }
+  MonoType::TypeVarNames ns(ty->freeTVars.names());
+  ns.erase(bound);
+  return MonoType::FreeTypeVarNames(newFreeTVars(std::move(ns)));
+}
+
 MonoType::MonoType(int cid) : cid(cid), tgenCount(0), memorySize(-1), memoryAlignment(-1), llvmTypeMemo{nullptr, nullptr} { }
 int MonoType::case_id() const { return this->cid; }
 MonoType::~MonoType() = default;
@@ -523,10 +696,11 @@ public:
   explicit typeTermMeasure(size_t sizeLimit) : sizeLimit(sizeLimit) { }
 
   // the number of nodes in the term, or sizeLimit if it has at least that many
-  size_t size(const MonoTypePtr& t) { return measure(t).size; }
+  size_t size(const MonoType* t) { return measure(t).size; }
+  size_t size(const MonoTypePtr& t) { return measure(t.get()).size; }
 
   // the depth of the term, as substitution recurs into it
-  unsigned int depth(const MonoTypePtr& t) { return measure(t).depth; }
+  unsigned int depth(const MonoTypePtr& t) { return measure(t.get()).depth; }
 
   unsigned int deepest(const MonoTypes& ts) {
     unsigned int d = 0;
@@ -561,32 +735,129 @@ private:
     MonoTypes with(const TExpr*       ) const override { return {}; }
   };
 
-  termMeasure measure(const MonoTypePtr& t) {
-    auto m = this->memo.find(t.get());
+  termMeasure measure(const MonoType* t) {
+    auto m = this->memo.find(t);
     if (m != this->memo.end()) {
       return m->second;
     }
     termMeasure r{1, 1};
-    for (const auto& c : switchOf(t, childrenF())) {
-      termMeasure cm = measure(c);
+    for (const auto& c : switchOf(*t, childrenF())) {
+      termMeasure cm = measure(c.get());
       r.size  = std::min(this->sizeLimit, r.size + cm.size);
       r.depth = std::max(r.depth, 1 + cm.depth);
     }
-    this->memo[t.get()] = r;
+    this->memo[t] = r;
     return r;
   }
 };
+
+// keeps the start of what is written to a stream, and fails the stream at the rest
+class textPrefixBuf : public std::streambuf {
+public:
+  explicit textPrefixBuf(size_t limit) : limit(limit) { }
+  const std::string& str() const { return this->text; }
+protected:
+  std::streamsize xsputn(const char* s, std::streamsize n) override {
+    const size_t k = std::min(this->limit - this->text.size(), static_cast<size_t>(n));
+    this->text.append(s, k);
+    return static_cast<std::streamsize>(k);
+  }
+  int_type overflow(int_type c) override {
+    if (traits_type::eq_int_type(c, traits_type::eof())) {
+      return traits_type::not_eof(c);
+    }
+    if (this->text.size() >= this->limit) {
+      return traits_type::eof();
+    }
+    this->text.push_back(traits_type::to_char_type(c));
+    return c;
+  }
+private:
+  size_t      limit;
+  std::string text;
+};
 }
 
-// a type to show in an error message, unless its term is too large to print
+// a type to show in an error message, unless its term is too large to print.
+//
+// The errors about the size and the layout of a type are raised for what a
+// type-level application reduced to as well as for what was described, and
+// types are shared: 16 applications that each double a record make 17 records
+// that print at 65,536 leaves. So no such error can show a type unconditionally,
+// and a term of more than maxShownTypeSize nodes is described rather than shown.
+//
+// A term of few nodes can still be long as text, where a type with a long name
+// is repeated in it (one 2,000,000-character field name, in 400 fields of a
+// record that an application made, is about 800 nodes), so only the first
+// maxShownTypeText characters are shown of a longer text, and "..." after them.
+// That is 64 characters for every node of the largest term shown; ordinary
+// types print at about a tenth of that.
 static const size_t maxShownTypeSize = 1000;
+static const size_t maxShownTypeText = 64 * 1024;
 
-static std::string showBounded(const MonoTypePtr& ty) {
-  if (typeTermMeasure(maxShownTypeSize + 1).size(ty) <= maxShownTypeSize) {
-    return show(ty);
-  } else {
-    return "a type whose term has more than " + str::from(maxShownTypeSize) + " nodes";
+template <typename ShowF>
+  static std::string showBoundedText(size_t termSize, const ShowF& showF) {
+    if (termSize > maxShownTypeSize) {
+      return "a type whose term has more than " + str::from(maxShownTypeSize) + " nodes";
+    }
+    textPrefixBuf text(maxShownTypeText);
+    std::ostream  out(&text);
+    showF(out);
+    if (out.good()) {
+      return text.str();
+    }
+
+    // the text is cut at a byte, which may be inside a character of a name in
+    // UTF-8 (a lead byte says how many bytes follow it): leave out the part of
+    // a character that the cut left behind
+    std::string r = text.str();
+    for (size_t k = 1; k <= 4 && k <= r.size(); ++k) {
+      const auto c = static_cast<unsigned char>(r[r.size() - k]);
+      if ((c & 0xC0) != 0x80) {
+        const size_t len = c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : c >= 0xC0 ? 2 : 1;
+        if (len > k) {
+          r.resize(r.size() - k);
+        }
+        break;
+      }
+    }
+    return r + "...";
   }
+
+// the size of the term that the members of a record or variant make (up to one
+// past the largest that is shown)
+template <typename Members>
+  static size_t termSize(const Members& ms) {
+    typeTermMeasure term(maxShownTypeSize + 1);
+    size_t n = 1;
+    for (const auto& m : ms) {
+      n = std::min(maxShownTypeSize + 1, n + term.size(m.type));
+    }
+    return n;
+  }
+
+std::string showBounded(const MonoType* ty) {
+  return showBoundedText(
+    typeTermMeasure(maxShownTypeSize + 1).size(ty),
+    [ty](std::ostream& out) { simplifyVarNames(*ty)->show(out); }
+  );
+}
+
+std::string showBounded(const MonoTypePtr& ty) {
+  return showBounded(ty.get());
+}
+
+std::string showBounded(const ConstraintPtr& c) {
+  typeTermMeasure term(maxShownTypeSize + 1);
+  size_t n = 1;
+  for (const auto& ty : c->arguments()) {
+    n = std::min(maxShownTypeSize + 1, n + term.size(ty));
+  }
+  if (n > maxShownTypeSize) {
+    // (the constraint's name is still worth saying)
+    return c->name() + " over types whose terms have more than " + str::from(maxShownTypeSize) + " nodes";
+  }
+  return showBoundedText(n, [&c](std::ostream& out) { simplifyVarNames(c)->show(out); });
 }
 
 // laying out a type recurs into the types it holds inline, and those are reduced
@@ -747,7 +1018,7 @@ MonoTypePtr Prim::make(const std::string& nm, const MonoTypePtr& t) {
 
 Prim::Prim(const std::string& nm, const MonoTypePtr& t) : nm(nm), t(t) {
   if (t) {
-    this->freeTVars = t->freeTVars;
+    this->freeTVars = t->freeTVars; // (shared, as below)
     this->tgenCount = t->tgenCount;
   }
 }
@@ -781,7 +1052,7 @@ MonoTypePtr TVar::make(const std::string& nm) {
 }
 
 TVar::TVar(const std::string& nm) : nm(nm) {
-  this->freeTVars.insert(nm);
+  this->freeTVars = FreeTypeVarNames(TypeVarNamesPtr(new TypeVarNames({nm})));
 }
 
 const std::string& TVar::name() const { return this->nm; }
@@ -814,8 +1085,14 @@ MonoTypePtr TAbs::make(const str::seq& targns, const MonoTypePtr& b) {
 TAbs::TAbs(const str::seq& targns, const MonoTypePtr& b) : targns(targns), b(b) {
 }
 
+// The body is printed in place, as every other type prints its parts. It used to
+// be printed with hobbes::show() into a string of its own and copied from there,
+// so n nested abstractions copied the body's text n times, and each such show
+// renamed the body's free variables but not the argument names in front of it:
+// '\x.[x]' printed as '\x.[a]'.
 void TAbs::show(std::ostream& out) const {
-  out << "\\" << (this->targns.empty() ? "()" : str::cdelim(this->targns, " ")) << "." << hobbes::show(this->b);
+  out << "\\" << (this->targns.empty() ? "()" : str::cdelim(this->targns, " ")) << ".";
+  this->b->show(out);
 }
 
 const str::seq&    TAbs::args() const { return this->targns; }
@@ -845,7 +1122,7 @@ MonoTypePtr TApp::make(const MonoTypePtr& f, const MonoTypes& targs) {
 }
 
 TApp::TApp(const MonoTypePtr& f, const MonoTypes& targs) : f(f), targs(targs) {
-  this->freeTVars = setUnion(f->freeTVars, tvarNames(targs));
+  this->freeTVars = freeTVarsIn().part(f).parts(targs).names();
   this->tgenCount = std::max<int>(f->tgenCount, tgenSize(targs));
 }
 
@@ -870,7 +1147,7 @@ MonoTypePtr FixedArray::make(const MonoTypePtr& ty, const MonoTypePtr& len) {
 }
 
 FixedArray::FixedArray(const MonoTypePtr& ty, const MonoTypePtr& len) : ty(normIfOpaquePtr(ty)), len(len) {
-  this->freeTVars = setUnion(ty->freeTVars, len->freeTVars);
+  this->freeTVars = freeTVarsIn().part(ty).part(len).names();
   this->tgenCount = std::max<int>(ty->tgenCount, len->tgenCount);
 }
 
@@ -882,7 +1159,7 @@ long FixedArray::requireLength() const {
   if (const TLong* sz = is<TLong>(this->len)) {
     return sz->value();
   } else {
-    throw std::runtime_error("Cannot determine length of array from non-fixed length: " + hobbes::show(this->len));
+    throw std::runtime_error("Cannot determine length of array from non-fixed length: " + showBounded(this->len));
   }
 }
 
@@ -1054,18 +1331,20 @@ bool Variant::isSum() const {
 Variant::Variant(const Members& ms) : payloadSizeM(-1), ms(ms) {
   std::set<std::string> cnames;
 
+  // (the members' type variables are gathered once, as in Record::Record)
+  freeTVarsIn ftvs;
   for (const Member& m : ms) {
-    // accumulated in place: a union into a fresh set copies everything gathered
-    // so far, quadratic in the number of members (see Record::Record)
-    this->freeTVars.insert(m.type->freeTVars.begin(), m.type->freeTVars.end());
+    ftvs.part(m.type);
     this->tgenCount = std::max<int>(this->tgenCount, m.type->tgenCount);
     
     if (!isHiddenCtorName(m.selector) && !cnames.insert(m.selector).second) {
-      std::ostringstream ss;
-      showFull(ms, ss);
-      throw std::runtime_error("Can't construct variant with duplicate constructor name '" + m.selector + "': " + ss.str());
+      throw std::runtime_error(
+        "Can't construct variant with duplicate constructor name '" + m.selector + "': " +
+        showBoundedText(termSize(ms), [&ms](std::ostream& out) { showFull(ms, out); })
+      );
     }
   }
+  this->freeTVars = ftvs.names();
 }
 
 void Variant::show(std::ostream& out) const {
@@ -1084,7 +1363,7 @@ const MonoTypePtr& Variant::payload(const std::string& selector) const {
   if (const Member* m = mmember(selector)) {
     return m->type;
   } else {
-    throw std::runtime_error("No selector named '" + selector + "' in the variant '" + hobbes::show(this) + "'.");
+    throw std::runtime_error("No selector named '" + selector + "' in the variant '" + showBounded(this) + "'.");
   }
 }
 
@@ -1095,7 +1374,7 @@ unsigned int Variant::index(const std::string& selector) const {
       return i;
     }
   }
-  throw std::runtime_error("No selector named '" + selector + "' in the variant '" + hobbes::show(this) + "'.");
+  throw std::runtime_error("No selector named '" + selector + "' in the variant '" + showBounded(this) + "'.");
 }
 unsigned int Variant::id(const std::string& selector) const {
   for (const auto &m : this->ms) {
@@ -1103,7 +1382,7 @@ unsigned int Variant::id(const std::string& selector) const {
       return m.id;
     }
   }
-  throw std::runtime_error("No selector named '" + selector + "' in the variant '" + hobbes::show(this) + "'.");
+  throw std::runtime_error("No selector named '" + selector + "' in the variant '" + showBounded(this) + "'.");
 }
 
 const Variant::Member* Variant::mmember(const std::string& selector) const {
@@ -1191,7 +1470,7 @@ unsigned int Variant::size() const {
       std::runtime_error(
         "Variant size is out of range (" + str::from(sz) + " is greater than " +
         str::from(std::numeric_limits<unsigned int>::max()) + "): " +
-        hobbes::show(static_cast<const MonoType*>(this))
+        showBounded(this)
       );
   }
   return static_cast<unsigned int>(sz);
@@ -1232,19 +1511,21 @@ MonoTypePtr Record::make(const Members& ms) {
 
 Record::Record(const Record::Members& tms) : ms(tms), maxFieldAlignmentM(-1) {
   std::set<std::string> fnames;
+  freeTVarsIn ftvs;
 
   for (const Member& m : ms) {
     if (!isHiddenFieldName(m.field) && !fnames.insert(m.field).second) {
       throw std::runtime_error("Can't construct record with duplicate field name '" + m.field + "': " + showRecord(tms));
     }
 
-    // accumulated in place: a union into a fresh set copies everything gathered
-    // so far, so a record of n members with a type variable each (a tuple
-    // pattern of n variables) took time quadratic in n -- OSS-Fuzz 585817239,
-    // a 126,800-wide tuple pattern, ran for minutes
-    this->freeTVars.insert(m.type->freeTVars.begin(), m.type->freeTVars.end());
+    // gathered once, below: a union into a fresh set per member copies
+    // everything gathered so far, so a record of n members with a type variable
+    // each (a tuple pattern of n variables) took time quadratic in n --
+    // OSS-Fuzz 585817239, a 126,800-wide tuple pattern, ran for minutes
+    ftvs.part(m.type);
     this->tgenCount = std::max<int>(this->tgenCount, m.type->tgenCount);
   }
+  this->freeTVars = ftvs.names();
 
   if (isMonoSingular(this)) {
     this->ams = withExplicitPadding(this->ms);
@@ -1552,10 +1833,10 @@ void Record::showRecord(std::ostream& out, const Record::Members& ms) {
   }
 }
 
+// (for error messages, about members that needn't make a record yet: bounded as
+// showBounded() bounds a type)
 std::string Record::showRecord(const Members& ms) {
-  std::ostringstream ss;
-  showRecord(ss, ms);
-  return ss.str();
+  return showBoundedText(termSize(ms), [&ms](std::ostream& out) { showRecord(out, ms); });
 }
 
 void Record::show(std::ostream& out) const {
@@ -1572,7 +1853,7 @@ const MonoTypePtr& Record::member(const std::string& mn) const {
   }
 
   // try to make a helpful error message out of this
-  std::string tdesc = hobbes::show(this);
+  std::string tdesc = showBounded(this);
   static const size_t truncTyLen = 40;
   if (tdesc.size() < truncTyLen) {
     throw std::runtime_error("Field '" + mn + "' does not exist in type: " + tdesc);
@@ -1640,7 +1921,7 @@ MonoTypePtr Func::make(const MonoTypePtr& aty, const MonoTypePtr& rty) {
 }
 
 Func::Func(const MonoTypePtr& aty, const MonoTypePtr& rty) : aty(aty), rty(rty) {
-  this->freeTVars = setUnion(aty->freeTVars, rty->freeTVars);
+  this->freeTVars = freeTVarsIn().part(aty).part(rty).names();
   this->tgenCount = std::max<int>(aty->tgenCount, rty->tgenCount);
 }
 
@@ -1668,7 +1949,7 @@ MonoTypePtr Exists::make(const std::string& tname, const MonoTypePtr& bty) {
 }
 
 Exists::Exists(const std::string& tname, const MonoTypePtr& bty) : tname(tname), bty(bty) {
-  this->freeTVars = setDifference(bty->freeTVars, tname);
+  this->freeTVars = freeTVarsWithout(bty, tname);
   this->tgenCount = bty->tgenCount;
 }
 
@@ -1686,7 +1967,7 @@ MonoTypePtr Recursive::make(const std::string& tname, const MonoTypePtr& bty) {
 }
 
 Recursive::Recursive(const std::string& tname, const MonoTypePtr& bty) : tname(tname), bty(bty) {
-  this->freeTVars = setDifference(bty->freeTVars, tname);
+  this->freeTVars = freeTVarsWithout(bty, tname);
   this->tgenCount = bty->tgenCount;
 }
 
@@ -1824,7 +2105,7 @@ MonoTypePtr lookupFieldType(const MonoTypePtr& mt, const std::string& fieldName)
   if (auto* rt = is<Record>(mt)) {
     return rt->member(fieldName);
   } else {
-    throw std::runtime_error("Cannot index field '" + fieldName + "' in non-record type: " + show(mt));
+    throw std::runtime_error("Cannot index field '" + fieldName + "' in non-record type: " + showBounded(mt));
   }
 }
 
@@ -2182,8 +2463,69 @@ struct findNotPlainData : public walkTy {
     if (v->name() == "fileref") {
       note("a file reference");
     }
-    if (v->representation() && this->prims.insert(v).second) {
-      switchOf(v->representation(), *this);
+    if (v->representation()) {
+      // (a named type function that is applied is looked at where it is
+      // applied, below; one that is met here is not applied)
+      if (is<TAbs>(v->representation()) != nullptr) {
+        note("a type function");
+      }
+      // (reduction never substitutes inside a named type's representation, so
+      // no argument name of a function it is mentioned in stands for a type
+      // there: it is looked at with none bound, wherever it is first met)
+      if (this->prims.insert(v).second) {
+        std::set<std::string> none;
+        this->bound.swap(none);
+        switchOf(v->representation(), *this);
+        this->bound.swap(none);
+      }
+    }
+    return unitv;
+  }
+
+  // A type variable has no values, and neither has a type function, which also
+  // counts as having no type variables whatever its body says (so the question
+  // can't be put to the type as a whole). The one use that data has for either
+  // is a named type function applied to all of its arguments -- 'penum', or
+  // the 'darray' of db/file.C -- which is laid out as what it reduces to: its
+  // body is looked at, with its argument names standing for types there.
+  // Only its own: reduction substitutes for them in the body and never inside
+  // the representation of another named type that the body mentions, so in
+  // the body of a function applied in there, this one's argument names are
+  // type variables like any other.
+  mutable std::set<std::string> bound;
+  UnitV with(const TVar* v) const override {
+    if (this->bound.find(v->name()) == this->bound.end()) {
+      note("a type variable");
+    }
+    return unitv;
+  }
+  UnitV with(const TGen*) const override {
+    note("a type variable");
+    return unitv;
+  }
+  UnitV with(const TAbs* v) const override {
+    note("a type function");
+    return walkTy::with(v);
+  }
+  UnitV with(const TApp* v) const override {
+    const Prim* fn = is<Prim>(v->fn());
+    const TAbs* f  = (fn != nullptr && fn->representation()) ? is<TAbs>(fn->representation()) : nullptr;
+    if (fn != nullptr && fn->name() == "fileref") {
+      note("a file reference");
+    }
+    if (f == nullptr || f->args().size() != v->args().size()) {
+      note("an application of something other than a named type function to its arguments");
+      return walkTy::with(v);
+    }
+
+    if (this->prims.insert(fn).second) {
+      std::set<std::string> own(f->args().begin(), f->args().end());
+      this->bound.swap(own);
+      switchOf(f->body(), *this);
+      this->bound.swap(own);
+    }
+    for (const auto& a : v->args()) {
+      switchOf(a, *this);
     }
     return unitv;
   }
@@ -2223,6 +2565,12 @@ struct findNotPlainData : public walkTy {
 }
 
 std::string whyNotPlainData(const MonoTypePtr& t) {
+  // (asked first, as it costs nothing to ask: what follows walks the type, and
+  // finds the type variables that a type function's body hides from this)
+  if (hasFreeVariables(t)) {
+    return "a type variable";
+  }
+
   findNotPlainData f;
   switchOf(t, f);
   return f.found;
@@ -2435,6 +2783,41 @@ MonoTypePtr substituteStep(const MonoTypeSubst& s, const MonoTypePtr& mt) {
   }
 }
 
+MonoTypePtr substituteStep(const MonoTypeSubst& s, const MonoType& mt) {
+  if (isMonoSingular(mt)) {
+    return clone(mt);
+  } else {
+    return switchOf(mt, substituteF(false, s));
+  }
+}
+
+MonoTypes substituteStep(const MonoTypeSubst& s, const MonoTypes& ts) {
+  MonoTypes r;
+  for (const auto &t : ts) {
+    r.push_back(substituteStep(s, t));
+  }
+  return r;
+}
+
+ConstraintPtr substituteStep(const MonoTypeSubst& s, const ConstraintPtr& p) {
+  return std::make_shared<Constraint>(p->name(), substituteStep(s, p->arguments()));
+}
+
+Constraints substituteStep(const MonoTypeSubst& s, const Constraints& cs) {
+  Constraints r;
+  for (const auto &c : cs) {
+    ConstraintPtr sc = substituteStep(s, c);
+    if (!in(sc, r)) {
+      r.push_back(sc);
+    }
+  }
+  return r;
+}
+
+QualTypePtr substituteStep(const MonoTypeSubst& s, const QualTypePtr& qt) {
+  return std::make_shared<QualType>(substituteStep(s, qt->constraints()), substituteStep(s, qt->monoType()));
+}
+
 MonoTypePtr substitute(const MonoTypeSubst& s, const MonoTypePtr& mt) {
   if (isMonoSingular(mt)) {
     return mt;
@@ -2485,12 +2868,32 @@ TVName canonicalName(int v) {
   }
 }
 
+// The i-th of the names (in their order) is renamed to the i-th canonical name.
+// A canonical name can itself be one of the names -- a type description read
+// from a file or from a network peer chooses its own names -- so this renaming
+// has to be applied in ONE simultaneous step (substituteStep, as the
+// simplifyVarNames functions do), never to its fixed point with substitute():
+// with 'c' renamed 'b' and 'b' renamed 'a', the fixed point takes both to 'a'
+// ('{x:b, y:c, z:d}' printed as '{x:a, y:a, z:a}'), and it follows a run of such
+// names ('t3' to 't2' to 't1' ...) once per name, from each name on it.
+//
+// Names that are already the first canonical names are left as they are, so
+// that simplifying a simplified type changes nothing (the names sort as text,
+// with 't10' before 't2', where the canonical names count).
 MonoTypeSubst canonicalNameSubst(const NameSet& ns) {
   MonoTypeSubst r;
+
+  bool canonical = true;
+  for (size_t i = 0; canonical && i < ns.size(); ++i) {
+    canonical = ns.find(canonicalName(static_cast<int>(i))) != ns.end();
+  }
+  if (canonical) {
+    return r;
+  }
+
   int v = 0;
   for (const auto &n : ns) {
     TVName cn = canonicalName(v);
-    // avoid making substitution cycles
     if (n != cn) {
       r[n] = TVar::make(cn);
     }
@@ -2502,14 +2905,14 @@ MonoTypeSubst canonicalNameSubst(const NameSet& ns) {
 QualTypePtr   simplifyVarNames(const PolyType&      t) { return simplifyVarNames(t.instantiate()); }
 QualTypePtr   simplifyVarNames(const PolyTypePtr&   t) { return simplifyVarNames(*t); }
 ConstraintPtr simplifyVarNames(const Constraint&    c) { return simplifyVarNames(std::make_shared<Constraint>(c)); }
-ConstraintPtr simplifyVarNames(const ConstraintPtr& c) { return substitute(canonicalNameSubst(tvarNames(c)), c); }
+ConstraintPtr simplifyVarNames(const ConstraintPtr& c) { return substituteStep(canonicalNameSubst(tvarNames(c)), c); }
 QualTypePtr   simplifyVarNames(const QualType&      t) { return simplifyVarNames(std::make_shared<QualType>(t.constraints(), t.monoType())); }
-QualTypePtr   simplifyVarNames(const QualTypePtr&   t) { return substitute(canonicalNameSubst(tvarNames(t)), t); }
-MonoTypePtr   simplifyVarNames(const MonoType&      t) { return substitute(canonicalNameSubst(tvarNames(t)), t); }
-MonoTypePtr   simplifyVarNames(const MonoTypePtr&   t) { return substitute(canonicalNameSubst(tvarNames(t)), t); }
+QualTypePtr   simplifyVarNames(const QualTypePtr&   t) { return substituteStep(canonicalNameSubst(tvarNames(t)), t); }
+MonoTypePtr   simplifyVarNames(const MonoType&      t) { return substituteStep(canonicalNameSubst(tvarNames(t)), t); }
+MonoTypePtr   simplifyVarNames(const MonoTypePtr&   t) { return substituteStep(canonicalNameSubst(tvarNames(t)), t); }
 
 MonoTypes simplifyVarNames(const MonoTypes& mts) {
-  return substitute(canonicalNameSubst(tvarNames(mts)), mts);
+  return substituteStep(canonicalNameSubst(tvarNames(mts)), mts);
 }
 
 // reduce types to their ultimate primitive representation
@@ -2571,6 +2974,9 @@ public:
 private:
   size_t work;
   bool   outermost;
+
+  // (what the reduction builds is bounded along with what it visits)
+  typeVarSetBytesBudget typeVarSets;
 };
 }
 
@@ -2676,12 +3082,12 @@ public:
     // than multiplied out into a wrapped-around answer
     const long len = v->requireLength();
     if (len < 0) {
-      throw std::runtime_error("Can't determine size of array of negative length: " + show(v));
+      throw std::runtime_error("Can't determine size of array of negative length: " + showBounded(v));
     }
 
     const nat esz = r(v->type());
     if (esz != 0 && static_cast<unsigned long>(len) > (std::numeric_limits<nat>::max() / esz)) {
-      throw std::runtime_error("Array size exceeds the maximum representable type size: " + show(v));
+      throw std::runtime_error("Array size exceeds the maximum representable type size: " + showBounded(v));
     }
     return static_cast<nat>(esz * static_cast<unsigned long>(len));
   }
@@ -2693,7 +3099,7 @@ public:
   nat with(const Recursive*   ) const override { return sizeof(void*); }
 
   [[noreturn]] nat with(const TAbs* v) const override {
-    throw std::runtime_error("Can't determine size of type abstraction: " + show(v));
+    throw std::runtime_error("Can't determine size of type abstraction: " + showBounded(v));
   }
 
   nat with(const TApp* v) const override {
@@ -2753,7 +3159,7 @@ public:
     if (hd != whole->fn()) {
       return r(tapp(hd, whole->args()));
     }
-    throw std::runtime_error("Can't determine size of monotype: " + show(whole));
+    throw std::runtime_error("Can't determine size of monotype: " + showBounded(whole));
   }
 
   // type-level values/expressions have no runtime content (they're equivalent to unit)
@@ -2846,7 +3252,7 @@ MonoTypePtr unroll(const MonoTypePtr& rty) {
     s[x->recTypeName()] = rty;
     return substituteStep(s, x->recType());
   } else {
-    throw std::runtime_error("Can't unroll non-recursive type: " + show(rty));
+    throw std::runtime_error("Can't unroll non-recursive type: " + showBounded(rty));
   }
 }
 

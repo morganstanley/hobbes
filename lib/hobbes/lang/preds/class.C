@@ -106,7 +106,7 @@ namespace {
         size_t root = instanceResolutionSizes.front();
         if (n > maxInstanceResolutionGrowth * root + instanceResolutionAllowance) {
           throw instance_resolution_depth_error(
-            "instance resolution for " + show(Constraint(tcname, tys)) + " asks about a type of " + str::from(n) +
+            "instance resolution for " + showBounded(std::make_shared<Constraint>(tcname, tys)) + " asks about a type of " + str::from(n) +
             " nodes, more than " + str::from(maxInstanceResolutionGrowth) + "x the " + str::from(root) +
             "-node request it is resolving (an instance whose context is larger than its head would do this)"
           );
@@ -114,7 +114,7 @@ namespace {
         this->grew = n > instanceResolutionSizes.back();
         if (this->grew && instanceResolutionGrowthSteps >= maxInstanceResolutionGrowthSteps) {
           throw instance_resolution_depth_error(
-            "instance resolution for " + show(Constraint(tcname, tys)) + " asks about a larger type than the step before it, for the " +
+            "instance resolution for " + showBounded(std::make_shared<Constraint>(tcname, tys)) + " asks about a larger type than the step before it, for the " +
             str::from(maxInstanceResolutionGrowthSteps + 1) + "th time (an instance whose context is larger than its head would do this)"
           );
         }
@@ -1025,11 +1025,12 @@ void TCInstanceFn::show(std::ostream& out) const {
   }
   MonoTypeSubst simpl = canonicalNameSubst(rnames);
 
-  out << "instance (" << str::cdelim(hobbes::showNoSimpl(substitute(simpl, this->reqs)), ", ") << ") => "
-      << this->tcname << " " << str::cdelim(hobbes::showNoSimpl(substitute(simpl, this->itys)), " ") << " where\n";
+  // (the renaming is applied in one step: see canonicalNameSubst)
+  out << "instance (" << str::cdelim(hobbes::showNoSimpl(substituteStep(simpl, this->reqs)), ", ") << ") => "
+      << this->tcname << " " << str::cdelim(hobbes::showNoSimpl(substituteStep(simpl, this->itys)), " ") << " where\n";
 
   for (const auto& mm : this->mmap) {
-    out << "  " << mm.first << " = " << hobbes::show(substitute(simpl, mm.second)) << "\n";
+    out << "  " << mm.first << " = " << hobbes::show(substituteStep(simpl, mm.second)) << "\n";
   }
 }
 

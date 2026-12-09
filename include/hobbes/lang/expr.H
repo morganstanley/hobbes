@@ -1135,6 +1135,9 @@ ExprPtr substitute(const VarMapping& vm, const ExprPtr& e, bool* mapped = nullpt
 // apply a type substitution across an expression
 ExprPtr substitute(const MonoTypeSubst& s, const ExprPtr& e);
 
+// (in one simultaneous step, as substituteStep applies one to a type)
+ExprPtr substituteStep(const MonoTypeSubst& s, const ExprPtr& e);
+
 // safely consume constants
 //   (if the set of constants is extended but functions on constants aren't extended, it will be a compile-error)
 template <typename T>
