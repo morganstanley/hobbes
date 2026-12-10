@@ -156,6 +156,39 @@ struct TypeVarSetStats {
 };
 TypeVarSetStats typeVarSetStats();
 
+// Reducing a type-level application substitutes its arguments into the body of
+// the type function applied, and the work of those substitutions is counted
+// against a budget: a unit for each node visited, and more for what a visit
+// copies besides (the names in the node, the text of an embedded expression,
+// the entries of the substitution itself, the names that a type function
+// binds), and a unit for each look at a type in measuring the function body
+// and the arguments before the substitution starts. A type whose reduction
+// needs more is refused with a std::runtime_error.
+//
+// The budget belongs to the outermost reduction on a thread (repType, or one
+// step of repTypeStep or of a translation to LLVM types), and the reductions
+// nested in it draw from it; all of the reductions made in decoding one type
+// description share one. It is not shared by the reductions that a layout
+// (sizeOf, alignment) or a translation makes one after another: each of those
+// has its own.
+//
+// Measured by logging what each budget had been charged when it finished, over
+// one run of the test suite (a Release build on macOS): outside of the tests
+// of the bounds on types themselves (the reduction, layout and decode bound
+// tests in test/TypeInf.C, and the TypeTranslation tests in test/Codegen.C)
+// the most that one budget was charged is 371 units, with every
+// compile of the prelude included.
+constexpr size_t maxReductionWork = 1000000;
+
+// instrumentation, as typeVarSetStats is: on the calling thread, what was
+// charged to the budget that finished last, and the most that was charged to
+// any one budget since the thread started (it is never reset)
+struct ReductionWorkStats {
+  size_t lastCharged;
+  size_t maxCharged;
+};
+ReductionWorkStats reductionWorkStats();
+
 inline std::ostream& operator<<(std::ostream& out, const MonoTypePtr& t) {
   t->show(out);
   return out;
@@ -1161,6 +1194,24 @@ MonoTypePtr repTypeStep(const MonoTypePtr&);
 
 // forget type aliases, determine a final reduced representation type (the fixed point of repTypeStep)
 MonoTypePtr repType(const MonoTypePtr&);
+
+// apply a type function to arguments, as one step of reducing the application
+// 'app' (named in the error if a bound is reached): the arguments are put in
+// place of the function's argument names in its body, within the bounds on
+// work (maxReductionWork), on nesting, and on the sets of type variable names
+// built (maxTypeVarSetBytes): those of the reduction that this is a step of,
+// or its own if it is made with no reduction around it. Unless
+// 'transitive' is false, an argument is itself substituted into where it is
+// put (as substitute does, and substituteStep does not).
+//
+// This is declared here for eval/ctype.C, which reduces applications as it
+// translates them (there is no header private to the library to put it in);
+// repType and repTypeStep are what to call otherwise. 'tf' and 'app' must not
+// be null (std::runtime_error if one is). The arguments need not be as many
+// as the function takes: they stand for the first of its argument names, or
+// the first of them do, as reduction has always had it (a function given too
+// few arguments keeps the rest of its names as variables in the result).
+MonoTypePtr applyTypeFnWithinBounds(const TAbs* tf, const MonoTypes& args, const MonoType* app, bool transitive = true);
 
 // simplify working with type structures lifting of C++ types
 inline MonoTypePtr primty(const char* x) {
