@@ -431,6 +431,27 @@ of a named type mentioned there. That leaves
 the body of a named type function, where the function's own argument names
 can still need a set at each level, within the budget for each statement.
 
+A description can give a named type a representation, and instances are found
+for a type by its name. Where a prelude instance casts a value to what the
+name stands for, ``decode`` holds the description to it: a ``bitvec`` is an
+array of bytes, a ``vector`` (a lifted ``std::vector``) can't be given a
+representation at all, a ``cseq`` is a type function of three arguments to a
+file reference, a ``penum`` is a type function to its first argument and is
+read only where it is applied to a whole number type and a variant of
+constructors without payloads, and a ``darray`` is a type function to an
+array that, applied, is an array of exactly the type it is applied to. (A
+``darray`` written over its element type, as ``darrayty`` used to write it,
+is read as one written over its argument's name, as the prelude and
+``darrayty`` write it, so that its layout follows its argument whatever the
+argument later becomes; unapplied, only the form over its argument's name
+is read.)
+Without the rule for ``darray``, one laid out as bytes and applied to an
+array of strings was read as strings by ``element`` and by
+comprehensions: bytes from a file or a log producer followed as pointers.
+``carray``, ``mseq`` and ``slmap`` are not held to the prelude's
+definitions, because their instances read a value's fields through whatever
+its representation is. A type defined by a C++ caller is not checked at all.
+
 Types are shared in memory, so a type that a type-level application reduced
 to can be a few records that print at gigabytes, which is why those errors
 do not print a type unconditionally. That is a change to the text of those

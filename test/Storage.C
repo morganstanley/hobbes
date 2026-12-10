@@ -5117,9 +5117,17 @@ TEST(Storage, OnlyTypesOfStoredValuesAreLoaded) {
   unstored.push_back(arrayty(tuplety(list(OpaquePtr::make("std::string", 8, true)))));
 
   // a darray is loaded as an array of its argument, by its name, whatever
-  // array a type description in a file says that it stands for
-  unstored.push_back(tapp(primty("darray", tabs(str::strings("x"), arrayty(lng))), list(stream)));
-  unstored.push_back(tapp(primty("darray", tabs(str::strings("x"), arrayty(fn))), list(lng)));
+  // array a type says that it stands for. (A description in a file can't say
+  // another: decode refuses it, so such a file's bindings are not read at all.)
+  MonoTypes mismatched;
+  mismatched.push_back(tapp(primty("darray", tabs(str::strings("x"), arrayty(lng))), list(stream)));
+  mismatched.push_back(tapp(primty("darray", tabs(str::strings("x"), arrayty(fn))), list(lng)));
+  for (const auto& m : mismatched) {
+    EXPECT_FALSE(isStorableType(m));
+    std::vector<unsigned char> enc;
+    encode(m, &enc);
+    EXPECT_EXCEPTION_MSG(decode(enc), std::runtime_error, "'darray'");
+  }
 
   std::string fname = mkFName();
   try {
