@@ -31,10 +31,15 @@ static bool decideTO(const TEnvPtr& tenv, Definitions* ds, const ConstraintPtr& 
   ExprPtr e;
   if (!decodeTO(c, &e, t1)) {
     return false;
-  } else if (!e->type()) {
-    e->type(unqualifyTypes(tenv, validateType(tenv, e, ds), ds)->type());
   }
-  *t0 = requireMonotype(e->type());
+
+  // The expression comes out of a type, where it is the same object for
+  // everyone who quotes this expression: in another scope, in another program,
+  // in another compiler in this process. So its type is not kept on it. A copy
+  // is typed for this environment each time, and the answer is the type of
+  // the expression here rather than wherever it was asked about first.
+  ExprPtr te(e->clone());
+  *t0 = requireMonotype(unqualifyTypes(tenv, validateType(tenv, te, ds), ds)->type());
   return true;
 }
 

@@ -1736,12 +1736,12 @@ TEST(TypeInf, DecodeAtTheNestingBoundFitsOnASmallStack) {
 
 // A type description can carry an expression (TExpr), and an encoded
 // expression can be annotated with a type at every node. Type-level
-// expressions are interned by their printed form, which leaves those
-// annotations out, so the expression decoded here is the one that a program
-// writing the same expression afterwards gets back out of its own types (a
-// file reference carries the expression that yields its file, and loads from
-// it are compiled from that). The types that a file or a peer annotated it
-// with must not come along with it.
+// expressions are interned by their structure, which leaves those
+// annotations out, so the type decoded here is the one that a program
+// writing the same expression afterwards gets (a file reference carries the
+// expression that yields its file, and loads from it are compiled from
+// that). The types that a file or a peer annotated it with must not come
+// along with it.
 TEST(TypeInf, DecodedTypeLevelExpressionsCarryNoTypes) {
   auto la = LexicalAnnotation::null();
 
@@ -1840,10 +1840,225 @@ TEST(TypeInf, DecodedTypeLevelExpressionsCarryNoTypes) {
   EXPECT_TRUE(inAnnotated->expr()->type() == QualTypePtr());
 }
 
+// [TExpr][length][expression]: a type description that quotes an expression,
+// put together by hand so that decoding it is what first makes the type
+static std::vector<unsigned char> describeQuoted(const ExprPtr& e) {
+  std::vector<uint8_t> ebs;
+  encode(e, &ebs);
+
+  const int    tag = TExpr::type_case_id;
+  const size_t len = ebs.size();
+  std::vector<unsigned char> enc(sizeof(tag) + sizeof(len));
+  memcpy(&enc[0], &tag, sizeof(tag));
+  memcpy(&enc[sizeof(tag)], &len, sizeof(len));
+  enc.insert(enc.end(), ebs.begin(), ebs.end());
+  return enc;
+}
+
+// Two expressions in types are the same type if they are the same expression,
+// and printing the same does not make them that. Each pair here prints alike
+// and used to be one type, holding whichever expression was made into a type
+// first -- which a type description read from a file or a peer could arrange
+// to be its own.
+TEST(TypeInf, TypeLevelExpressionsThatPrintAlikeAreDifferentTypes) {
+  auto la = LexicalAnnotation::null();
+
+  auto differ = [](const ExprPtr& a, const ExprPtr& b) {
+    if (show(a) != show(b)) { return false; } // (or the pair shows nothing)
+    MonoTypePtr ta = texpr(a);
+    MonoTypePtr tb = texpr(b);
+    const TExpr* ea = is<TExpr>(ta);
+    const TExpr* eb = is<TExpr>(tb);
+    return ta != tb && ea != nullptr && eb != nullptr &&
+           ea->expr().get() != eb->expr().get() &&
+           texpr(a) == ta && texpr(b) == tb &&     // (and each is found again
+           texpr(ExprPtr(a->clone())) == ta;       //  by another like it)
+  };
+
+  // a variable with a dot in its name, and a field access
+  EXPECT_TRUE(differ(var("idA.idB", la), ExprPtr(new Proj(var("idA", la), "idB", la))));
+
+  // an int and a double, and doubles past the sixth significant digit
+  EXPECT_TRUE(differ(ExprPtr(new Int(1, la)), ExprPtr(new Double(1.0, la))));
+  EXPECT_TRUE(differ(ExprPtr(new Double(0.1234567, la)), ExprPtr(new Double(0.12345674, la))));
+  EXPECT_TRUE(differ(
+    fncall(var("idScale", la), list(ExprPtr(new Double(1000000.2, la))), la),
+    fncall(var("idScale", la), list(ExprPtr(new Double(1000000.4, la))), la)
+  ));
+
+  // an ascribed type variable named like a primitive, and the primitive
+  EXPECT_TRUE(differ(assume(var("idX", la), tvar("int"), la), assume(var("idX", la), primty("int"), la)));
+
+  // ascribed opaque pointers to objects of different sizes
+  EXPECT_TRUE(differ(
+    assume(var("idP", la), OpaquePtr::make("idObject", 8,  true), la),
+    assume(var("idP", la), OpaquePtr::make("idObject", 16, true), la)
+  ));
+
+  // and a constant is the same one if it is the same bits: there is one type
+  // for a NaN however many times it is made, and zero is not negative zero
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  EXPECT_TRUE(texpr(ExprPtr(new Double(nan, la))) == texpr(ExprPtr(new Double(nan, la))));
+  EXPECT_TRUE(texpr(ExprPtr(new Double(0.0, la))) != texpr(ExprPtr(new Double(-0.0, la))));
+
+  // two that print alike do not unify either
+  {
+    cc c;
+    MonoTypeUnifier u(c.typeEnv());
+    EXPECT_EXCEPTION(mgu(texpr(var("idA.idB", la)), texpr(ExprPtr(new Proj(var("idA", la), "idB", la))), &u));
+  }
+}
+
+// The expression that a type holds is the type's own: a copy made with the
+// type, without the types that inference annotates, whoever made the type
+// first and whatever they do with their expression afterwards. A type is then
+// the same thing to a program whether or not a description (or another
+// program) made it earlier.
+TEST(TypeInf, ATypeLevelExpressionIsTheTypesOwnCopy) {
+  auto la = LexicalAnnotation::null();
+
+  ExprPtr rec = var("ownCopyRec", la);
+  ExprPtr prj(new Proj(rec, "feed", la));
+  rec->type(qualtype(primty("long")));
+  prj->type(qualtype(primty("long")));
+
+  MonoTypePtr  t  = texpr(prj);
+  const TExpr* te = is<TExpr>(t);
+  EXPECT_TRUE(te != nullptr);
+  EXPECT_TRUE(te->expr().get() != prj.get());
+  EXPECT_TRUE(te->expr()->type() == QualTypePtr());
+  const Proj* tprj = is<Proj>(te->expr());
+  EXPECT_TRUE(tprj != nullptr);
+  EXPECT_TRUE(tprj->record().get() != rec.get());
+  EXPECT_TRUE(tprj->record()->type() == QualTypePtr());
+
+  // changing the expression it was made from afterwards changes nothing
+  // about the type
+  is<Var>(rec)->value("ownCopyOther");
+  EXPECT_EQ(show(t), "ownCopyRec.feed");
+  EXPECT_TRUE(texpr(prj) != t);
+  EXPECT_TRUE(texpr(ExprPtr(new Proj(var("ownCopyRec", la), "feed", la))) == t);
+
+  // the type made from the type's own expression is that type, with the
+  // types that it ascribes (this is what copying a type does)
+  MonoTypePtr ascribing = texpr(assume(var("ownCopyX", la), arrayty(texpr(var("ownCopyY", la))), la));
+  const TExpr* ae = is<TExpr>(ascribing);
+  EXPECT_TRUE(ae != nullptr);
+  EXPECT_TRUE(ae->ascribesTypes());
+  EXPECT_TRUE(!te->ascribesTypes());
+  EXPECT_TRUE(texpr(ae->expr()) == ascribing);
+  EXPECT_TRUE(texpr(te->expr()) == t);
+  EXPECT_TRUE(clone(ascribing) == ascribing);
+
+  // a substitution for a type variable that the expression ascribes does not
+  // change the expression that the type holds, by itself or inside another
+  // type that the substitution does change
+  {
+    cc c;
+    MonoTypePtr open = texpr(assume(var("ownCopyZ", la), tvar("ownCopyTV"), la));
+    MonoTypeUnifier u(c.typeEnv());
+    mgu(tvar("ownCopyTV"), primty("int"), &u);
+    u.substitute(open);
+    u.substitute(tuplety(list(tvar("ownCopyTV"), open)));
+    EXPECT_EQ(show(open), "ownCopyZ::ownCopyTV");
+    EXPECT_TRUE(open == texpr(assume(var("ownCopyZ", la), tvar("ownCopyTV"), la)));
+    EXPECT_TRUE(open != texpr(assume(var("ownCopyZ", la), primty("int"), la)));
+    EXPECT_TRUE(u.substitute(t) == t);
+  }
+}
+
+// A description decoded before a program first writes an expression does not
+// decide what the program's expression is. Whether the description quotes
+// something that only prints like it, or the very same expression annotated
+// to its liking, the program's type holds what the program wrote and nothing
+// else, and it is the same type in either order.
+TEST(TypeInf, ADecodedExpressionDoesNotStandInForOneThatPrintsLikeIt) {
+  auto la = LexicalAnnotation::null();
+
+  // a variable named 'dsiMarket.feed', and 12.3456789 where the program has 12.3456701
+  MonoTypePtr theirVar   = decode(describeQuoted(var("dsiMarket.feed", la)));
+  MonoTypePtr theirConst = decode(describeQuoted(fncall(var("dsiScale", la), list(ExprPtr(new Double(12.3456789, la))), la)));
+  EXPECT_EQ(show(theirVar),   "dsiMarket.feed");
+  EXPECT_EQ(show(theirConst), "dsiScale(12.3457)");
+
+  ExprPtr myPrj(new Proj(var("dsiMarket", la), "feed", la));
+  ExprPtr myApp = fncall(var("dsiScale", la), list(ExprPtr(new Double(12.3456701, la))), la);
+  MonoTypePtr myPrjTy = texpr(myPrj);
+  MonoTypePtr myAppTy = texpr(myApp);
+  EXPECT_EQ(show(myPrjTy), show(theirVar));
+  EXPECT_EQ(show(myAppTy), show(theirConst));
+  EXPECT_TRUE(myPrjTy != theirVar);
+  EXPECT_TRUE(myAppTy != theirConst);
+
+  // what the program's types hold is what the program wrote (this is what is
+  // compiled for a file reference, and what is sent to a peer to evaluate)
+  const Proj* p = is<Proj>(is<TExpr>(myPrjTy)->expr());
+  EXPECT_TRUE(p != nullptr);
+  EXPECT_TRUE(is<Var>(p->record()) != nullptr);
+  const App* a = is<App>(is<TExpr>(myAppTy)->expr());
+  EXPECT_TRUE(a != nullptr && a->args().size() == 1);
+  const Double* d = is<Double>(a->args()[0]);
+  EXPECT_TRUE(d != nullptr);
+  EXPECT_TRUE(d->value() == 12.3456701);
+  EXPECT_TRUE(*is<TExpr>(myAppTy)->expr() == *myApp);
+
+  // the same expression is the same type, and survives a round trip as that
+  // type -- annotated by the description or not
+  ExprPtr annRec = var("dsiMarket", la);
+  annRec->type(qualtype(primty("long")));
+  ExprPtr annPrj(new Proj(annRec, "feed", la));
+  annPrj->type(qualtype(primty("long")));
+  EXPECT_TRUE(decode(describeQuoted(annPrj)) == myPrjTy);
+  EXPECT_TRUE(is<TExpr>(myPrjTy)->expr()->type() == QualTypePtr());
+
+  std::vector<unsigned char> enc;
+  encode(myAppTy, &enc);
+  EXPECT_TRUE(decode(enc) == myAppTy);
+
+  // and in the other order: a description decoded after the program wrote
+  // its expression does not become it either
+  ExprPtr laterPrj(new Proj(var("dsiLater", la), "feed", la));
+  MonoTypePtr laterTy = texpr(laterPrj);
+  EXPECT_TRUE(decode(describeQuoted(var("dsiLater.feed", la))) != laterTy);
+  EXPECT_TRUE(is<Proj>(is<TExpr>(laterTy)->expr()) != nullptr);
+}
+
+// The type of a quoted expression (TypeOf) is the type that it has where it
+// is asked about. It used to be kept on the expression inside the type, which
+// every compiler in the process shares, so the second compiler to quote a
+// name was told the type that the first had found for its own.
+TEST(TypeInf, TypeOfAQuotedExpressionIsNotSharedBetweenCompilers) {
+  cc a;
+  compile(&a, a.readModule(
+    "tofShared = 42\n"
+    "type TofA = (TypeOf `tofShared` x) => x\n"
+    "tofA :: TofA\n"
+    "tofA = 3\n"
+  ));
+  EXPECT_EQ(a.compileFn<int()>("tofA")(), 3);
+
+  cc b;
+  compile(&b, b.readModule(
+    "tofShared = 42L\n"
+    "type TofB = (TypeOf `tofShared` x) => x\n"
+    "tofB :: TofB\n"
+    "tofB = 3L\n"
+  ));
+  EXPECT_EQ(b.compileFn<long()>("tofB")(), 3L);
+
+  // (and the first is still told its own)
+  compile(&a, a.readModule(
+    "type TofA2 = (TypeOf `tofShared` x) => x\n"
+    "tofA2 :: TofA2\n"
+    "tofA2 = 4\n"
+  ));
+  EXPECT_EQ(a.compileFn<int()>("tofA2")(), 4);
+}
+
 // A quoted expression can hold a type that holds a quoted expression, and so
-// on, and each such level is copied out of the one around it and printed, with
+// on, and each such level is copied out of the one around it and walked, with
 // everything inside it, when it is decoded (the type is interned by the
-// printed form of its expression). Only the general nesting bound limited how
+// structure of its expression). Only the general nesting bound limited how
 // deep the two alternate, at about a thousand levels, each costing as much as
 // the whole description. How deeply they alternate has a much lower bound of
 // its own, whichever way the type gets into the expression.
@@ -1858,16 +2073,33 @@ TEST(TypeInf, DecodeBoundsQuotedExpressionsNestedInTypes) {
     }
     return ty;
   };
-  // the same nesting through the type annotated on a node, which is not
-  // printed (so each level has a name of its own to be interned by)
+  // The same nesting through the type annotated on a node. A type does not
+  // keep the annotations of its expression, so the encoder does not write
+  // this for any type there is; a description can say it all the same, and
+  // this one is put together as the encoder would write a node with its
+  // type: [the node][true][0 constraints][the type's description].
   auto annotated = [&la](size_t levels) {
-    MonoTypePtr ty = texpr(var("qna", la));
+    std::vector<unsigned char> desc = describeQuoted(var("qna", la));
     for (size_t i = 1; i < levels; ++i) {
-      ExprPtr v = var("qna" + str::from(i), la);
-      v->type(qualtype(ty));
-      ty = texpr(v);
+      std::vector<uint8_t> node;
+      encode(var("qna" + str::from(i), la), &node);
+      node.pop_back(); // (the 'false' that says the node has no type)
+
+      std::ostringstream ann;
+      encode(true, ann);
+      encode(static_cast<size_t>(0), ann);
+      encode(desc, ann);
+      const std::string annd = ann.str();
+      node.insert(node.end(), annd.begin(), annd.end());
+
+      const int    tag = TExpr::type_case_id;
+      const size_t len = node.size();
+      desc.assign(sizeof(tag) + sizeof(len), 0);
+      memcpy(&desc[0], &tag, sizeof(tag));
+      memcpy(&desc[sizeof(tag)], &len, sizeof(len));
+      desc.insert(desc.end(), node.begin(), node.end());
     }
-    return ty;
+    return desc;
   };
   auto roundTrip = [](const MonoTypePtr& ty) {
     std::vector<unsigned char> enc;
@@ -1898,8 +2130,7 @@ TEST(TypeInf, DecodeBoundsQuotedExpressionsNestedInTypes) {
   // the level around it, and are decoded and counted (or the same route one
   // level deeper would not be refused, below)
   {
-    std::vector<unsigned char> enc;
-    encode(annotated(maxDecodeQuoteNesting), &enc);
+    const std::vector<unsigned char> enc = annotated(maxDecodeQuoteNesting);
     const std::string text(enc.begin(), enc.end());
     EXPECT_TRUE(text.find("qna1") != std::string::npos);
     EXPECT_TRUE(text.find("qna2") != std::string::npos);
@@ -1911,7 +2142,7 @@ TEST(TypeInf, DecodeBoundsQuotedExpressionsNestedInTypes) {
   // one level past it is refused, by either way into the expression ...
   EXPECT_TRUE(refusal([&]() { roundTrip(ascribed(maxDecodeQuoteNesting + 1)); }).find(refused) != std::string::npos);
   EXPECT_EQ(decodeQuoteNestingDepth, 0U);
-  EXPECT_TRUE(refusal([&]() { roundTrip(annotated(maxDecodeQuoteNesting + 1)); }).find(refused) != std::string::npos);
+  EXPECT_TRUE(refusal([&]() { decode(annotated(maxDecodeQuoteNesting + 1)); }).find(refused) != std::string::npos);
   EXPECT_EQ(decodeQuoteNestingDepth, 0U);
 
   // ... and whether the description is of a type or of an expression that
@@ -1939,9 +2170,9 @@ TEST(TypeInf, DecodeBoundsQuotedExpressionsNestedInTypes) {
 // used to print the type into a string of its own and copy that to the stream,
 // and the type may quote an expression that has an assumption in it in turn:
 // what was innermost was then copied once for every level around it, each
-// time a quoted expression was printed -- and one is printed whenever its type
-// is made (TExpr::make). This counts what reaches the stream rather than
-// timing anything: no piece of it may be longer than the longest name.
+// time a quoted expression was printed. This counts what reaches the stream
+// rather than timing anything: no piece of it may be longer than the longest
+// name.
 namespace {
 class pieceSizes : public std::streambuf {
 public:

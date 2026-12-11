@@ -189,14 +189,10 @@ struct mtyLT : public switchType<bool> {
   bool with(const TExpr* v) const override {
     const auto* r = right<TExpr>();
 
-    // this may not be sound ...
-    if (v->expr().get() == r->expr().get()) {
-      return false;
-    } else if (*v->expr() == *r->expr()) {
-      return false;
-    } else {
-      return v->expr().get() < r->expr().get();
-    }
+    // a type holds its own copy of its expression, and two expressions that
+    // are the same are one type (TExpr::make): so different copies are
+    // different expressions, and their order is the order of the copies
+    return v->expr().get() < r->expr().get();
   }
 };
 

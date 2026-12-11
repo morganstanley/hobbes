@@ -1483,13 +1483,11 @@ void jitcc::forgetGlobalDecl(const std::string& vn) {
 llvm::Value* jitcc::compileAtGlobalScope(const ExprPtr& exp) {
   // An expression compiled this way comes out of a type (a file reference
   // carries the expression that yields its file), and the expression that a
-  // type holds is shared by everyone who writes one that prints the same
-  // (TExpr::make). So it need not be the node that was inferred with the
-  // program being compiled: it may have been read from a type description and
-  // never typed, or typed for another program or by another compiler, and code
-  // generated from its annotations would lay out the caller's data by somebody
-  // else's types. They are not used here -- a copy is typed for the global
-  // scope that it is compiled in.
+  // type holds is the type's own copy, the same for everyone who writes that
+  // expression (TExpr::make). It is not the node that was inferred with the
+  // program being compiled, and it carries no types: whatever is annotated on
+  // 'exp' is not used here either -- a copy is typed for the global scope
+  // that it is compiled in.
   ExprPtr gexp(exp->clone());
   try {
     Definitions ds;

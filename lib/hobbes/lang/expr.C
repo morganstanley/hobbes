@@ -1377,9 +1377,9 @@ using KnownTypeDepths = std::unordered_map<const MonoType*, std::pair<MonoTypePt
 // (see lang/expr.H), and how many terms have been walked to measure nesting.
 //
 // A type that quotes an expression is not remembered, nor is a type over one:
-// such a type is found by the expression's printed form, but the expression
-// inside it can be changed afterwards (its setters, the types inference
-// assigns), and a depth remembered for it could then be out of date. What
+// such a type is found by what its expression is made of, but nothing stops
+// the expression inside it from being changed afterwards (its setters), and
+// a depth remembered for it could then be out of date. What
 // else is under a type cannot change once the type is made.
 static thread_local KnownTypeDepths* knownTypeDepths    = nullptr;
 static thread_local size_t           nestingTermsWalked = 0;
@@ -2490,6 +2490,232 @@ void encode(const ExprPtr& e, std::vector<uint8_t>* d) {
 void decode(const std::vector<uint8_t>& d, ExprPtr* e) {
   stream::raw_istream<char> ds(d);
   return decode(e, ds);
+}
+
+// What identifies an expression inside a type (TExpr::make). It is written
+// from the expression's structure rather than from how the expression prints,
+// which says less than what it is made of: a variable whose name has a dot in
+// it prints as a field access does, a double prints six significant digits,
+// and the types an expression ascribes print without all that tells them
+// apart. So here every node writes its kind, every name its length, and every
+// constant its bytes (two doubles are the same constant if they are the same
+// bits), and a type that the expression ascribes ('e :: T') is written as the
+// type that it is: types are interned, so that is its address (and the
+// addresses of what its constraints are applied to). Those types are handed
+// back as well, every one whose address was written, for whoever keeps the
+// key to hold on to -- an address only identifies a type for as long as the
+// type is alive. (The types themselves, not the qualified type that the
+// expression has them in: that one can be changed where it stands.)
+//
+// Not written: the type annotated on a node, which is what inference made of
+// the expression where somebody used it, and where in a source file the
+// expression was read from.
+namespace {
+struct identityOut {
+  std::string* key;
+  MonoTypes*   ascribed;
+
+  template <typename T>
+    void raw(const T& x) const { this->key->append(reinterpret_cast<const char*>(&x), sizeof(x)); }
+  void tag(int cid)                const { raw(cid); }
+  void count(size_t n)             const { raw(n); }
+  void name(const std::string& x)  const { count(x.size()); this->key->append(x); }
+  void type(const MonoTypePtr& t)  const { raw(reinterpret_cast<uintptr_t>(t.get())); this->ascribed->push_back(t); }
+  void type(const QualTypePtr& qt) const {
+    if (!qt) {
+      count(0);
+      return;
+    }
+    count(1 + qt->constraints().size());
+    for (const auto& c : qt->constraints()) {
+      name(c->name());
+      count(c->arguments().size());
+      for (const auto& a : c->arguments()) {
+        type(a);
+      }
+    }
+    type(qt->monoType());
+  }
+};
+
+struct exprIdentityF : public switchExpr<UnitV> {
+  identityOut out;
+  exprIdentityF(const identityOut& out) : out(out) { }
+
+  void sub(const ExprPtr& e) const {
+    if (e) {
+      switchOf(e, *this);
+    } else {
+      out.tag(-1);
+    }
+  }
+  void opt(const ExprPtr& e) const {
+    out.raw(static_cast<uint8_t>(e ? 1 : 0));
+    if (e) { sub(e); }
+  }
+  template <typename P>
+    UnitV constant(const P* v) const {
+      out.tag(P::type_case_id);
+      out.raw(v->value());
+      return unitv;
+    }
+
+  UnitV with(const Unit*)     const override { out.tag(Unit::type_case_id); return unitv; }
+  UnitV with(const Bool*   v) const override { out.tag(Bool::type_case_id); out.raw(static_cast<uint8_t>(v->value() ? 1 : 0)); return unitv; }
+  UnitV with(const Char*   v) const override { return constant(v); }
+  UnitV with(const Byte*   v) const override { return constant(v); }
+  UnitV with(const Short*  v) const override { return constant(v); }
+  UnitV with(const Int*    v) const override { return constant(v); }
+  UnitV with(const Int128* v) const override { return constant(v); }
+  UnitV with(const Long*   v) const override { return constant(v); }
+  UnitV with(const Float*  v) const override { return constant(v); }
+  UnitV with(const Double* v) const override { return constant(v); }
+
+  UnitV with(const Var* v) const override {
+    out.tag(Var::type_case_id);
+    out.name(v->value());
+    return unitv;
+  }
+
+  UnitV with(const Let* v) const override {
+    out.tag(Let::type_case_id);
+    out.name(v->var());
+    sub(v->varExpr());
+    sub(v->bodyExpr());
+    return unitv;
+  }
+
+  UnitV with(const LetRec* v) const override {
+    out.tag(LetRec::type_case_id);
+    out.count(v->bindings().size());
+    for (const auto& b : v->bindings()) {
+      out.name(b.first);
+      sub(b.second);
+    }
+    sub(v->bodyExpr());
+    return unitv;
+  }
+
+  UnitV with(const Fn* v) const override {
+    out.tag(Fn::type_case_id);
+    out.count(v->varNames().size());
+    for (const auto& vn : v->varNames()) {
+      out.name(vn);
+    }
+    sub(v->body());
+    return unitv;
+  }
+
+  UnitV with(const App* v) const override {
+    out.tag(App::type_case_id);
+    sub(v->fn());
+    out.count(v->args().size());
+    for (const auto& a : v->args()) {
+      sub(a);
+    }
+    return unitv;
+  }
+
+  UnitV with(const Assign* v) const override {
+    out.tag(Assign::type_case_id);
+    sub(v->left());
+    sub(v->right());
+    return unitv;
+  }
+
+  UnitV with(const MkArray* v) const override {
+    out.tag(MkArray::type_case_id);
+    out.count(v->values().size());
+    for (const auto& x : v->values()) {
+      sub(x);
+    }
+    return unitv;
+  }
+
+  UnitV with(const MkVariant* v) const override {
+    out.tag(MkVariant::type_case_id);
+    out.name(v->label());
+    sub(v->value());
+    return unitv;
+  }
+
+  UnitV with(const MkRecord* v) const override {
+    out.tag(MkRecord::type_case_id);
+    out.count(v->fields().size());
+    for (const auto& f : v->fields()) {
+      out.name(f.first);
+      sub(f.second);
+    }
+    return unitv;
+  }
+
+  UnitV with(const AIndex* v) const override {
+    out.tag(AIndex::type_case_id);
+    sub(v->array());
+    sub(v->index());
+    return unitv;
+  }
+
+  UnitV with(const Case* v) const override {
+    out.tag(Case::type_case_id);
+    sub(v->variant());
+    out.count(v->bindings().size());
+    for (const auto& b : v->bindings()) {
+      out.name(b.selector);
+      out.name(b.vname);
+      sub(b.exp);
+    }
+    opt(v->defaultExpr());
+    return unitv;
+  }
+
+  UnitV with(const Switch* v) const override {
+    out.tag(Switch::type_case_id);
+    sub(v->expr());
+    out.count(v->bindings().size());
+    for (const auto& b : v->bindings()) {
+      sub(b.value);
+      sub(b.exp);
+    }
+    opt(v->defaultExpr());
+    return unitv;
+  }
+
+  UnitV with(const Proj* v) const override {
+    out.tag(Proj::type_case_id);
+    sub(v->record());
+    out.name(v->field());
+    return unitv;
+  }
+
+  UnitV with(const Assump* v) const override {
+    out.tag(Assump::type_case_id);
+    sub(v->expr());
+    out.type(v->ty());
+    return unitv;
+  }
+
+  UnitV with(const Pack* v) const override {
+    out.tag(Pack::type_case_id);
+    sub(v->expr());
+    return unitv;
+  }
+
+  UnitV with(const Unpack* v) const override {
+    out.tag(Unpack::type_case_id);
+    out.name(v->varName());
+    sub(v->package());
+    sub(v->expr());
+    return unitv;
+  }
+};
+}
+
+void exprIdentity(const ExprPtr& e, std::string* key, MonoTypes* ascribed) {
+  identityOut out;
+  out.key      = key;
+  out.ascribed = ascribed;
+  exprIdentityF(out).sub(e);
 }
 
 // determine whether or not an expression is fully annotated everywhere with a singular type

@@ -725,16 +725,24 @@ class TExpr : public MonoTypeCase<TExpr> {
 public:
   void show(std::ostream&) const override;
 
+  // The type's own copy of the expression, which nobody else wrote and which
+  // is not annotated with types: it is the same expression whoever asks, so
+  // it is typed (in a copy) where it is used. It is not to be changed.
   const ExprPtr& expr() const;
 
   static const int type_case_id = 14;
 
   static MonoTypePtr make(const ExprPtr&);
+
+  // does the expression ascribe a type anywhere ('e :: T')? Substituting for
+  // type variables changes nothing about an expression that does not.
+  bool ascribesTypes() const;
 private:
-  ExprPtr e;
-  
+  ExprPtr   e;
+  MonoTypes ascribed; // (held, not read: see TExpr::make)
+
   friend class MonoType;
-  TExpr(const ExprPtr&);
+  TExpr(const ExprPtr&, const MonoTypes&);
 };
 
 template <typename Case>

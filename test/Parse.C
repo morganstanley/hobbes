@@ -1374,13 +1374,20 @@ TEST(Parse, KnownTypesAreMeasuredOnceForARead) {
     EXPECT_EQ(nestingTermsMeasured(), w3);
 
     // a type that quotes an expression is not remembered (nor is a type
-    // over one), because the expression can be changed after it is measured
+    // over one), because the expression can be changed after it is measured.
+    // (That is the type's own copy of it: changing the expression that the
+    // type was made from changes nothing about the type.)
     LexicalAnnotation la;
     App*        ap = new App(var("f", la), list(var("x", la)), la);
     ExprPtr     q(ap);
-    MonoTypePtr qt = arrayty(texpr(q));
+    MonoTypePtr qe = texpr(q);
+    MonoTypePtr qt = arrayty(qe);
     const size_t qd = nestingDepth(qt);
     ap->fn(fncall(var("g", la), list(var("h", la)), la));
+    EXPECT_EQ(nestingDepth(qt), qd);
+    App* held = is<App>(is<TExpr>(qe)->expr());
+    EXPECT_TRUE(held != nullptr && held != ap);
+    held->fn(fncall(var("g", la), list(var("h", la)), la));
     EXPECT_EQ(nestingDepth(qt), qd + 1);
   }
 }

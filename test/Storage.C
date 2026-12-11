@@ -1691,13 +1691,12 @@ TEST(Storage, StoredTypesWithEmbeddedExpressionsAreRefused) {
 }
 
 // A file is refused for a stored type with an expression in it only once that
-// type has been decoded, and decoding it interns the expression: by its
-// printed form, for everyone who writes the same one afterwards (TExpr::make).
-// An encoded expression has a type annotated on every node, which the printed
-// form leaves out, so what a refused file left behind used to be the
-// expression that a program's own file references were made with afterwards,
-// typed as the file liked. The expression is still left behind, but no types
-// with it.
+// type has been decoded, and decoding it interns the expression, for everyone
+// who writes the same one afterwards (TExpr::make). An encoded expression has
+// a type annotated on every node, and what a refused file left behind used to
+// be the expression that a program's own file references were made with
+// afterwards, typed as the file liked. The type is still left behind, but it
+// holds a copy of the expression that has no types.
 TEST(Storage, ARefusedFileLeavesNoTypesBehindOnItsExpressions) {
   auto la = LexicalAnnotation::null();
   std::string fname = mkFName();
@@ -1738,9 +1737,9 @@ TEST(Storage, ARefusedFileLeavesNoTypesBehindOnItsExpressions) {
 
 // A file reference carries the expression that yields its file, and a load
 // through it compiles that expression. The expression comes out of a type,
-// where it is shared by everyone who writes one that prints the same, so the
-// node that reaches the compiler need not be the one that was typed with the
-// program being compiled, and what is annotated on it cannot be what the load
+// where it is shared by everyone who writes the same one, so the node that
+// reaches the compiler is not the one that was typed with the program being
+// compiled, and what is annotated on any such node cannot be what the load
 // is compiled from: it is typed again, for the compiler's own globals, and has
 // to be a file there.
 //
@@ -1801,14 +1800,13 @@ TEST(Storage, FileReferencesAreCompiledWithTheProgramsOwnTypes) {
   }
 }
 
-// What is still shared is the expression itself: a decoded quoted expression
-// is interned by its printed form, and printing does not determine an
-// expression. A variable whose name has a dot in it prints like a field
-// access, so a description that quotes one, decoded before a program first
-// writes that field access, is what the program's file reference gets. A load
-// through it is then typed as what it is (a variable that nobody defined) and
-// refused; it is not compiled from anything the description said.
-TEST(Storage, ADecodedExpressionThatPrintsLikeAFileExpressionFailsClosed) {
+// A decoded quoted expression is not the expression of a program that merely
+// prints like it. A variable whose name has a dot in it prints like a field
+// access, and a type description that quotes one, decoded before a program
+// first wrote that field access, used to be what the program's file reference
+// was made with: the load through it was then typed as a variable that nobody
+// defined, and refused, for as long as anything held the description's type.
+TEST(Storage, ADecodedExpressionThatPrintsLikeAFileExpressionIsNotThatExpression) {
   auto la = LexicalAnnotation::null();
   std::string fname = mkFName();
   try {
@@ -1819,7 +1817,7 @@ TEST(Storage, ADecodedExpressionThatPrintsLikeAFileExpressionFailsClosed) {
     }
 
     // [TExpr][length][a variable named 'dfcMarket.feed'], put together by hand
-    // so that the decoder is the first to intern it
+    // so that the decoder is the first to make a type of it
     std::vector<uint8_t> ebs;
     encode(var("dfcMarket.feed", la), &ebs);
     const int    tag = TExpr::type_case_id;
@@ -1829,7 +1827,7 @@ TEST(Storage, ADecodedExpressionThatPrintsLikeAFileExpressionFailsClosed) {
     memcpy(&enc[sizeof(tag)], &len, sizeof(len));
     enc.insert(enc.end(), ebs.begin(), ebs.end());
 
-    MonoTypePtr theirs = decode(enc); // (held: the expression is shared for as long as its type is)
+    MonoTypePtr theirs = decode(enc); // (held throughout)
     const TExpr* te = is<TExpr>(theirs);
     EXPECT_TRUE(te != nullptr);
     EXPECT_TRUE(is<Var>(te->expr()) != nullptr);
@@ -1839,10 +1837,16 @@ TEST(Storage, ADecodedExpressionThatPrintsLikeAFileExpressionFailsClosed) {
     rc.define("dfcMarket", "{ feed = dfcFeed, sizes = 3L }");
     rc.define("dfcOther",  "{ feed = dfcFeed, sizes = 3L }");
 
-    // (compiled only) the same load through a record that no description
-    // named compiles; through the one that was named, it is refused
-    rc.compileFn<long()>("sum(load(dfcOther.feed.prices))");
-    EXPECT_EXCEPTION_MSG(rc.compileFn<long()>("sum(load(dfcMarket.feed.prices))"), std::exception, "Cannot type expression at global scope: dfcMarket.feed");
+    // the load through the record that the description named is the
+    // program's own, like the one through a record that it did not name
+    EXPECT_EQ(rc.compileFn<long()>("sum(load(dfcOther.feed.prices))")(),  101L + 102L + 103L);
+    EXPECT_EQ(rc.compileFn<long()>("sum(load(dfcMarket.feed.prices))")(), 101L + 102L + 103L);
+
+    // and the description's type is still what it was, and not the program's
+    EXPECT_TRUE(is<Var>(te->expr()) != nullptr);
+    MonoTypePtr mine = texpr(ExprPtr(new Proj(var("dfcMarket", la), "feed", la)));
+    EXPECT_EQ(show(mine), show(theirs));
+    EXPECT_TRUE(mine != theirs);
 
     unlink(fname.c_str());
   } catch (...) {

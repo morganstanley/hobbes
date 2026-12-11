@@ -173,12 +173,12 @@ Expr* makeProjSeq(Expr* rec, const str::seq& fields, const LexicalAnnotation& la
   return rec;
 }
 
-// a quoted expression becomes part of a type, and making that type prints
-// the expression (TExpr::make interns it by its printed form). That runs in
+// a quoted expression becomes part of a type, and making that type walks
+// the expression (TExpr::make interns it by its structure). That runs in
 // the parser action, before the nesting check readExpr/readModule apply to
 // what the parse returns (see parser.C), so it is applied here first: a
 // quoted expression that nests past the bound would otherwise run the stack
-// out in show() before the parse finished
+// out in that walk before the parse finished
 MonoTypePtr quotedExprType(Expr* e) {
   ExprPtr ep(e);
   checkNestingDepth(ep);

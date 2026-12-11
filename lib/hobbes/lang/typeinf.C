@@ -213,7 +213,11 @@ struct encodeCtorForm : public switchType<std::string> {
   }
 
   std::string with(const TExpr* v) const override {
-    return "expr:" + show(v);
+    // two of these unify only if they are the same type, and what they print
+    // as does not say that they are (see TExpr::make): this form has to be
+    // different for different expressions, which the type's address is for
+    // the types held while they are unified
+    return "expr:" + str::from(reinterpret_cast<uintptr_t>(v));
   }
 };
 
@@ -484,7 +488,17 @@ struct substituteInto : public switchTyFn {
 
   MonoTypePtr with(const TExpr* v) const override {
     markVisited mv(this->uty);
-    ExprPtr e = substitute(this->s, v->expr());
+
+    // The expression belongs to the type (to everyone who has that type), and
+    // substituting into an expression is done in place: so into a copy, which
+    // makes the type of whatever expression comes of it. All there is to
+    // substitute into is the types that the expression ascribes -- the type's
+    // copy has no others.
+    if (!v->ascribesTypes()) {
+      return TExpr::make(v->expr());
+    }
+    ExprPtr e(v->expr()->clone());
+    substitute(this->s, e);
     return MonoTypePtr(TExpr::make(e));
   }
 };
