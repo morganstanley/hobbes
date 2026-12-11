@@ -2751,11 +2751,11 @@ public:
   MonoTypePtr with(const TString*    v) const override { visit(v->value());   return switchTyFn::with(v); }
   MonoTypePtr with(const TLong*      v) const override { visit();             return switchTyFn::with(v); }
 
-  // A type-level expression is named by its printed form, and is printed to make
-  // it again (TExpr::make). How long that form is can't be known without printing
-  // it, so under a budget it is printed once more here to be counted -- and
-  // printing costs more for each byte than copying a name does, so it is counted
-  // in smaller pieces.
+  // A type-level expression is named by its structure, and all of it is walked
+  // to make its type again (TExpr::make). How much there is of it is measured
+  // here by how long it prints, so under a budget it is printed to be counted
+  // -- and that costs more for each byte than copying a name does, so it is
+  // counted in smaller pieces.
   MonoTypePtr with(const TExpr* v) const override {
     if (this->work != nullptr) {
       spend(1 + hobbes::show(v->expr()).size() / exprTextBytesPerWork);
