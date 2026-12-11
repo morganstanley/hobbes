@@ -516,19 +516,26 @@ only for a size of 0 that was worked out (and is kept on the type), and
 because of what it is (``hobbes::type_has_no_size``, which ``sizeOf`` throws
 for a type variable or a polytype argument, a type function, a primitive or
 an application that nothing gives a size to, an array whose length is not a
-number yet, a record with a member whose type is not known yet); any other
+number yet, a record whose offsets have not been determined); any other
 failure is thrown to whoever asked. Nothing is recorded about a type but its
-size. (A record with a type variable for a member used to have a size, worked
-out from offsets that had not been determined: ``(a * bool)`` had size 0, and
-was unit while types were inferred. It has none now.)
+size. (A record with a type variable for a member has no offsets until the
+variable is known, and used to have a size all the same, worked out from
+offsets that had not been determined: ``(a * bool)`` and ``(a * ())`` had
+size 0, and were unit while types were inferred. They have none now. A record
+made with its offsets given, as a decoded description can give them, is sized
+by them as it was, type variable or not.)
 
 So a type that can't be sized within a bound is no longer compiled as if it
 were not unit: ``toLLVM`` refuses it where it used to translate it. That
-takes a type whose size costs more than a whole budget or nests more than 200
-levels where its translation does not -- 999 applications of an alias for its
-argument (``\x.x``) nested in one another translated for 2,997 units, and
-are refused now because sizing them measures what is left of the argument at
-every level. Over one run of the test suite as it was before this change,
+takes a type that reaches one of the bounds on sizing where its translation
+reaches none of its own: 1,000 steps in one reduction, the work budget, or
+200 levels of layout. The first to be reached by applications of an alias
+for its argument (``\x.x``) nested in one another is the steps, at three a
+level: 300 levels are sized and translated, and from 334 levels to the 999
+that translation allows (2,997 units) they were translated and are refused
+now ("Type-level application does not reduce", or at 999 levels the work
+budget, which sizing spends first there because it measures what is left of
+the argument at every level). Over one run of the test suite as it was before this change,
 ``isUnit`` was asked 33,616 times about a type that could not be sized:
 33,610 times for a type variable, in a type that types were still being
 inferred for, and 6 times for a bound, all of them in the two tests of

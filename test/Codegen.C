@@ -251,6 +251,16 @@ TEST(Codegen, TypeTranslationNestingIsBounded) {
   // on what was sized before, so an answer given by it could change, and the
   // compiler has to get the same answer for a type each time it asks: the
   // question throws, and so does the translation that asks it.
+  //
+  // (Well short of that depth it is the steps of the reduction that run out,
+  // three to a level: 300 levels are sized and translated, and 400 are not,
+  // which translated before a type that couldn't be sized was refused.)
+  EXPECT_EXCEPTION_MSG(sizeOf(nestType(400, &inIdApp)), std::runtime_error, "does not reduce");
+  EXPECT_EXCEPTION_MSG(toLLVM(nestType(400, &inIdApp)), std::runtime_error, "does not reduce");
+  EXPECT_TRUE(toLLVM(arrayty(nestType(400, &inIdApp))) != nullptr);
+  EXPECT_TRUE(sizeOf(nestType(300, &inIdApp)) > 0);
+  EXPECT_TRUE(toLLVM(nestType(300, &inIdApp)) != nullptr);
+
   const MonoTypePtr idNest = nestType(n - 1, &inIdApp);
   EXPECT_EXCEPTION_MSG(sizeOf(idNest), std::runtime_error, "Type-level reduction visits more than");
   EXPECT_EXCEPTION_MSG(isUnit(idNest), std::runtime_error, "Type-level reduction visits more than");

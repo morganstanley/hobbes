@@ -1746,14 +1746,19 @@ unsigned int Record::size() const {
     return 0;
   }
 
-  // A record with a member whose type is not known yet has no layout (see
-  // withResolvedMemoryLayout: its offsets are left undetermined), and so no
-  // size. Worked out from those offsets it had one all the same, of 0 for
-  // '(a * bool)', which made that record unit while types were inferred, as
-  // no record that it could become is.
+  // A record whose offsets have not been determined has no layout, and so no
+  // size: withResolvedMemoryLayout leaves them undetermined where a member's
+  // type has a type variable in it (unless the record was made with its
+  // offsets given, as a decoded one can be: that one is sized by them, as it
+  // was). Worked out from undetermined offsets it had a size all the same, of
+  // 0 for '(a * bool)' and for '(a * ())', which made those records unit while
+  // types were inferred, as the first can never become.
+  //
+  // (asked on every "not unit yet" while types are inferred, so the message
+  // does not show the record: that walks every member)
   for (const auto& m : this->ms) {
     if (m.offset < 0) {
-      throw type_has_no_size("Can't determine size of record before the types of its members are known: " + showRecord(this->ms));
+      throw type_has_no_size("Can't determine size of a record before its layout is known (a member's type is not known yet)");
     }
   }
 

@@ -200,6 +200,14 @@ ReductionWorkStats reductionWorkStats();
 // not meant for embedders: it has to be a local variable, destroyed on the
 // thread that made it, and one held across unrelated work has all of that work
 // spend one budget.
+//
+// The thread remembers the outermost scope by the address of its budgets, so a
+// scope has to be left by returning or by an exception. Code that leaves one
+// with longjmp (as 'hi' leaves whatever is running when it is interrupted: see
+// interruptEval in bin/hi/main.C) leaves the thread pointing at a frame that
+// is gone, and later scopes on that thread take themselves to be inside it.
+// That was so of a reduction or a decode, and is now so of every layout and
+// translation.
 class TypeReductionWork {
 public:
   TypeReductionWork();
@@ -1412,8 +1420,8 @@ unsigned int sizeOf(const MonoTypePtr& mt);
 // What sizeOf throws for a type that has no size because of what it is: a type
 // variable or a polytype argument, a type function, a primitive or an
 // application that nothing gives a size to, an array whose length is not a
-// number yet. Whether a type has such a part where its size depends on it is a
-// function of the type alone.
+// number yet, a record whose offsets have not been determined. Whether a type
+// has such a part where its size depends on it is a function of the type alone.
 //
 // Every other failure to size a type is a plain std::runtime_error: a bound
 // that was reached (the nesting of a layout, the steps, nesting or work of a
@@ -1439,8 +1447,9 @@ public:
 // size (type_has_no_size, "not unit yet": a type with a type variable in it is
 // asked about while types are inferred). A type with a type variable in it can
 // still have a size, where the size does not depend on the variable (an array
-// '[a]' is a pointer, 'quote a' is nothing); a record has none until every
-// member's type is known. A type that could not be sized for any
+// '[a]' is a pointer, 'quote a' is nothing); a record has none until its
+// offsets are determined, which is when every member's type is known unless
+// it was made with its offsets given. A type that could not be sized for any
 // other reason has not been decided, and the exception is the caller's.
 inline bool isUnit(const MonoTypePtr& t) {
   try {
