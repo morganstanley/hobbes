@@ -154,13 +154,13 @@ TEST(Parse, PatternsBindingTooManyNamesAreRejected) {
 
 TEST(Parse, DeepQuotedExpressionsAreRejected) {
   // a quoted expression is folded into a type as it is parsed, and making
-  // that type prints the expression (TExpr::make interns it by its printed
-  // form) -- one stack frame per level, before the parse has returned
-  // anything the nesting bound could be checked on. That holds wherever a
-  // quote may appear: as an expression, and as a type in a module's type
-  // definition. The quote's expression is now bounded before the type is
-  // made; an unfixed build crashes in show() here rather than failing the
-  // test.
+  // that type walks the expression (TExpr::make interns it by its structure,
+  // and used to by printing it) -- one stack frame per level, before the
+  // parse has returned anything the nesting bound could be checked on. That
+  // holds wherever a quote may appear: as an expression, and as a type in a
+  // module's type definition. The quote's expression is now bounded before
+  // the type is made; an unfixed build crashes in that walk here rather than
+  // failing the test.
   std::string chain = "N";
   for (size_t i = 0; i < 150000; ++i) {
     chain += "<N";

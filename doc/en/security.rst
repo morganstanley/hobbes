@@ -877,8 +877,12 @@ untrusted wherever it came from: a file, a ``hog`` producer or an RPC peer.
   ``Cannot type expression at global scope`` or ``Not a file at global
   scope``. The type of a quoted expression (``TypeOf``) is likewise worked
   out where it is asked for, each time, and is not kept with the expression.
-  It has to be a closed type: an expression whose type has a type variable
-  left in it (``[]``, ``id``) is refused the first time it is looked at.
+  It has to be a closed type: for an expression whose type has a type
+  variable left in it (``[]``, ``id``) the constraint tells inference
+  nothing, and is refused when it comes to be resolved. A quoted expression
+  whose type depends on itself (a definition whose signature is ``TypeOf`` of
+  its own name, or two that quote each other) is an error, and so is a chain
+  of such dependencies more than 32 deep.
 
 Compressed series (``cseq``, ``hobbes/cfregion.H``) store counts that say how
 much to decode rather than where to read, so they are bounded by the bits

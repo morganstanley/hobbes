@@ -2032,9 +2032,10 @@ TEST(TypeInf, ADecodedExpressionDoesNotStandInForOneThatPrintsLikeIt) {
 // is shared). Unifying what it found with the constraint's type made every
 // pass of refinement report progress on variables that the next pass
 // replaced, up to the limit on passes: over a hundred thousand inferences to
-// refuse `[]`. Such a constraint is refused as it is on a first look. This
-// counts inferences rather than timing anything.
-TEST(TypeInf, TypeOfAnExpressionWithAnOpenTypeIsRefusedAtOnce) {
+// refuse `[]`. Refinement now reports no progress for such a constraint, and
+// it is refused when it comes to be resolved, as it was before the type
+// stopped being kept. This counts inferences rather than timing anything.
+TEST(TypeInf, TypeOfAnExpressionWithAnOpenTypeIsRefusedInAFewInferences) {
   auto inferencesToRefuse = [](const std::function<void(cc&)>& f) {
     cc c;
     const size_t i0 = TypeofP::inferences();
@@ -2075,6 +2076,99 @@ TEST(TypeInf, TypeOfAnExpressionWithAnOpenTypeIsRefusedAtOnce) {
   EXPECT_EQ(c.compileFn<long()>("length(tofClosedToo)")(), 1L);
   EXPECT_TRUE(TypeofP::inferences() - i0 > 0);
   EXPECT_TRUE(TypeofP::inferences() - i0 <= fewInferences);
+}
+
+// Typing a quoted expression to decide a TypeOf constraint can need the type
+// of something whose own signature has a TypeOf constraint, and that is typed
+// in turn. A signature that quotes its own name, or two that quote each
+// other, went round without end and ran the stack out. An expression that is
+// already being typed is refused, with an error.
+TEST(TypeInf, ATypeOfThatDependsOnItselfIsRefused) {
+  auto refusal = [](const std::string& module, size_t* inferences) {
+    cc c;
+    const size_t i0 = TypeofP::inferences();
+    std::string msg;
+    try {
+      compile(&c, c.readModule(module));
+    } catch (std::exception& ex) {
+      msg = ex.what();
+    }
+    *inferences = TypeofP::inferences() - i0;
+    return msg;
+  };
+
+  size_t self = 0;
+  EXPECT_TRUE(!refusal("tofSelf :: (TypeOf `tofSelf` x) => x\ntofSelf = 1\n", &self).empty());
+  EXPECT_TRUE(self <= 4); // (it is typed once, and refused on the way back in)
+
+  size_t mutual = 0;
+  EXPECT_TRUE(!refusal(
+    "tofMutA :: (TypeOf `tofMutB` x) => x\n"
+    "tofMutA = 1\n"
+    "tofMutB :: (TypeOf `tofMutA` x) => x\n"
+    "tofMutB = 2\n",
+    &mutual
+  ).empty());
+  EXPECT_TRUE(mutual <= 4);
+
+  // one that depends on another, which is not itself, is as it was
+  cc c;
+  compile(&c, c.readModule(
+    "tofBase = 42\n"
+    "type TofStep = (TypeOf `tofBase` x) => x\n"
+    "type TofStepToo = (TypeOf `newPrim()::TofStep` x) => x\n"
+    "tofTop :: TofStepToo\n"
+    "tofTop = 3\n"
+  ));
+  EXPECT_EQ(c.compileFn<int()>("tofTop")(), 3);
+}
+
+// A quoted expression can ascribe a type with a TypeOf constraint, which
+// quotes an expression in turn. The one inside was typed again each time the
+// one around it was looked at, several times at each level, so what a
+// constraint cost multiplied with every level of quoting: 6, 36, 186 and 936
+// inferences at one to four levels. What is found for the ones inside is kept
+// while the outermost is typed, and each level adds a few.
+TEST(TypeInf, TypeOfInferencesGrowLinearlyWithNestedQuotes) {
+  auto quoted = [](size_t levels) {
+    std::string e = "0";
+    for (size_t i = 1; i <= levels; ++i) {
+      const std::string v = "x" + str::from(i);
+      e = "(" + str::from(i) + " :: (TypeOf `" + e + "` " + v + ") => " + v + ")";
+    }
+    return e;
+  };
+
+  size_t counts[5] = {0, 0, 0, 0, 0};
+  for (size_t levels = 1; levels <= 4; ++levels) {
+    cc c;
+    const size_t i0 = TypeofP::inferences();
+    EXPECT_EQ(c.compileFn<int()>(quoted(levels))(), static_cast<int>(levels));
+    counts[levels] = TypeofP::inferences() - i0;
+  }
+  // (two for each level, as this is written)
+  EXPECT_EQ(counts[1], size_t(2));
+  EXPECT_EQ(counts[2], size_t(4));
+  EXPECT_EQ(counts[3], size_t(6));
+  EXPECT_EQ(counts[4], size_t(8));
+
+  // and a closed one under more and more enclosing lets costs the same
+  auto under = [](size_t lets) {
+    std::string e = "(1 :: (TypeOf `1` x) => x)";
+    for (size_t i = 0; i < lets; ++i) {
+      e = "(let v" + str::from(i) + " = " + str::from(i) + " in " + e + ")";
+    }
+    return e;
+  };
+  size_t first = 0;
+  for (size_t lets : {1, 4, 16}) {
+    cc c;
+    const size_t i0 = TypeofP::inferences();
+    EXPECT_EQ(c.compileFn<int()>(under(lets))(), 1);
+    const size_t n = TypeofP::inferences() - i0;
+    if (first == 0) { first = n; }
+    EXPECT_EQ(n, first);
+  }
 }
 
 // The type of a quoted expression (TypeOf) is the type that it has where it

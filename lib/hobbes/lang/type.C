@@ -2065,9 +2065,10 @@ MonoTypePtr TExpr::make(const ExprPtr& e) {
   // The type that is found by a key has to be the type that is found by the
   // expression it holds, which is a copy. A copy has the same key as what it
   // was copied from unless an ascribed type has constraints (a copy leaves
-  // out the ones that such a type repeats), so for those -- which source
-  // does not write inside a type, and a description cannot encode -- the copy
-  // is made first, and the key taken from it.
+  // out the ones that such a type repeats), so for those -- which source can
+  // write in a quoted expression ('`e :: (TypeOf `f` x) => x`'), though a
+  // description cannot encode them -- the copy is made first, and the key
+  // taken from it.
   ExprPtr own;
   if (constrained) {
     own = ExprPtr(e->clone());
