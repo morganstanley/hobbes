@@ -246,6 +246,11 @@ static size_t checkParserExprSize(cc* c, const ParserEvalInfo& pei, size_t used,
 // read is counted alone.
 static thread_local ParserSizeScope::Size* parserSizeTotal = nullptr;
 
+// (see abandonThreadWork, in eval/cc.H)
+void abandonParserWork() {
+  parserSizeTotal = nullptr;
+}
+
 ParserSizeScope::ParserSizeScope() : outermost(parserSizeTotal == nullptr) {
   if (this->outermost) {
     parserSizeTotal = &this->size;

@@ -3310,6 +3310,50 @@ TEST(TypeInf, RecordLayoutAndIsUnitAgreeAboutEveryMember) {
   EXPECT_EQ(sizeOf(rty), static_cast<unsigned int>(2 * sizeof(int)));
 }
 
+// A thread that leaves the library by longjmp (hi, interrupted) runs no
+// destructors, so what the library keeps per thread about the work under way is
+// left as it was: the budget of a scope whose frame is gone, depths never given
+// back. abandonThreadWork puts that back. The abandoned scope here is one that
+// is made and never destroyed -- nothing jumps, and no signal is sent -- on a
+// thread of its own, so that this thread's own state is not what is tested.
+TEST(TypeInf, AbandonedThreadWorkIsForgotten) {
+  size_t one = 0, nested = 0, after = 0;
+  unsigned int decodeDepth = 1;
+  size_t reflectDepth = 1;
+
+  std::thread t([&]() {
+    // (nothing is expected on this thread: a failed expectation throws)
+    sizeOf(layoutApps("AbandonOne", true, 1)[0]);
+    one = reductionWorkStats().lastCharged;
+
+    // a scope that is never left: as far as the thread knows, everything
+    // after it is nested in it, and spends its budget
+    void* frame = ::operator new(sizeof(TypeReductionWork));
+    new (frame) TypeReductionWork();
+    decodeNestingDepth     = 7;
+    ty::reflectDecodeDepth = 5;
+
+    sizeOf(layoutVariant(layoutApps("AbandonNested", true, 3)));
+    nested = reductionWorkStats().lastCharged; // (no budget finished: still what it was)
+
+    abandonThreadWork();
+    decodeDepth  = decodeNestingDepth;
+    reflectDepth = ty::reflectDecodeDepth;
+
+    sizeOf(layoutVariant(layoutApps("AbandonAfter", true, 2)));
+    after = reductionWorkStats().lastCharged;
+
+    ::operator delete(frame); // (not destroyed: its frame "is gone")
+  });
+  t.join();
+
+  EXPECT_TRUE(one > 0);
+  EXPECT_EQ(nested, one);
+  EXPECT_EQ(after, 2 * one);
+  EXPECT_EQ(decodeDepth, 0U);
+  EXPECT_EQ(reflectDepth, static_cast<size_t>(0));
+}
+
 // A binder that binds a name being substituted for hides it in its body. The
 // substitution used to carry on there with a copy of itself less that name, a
 // copy for every such binder, and the copies for binders nested in one another

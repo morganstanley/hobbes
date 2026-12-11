@@ -1384,6 +1384,15 @@ using KnownTypeDepths = std::unordered_map<const MonoType*, std::pair<MonoTypePt
 static thread_local KnownTypeDepths* knownTypeDepths    = nullptr;
 static thread_local size_t           nestingTermsWalked = 0;
 
+// (see abandonThreadWork, in eval/cc.H: the depths that an abandoned scope had
+// remembered are left where they are, as its destructor would have freed them
+// and never ran; and a drain of released expressions that was abandoned is no
+// longer under way, so the next release drains what it left)
+void abandonExprWork() {
+  knownTypeDepths   = nullptr;
+  drainingReleases  = false;
+}
+
 size_t nestingTermsMeasured() {
   return nestingTermsWalked;
 }

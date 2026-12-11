@@ -500,6 +500,33 @@ What that does not bound:
   exception: a bound reached there is a constraint that does not hold, and
   not an error of its own.
 
+The scopes that hold these budgets, and the depths counted against the
+nesting bounds above, are kept per thread and put back by destructors. ``hi``
+leaves whatever is running when it is interrupted (Ctrl-C) with ``longjmp``
+out of the signal handler, which runs none: the thread was left pointing at a
+budget in a stack frame that was gone, which the next layout, reduction,
+inference or parse counted its work down in, and at depths that were never
+given back. ``hi`` now calls ``hobbes::abandonThreadWork``
+(``hobbes/eval/cc.H``) where the jump lands, which puts those budgets and
+depths back to "nothing under way" and has the type classes forget what they
+had memoized (a resolution that was interrupted leaves a type "assumed
+satisfiable"). It also has its compiler drop the batch of definitions that
+was being typed (``cc::abandonInterruptedWork``; the compiler otherwise took
+itself to be in the middle of that batch for good, and compiled no later
+definition), and puts the thread back in the memory region it was in: a
+global's initializer runs in the region that globals are kept in, and
+interrupted there, the thread stayed in it, and the reset that follows every
+line freed the globals.
+
+That does not make the jump safe. What the abandoned frames held is not
+released: memory, and the locks on the compiler, the parser and the LLVM
+context if they were held (the interrupted thread can take them again,
+another thread can not). A function that was partly generated is left in the
+module. A parse that was interrupted is left under way: its buffers, the
+directory that imports are looked for in, and the memory that parses release
+between them, which is then never released. An embedding program that leaves
+the library the same way has the same to do, and the same left over.
+
 A refusal is an exception, and ``isUnit`` lets it through. It used to take
 any failure to size a type as "not unit", and whether a type can be sized
 within a bound is not a function of the type: a sizing that runs out has

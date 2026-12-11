@@ -207,7 +207,8 @@ ReductionWorkStats reductionWorkStats();
 // interruptEval in bin/hi/main.C) leaves the thread pointing at a frame that
 // is gone, and later scopes on that thread take themselves to be inside it.
 // That was so of a reduction or a decode, and is now so of every layout and
-// translation.
+// translation. A thread that has been left that way calls abandonThreadWork
+// (eval/cc.H) before it uses the library again, as 'hi' does.
 class TypeReductionWork {
 public:
   TypeReductionWork();

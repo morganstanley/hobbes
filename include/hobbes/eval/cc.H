@@ -202,6 +202,16 @@ public:
   LetRec::Bindings drainDefs;
   str::seq drainTypeBindings; // names the current batch gave types to (undone if it fails)
   void drainUnqualifyDefs(const Definitions &ds);
+
+  // For the thread that was compiling in this compiler when it left the
+  // library by longjmp (see abandonThreadWork, below): the batch of
+  // definitions that was being typed is dropped, as it is when typing it
+  // fails. Without this the compiler still takes itself to be in the middle
+  // of that batch, and every later definition is added to it and never
+  // compiled. (Names that the batch had already given types to, and that the
+  // abandoned frame alone knew of, keep their types and have no values.)
+  void abandonInterruptedWork();
+
   void unsweetenDefs(const Definitions &ds);
 
   // compile an expression and associate it with a name
@@ -548,6 +558,41 @@ template <typename T>
 T compileTo(cc *c, const str::seq &vns, const std::string &expr) {
   return rccF<T>::compile(c, vns, expr);
 }
+
+// For a thread that has just left this library without returning from it and
+// without an exception: by longjmp out of a signal handler, as 'hi' leaves
+// whatever is running when it is interrupted.
+//
+// The library keeps track, per thread, of work that is under way: which scope
+// holds the budget for the work of type-level reductions, of type inference,
+// for the size of parsers; how deep a layout, a reduction, a translation, a
+// decode or an instance resolution has nested. Each is put back by the
+// destructor of a local variable, and a longjmp runs none of them. The thread
+// is then left pointing at budgets in stack frames that are gone -- the next
+// scope takes itself to be nested in one and counts its work down in whatever
+// is there now -- and at depths that are never given back, until everything
+// is refused for nesting too deep. This puts those budgets and depths back to
+// "nothing is under way on this thread", has the type classes forget what
+// they had memoized (an interrupted resolution leaves a type "assumed
+// satisfiable"), and lets released expressions be drained again.
+//
+// It is not what makes such an exit safe, and nothing does. It leaves:
+//  * the thread's memory region, if it was switched (a global's initializer
+//    runs in the compiler's region for globals): the caller puts back the one
+//    it had, with setThreadRegion, or the next reset of the scratch region
+//    frees the globals
+//  * each compiler's own state (cc::abandonInterruptedWork, above), and what
+//    was half made in it: a function partly generated, a definition partly
+//    typed
+//  * a parse that was under way: its buffers, its place in the file being
+//    read, the directory that imports are looked for in, and the memory that
+//    parses release when none is under way, which is then never released
+//  * whatever the abandoned frames held: memory, and the locks on the
+//    compiler, the parser and the LLVM context (the abandoned thread can take
+//    them again, another thread can not)
+// Call it only on the thread that was abandoned, and only when none of this
+// library's functions are running on it.
+void abandonThreadWork();
 
 } // namespace hobbes
 

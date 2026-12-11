@@ -739,6 +739,12 @@ private:
 };
 }
 
+// (see abandonThreadWork, in eval/cc.H)
+void abandonInferenceWork() {
+  inferenceRefineWork = nullptr;
+  inferenceDepth      = 0;
+}
+
 static void spendInferenceRefineWork(size_t n) {
   if (inferenceRefineWork == nullptr) {
     return;

@@ -67,6 +67,10 @@ public:
   void setOption(const std::string&);
 private:
   hobbes::cc ctx;
+public:
+  // (after an interrupt: see hobbes::abandonThreadWork)
+  void abandonInterruptedWork() { this->ctx.abandonInterruptedWork(); }
+private:
   bool       silent;
   WWWServer* wwwd;
   Args::strs opts;

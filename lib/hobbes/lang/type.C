@@ -3152,6 +3152,14 @@ TypeReductionWork::~TypeReductionWork() {
   }
 }
 
+// (see abandonThreadWork, in eval/cc.H)
+void abandonTypeWork() {
+  reductionWork         = nullptr;
+  typeVarSetBudget      = nullptr;
+  reductionNestingDepth = 0;
+  layoutNestingDepth    = 0;
+}
+
 [[noreturn]] static void throwReductionWorkExhausted(const MonoType* app) {
   throw std::runtime_error(
     "Type-level reduction visits more than " + str::from(maxReductionWork) + " nodes (counting the names copied at each), "

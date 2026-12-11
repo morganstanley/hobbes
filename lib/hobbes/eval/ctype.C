@@ -112,6 +112,11 @@ static const unsigned int maxTranslateNesting = 1000;
 
 static thread_local unsigned int translateNestingDepth = 0;
 
+// (see abandonThreadWork, in eval/cc.H)
+void abandonTranslationWork() {
+  translateNestingDepth = 0;
+}
+
 namespace {
 class translateNesting {
 public:
