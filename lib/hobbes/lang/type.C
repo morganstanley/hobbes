@@ -696,7 +696,6 @@ public:
   explicit typeTermMeasure(size_t sizeLimit) : sizeLimit(sizeLimit) { }
 
   // the number of nodes in the term, or sizeLimit if it has at least that many
-  size_t size(const MonoType* t) { return measure(t).size; }
   size_t size(const MonoTypePtr& t) { return measure(t.get()).size; }
 
   // the depth of the term, as substitution recurs into it
@@ -709,10 +708,30 @@ public:
     }
     return d;
   }
+
+  // how many times a type has been looked at to take these measures: what
+  // measuring cost, for a caller that has to account for it. A type is measured
+  // once, but it is looked up again from each type that holds it, and the types
+  // that a type holds are listed to be looked up -- so what a measure costs goes
+  // with the edges of the type and not with its distinct nodes: a record of
+  // 10,000 ints is two distinct types, and 10,001 looks.
+  size_t walked() const { return this->looked; }
+
+  // the number of nodes in the term, counted only until there are more than
+  // 'limit' of them (the answer is then limit + 1). Nothing is remembered, so
+  // that it can stop: it lists the types held by at most 'limit' nodes -- and
+  // counts them as it lists them, so one list more than fits -- and recurs no
+  // deeper than 'limit', whatever the size of the type.
+  static size_t sizeWithin(const MonoType* t, size_t limit) {
+    size_t n = 1;
+    countWithin(t, limit, &n);
+    return std::min(n, limit + 1);
+  }
 private:
   struct termMeasure { size_t size; unsigned int depth; };
 
   size_t sizeLimit;
+  size_t looked = 0;
   std::unordered_map<const MonoType*, termMeasure> memo;
 
   // the types a type holds, as substitution visits them
@@ -735,7 +754,17 @@ private:
     MonoTypes with(const TExpr*       ) const override { return {}; }
   };
 
+  // ('t' has been counted, by whoever listed it)
+  static void countWithin(const MonoType* t, size_t limit, size_t* n) {
+    const MonoTypes cs = switchOf(*t, childrenF());
+    *n += cs.size();
+    for (auto c = cs.begin(); c != cs.end() && *n <= limit; ++c) {
+      countWithin(c->get(), limit, n);
+    }
+  }
+
   termMeasure measure(const MonoType* t) {
+    ++this->looked;
     auto m = this->memo.find(t);
     if (m != this->memo.end()) {
       return m->second;
@@ -837,8 +866,11 @@ template <typename Members>
   }
 
 std::string showBounded(const MonoType* ty) {
+  // (the size is counted only as far as it matters: this is how the refusals
+  // of the bounds on types say what was refused, and what is refused can be a
+  // type that it took the whole of a budget to walk once)
   return showBoundedText(
-    typeTermMeasure(maxShownTypeSize + 1).size(ty),
+    typeTermMeasure::sizeWithin(ty, maxShownTypeSize),
     [ty](std::ostream& out) { simplifyVarNames(*ty)->show(out); }
   );
 }
@@ -881,7 +913,7 @@ namespace {
 // levels of nesting counted against a thread-local depth, refused past a bound
 class nestingGuard {
 public:
-  nestingGuard(unsigned int* depth, unsigned int maxDepth, const char* what, const MonoTypePtr& ty, unsigned int levels = 1) : depth(depth), levels(levels) {
+  nestingGuard(unsigned int* depth, unsigned int maxDepth, const char* what, const MonoType* ty, unsigned int levels = 1) : depth(depth), levels(levels) {
     if (levels > maxDepth || *depth > maxDepth - levels) {
       throw std::runtime_error(
         std::string(what) + " nests more than " + str::from(maxDepth) + " levels deep "
@@ -901,7 +933,7 @@ private:
 
 class layoutNesting : public nestingGuard {
 public:
-  explicit layoutNesting(const MonoTypePtr& ty) : nestingGuard(&layoutNestingDepth, maxLayoutNesting, "Type layout", ty) { }
+  explicit layoutNesting(const MonoTypePtr& ty) : nestingGuard(&layoutNestingDepth, maxLayoutNesting, "Type layout", ty.get()) { }
 };
 }
 
@@ -2456,9 +2488,7 @@ struct findEmbeddedExpr : public walkTy {
 
   // walkTy stops at a primitive, but a decoded primitive brings its own
   // representation, which is a type like any other and is what the compiler
-  // sees once the primitive is unrolled. Each is looked at once: 'darray t'
-  // (db/file.C) mentions t in its representation as well as in its argument,
-  // and nested ones would otherwise be walked 2^depth times
+  // sees once the primitive is unrolled. Each is looked at once
   mutable std::set<const Prim*> prims;
   UnitV with(const Prim* v) const override {
     if (v->representation() && this->prims.insert(v).second) {
@@ -2672,29 +2702,71 @@ ConstraintPtr substitute(const MonoTypeSubst& s, const ConstraintPtr& p) {
 // thrown by a substitution that runs out of the work it was given
 struct substitutionWorkExhausted { };
 
+// the nesting that the expansions of a transitive substitution are counted
+// against (as nestingGuard counts it). What replaces a variable is walked on top
+// of the frames that reached the variable, and can name another variable of the
+// substitution in turn ('a' |-> [b], 'b' |-> [c], ...), so a substitution recurs
+// as deep as its replacements chain: as deep as all of them together, where no
+// one of the terms it is made of is deep at all. How they chain is only known
+// as the substitution runs, so each replacement that is reached from inside
+// another one is counted there, on top of what was counted for the
+// substitution before it started (see applyTypeFnWithinBounds).
+namespace {
+struct expansionNesting {
+  unsigned int*    depth;
+  unsigned int     maxDepth;
+  const char*      what;
+  const MonoType*  ty;
+  typeTermMeasure* term;
+};
+}
+
 class substituteF : public switchTyFn {
 public:
-  // with 'work', each node visited is counted against it, and the substitution
-  // stops (substitutionWorkExhausted) when it runs out
-  substituteF(bool transitive, const MonoTypeSubst& s, size_t* work = nullptr) : transitive(transitive), s(s), work(work) { }
+  // with 'work', what the substitution does is counted against it (see 'visit'),
+  // and the substitution stops (substitutionWorkExhausted) when it runs out;
+  // with 'nesting', each replacement that is substituted into in turn is counted
+  // against it, at its depth, for as long as it is walked
+  substituteF(bool transitive, const MonoTypeSubst& s, size_t* work = nullptr, expansionNesting* nesting = nullptr) : transitive(transitive), s(s), work(work), nesting(nesting) {
+    // (making the substitution took an entry, and a copy of its name, for each
+    // variable in it)
+    if (this->work != nullptr) {
+      size_t b = 0;
+      for (const auto& e : s) {
+        b += e.first.size();
+      }
+      spend(s.size() + b / nameBytesPerWork);
+    }
+  }
 
-  MonoTypePtr with(const Prim*       v) const override { visit(); return switchTyFn::with(v); }
-  MonoTypePtr with(const OpaquePtr*  v) const override { visit(); return switchTyFn::with(v); }
-  MonoTypePtr with(const TGen*       v) const override { visit(); return switchTyFn::with(v); }
-  MonoTypePtr with(const TApp*       v) const override { visit(); return switchTyFn::with(v); }
-  MonoTypePtr with(const FixedArray* v) const override { visit(); return switchTyFn::with(v); }
-  MonoTypePtr with(const Array*      v) const override { visit(); return switchTyFn::with(v); }
-  MonoTypePtr with(const Variant*    v) const override { visit(); return switchTyFn::with(v); }
-  MonoTypePtr with(const Record*     v) const override { visit(); return switchTyFn::with(v); }
-  MonoTypePtr with(const Func*       v) const override { visit(); return switchTyFn::with(v); }
-  MonoTypePtr with(const TString*    v) const override { visit(); return switchTyFn::with(v); }
-  MonoTypePtr with(const TLong*      v) const override { visit(); return switchTyFn::with(v); }
-  MonoTypePtr with(const TExpr*      v) const override { visit(); return switchTyFn::with(v); }
+  MonoTypePtr with(const Prim*       v) const override { visit(v->name());    return switchTyFn::with(v); }
+  MonoTypePtr with(const OpaquePtr*  v) const override { visit(v->name());    return switchTyFn::with(v); }
+  MonoTypePtr with(const TGen*       v) const override { visit();             return switchTyFn::with(v); }
+  MonoTypePtr with(const TApp*       v) const override { visit();             return switchTyFn::with(v); }
+  MonoTypePtr with(const FixedArray* v) const override { visit();             return switchTyFn::with(v); }
+  MonoTypePtr with(const Array*      v) const override { visit();             return switchTyFn::with(v); }
+  MonoTypePtr with(const Variant*    v) const override { visit(v->members()); return switchTyFn::with(v); }
+  MonoTypePtr with(const Record*     v) const override { visit(v->members()); return switchTyFn::with(v); }
+  MonoTypePtr with(const Func*       v) const override { visit();             return switchTyFn::with(v); }
+  MonoTypePtr with(const TString*    v) const override { visit(v->value());   return switchTyFn::with(v); }
+  MonoTypePtr with(const TLong*      v) const override { visit();             return switchTyFn::with(v); }
+
+  // A type-level expression is named by its printed form, and is printed to make
+  // it again (TExpr::make). How long that form is can't be known without printing
+  // it, so under a budget it is printed once more here to be counted -- and
+  // printing costs more for each byte than copying a name does, so it is counted
+  // in smaller pieces.
+  MonoTypePtr with(const TExpr* v) const override {
+    if (this->work != nullptr) {
+      spend(1 + hobbes::show(v->expr()).size() / exprTextBytesPerWork);
+    }
+    return switchTyFn::with(v);
+  }
 
   MonoTypePtr with(const TVar* v) const override {
-    visit();
+    visit(v->name());
     auto si = this->s.find(v->name());
-    if (si != this->s.end()) {
+    if (si != this->s.end() && !shadowed(v->name())) {
       if (this->transitive) {
         // a substitution can be cyclic ('a' |-> 'a', or 'a' |-> 'b' with 'b' |-> 'a'),
         // in which case it has no fixed point to reach -- unification avoids producing
@@ -2703,8 +2775,9 @@ public:
         if (expanding(v->name())) {
           return TVar::make(v->name());
         }
+        const bool nested = this->expansions != nullptr;
         expansion e(this, v->name());
-        return switchOf(si->second, *this);
+        return expand(si->second, nested);
       } else {
         return si->second;
       }
@@ -2717,68 +2790,129 @@ public:
   // variables this substitution replaces -- applying '\x.(x -> \x.x)' substitutes
   // for the outer 'x', and must leave the inner one alone
   MonoTypePtr with(const TAbs* v) const override {
-    visit();
-    MonoTypeSubst cuts;
-    bool shadows = false;
+    // (each of its names is looked up, perhaps bound, and copied and hashed to
+    // make the function again, however short the names are)
+    visit(v->args());
+    spend(v->args().size());
+    binding b(this);
     for (const auto& arg : v->args()) {
-      if (this->s.find(arg) != this->s.end()) {
-        if (!shadows) {
-          cuts = this->s;
-          shadows = true;
-        }
-        cuts.erase(arg);
-      }
+      b.bind(arg);
     }
-    if (!shadows) {
-      return TAbs::make(v->args(), switchOf(v->body(), *this));
-    } else {
-      return TAbs::make(v->args(), underBinder(v->body(), cuts));
-    }
+    return TAbs::make(v->args(), switchOf(v->body(), *this));
   }
 
   MonoTypePtr with(const Exists* v) const override {
-    visit();
-    if (this->s.find(v->absTypeName()) == this->s.end()) {
-      return Exists::make(v->absTypeName(), switchOf(v->absType(), *this));
-    } else {
-      MonoTypeSubst cuts = this->s;
-      cuts.erase(v->absTypeName());
-      return Exists::make(v->absTypeName(), underBinder(v->absType(), cuts));
-    }
+    visit(v->absTypeName());
+    binding b(this);
+    b.bind(v->absTypeName());
+    return Exists::make(v->absTypeName(), switchOf(v->absType(), *this));
   }
 
   MonoTypePtr with(const Recursive* v) const override {
-    visit();
-    if (this->s.find(v->recTypeName()) == this->s.end()) {
-      return Recursive::make(v->recTypeName(), switchOf(v->recType(), *this));
-    } else {
-      MonoTypeSubst cuts = this->s;
-      cuts.erase(v->recTypeName());
-      return Recursive::make(v->recTypeName(), underBinder(v->recType(), cuts));
-    }
+    visit(v->recTypeName());
+    binding b(this);
+    b.bind(v->recTypeName());
+    return Recursive::make(v->recTypeName(), switchOf(v->recType(), *this));
   }
 private:
   bool transitive;
   const MonoTypeSubst& s;
   size_t* work;
+  expansionNesting* nesting;
 
-  void visit() const {
+  // A node is made again as it is visited, which copies the names in it (and
+  // hashes and compares them, to find the type already made for them). A name
+  // in a decoded type description is as long as the description says, so if a
+  // visit counted as one whatever its names, a single long name visited as often
+  // as the budget allows would cost the budget times its length. So a visit
+  // counts one, and one more for each so many bytes of the names copied for it
+  // (ordinary names are far shorter, and count nothing).
+  static const size_t nameBytesPerWork     = 64;
+  static const size_t exprTextBytesPerWork = 8;
+
+  static size_t nameBytes(const std::string& n) { return n.size(); }
+  static size_t nameBytes(const str::seq& ns) {
+    size_t b = 0;
+    for (const auto& n : ns) { b += n.size(); }
+    return b;
+  }
+  static size_t nameBytes(const Variant::Members& ms) {
+    size_t b = 0;
+    for (const auto& m : ms) { b += m.selector.size(); }
+    return b;
+  }
+  static size_t nameBytes(const Record::Members& ms) {
+    size_t b = 0;
+    for (const auto& m : ms) { b += m.field.size(); }
+    return b;
+  }
+
+  void spend(size_t cost) const {
     if (this->work != nullptr) {
-      if (*this->work == 0) {
+      if (*this->work < cost) {
         throw substitutionWorkExhausted();
       }
-      --*this->work;
+      *this->work -= cost;
     }
   }
 
-  // substitute 'cuts' (this substitution less the names a binder shadows) into the
-  // binder's body; the variables already under expansion are still being expanded
-  // there, so the inner substitution starts from the same chain, or a cyclic one
-  // would unfold once more at every shadowing binder
-  MonoTypePtr underBinder(const MonoTypePtr& body, const MonoTypeSubst& cuts) const {
-    substituteF inner(this->transitive, cuts, this->work);
-    inner.expansions = this->expansions;
-    return switchOf(body, inner);
+  void visit() const { spend(1); }
+
+  template <typename Names>
+    void visit(const Names& names) const {
+      if (this->work != nullptr) {
+        spend(1 + nameBytes(names) / nameBytesPerWork);
+      }
+    }
+
+  // The names that the binders being visited bind, of those that this
+  // substitution replaces: inside such a binder its name is not the variable
+  // being replaced, there or in what replaces another variable there.
+  //
+  // They are kept here, and not taken out of a copy of the substitution made at
+  // each such binder: the copies for binders nested in one another were all live
+  // at once, so a type function of n arguments around n nested binders of them
+  // (a description of about that many names) took n*n entries. Keeping to one
+  // visitor also keeps the chain of expansions below, so that a cyclic
+  // substitution does not unfold once more at every shadowing binder.
+  mutable NameSet shadowedNames;
+
+  bool shadowed(const std::string& n) const {
+    return !this->shadowedNames.empty() && this->shadowedNames.find(n) != this->shadowedNames.end();
+  }
+
+  struct binding {
+    explicit binding(const substituteF* f) : f(f) { }
+    ~binding() {
+      for (const std::string* n : this->bound) {
+        this->f->shadowedNames.erase(*n);
+      }
+    }
+    binding(const binding&) = delete;
+    binding& operator=(const binding&) = delete;
+
+    // (a name already bound further out stays bound when this binder is left)
+    void bind(const std::string& n) {
+      if (this->f->s.find(n) != this->f->s.end() && this->f->shadowedNames.insert(n).second) {
+        this->bound.push_back(&n);
+      }
+    }
+
+    const substituteF*              f;
+    std::vector<const std::string*> bound;
+  };
+
+  // substitute into what replaces a variable. A replacement reached from the
+  // term that is substituted into has been counted, by whoever started the
+  // substitution (the deepest of them, on top of that term); one reached from
+  // inside another replacement is walked on top of that one, and is counted
+  // here for as long as it is.
+  MonoTypePtr expand(const MonoTypePtr& t, bool nested) const {
+    if (this->nesting == nullptr || !nested) {
+      return switchOf(t, *this);
+    }
+    nestingGuard deeper(this->nesting->depth, this->nesting->maxDepth, this->nesting->what, this->nesting->ty, this->nesting->term->depth(t));
+    return switchOf(t, *this);
   }
 
   // the chain of type variables currently being expanded, held as stack frames
@@ -2795,8 +2929,13 @@ private:
   };
   mutable const expansion* expansions = nullptr;
 
+  // (each link looked at is work as well, or a long chain that is walked from
+  // each of many variables would cost the product of the two in few visits)
   bool expanding(const std::string& n) const {
+    // (a link costs a comparison of two names, which are as long as a
+    //  description says they are)
     for (const expansion* e = this->expansions; e != nullptr; e = e->next) {
+      spend(1 + std::min(e->n.size(), n.size()) / nameBytesPerWork);
       if (e->n == n) {
         return true;
       }
@@ -2960,8 +3099,12 @@ static const size_t maxRepTypeSteps = 1000;
 // reduction's worth of frames at each of its levels before the layout bound is
 // reached, the frames live at once are bounded across all of the reductions on the
 // stack: a level per call into a function position, and the depth of the terms
-// being substituted (the body, and the deepest argument substituted into it) for
-// as long as the substitution runs.
+// being substituted for as long as the substitution runs -- the body and the
+// deepest argument, whichever arguments the body uses, and on top of those each
+// argument that is reached from inside another one, while it is substituted
+// into (an argument can name another of the function's variables, and is then
+// walked under the argument that named it, so these add up: see
+// expansionNesting).
 //
 // The bound leaves room for a whole step budget of calls together with a
 // substitution into terms twice as deep as the decoder accepts, while a reduction
@@ -2974,18 +3117,26 @@ static thread_local unsigned int reductionNestingDepth = 0;
 // the term it substitutes into, and the term can double at every step while the
 // type stays small (the type-level reading of '(\x.x x) t', with 't' applying
 // it again, shares the doubled term rather than copying it). So the work of a
-// reduction's substitutions -- the nodes they visit -- is bounded as well, and the
-// budget is shared by the reductions nested under it, as the nesting above is, and
-// by all of the reductions that decoding one type description makes.
+// reduction's substitutions is bounded as well (maxReductionWork, in type.H):
+// the nodes they visit, what a visit copies that the description sizes -- the
+// names in a node, the text of an embedded expression, the entries of the
+// substitution (see substituteF) -- and each look at a type in the body and the
+// arguments, which are measured before a substitution starts (see
+// applyTypeFnWithinBounds).
 //
-// No reduction across the test suite visits more than about 15,000 nodes; the
-// bound is far above that, and spending it takes about a tenth of a second in an
-// optimized build.
-static const size_t maxReductionWork = 1000000;
-
+// The budget is shared by the reductions nested under one, as the nesting above
+// is, and by all of the reductions that decoding one type description makes.
+// The reductions that a layout or a translation to LLVM types makes one after
+// another each have their own.
 static thread_local size_t* reductionWork = nullptr;
 
-// the work budget of the outermost reduction (or decode) on this thread, while it runs
+static thread_local ReductionWorkStats reductionWorkCharged = {0, 0};
+
+ReductionWorkStats reductionWorkStats() {
+  return reductionWorkCharged;
+}
+
+// the budgets of the outermost reduction (or decode) on this thread, while it runs
 namespace {
 class reductionWorkBudget {
 public:
@@ -2997,6 +3148,9 @@ public:
   ~reductionWorkBudget() {
     if (this->outermost) {
       reductionWork = nullptr;
+
+      reductionWorkCharged.lastCharged = maxReductionWork - this->work;
+      reductionWorkCharged.maxCharged  = std::max(reductionWorkCharged.maxCharged, reductionWorkCharged.lastCharged);
     }
   }
   reductionWorkBudget(const reductionWorkBudget&) = delete;
@@ -3010,10 +3164,69 @@ private:
 };
 }
 
+[[noreturn]] static void throwReductionWorkExhausted(const MonoType* app) {
+  throw std::runtime_error(
+    "Type-level reduction visits more than " + str::from(maxReductionWork) + " nodes (counting the names copied at each), "
+    "with the reductions that share its budget (a type-level application whose term grows at each step?): " + showBounded(app)
+  );
+}
+
+MonoTypePtr applyTypeFnWithinBounds(const TAbs* tf, const MonoTypes& args, const MonoType* app, bool transitive) {
+  if (tf == nullptr || app == nullptr) {
+    throw std::runtime_error("Internal error: a type function applied without the function or the application it is applied in");
+  }
+
+  // a mono-singular body is what it reduces to
+  if (isMonoSingular(tf->body())) {
+    return tf->body();
+  }
+
+  // (a caller with no budgets of its own gets them for this step: repTypeStep,
+  // and a translation to LLVM types)
+  reductionWorkBudget budgets;
+
+  // The body and the arguments are measured here, before the substitution has
+  // stacked up the frames that the measure is there to bound (measuring recurs
+  // as well). That looks at every type in the body, and in every argument
+  // whether or not the body uses it, and looks again at a type for each type
+  // that holds it (typeTermMeasure::walked): work like any other. Uncounted,
+  // an argument that a function ignores could be measured for nothing once
+  // for each of many applications that it is handed on to; and counted by its
+  // distinct types alone, a wide argument (a record of 10,000 ints is two of
+  // those) could be, at the cost of its width each time.
+  //
+  // The measure has been taken by the time it is charged for, so a reduction
+  // can do that much more than its budget before it is refused: one walk of
+  // the function and arguments of the application it is refused at.
+  typeTermMeasure term(1);
+  const unsigned int argsDepth = transitive ? term.deepest(args) : 0;
+  const unsigned int bodyDepth = term.depth(tf->body());
+  if (*reductionWork < term.walked()) {
+    throwReductionWorkExhausted(app);
+  }
+  *reductionWork -= term.walked();
+
+  // The substitution recurs as deep as the body, and from each variable in it
+  // as deep as what replaces the variable: the body and the deepest argument
+  // are counted for as long as the substitution runs, whichever arguments it
+  // comes to. An argument that is reached from inside another one is counted
+  // on top of that as it is reached (expansionNesting), so what is counted is
+  // never less than the frames that are live.
+  expansionNesting expansions{&reductionNestingDepth, maxReductionNesting, "Type-level reduction", app, &term};
+  nestingGuard substituting(&reductionNestingDepth, maxReductionNesting, "Type-level reduction", app, bodyDepth + argsDepth);
+
+  try {
+    const MonoTypeSubst s = substitution(tf->args(), args);
+    return switchOf(tf->body(), substituteF(transitive, s, reductionWork, &expansions));
+  } catch (const substitutionWorkExhausted&) {
+    throwReductionWorkExhausted(app);
+  }
+}
+
 // the step budget is shared with the reduction of the applied type function, so that
 // the whole reduction is bounded rather than each nested one starting over
 static MonoTypePtr repTypeWithin(const MonoTypePtr& ty, size_t* steps) {
-  nestingGuard nesting(&reductionNestingDepth, maxReductionNesting, "Type-level reduction", ty);
+  nestingGuard nesting(&reductionNestingDepth, maxReductionNesting, "Type-level reduction", ty.get());
 
   MonoTypePtr t = ty;
 
@@ -3030,17 +3243,7 @@ static MonoTypePtr repTypeWithin(const MonoTypePtr& ty, size_t* steps) {
       }
     } else if (const TApp* a = is<TApp>(t)) {
       if (const TAbs* tf = is<TAbs>(repTypeWithin(a->fn(), steps))) {
-        typeTermMeasure term(1);
-        nestingGuard substituting(&reductionNestingDepth, maxReductionNesting, "Type-level reduction", ty,
-                                  term.depth(tf->body()) + term.deepest(a->args()));
-        try {
-          t = isMonoSingular(tf->body()) ? tf->body() : switchOf(tf->body(), substituteF(true, substitution(tf->args(), a->args()), reductionWork));
-        } catch (const substitutionWorkExhausted&) {
-          throw std::runtime_error(
-            "Type-level reduction visits more than " + str::from(maxReductionWork) + " nodes, "
-            "with the reductions it is nested in (a type-level application whose term grows at each step?): " + showBounded(ty)
-          );
-        }
+        t = applyTypeFnWithinBounds(tf, a->args(), ty.get());
         continue;
       }
     }
@@ -3074,6 +3277,10 @@ MonoTypePtr repType(const MonoTypePtr& t) {
 }
 
 // one step of unrolling the representation type
+// (a step of an application is bounded as it is within repType, in its work, its
+// nesting and the sets of type variable names it builds: this is asked of a type
+// that the Data constraint is resolved for while types are inferred, and that
+// can be a type that a data file described)
 MonoTypePtr repTypeStep(const MonoTypePtr& t) {
   if (const Prim* pt = is<Prim>(t)) {
     if (pt->representation()) {
@@ -3081,7 +3288,7 @@ MonoTypePtr repTypeStep(const MonoTypePtr& t) {
     }
   } else if (const TApp* a = is<TApp>(t)) {
     if (const TAbs* tf = is<TAbs>(repType(a->fn()))) {
-      return substitute(substitution(tf->args(), a->args()), tf->body());
+      return applyTypeFnWithinBounds(tf, a->args(), t.get());
     }
   }
   return t;
@@ -3604,7 +3811,7 @@ void encode(const QualTypePtr& qty, std::vector<unsigned char>* out) {
   }
 }
 
-MonoTypePtr decodeFrom(const bytes& in, unsigned int* n);
+MonoTypePtr decodeFrom(const bytes& in, unsigned int* n, bool applied = false);
 
 // the layout of a built-in type is decided by its name -- by sizeOfF above and by
 // translateTypeF (eval/ctype.C), which don't go by name for the same set of type
@@ -3630,8 +3837,38 @@ MonoTypePtr decodeFrom(const bytes& in, unsigned int* n);
 //    representation it has no size, and no value of it is read.)
 //  * 'bitvec' (boot/farrfilt.hob) is an array of bytes, and is used as one.
 //  * 'darray' (boot/storage.hob, and darrayty in db/file.C) is a type function to an
-//    array, and is used as one.
-static bool validPrimRepresentation(const std::string& pname, const MonoTypePtr& hrep) {
+//    array of its argument, and 'Array (darray a) a' casts a value to an array of
+//    the argument whatever the function's body says its elements are. The prelude
+//    writes the body as an array of the argument's name, which is an array of the
+//    argument however the function comes to be applied. darrayty used to write it
+//    as an array of the element type itself, applied to the same type, and a file
+//    that unsafeDefineDArray wrote has that form in it, so it is accepted only
+//    where it is applied
+//    ('applied'), and decodeTApp then checks what it is applied to and reads it as
+//    the prelude's form (validDArrayApplication).
+//  * 'penum' (boot/show.hob; lifted enums in lang/tylift.H and reflect.H) is a
+//    type function to its first argument, a number, and its second argument is
+//    the variant of constructors without payloads that the number is the ID
+//    of. 'UnpackEnum (penum t v) v' casts a value to the first and what it
+//    converts that to, to the second, and penumShow (eval/func.C) compares the
+//    value with the second's IDs. So it is accepted only where it is applied,
+//    to such a number and such a variant (validPEnumApplication).
+//  * 'cseq' (boot/zstorage.hob; cfregion.H) is a type function of three arguments
+//    to a file reference, and its instances cast a value to the reference it is.
+//
+// The other named types of the prelude ('carray', 'mseq', 'slmap') are not held to
+// what the prelude says: their instances get to a value's fields through its
+// representation, so they are checked against whatever a description says it is.
+static const Array* darrayBody(const MonoTypePtr& hrep) {
+  const TAbs* f = is<TAbs>(hrep);
+  return (f != nullptr && f->args().size() == 1) ? is<Array>(f->body()) : nullptr;
+}
+static bool isTVarNamed(const MonoTypePtr& t, const std::string& vn) {
+  const TVar* v = is<TVar>(t);
+  return v != nullptr && v->name() == vn;
+}
+
+static bool validPrimRepresentation(const std::string& pname, const MonoTypePtr& hrep, bool applied) {
   if (pname == "fileref") {
     const TAbs* f = is<TAbs>(hrep);
     return f != nullptr && f->body() == primty("long");
@@ -3644,25 +3881,94 @@ static bool validPrimRepresentation(const std::string& pname, const MonoTypePtr&
     const Array* a = is<Array>(hrep);
     return a != nullptr && a->type() == primty("byte");
   } else if (pname == "darray") {
+    const Array* a = darrayBody(hrep);
+    return a != nullptr && (applied || isTVarNamed(a->type(), is<TAbs>(hrep)->args()[0]));
+  } else if (pname == "penum") {
     const TAbs* f = is<TAbs>(hrep);
-    return f != nullptr && f->args().size() == 1 && is<Array>(f->body()) != nullptr;
+    return applied && f != nullptr && f->args().size() == 2 && f->args()[0] != f->args()[1] && isTVarNamed(f->body(), f->args()[0]);
+  } else if (pname == "cseq") {
+    const TAbs* f = is<TAbs>(hrep);
+    return f != nullptr && f->args().size() == 3 && isFileRef(f->body());
   } else {
     return !isPrimName(pname);
   }
 }
 
-MonoTypePtr decodePrim(const bytes& in, unsigned int* n) {
+// the 'darray' of the prelude: a type function to an array of its argument's name,
+// which is an array of whatever it is applied to, whatever that later becomes
+static MonoTypePtr preludeDArrayFn() {
+  return Prim::make("darray", TAbs::make(str::strings("a"), Array::make(TVar::make("a"))));
+}
+
+// what a 'darray' with a representation is applied to: one type, and its body has
+// to reduce to an array of that type (see validPrimRepresentation)
+//
+// Written as an array of the element type itself (darrayty's old form), the body
+// and the argument agree only as they were written: substitution, instantiation
+// and the unifier (which takes the head of an application as a part like any
+// other, so can apply it to something else) reach the argument and not the
+// representation of a named type. So that form is not kept: decodeTApp reads it
+// as the prelude's function applied to the same argument, which is what the
+// instance casts a value to and can't come to disagree. (An array holds an opaque
+// C++ type in its one normal form, so the argument is compared in that form.)
+static bool validDArrayApplication(const Prim* fn, const MonoTypes& args) {
+  const Array* a = darrayBody(fn->representation());
+  if (a == nullptr || args.size() != 1) {
+    return false;
+  }
+  const std::string& vn = is<TAbs>(fn->representation())->args()[0];
+  if (isTVarNamed(a->type(), vn)) {
+    return true;
+  }
+  return *a->type() == *normIfOpaquePtr(args[0]);
+}
+
+// what a 'penum' is applied to: the number that a value is, and the variant
+// of the constructors that it may be the ID of (see validPrimRepresentation)
+static bool validPEnumApplication(const MonoTypes& args) {
+  if (args.size() != 2) {
+    return false;
+  }
+  const Prim* n = is<Prim>(args[0]);
+  if (n == nullptr || n->representation()) {
+    return false;
+  }
+  static const char* numbers[] = { "bool", "char", "byte", "short", "int", "long" };
+  bool isNumber = false;
+  for (const char* number : numbers) {
+    isNumber = isNumber || n->name() == number;
+  }
+  const Variant* v = is<Variant>(args[1]);
+  if (!isNumber || v == nullptr || v->members().empty()) {
+    return false;
+  }
+  for (const auto& m : v->members()) {
+    const Prim* p = is<Prim>(m.type);
+    if (p == nullptr || p->name() != "unit" || p->representation()) {
+      return false;
+    }
+  }
+  return true;
+}
+
+MonoTypePtr decodePrim(const bytes& in, unsigned int* n, bool applied) {
   std::string pname   = read<std::string>(in, n);
   bool        hasHRep = read<bool>(in, n);
   MonoTypePtr hrep    = hasHRep ? decodeFrom(in, n) : MonoTypePtr();
 
-  if (hrep && !validPrimRepresentation(pname, hrep)) {
+  if (hrep && !validPrimRepresentation(pname, hrep, applied)) {
     throw std::runtime_error("Decoded type description redefines the type '" + pname + "' with the representation: " + showBounded(hrep));
   }
 
   // special case decoding logic for old files that don't provide the representation for fileref types
   if (pname == "fileref" && !hrep) {
     return Prim::make(pname, tabs(str::strings("x"), Prim::make("long")));
+  }
+
+  // a 'darray' is read as the prelude writes it, whatever it calls its argument
+  // (and where it is applied, decodeTApp does the same once it has checked it)
+  if (pname == "darray" && hrep && !applied) {
+    return preludeDArrayFn();
   }
 
   return Prim::make(pname, hrep);
@@ -3690,12 +3996,25 @@ MonoTypePtr decodeTAbs(const bytes& in, unsigned int* n) {
 }
 
 MonoTypePtr decodeTApp(const bytes& in, unsigned int* n) {
-  MonoTypePtr f = decodeFrom(in, n);
+  MonoTypePtr f = decodeFrom(in, n, true);
 
   MonoTypes args;
   auto sz = read<size_t>(in, n);
   for (size_t i = 0; i < sz; ++i) {
     args.push_back(decodeFrom(in, n));
+  }
+
+  if (const Prim* fn = is<Prim>(f)) {
+    if (fn->name() == "penum" && fn->representation() && !validPEnumApplication(args)) {
+      throw std::runtime_error("Decoded type description applies the type 'penum' to something other than a number and a variant of constructors without payloads");
+    }
+    if (fn->name() == "darray" && fn->representation()) {
+      if (!validDArrayApplication(fn, args)) {
+        throw std::runtime_error("Decoded type description applies the type 'darray' to something other than the element type of the array that it stands for");
+      }
+      // ('fn' is not used after this: it points into what 'f' held)
+      f = preludeDArrayFn();
+    }
   }
 
   return TApp::make(f, args);
@@ -3924,13 +4243,13 @@ MonoTypePtr decodeTExpr(const bytes& in, unsigned int* n) {
   return TExpr::make(e);
 }
 
-MonoTypePtr decodeFrom(const bytes& in, unsigned int* n) {
+MonoTypePtr decodeFrom(const bytes& in, unsigned int* n, bool applied) {
   // every nested type is decoded through here, so this is where the nesting a
   // description describes is bounded
   decodeNesting nesting;
 
   switch (read<int>(in, n)) {
-  case Prim::type_case_id:       return decodePrim(in, n);
+  case Prim::type_case_id:       return decodePrim(in, n, applied);
   case OpaquePtr::type_case_id:  return decodeOpaquePtr(in, n);
   case TVar::type_case_id:       return decodeTVar(in, n);
   case TGen::type_case_id:       return decodeTGen(in, n);

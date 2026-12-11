@@ -2524,6 +2524,158 @@ TEST(TypeInf, ADecodedTypeCannotLayOutAStdVector) {
   EXPECT_TRUE(*decoded(preludeDArray) == *preludeDArray);
 }
 
+// Three prelude types have instances that cast a value to what one of the
+// type's arguments says, whatever the representation in a description lays
+// out: 'Array (darray a) a' casts to an array of 'a', 'UnpackEnum (penum t v)
+// v' to a 't' and then to a 'v', and the 'cseq' instances to a file reference. A 'darray' laid
+// out as bytes and applied to '[[char]]' compiled 'element(x, 0L)' at
+// '[[char]]': bytes followed as pointers by whoever read the value. hog -z
+// stored such a field as the bytes it is and wrote that type to the log file.
+TEST(TypeInf, ADecodedTypeCannotDisagreeWithWhatAPreludeInstanceCastsTo) {
+  auto decoded = [](const MonoTypePtr& ty) {
+    bytes enc;
+    encode(ty, &enc);
+    return decode(enc);
+  };
+  MonoTypePtr strs = arrayty(arrayty(primty("char")));
+
+  // darray: both forms that exist are still read, applied to their own element
+  // type, alone or inside another type. The form that names its element type
+  // (what darrayty used to write, and what files have in them) is read as the
+  // prelude's form, an array of the argument's name, which is what darrayty
+  // writes now
+  auto oldForm = [](const MonoTypePtr& t) { return tapp(primty("darray", tabs(str::strings("x"), arrayty(t))), list(t)); };
+  MonoTypePtr prelude = tapp(primty("darray", tabs(str::strings("a"), arrayty(tvar("a")))), list(strs));
+  EXPECT_TRUE(*darrayty(strs) == *prelude);
+  EXPECT_TRUE(*decoded(prelude) == *prelude);
+  EXPECT_TRUE(*decoded(oldForm(strs)) == *prelude);
+  EXPECT_TRUE(*decoded(fileRefTy(arrayty(oldForm(strs)))) == *fileRefTy(arrayty(prelude)));
+  EXPECT_TRUE(*repType(decoded(oldForm(strs))) == *arrayty(strs));
+  EXPECT_TRUE(*repType(decoded(prelude)) == *arrayty(strs));
+
+  // the body and the argument can't disagree
+  MonoTypePtr bytesFn = primty("darray", tabs(str::strings("x"), arrayty(primty("byte"))));
+  EXPECT_EXCEPTION_MSG(decoded(tapp(bytesFn, list(strs))), std::runtime_error, "'darray'");
+  EXPECT_EXCEPTION(decoded(Record::make(Record::Members{Record::Member("a", primty("long")), Record::Member("b", tapp(bytesFn, list(strs)))})));
+  EXPECT_EXCEPTION(decoded(tapp(primty("darray", tabs(str::strings("x"), arrayty(arrayty(tvar("x"))))), list(primty("char")))));
+  // (an element type may mention a variable with the function's own argument
+  //  name, as the arrays in a recursive type over 'x' did when darrayty wrote
+  //  this form: it is read as an array of the argument, which is what the
+  //  instance casts it to. So may the argument mention one named as the
+  //  prelude's function names its own)
+  EXPECT_TRUE(*repType(decoded(oldForm(tuplety(list(tvar("a"), primty("int")))))) == *arrayty(tuplety(list(tvar("a"), primty("int")))));
+  EXPECT_TRUE(*decoded(oldForm(arrayty(tvar("x")))) == *darrayty(arrayty(tvar("x"))));
+  MonoTypePtr inRecX = Recursive::make("x", tuplety(list(primty("int"), oldForm(fileRefTy(tvar("x"))))));
+  EXPECT_TRUE(*decoded(inRecX) == *Recursive::make("x", tuplety(list(primty("int"), darrayty(fileRefTy(tvar("x")))))));
+  // (an array holds an opaque C++ type in one form, in place or not. Inside
+  //  another type the two are different layouts)
+  MonoTypePtr blob = OpaquePtr::make("Blob", 16, true);
+  EXPECT_TRUE(*decoded(oldForm(blob)) == *darrayty(blob));
+  EXPECT_EXCEPTION_MSG(decoded(tapp(primty("darray", tabs(str::strings("x"), arrayty(tuplety(list(OpaquePtr::make("Blob", 16, false)))))), list(tuplety(list(blob))))), std::runtime_error, "'darray'");
+  // (nor is the old form read once something was substituted in its argument
+  //  alone, which is how it came to disagree)
+  EXPECT_EXCEPTION_MSG(decoded(instantiate(list(primty("long")), oldForm(tgen(0)))), std::runtime_error, "'darray'");
+  // nor can it take another number of arguments
+  EXPECT_EXCEPTION(decoded(tapp(primty("darray", tabs(str::strings("a"), arrayty(tvar("a")))), list(primty("char"), primty("char")))));
+  EXPECT_EXCEPTION(decoded(tapp(primty("darray", tabs(str::strings("a", "b"), arrayty(tvar("a")))), list(primty("char"), primty("char")))));
+  // and the form that names its element type is read only where it is applied
+  // to that type: on its own, something else could apply it to another
+  EXPECT_EXCEPTION_MSG(decoded(bytesFn), std::runtime_error, "'darray'");
+  EXPECT_EXCEPTION_MSG(decoded(arrayty(bytesFn)), std::runtime_error, "'darray'");
+  EXPECT_EXCEPTION_MSG(decoded(fileRefTy(bytesFn)), std::runtime_error, "'darray'");
+  EXPECT_EXCEPTION_MSG(decoded(tapp(primty("other", tabs(str::strings("f"), tvar("f"))), list(bytesFn))), std::runtime_error, "'darray'");
+  EXPECT_EXCEPTION_MSG(decoded(primty("holder", arrayty(bytesFn))), std::runtime_error, "'darray'");
+  // (nor through another application, or as the head of an application's head)
+  EXPECT_EXCEPTION_MSG(decoded(tapp(tapp(tabs(str::strings("z"), bytesFn), list(primty("int"))), list(strs))), std::runtime_error, "'darray'");
+  EXPECT_EXCEPTION_MSG(decoded(tapp(tapp(bytesFn, list(strs)), list(primty("int")))), std::runtime_error, "'darray'");
+  // on its own it is the prelude's function, whatever it calls its argument
+  MonoTypePtr bare = primty("darray", tabs(str::strings("a"), arrayty(tvar("a"))));
+  EXPECT_TRUE(*decoded(bare) == *bare);
+  EXPECT_TRUE(*decoded(primty("darray", tabs(str::strings("q"), arrayty(tvar("q"))))) == *bare);
+  EXPECT_TRUE(*decoded(tapp(primty("darray", tabs(str::strings("q"), arrayty(tvar("q")))), list(strs))) == *prelude);
+  EXPECT_EXCEPTION(decoded(tapp(primty("darray", tabs(str::strings("a"), arrayty(tvar("a")))), MonoTypes())));
+
+  // read as the prelude's form, its element type can't be left behind by what
+  // happens to the argument afterwards: substitution, instantiation and
+  // unification reach the argument of an application, but not the
+  // representation of a named type
+  MonoTypePtr ofVar = decoded(oldForm(tvar("v")));
+  EXPECT_TRUE(*ofVar == *darrayty(tvar("v")));
+  MonoTypeSubst vIsStrs;
+  vIsStrs["v"] = strs;
+  EXPECT_TRUE(*repType(substitute(vIsStrs, ofVar)) == *arrayty(strs));
+  EXPECT_TRUE(*decoded(oldForm(tgen(0))) == *darrayty(tgen(0)));
+  EXPECT_TRUE(*repType(instantiate(list(strs), decoded(oldForm(tgen(0))))) == *arrayty(strs));
+  // (the unifier takes the head of an application as a part like any other,
+  //  so a variable there comes to stand for the function and applies it again)
+  {
+    MonoTypeUnifier u(std::make_shared<TEnv>());
+    mgu(tapp(tvar("darrayfn"), list(tvar("darrayarg"))), decoded(oldForm(primty("byte"))), &u);
+    MonoTypePtr reapplied = u.substitute(tapp(tvar("darrayfn"), list(strs)));
+    EXPECT_TRUE(*reapplied == *darrayty(strs));
+    EXPECT_TRUE(*repType(reapplied) == *arrayty(strs));
+  }
+  // (and whatever is written in the element type, a type function too)
+  MonoTypePtr hidden = tapp(tabs(str::strings("y"), tvar("q")), list(primty("int")));
+  EXPECT_TRUE(*decoded(oldForm(hidden)) == *darrayty(hidden));
+  EXPECT_TRUE(*decoded(oldForm(arrayty(hidden))) == *darrayty(arrayty(hidden)));
+  // arrays inside a recursive type, and an array of a recursive or an
+  // existential type
+  MonoTypePtr inRec = Recursive::make("r", tuplety(list(primty("int"), oldForm(fileRefTy(tvar("r"))))));
+  EXPECT_TRUE(*decoded(inRec) == *Recursive::make("r", tuplety(list(primty("int"), darrayty(fileRefTy(tvar("r")))))));
+  MonoTypePtr lst = Recursive::make("r", sumtype(primty("unit"), tuplety(list(primty("int"), fileRefTy(tvar("r"))))));
+  EXPECT_TRUE(*decoded(oldForm(lst)) == *darrayty(lst));
+  MonoTypePtr ex = Exists::make("e", tuplety(list(tvar("e"), primty("int"))));
+  EXPECT_TRUE(*decoded(oldForm(ex)) == *darrayty(ex));
+  EXPECT_TRUE(*decoded(oldForm(oldForm(primty("char")))) == *darrayty(darrayty(primty("char"))));
+  MonoTypePtr preludeOfVar = tapp(primty("darray", tabs(str::strings("a"), arrayty(tvar("a")))), list(tvar("v")));
+  EXPECT_TRUE(*decoded(preludeOfVar) == *preludeOfVar);
+  // (named without a representation it has no layout, as before)
+  EXPECT_TRUE(*decoded(tapp(primty("darray"), list(strs))) == *tapp(primty("darray"), list(strs)));
+
+  // penum: a type function to its first argument, applied to a number and to
+  // the variant of constructors without payloads that it is the ID of, as
+  // enums are lifted
+  MonoTypePtr colors  = Variant::make(Variant::Members{Variant::Member("red", primty("unit"), 0), Variant::Member("blue", primty("unit"), 1)});
+  MonoTypePtr penumFn = primty("penum", tabs(str::strings("r", "v"), tvar("r")));
+  MonoTypePtr penum   = tapp(penumFn, list(primty("short"), colors));
+  EXPECT_TRUE(*decoded(penum) == *penum);
+  for (const char* number : {"bool", "char", "byte", "short", "int", "long"}) {
+    MonoTypePtr e = tapp(penumFn, list(primty(number), colors));
+    EXPECT_TRUE(*decoded(e) == *e);
+    EXPECT_TRUE(*repType(decoded(e)) == *primty(number));
+  }
+  EXPECT_EXCEPTION_MSG(decoded(tapp(primty("penum", tabs(str::strings("r", "v"), primty("byte"))), list(primty("long"), colors))), std::runtime_error, "'penum'");
+  EXPECT_EXCEPTION(decoded(tapp(primty("penum", tabs(str::strings("r", "v"), tvar("v"))), list(primty("int"), colors))));
+  EXPECT_EXCEPTION(decoded(tapp(primty("penum", tabs(str::strings("r", "r"), tvar("r"))), list(primty("int"), colors))));
+  EXPECT_EXCEPTION(decoded(tapp(primty("penum", tabs(str::strings("r"), tvar("r"))), list(primty("int")))));
+  EXPECT_EXCEPTION(decoded(primty("penum", primty("int"))));
+  // the value is cast to the second argument too, and shown by its IDs
+  MonoTypePtr chars = arrayty(primty("char"));
+  EXPECT_EXCEPTION_MSG(decoded(tapp(penumFn, list(primty("int"), Record::make(Record::Members{Record::Member("a", chars), Record::Member("b", chars)})))), std::runtime_error, "'penum'");
+  EXPECT_EXCEPTION(decoded(tapp(penumFn, list(primty("int"), chars))));
+  EXPECT_EXCEPTION(decoded(tapp(penumFn, list(primty("int"), Variant::make(Variant::Members{Variant::Member("red", primty("unit"), 0), Variant::Member("blue", chars, 1)})))));
+  EXPECT_EXCEPTION(decoded(tapp(penumFn, list(primty("int"), Variant::make(Variant::Members{Variant::Member("red", primty("unit"), 0), Variant::Member("blue", primty("int"), 1)})))));
+  EXPECT_EXCEPTION(decoded(tapp(penumFn, list(primty("int"), Variant::make(Variant::Members())))));
+  EXPECT_EXCEPTION(decoded(tapp(penumFn, list(primty("int"), tvar("v")))));
+  // and the number is one
+  EXPECT_EXCEPTION(decoded(tapp(penumFn, list(primty("double"), colors))));
+  EXPECT_EXCEPTION(decoded(tapp(penumFn, list(chars, colors))));
+  EXPECT_EXCEPTION(decoded(tapp(penumFn, list(tvar("t"), colors))));
+  EXPECT_EXCEPTION(decoded(tapp(penumFn, list(primty("int"), colors, colors))));
+  // on its own, something else could apply it to anything
+  EXPECT_EXCEPTION_MSG(decoded(penumFn), std::runtime_error, "'penum'");
+  EXPECT_EXCEPTION_MSG(decoded(arrayty(penumFn)), std::runtime_error, "'penum'");
+
+  // cseq: a type function of three arguments to a file reference
+  MonoTypePtr cseqFn = primty("cseq", tabs(str::strings("T", "M", "S"), fileRefTy(tuplety(list(tvar("T"), tvar("M"))))));
+  MonoTypePtr cseq   = tapp(cseqFn, list(primty("int"), primty("long"), tlong(100)));
+  EXPECT_TRUE(*decoded(cseq) == *cseq);
+  EXPECT_EXCEPTION_MSG(decoded(tapp(primty("cseq", tabs(str::strings("T", "M", "S"), primty("byte"))), list(primty("int"), primty("long"), tlong(100)))), std::runtime_error, "'cseq'");
+  EXPECT_EXCEPTION(decoded(tapp(primty("cseq", tabs(str::strings("T", "M"), fileRefTy(tvar("T")))), list(primty("int"), primty("long")))));
+  EXPECT_EXCEPTION(decoded(primty("cseq", fileRefTy(primty("int")))));
+}
+
 // A variant value carries its constructor's ID and nothing else of it, and the
 // ID is what the payload is read back by. A description that gives one ID to
 // two constructors with different payloads therefore describes values that are
@@ -2896,6 +3048,324 @@ TEST(TypeInf, TypeApplicationRespectsTheBindersOfTypeFunctions) {
   auto f = primty("F", tabs(str::strings("a", "b"), tvar("a")));
   auto cyc = tabs(str::strings("b"), tvar("a"));
   EXPECT_TRUE(*repType(tapp(f, list(cyc, primty("int")))) == *cyc);
+}
+
+// Substituting the arguments of a type-level application for its parameters is
+// transitive: an argument that names a parameter is itself substituted into. So
+// in '(\x0 .. xn-1.x0) [..[x1]..] .. [..[xn]..]', where each argument leads to
+// the next parameter, the substitution goes from one argument into the next and
+// recurs as deep as all of them together, though the type nests no deeper than
+// one of them. Only the deepest argument used to be counted against the nesting
+// of the reduction, so 50 arguments of 1,900 arrays each (all that a decoder
+// accepts) ran the stack out in hobbes::decode. The body and the deepest
+// argument are counted as they were, each argument that is reached from inside
+// another one is counted on top of them while it is substituted into, and the
+// links of the chain that is walked to tell a cycle count as work.
+TEST(TypeInf, ReductionWhoseArgumentsChainIsBounded) {
+  // each argument is the next parameter, 'depth' arrays deep
+  auto chain = [](size_t n, size_t depth, const std::string& sfx) {
+    str::seq  params;
+    MonoTypes args;
+    for (size_t i = 0; i < n; ++i) {
+      MonoTypePtr arg = tvar("x" + str::from(i + 1) + sfx);
+      for (size_t d = 0; d < depth; ++d) {
+        arg = arrayty(arg);
+      }
+      params.push_back("x" + str::from(i) + sfx);
+      args.push_back(arg);
+    }
+    return tapp(tabs(params, tvar("x0" + sfx)), args);
+  };
+
+  // a short chain is followed to its end
+  EXPECT_TRUE(*repType(chain(10, 0, "a")) == *tvar("x10a"));
+  EXPECT_TRUE(*repTypeStep(chain(10, 0, "b")) == *tvar("x10b"));
+  EXPECT_TRUE(*repType(chain(2, 1, "c")) == *MonoTypePtr(arrayty(arrayty(tvar("x2c")))));
+
+  // Arguments that are counted as deep, and that lead to one another: each is
+  // 'x(i+1) -> DEEP', with DEEP 1,400 arrays of int, so it counts 1,402 levels
+  // while it is substituted into -- and the substitution is never in more than
+  // one DEEP at a time (they are beside the way to the next argument, not on
+  // it), so however many are counted, it recurs no deeper than about 1,410
+  // levels: less than LayoutOfATypeThatUnfoldsWithoutEndIsRefused already
+  // takes a substitution, here or if the count were wrong. The body and the
+  // deepest argument are 1,403, and each argument reached from another one
+  // 1,402 more: three arguments are 4,207 levels (4,208 through repType,
+  // which counts a level for the reduction itself where repTypeStep does
+  // not), within the bound of 5,000, and four are 5,609 (5,610).
+  MonoTypePtr deepLeaf = primty("int");
+  for (size_t d = 0; d < 1400; ++d) {
+    deepLeaf = arrayty(deepLeaf);
+  }
+  auto besideDeep = [&deepLeaf](size_t n, const std::string& sfx) {
+    str::seq  params;
+    MonoTypes args;
+    for (size_t i = 0; i < n; ++i) {
+      params.push_back("x" + str::from(i) + sfx);
+      args.push_back(functy(tvar("x" + str::from(i + 1) + sfx), deepLeaf));
+    }
+    return tapp(tabs(params, tvar("x0" + sfx)), args);
+  };
+  // closed, as a type has to be for a record to lay it out: '(\q x1 .. xn.chain) int'
+  auto boundBesideDeep = [&besideDeep](size_t n, const std::string& sfx) {
+    str::seq params = str::strings("q");
+    for (size_t i = 0; i < n; ++i) {
+      params.push_back("x" + str::from(i + 1) + sfx);
+    }
+    return tapp(tabs(params, besideDeep(n, sfx)), list(primty("int")));
+  };
+  EXPECT_TRUE(is<Func>(repType(besideDeep(3, "d"))) != nullptr);
+  EXPECT_TRUE(is<Func>(repTypeStep(besideDeep(3, "e"))) != nullptr);
+
+  const char* nests = "Type-level reduction nests more than";
+  const MonoTypePtr deep4 = besideDeep(4, "f");
+  EXPECT_EXCEPTION_MSG(repType(deep4), std::exception, nests);
+  EXPECT_EXCEPTION_MSG(repTypeStep(deep4), std::exception, nests);
+  const MonoTypePtr bound4 = boundBesideDeep(4, "g");
+  EXPECT_EXCEPTION_MSG(Record::make(list(Record::Member("f", bound4))), std::exception, nests);
+
+  // a chain of plain variables is walked from each of them to tell a cycle, so
+  // it costs the square of its length in links: 1,000 are followed (500,000
+  // links), and 3,000 refused (well short of the nesting bound)
+  EXPECT_TRUE(*repType(chain(1000, 0, "h")) == *tvar("x1000h"));
+  EXPECT_TRUE(reductionWorkStats().lastCharged > 500000);
+  const MonoTypePtr long3000 = chain(3000, 0, "i");
+  EXPECT_EXCEPTION_MSG(repType(long3000), std::exception, "Type-level reduction visits more than");
+  EXPECT_EXCEPTION_MSG(repTypeStep(long3000), std::exception, "Type-level reduction visits more than");
+
+  // An argument is measured before it is substituted, used or not, and that
+  // counts as work: '(\a b.[a]) int BIG' cost the same whatever the size of
+  // 'BIG', so that an ignored argument handed on to many applications was
+  // measured for nothing at each of them. What counts is each look at a type,
+  // from each type that holds it, since that is what measuring costs: counted
+  // by distinct types, a record of 10,000 ints was 2.
+  MonoTypePtr big = primty("long");
+  for (size_t i = 0; i < 500; ++i) {
+    big = Func::make(arrayty(primty("byte"), static_cast<long>(70000 + i)), big);
+  }
+  auto ignoring = [](const MonoTypePtr& b) {
+    return tapp(tabs(str::strings("a", "b"), arrayty(tvar("a"))), list(primty("int"), b));
+  };
+  EXPECT_TRUE(*repType(ignoring(primty("char"))) == *MonoTypePtr(arrayty(primty("int"))));
+  const size_t small = reductionWorkStats().lastCharged;
+  EXPECT_TRUE(small < 20);
+  EXPECT_TRUE(*repType(ignoring(big)) == *MonoTypePtr(arrayty(primty("int"))));
+  // (at each of 500 levels a function type, its array, and the array's element
+  // type and length; 'long' at the end takes the place of 'char')
+  EXPECT_EQ(reductionWorkStats().lastCharged, small + 4 * 500);
+  const MonoTypePtr wide = tuplety(MonoTypes(10000, primty("int")));
+  EXPECT_TRUE(*repType(ignoring(wide)) == *MonoTypePtr(arrayty(primty("int"))));
+  // (the record in place of 'char', and a look at 'int' for each member)
+  EXPECT_EQ(reductionWorkStats().lastCharged, small + 10000);
+
+  // arguments that lead to no parameter do not add up, however many there are
+  str::seq params;
+  for (size_t i = 0; i < 3000; ++i) {
+    params.push_back("x" + str::from(i));
+  }
+  EXPECT_TRUE(*repType(tapp(tabs(params, arrayty(tvar("x0"))), MonoTypes(params.size(), primty("int")))) == *MonoTypePtr(arrayty(primty("int"))));
+  EXPECT_TRUE(reductionWorkStats().lastCharged < 10000);
+}
+
+// A single step of reduction (repTypeStep, which resolving a Data constraint
+// asks for) substituted with no budget at all. Where each argument names the
+// next parameter twice, 'v0' becomes 'v1 -> v1', each 'v1' becomes 'v2 -> v2',
+// and the substitution visits 2^n nodes for n arguments while the type it makes
+// stays n nodes (its parts are shared): 40 arguments in a statement type kept
+// 'hog -s' from opening a session for anyone. A step has the work budget that a
+// whole reduction has.
+TEST(TypeInf, ReductionStepWhoseTermDoublesIsRefused) {
+  auto doubling = [](size_t n) {
+    str::seq  vns;
+    MonoTypes args;
+    for (size_t i = 0; i <= n; ++i) {
+      vns.push_back("v" + str::from(i));
+    }
+    for (size_t i = 1; i <= n; ++i) {
+      args.push_back(functy(tvar(vns[i]), tvar(vns[i])));
+    }
+    args.push_back(primty("int"));
+    return tapp(primty("dstep", tabs(vns, tvar(vns[0]))), args);
+  };
+  auto doubled = [](size_t n) {
+    MonoTypePtr t = primty("int");
+    for (size_t i = 0; i < n; ++i) {
+      t = functy(t, t);
+    }
+    return t;
+  };
+
+  // for 14 arguments 2^15 variables are replaced, and from each of them the
+  // chain of those being replaced is walked to tell a cycle, which counts too:
+  // 491,579 in all. For 16 that is past the bound of 1,000,000
+  EXPECT_TRUE(*repTypeStep(doubling(2)) == *doubled(2));
+  EXPECT_TRUE(*repTypeStep(doubling(14)) == *doubled(14));
+  EXPECT_TRUE(reductionWorkStats().lastCharged > (1U << 15) && reductionWorkStats().lastCharged < maxReductionWork);
+
+  const MonoTypePtr d16 = doubling(16);
+  EXPECT_EXCEPTION_MSG(repTypeStep(d16), std::exception, "Type-level reduction visits more than");
+  // (it was refused for having spent the budget, and not for anything else)
+  EXPECT_TRUE(reductionWorkStats().lastCharged > maxReductionWork - 100);
+
+  // A step also builds the types it substitutes into, and with them their sets
+  // of type variable names, which a whole reduction charges to a budget of
+  // their own (ReductionBoundsTheTypeVariableSetsItBuilds). A step is charged
+  // the same: 'p99 -> (.. -> p0)' with a variable of 205 characters for each
+  // parameter needs a set at each level, of all the names inside it
+  auto widening = [](size_t n) {
+    str::seq    params;
+    MonoTypes   args;
+    MonoTypePtr body;
+    for (size_t i = 0; i < n; ++i) {
+      params.push_back("p" + str::from(i));
+      args.push_back(tvar(std::string(200, 'V') + str::from(i)));
+      body = body ? MonoTypePtr(Func::make(tvar(params.back()), body)) : MonoTypePtr(tvar(params.back()));
+    }
+    return tapp(primty("dwide", tabs(params, body)), args);
+  };
+  EXPECT_TRUE(is<Func>(repTypeStep(widening(10))) != nullptr);
+  const MonoTypePtr w100 = widening(100);
+  EXPECT_EXCEPTION_MSG(repTypeStep(w100), std::exception, "bytes for the sets of type variable names");
+}
+
+// The work of a reduction is not only the nodes its substitutions visit: a node
+// is made again as it is visited, which copies the names in it (and hashes and
+// compares them), and a name in a decoded type description is as long as the
+// description says. With
+//   let a = T in let b = p a .. a in let c = p b .. b in let d = p c .. c in let e = p d .. d in [e]
+// ('let v = t in b' for '(\v.b) t') 'T' is visited about twice as often as the
+// fourth power of the uses of each variable. With 25 uses that is within the
+// budget, and with 'T' a primitive whose name is most of a 250KB description it
+// was 199GB of names copied -- 46 seconds in which a net REPL answered nobody.
+// The names copied count as work too (one for each 64 bytes). A type-level
+// expression is named by its printed form, and printed at every visit to make
+// it again, so what is printed counts as well.
+TEST(TypeInf, ReductionWorkCountsTheNamesCopied) {
+  auto let = [](const std::string& v, const MonoTypePtr& t, const MonoTypePtr& b) {
+    return tapp(tabs(str::strings(v), b), list(t));
+  };
+  // with 'uses' of each variable, the leaf is visited uses + uses^2 + uses^3 + 2*uses^4 times
+  auto multiplied = [&let](size_t uses, const MonoTypePtr& leaf) {
+    MonoTypePtr body = arrayty(tvar("e"));
+    for (const char* vs : {"ed", "dc", "cb", "ba"}) {
+      body = let(std::string(1, vs[0]), tapp(primty("p"), MonoTypes(uses, tvar(std::string(1, vs[1])))), body);
+    }
+    return let("a", leaf, body);
+  };
+  auto charged = [&multiplied](size_t uses, const MonoTypePtr& leaf) {
+    EXPECT_TRUE(is<Array>(repType(multiplied(uses, leaf))) != nullptr);
+    return reductionWorkStats().lastCharged;
+  };
+  auto la = LexicalAnnotation::null();
+
+  // Each kind of type that carries a name, with a short name and with one of
+  // 640 bytes, which counts 10 more each time it is copied (80 more, for the
+  // text of an expression). The sizes are small -- 3 uses, so 201 visits of the
+  // leaf and 128KB of names copied -- as what is checked is the count
+  const size_t      leafVisits = 3 + 9 + 27 + 2 * 81;
+  const std::string n(640, 'A');
+  const std::vector<std::pair<MonoTypePtr, MonoTypePtr>> leaves = {
+    {MonoTypePtr(Prim::make("B")),                                      MonoTypePtr(Prim::make(n))},
+    {OpaquePtr::make("B", 8, false),                                    OpaquePtr::make(n, 8, false)},
+    {tstring("B"),                                                      tstring(n)},
+    {MonoTypePtr(tabs(str::strings("B"), primty("int"))),               MonoTypePtr(tabs(str::strings(n), primty("int")))},
+    {Variant::make(list(Variant::Member("B", primty("unit"), 0))),      Variant::make(list(Variant::Member(n, primty("unit"), 0)))},
+    {Record::make(list(Record::Member("B", primty("int")))),            Record::make(list(Record::Member(n, primty("int"))))},
+    {Exists::make("B", primty("int")),                                  Exists::make(n, primty("int"))},
+    {Recursive::make("B", primty("int")),                               Recursive::make(n, primty("int"))},
+    {MonoTypePtr(tvar("B")),                                            MonoTypePtr(tvar(n))}
+  };
+  for (const auto& leaf : leaves) {
+    const size_t shortName = charged(3, leaf.first);
+    const size_t longName  = charged(3, leaf.second);
+    EXPECT_TRUE(shortName >= leafVisits && shortName < 2000);
+    EXPECT_EQ(longName, shortName + 10 * leafVisits);
+  }
+  const size_t shortExpr = charged(3, texpr(ExprPtr(new Var("B", la))));
+  const size_t longExpr  = charged(3, texpr(ExprPtr(new Var(n, la))));
+  EXPECT_EQ(longExpr, shortExpr + 80 * leafVisits);
+
+  // and so a long name can be visited only as often as the budget has room for
+  // it: 6 uses are 2,850 visits, within the budget 350 times over for a short
+  // name, and past it for one of 25,600 bytes (400 more for each visit: 73MB
+  // of names would have been copied)
+  EXPECT_TRUE(charged(6, primty("B")) < 6000);
+  const MonoTypePtr refused = multiplied(6, primty(std::string(25600, 'A').c_str()));
+  EXPECT_EXCEPTION_MSG(repType(refused), std::exception, "Type-level reduction visits more than");
+}
+
+// A binder that binds a name being substituted for hides it in its body. The
+// substitution used to carry on there with a copy of itself less that name, a
+// copy for every such binder, and the copies for binders nested in one another
+// were all live at once: a type function of 10,601 arguments around 1,990 nested
+// binders of them (a 261KB description, and about 2,000 visits) took 19 million
+// map entries and 1.7GB. The names bound are kept in one set instead.
+//
+// What this test can see of that is a proxy. Making a substitution visitor
+// counts as work for each entry of its substitution, and exactly one visitor is
+// made for an application now, so the charge asserted here would grow by an
+// entry per parameter per binder if a visitor were made at each binder again.
+// A copy made some other way, without a visitor, would not show here.
+TEST(TypeInf, SubstitutionUnderShadowingBindersDoesNotCopyTheSubstitution) {
+  const size_t nparams = 300;
+  using Binder = std::function<MonoTypePtr(const std::string&, const MonoTypePtr&)>;
+  const std::vector<std::pair<std::string, Binder>> binders = {
+    {"e", [](const std::string& n, const MonoTypePtr& b) { return Exists::make(n, b); }},
+    {"r", [](const std::string& n, const MonoTypePtr& b) { return Recursive::make(n, b); }},
+    {"f", [](const std::string& n, const MonoTypePtr& b) { return MonoTypePtr(tabs(str::strings(n), b)); }}
+  };
+  for (const auto& binder : binders) {
+    // (\v0 .. v299 z.z -> B v299. .. B v0.[z]) int .. int long
+    auto nested = [&](const MonoTypePtr& inner) {
+      MonoTypePtr t = inner;
+      for (size_t i = 0; i < nparams; ++i) {
+        t = binder.second("v" + str::from(i) + binder.first, t);
+      }
+      return t;
+    };
+    str::seq  params;
+    MonoTypes args;
+    for (size_t i = 0; i < nparams; ++i) {
+      params.push_back("v" + str::from(i) + binder.first);
+      args.push_back(primty("int"));
+    }
+    params.push_back("z");
+    args.push_back(primty("long"));
+
+    // (beside a use of 'z', as a type function alone is taken to have no variables)
+    const MonoTypePtr app = tapp(tabs(params, functy(tvar("z"), nested(arrayty(tvar("z"))))), args);
+    EXPECT_TRUE(*repType(app) == *functy(primty("long"), nested(arrayty(primty("long")))));
+
+    // 301 entries, a look at each of the 301 arguments and at the 300 binders
+    // to measure them, and a visit for each binder and what is around and in
+    // them (1,233 in all, and 1,533 where the binders are type functions,
+    // which count one more for each name they bind): a copy for each binder
+    // would have been 45,000 entries more
+    EXPECT_TRUE(reductionWorkStats().lastCharged >= 2 * nparams);
+    EXPECT_TRUE(reductionWorkStats().lastCharged < 6 * nparams);
+  }
+
+  // and a binder hides what it always did: its own name, in its body, also in
+  // what replaces another variable there -- and nothing outside of it
+  auto x = tvar("x");
+  auto y = tvar("y");
+  auto i = primty("int");
+  auto l = primty("long");
+  auto ap = [](const MonoTypePtr& body, const MonoTypes& args) { return tapp(tabs(str::strings("x", "y"), body), args); };
+
+  EXPECT_TRUE(*repType(ap(tuplety(list(x, Exists::make("x", tuplety(list(x, y))), x)), list(i, l)))
+              == *tuplety(list(i, Exists::make("x", tuplety(list(x, l))), i)));
+  EXPECT_TRUE(*repType(ap(tuplety(list(x, Recursive::make("x", tuplety(list(x, y))), x)), list(i, l)))
+              == *tuplety(list(i, Recursive::make("x", tuplety(list(x, l))), i)));
+
+  // the argument for 'y' names 'x', which is replaced where 'y' stands outside
+  // of the binder and left alone (and so bound) where it stands inside
+  EXPECT_TRUE(*repType(ap(functy(y, Exists::make("x", y)), list(i, arrayty(x))))
+              == *functy(arrayty(i), Exists::make("x", arrayty(x))));
+
+  // a name bound twice stays bound when the inner binder is left
+  EXPECT_TRUE(*repType(ap(functy(y, Exists::make("x", tuplety(list(Exists::make("x", x), x)))), list(i, l)))
+              == *functy(l, Exists::make("x", tuplety(list(Exists::make("x", x), x)))));
 }
 
 // Type inference refines each node's constraints as it types the node, and those

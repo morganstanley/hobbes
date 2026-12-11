@@ -39,8 +39,12 @@ static bool isDArray(const MonoTypePtr& t) {
   return false;
 }
 
+// (written as the prelude writes it, an array of the argument's name, so that the
+//  layout follows the argument whatever is substituted in it. This used to be an
+//  array of 't' itself, which substitution doesn't reach: decode reads that form,
+//  as unsafeDefineDArray wrote it to a file, as this one)
 MonoTypePtr darrayty(const MonoTypePtr& t) {
-  return tapp(primty("darray", tabs(str::strings("x"), arrayty(t))), list(t));
+  return tapp(primty("darray", tabs(str::strings("a"), arrayty(tvar("a")))), list(t));
 }
 
 // the representation of file reference types changed after v0

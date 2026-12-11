@@ -119,9 +119,10 @@ public:
     if (translateNestingDepth >= maxTranslateNesting) {
       // the type is not shown: this is the far end of the stack that the bound
       // allows, the type reached here may itself nest without limit, and
-      // show() recurs as deeply as its type nests. The bounded show that the
-      // type system's own guards use (showBounded) is private to type.C, and
-      // the measure it takes before showing recurs to that depth as well
+      // show() recurs as deeply as its type nests. (The refusals of the type
+      // system's own bounds, which a translation can also end in, show their
+      // type through showBounded, which counts no more than 1,000 nodes and
+      // recurs no deeper than that before it decides not to show one.)
       throw std::runtime_error(
         "LLVM type translation nests more than " + str::from(maxTranslateNesting) + " levels deep "
         "(a type-level application that unfolds without end?)"
@@ -237,8 +238,9 @@ static unsigned int termDepthWithin(const MonoTypePtr& ty, unsigned int limit) {
   }
 }
 
-// apply a type function to its arguments, within what is left of the bound
-static MonoTypePtr applyTypeFn(const TAbs* tf, const MonoTypes& args) {
+// apply a type function to its arguments (in the application 'app'), within
+// what is left of the bound
+static MonoTypePtr applyTypeFn(const TAbs* tf, const MonoTypes& args, const TApp* app) {
   // a mono-singular body is what it reduces to (as substitute has it)
   if (isMonoSingular(tf->body())) {
     return tf->body();
@@ -285,8 +287,13 @@ static MonoTypePtr applyTypeFn(const TAbs* tf, const MonoTypes& args) {
     );
   }
 
-  const MonoTypeSubst s = substitution(tf->args(), args);
-  return closed ? substituteStep(s, tf->body()) : substitute(s, tf->body());
+  // The depth is bounded above, and the work here: carried on into arguments
+  // that name one another's variables, a substitution can visit 2^n nodes for n
+  // arguments, so this step has the work budget that a reduction in the type
+  // system has (and its budget for sets of type variable names). The budget
+  // is this step's own: the steps that one translation makes one after
+  // another do not share one.
+  return applyTypeFnWithinBounds(tf, args, app, !closed);
 }
 
 // the type that a type-level application reduces to, or else (with a null
@@ -327,7 +334,7 @@ static MonoTypePtr applyTypeFn(const TAbs* tf, const MonoTypes& args) {
       *r = longType();
       return MonoTypePtr();
     } else if (const TAbs* tf = is<TAbs>(f->representation())) {
-      return applyTypeFn(tf, v->args());
+      return applyTypeFn(tf, v->args(), v);
     }
   }
   throw std::runtime_error("Can't translate to LLVM monotype: " + show(v));

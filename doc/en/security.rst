@@ -401,6 +401,33 @@ peers, below), and where the decoded type is then walked:
    * - Laying out a type (its size and alignment)
      - 200 levels in one layout (``maxLayoutNesting`` in
        ``lib/hobbes/lang/type.C``)
+   * - Reducing a type-level application (``repType``, ``repTypeStep``, and
+       the reductions that layout and LLVM translation make): its steps and
+       its nesting
+     - 1,000 steps in one ``repType`` (``repTypeStep`` is one step, and
+       translation takes a step for each level it nests, up to its own
+       bound), and 5,000 levels across the reductions nested in one another
+       (``maxRepTypeSteps`` and ``maxReductionNesting`` in
+       ``lib/hobbes/lang/type.C``). A level is a call into the function
+       of an application, or a level of a term while a substitution runs:
+       the function body and the deepest argument, whichever arguments the
+       body uses, and each argument reached from inside another one while it
+       is substituted into, so arguments that name one another's parameters
+       add up
+   * - The work of one outermost reduction's substitutions (``repType``, or
+       one step of ``repTypeStep`` or of LLVM translation), shared by all
+       the reductions made while ``hobbes::decode`` reads one type
+       description
+     - 1,000,000 units (``maxReductionWork`` in ``hobbes/lang/type.H``): one
+       for each node visited, one more for each 64 bytes of names in the
+       node and for each 8 bytes an embedded expression prints at, one for
+       each parameter substituted for and each name bound by a type
+       function that is visited, one for each link of a chain of
+       parameters that replace one another, and one for each look at a type
+       in measuring the function body and the arguments first (a type is
+       looked at from each type that holds it); a type that needs more
+       throws ``std::runtime_error`` ("Type-level reduction visits more than
+       ...")
    * - Sets of type variable names built while ``hobbes::decode`` reads one
        type description, or while one type-level application is reduced
      - 1 MiB (``maxTypeVarSetBytes`` in ``hobbes/lang/type.H``), charging 64
@@ -416,6 +443,50 @@ else: a ``ty::desc`` built by hand in C++ deeper than the limit is refused by
 all of them, but letting go of it still recurs once per level (it is a chain
 of ``std::shared_ptr``), so a description built a million levels deep can run
 the stack out when it is destroyed. ``ty::decode`` never makes one.
+
+The work budget is counted in what a substitution does and not only in the
+nodes it visits, because a description sizes what a visit costs: a name in it
+is as long as it says, and a node is made again (its names copied, hashed and
+compared) each time it is visited. Ordinary names count nothing; a
+250,000-character name visited 800,000 times used to be copied that often.
+``repTypeStep`` and the reductions that LLVM translation makes, which had no
+bound on their work, have this budget for each step (and the budget for sets
+of type variable names, below), unless the step is made inside a reduction
+or a decode, whose budget it then draws on. The body of the function and the
+arguments of an application are measured before the substitution starts (in
+a translation the arguments are measured only if one of them has type
+variables), whether the function uses the arguments or not. That counts a
+unit for each look at a type, and a type is looked at once from each type
+that holds it, so a record of 10,000 ``int`` members is 10,001 units and not
+the 2 that its distinct types would be. The measure has been taken by the
+time it is charged, so a reduction can exceed its budget by one walk of the
+application it is refused at; and the type named in a refusal is counted
+only up to the 1,000 nodes that are shown.
+
+The budget is one reduction's, not one type's. A layout (``sizeOf``,
+``alignment``) and a translation (``toLLVM``) reduce the types they come to
+one after another -- the payload of each constructor of a variant, each
+member of a record -- and each of those reductions has a budget of its own,
+so the cost of laying out or translating a type is bounded by the number of
+reductions it starts times the budget, not by the budget. Only
+``hobbes::decode`` holds one budget across all the reductions it makes, and
+that covers the decode alone: a type that is laid out after it was decoded
+is laid out on fresh budgets. The budget is per description where
+descriptions are decoded one at a time: each statement type of a ``hog``
+session and each type annotation of an encoded expression has its own.
+
+These figures were measured by logging what each budget had been charged when
+it finished, over one run of the test suite (a Release build on macOS).
+Outside of the tests of the bounds on types themselves (the reduction,
+layout and decode bound tests in ``test/TypeInf.C`` and the
+``TypeTranslation`` tests in ``test/Codegen.C``), the most that one budget
+was charged is 371 units (``Storage/CFRegion_H2C``), with every compile of
+the prelude included. ``hobbes::reductionWorkStats`` is instrumentation, as
+``typeVarSetStats`` is (its maximum is never reset).
+
+A binder (``exists``, a recursive type, a type function) that binds a
+parameter being substituted for no longer makes a copy of the substitution;
+that changes memory use only, not what is substituted.
 
 Every type holds the set of names of the type variables free in it, and
 shares that set with the part that already has all of those names (an array
@@ -438,6 +509,27 @@ body of another named function applied there, and not in the representation
 of a named type mentioned there. That leaves
 the body of a named type function, where the function's own argument names
 can still need a set at each level, within the budget for each statement.
+
+A description can give a named type a representation, and instances are found
+for a type by its name. Where a prelude instance casts a value to what the
+name stands for, ``decode`` holds the description to it: a ``bitvec`` is an
+array of bytes, a ``vector`` (a lifted ``std::vector``) can't be given a
+representation at all, a ``cseq`` is a type function of three arguments to a
+file reference, a ``penum`` is a type function to its first argument and is
+read only where it is applied to a whole number type and a variant of
+constructors without payloads, and a ``darray`` is a type function to an
+array that, applied, is an array of exactly the type it is applied to. (A
+``darray`` written over its element type, as ``darrayty`` used to write it,
+is read as one written over its argument's name, as the prelude and
+``darrayty`` write it, so that its layout follows its argument whatever the
+argument later becomes; unapplied, only the form over its argument's name
+is read.)
+Without the rule for ``darray``, one laid out as bytes and applied to an
+array of strings was read as strings by ``element`` and by
+comprehensions: bytes from a file or a log producer followed as pointers.
+``carray``, ``mseq`` and ``slmap`` are not held to the prelude's
+definitions, because their instances read a value's fields through whatever
+its representation is. A type defined by a C++ caller is not checked at all.
 
 Types are shared in memory, so a type that a type-level application reduced
 to can be a few records that print at gigabytes, which is why those errors
