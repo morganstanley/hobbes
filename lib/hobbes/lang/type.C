@@ -2470,9 +2470,7 @@ struct findEmbeddedExpr : public walkTy {
 
   // walkTy stops at a primitive, but a decoded primitive brings its own
   // representation, which is a type like any other and is what the compiler
-  // sees once the primitive is unrolled. Each is looked at once: 'darray t'
-  // (db/file.C) mentions t in its representation as well as in its argument,
-  // and nested ones would otherwise be walked 2^depth times
+  // sees once the primitive is unrolled. Each is looked at once
   mutable std::set<const Prim*> prims;
   UnitV with(const Prim* v) const override {
     if (v->representation() && this->prims.insert(v).second) {
@@ -3804,7 +3802,7 @@ void encode(const QualTypePtr& qty, std::vector<unsigned char>* out) {
   }
 }
 
-MonoTypePtr decodeFrom(const bytes& in, unsigned int* n);
+MonoTypePtr decodeFrom(const bytes& in, unsigned int* n, bool applied = false);
 
 // the layout of a built-in type is decided by its name -- by sizeOfF above and by
 // translateTypeF (eval/ctype.C), which don't go by name for the same set of type
@@ -3830,8 +3828,38 @@ MonoTypePtr decodeFrom(const bytes& in, unsigned int* n);
 //    representation it has no size, and no value of it is read.)
 //  * 'bitvec' (boot/farrfilt.hob) is an array of bytes, and is used as one.
 //  * 'darray' (boot/storage.hob, and darrayty in db/file.C) is a type function to an
-//    array, and is used as one.
-static bool validPrimRepresentation(const std::string& pname, const MonoTypePtr& hrep) {
+//    array of its argument, and 'Array (darray a) a' casts a value to an array of
+//    the argument whatever the function's body says its elements are. The prelude
+//    writes the body as an array of the argument's name, which is an array of the
+//    argument however the function comes to be applied. darrayty used to write it
+//    as an array of the element type itself, applied to the same type, and a file
+//    that unsafeDefineDArray wrote has that form in it, so it is accepted only
+//    where it is applied
+//    ('applied'), and decodeTApp then checks what it is applied to and reads it as
+//    the prelude's form (validDArrayApplication).
+//  * 'penum' (boot/show.hob; lifted enums in lang/tylift.H and reflect.H) is a
+//    type function to its first argument, a number, and its second argument is
+//    the variant of constructors without payloads that the number is the ID
+//    of. 'UnpackEnum (penum t v) v' casts a value to the first and what it
+//    converts that to, to the second, and penumShow (eval/func.C) compares the
+//    value with the second's IDs. So it is accepted only where it is applied,
+//    to such a number and such a variant (validPEnumApplication).
+//  * 'cseq' (boot/zstorage.hob; cfregion.H) is a type function of three arguments
+//    to a file reference, and its instances cast a value to the reference it is.
+//
+// The other named types of the prelude ('carray', 'mseq', 'slmap') are not held to
+// what the prelude says: their instances get to a value's fields through its
+// representation, so they are checked against whatever a description says it is.
+static const Array* darrayBody(const MonoTypePtr& hrep) {
+  const TAbs* f = is<TAbs>(hrep);
+  return (f != nullptr && f->args().size() == 1) ? is<Array>(f->body()) : nullptr;
+}
+static bool isTVarNamed(const MonoTypePtr& t, const std::string& vn) {
+  const TVar* v = is<TVar>(t);
+  return v != nullptr && v->name() == vn;
+}
+
+static bool validPrimRepresentation(const std::string& pname, const MonoTypePtr& hrep, bool applied) {
   if (pname == "fileref") {
     const TAbs* f = is<TAbs>(hrep);
     return f != nullptr && f->body() == primty("long");
@@ -3844,25 +3872,94 @@ static bool validPrimRepresentation(const std::string& pname, const MonoTypePtr&
     const Array* a = is<Array>(hrep);
     return a != nullptr && a->type() == primty("byte");
   } else if (pname == "darray") {
+    const Array* a = darrayBody(hrep);
+    return a != nullptr && (applied || isTVarNamed(a->type(), is<TAbs>(hrep)->args()[0]));
+  } else if (pname == "penum") {
     const TAbs* f = is<TAbs>(hrep);
-    return f != nullptr && f->args().size() == 1 && is<Array>(f->body()) != nullptr;
+    return applied && f != nullptr && f->args().size() == 2 && f->args()[0] != f->args()[1] && isTVarNamed(f->body(), f->args()[0]);
+  } else if (pname == "cseq") {
+    const TAbs* f = is<TAbs>(hrep);
+    return f != nullptr && f->args().size() == 3 && isFileRef(f->body());
   } else {
     return !isPrimName(pname);
   }
 }
 
-MonoTypePtr decodePrim(const bytes& in, unsigned int* n) {
+// the 'darray' of the prelude: a type function to an array of its argument's name,
+// which is an array of whatever it is applied to, whatever that later becomes
+static MonoTypePtr preludeDArrayFn() {
+  return Prim::make("darray", TAbs::make(str::strings("a"), Array::make(TVar::make("a"))));
+}
+
+// what a 'darray' with a representation is applied to: one type, and its body has
+// to reduce to an array of that type (see validPrimRepresentation)
+//
+// Written as an array of the element type itself (darrayty's old form), the body
+// and the argument agree only as they were written: substitution, instantiation
+// and the unifier (which takes the head of an application as a part like any
+// other, so can apply it to something else) reach the argument and not the
+// representation of a named type. So that form is not kept: decodeTApp reads it
+// as the prelude's function applied to the same argument, which is what the
+// instance casts a value to and can't come to disagree. (An array holds an opaque
+// C++ type in its one normal form, so the argument is compared in that form.)
+static bool validDArrayApplication(const Prim* fn, const MonoTypes& args) {
+  const Array* a = darrayBody(fn->representation());
+  if (a == nullptr || args.size() != 1) {
+    return false;
+  }
+  const std::string& vn = is<TAbs>(fn->representation())->args()[0];
+  if (isTVarNamed(a->type(), vn)) {
+    return true;
+  }
+  return *a->type() == *normIfOpaquePtr(args[0]);
+}
+
+// what a 'penum' is applied to: the number that a value is, and the variant
+// of the constructors that it may be the ID of (see validPrimRepresentation)
+static bool validPEnumApplication(const MonoTypes& args) {
+  if (args.size() != 2) {
+    return false;
+  }
+  const Prim* n = is<Prim>(args[0]);
+  if (n == nullptr || n->representation()) {
+    return false;
+  }
+  static const char* numbers[] = { "bool", "char", "byte", "short", "int", "long" };
+  bool isNumber = false;
+  for (const char* number : numbers) {
+    isNumber = isNumber || n->name() == number;
+  }
+  const Variant* v = is<Variant>(args[1]);
+  if (!isNumber || v == nullptr || v->members().empty()) {
+    return false;
+  }
+  for (const auto& m : v->members()) {
+    const Prim* p = is<Prim>(m.type);
+    if (p == nullptr || p->name() != "unit" || p->representation()) {
+      return false;
+    }
+  }
+  return true;
+}
+
+MonoTypePtr decodePrim(const bytes& in, unsigned int* n, bool applied) {
   std::string pname   = read<std::string>(in, n);
   bool        hasHRep = read<bool>(in, n);
   MonoTypePtr hrep    = hasHRep ? decodeFrom(in, n) : MonoTypePtr();
 
-  if (hrep && !validPrimRepresentation(pname, hrep)) {
+  if (hrep && !validPrimRepresentation(pname, hrep, applied)) {
     throw std::runtime_error("Decoded type description redefines the type '" + pname + "' with the representation: " + showBounded(hrep));
   }
 
   // special case decoding logic for old files that don't provide the representation for fileref types
   if (pname == "fileref" && !hrep) {
     return Prim::make(pname, tabs(str::strings("x"), Prim::make("long")));
+  }
+
+  // a 'darray' is read as the prelude writes it, whatever it calls its argument
+  // (and where it is applied, decodeTApp does the same once it has checked it)
+  if (pname == "darray" && hrep && !applied) {
+    return preludeDArrayFn();
   }
 
   return Prim::make(pname, hrep);
@@ -3890,12 +3987,25 @@ MonoTypePtr decodeTAbs(const bytes& in, unsigned int* n) {
 }
 
 MonoTypePtr decodeTApp(const bytes& in, unsigned int* n) {
-  MonoTypePtr f = decodeFrom(in, n);
+  MonoTypePtr f = decodeFrom(in, n, true);
 
   MonoTypes args;
   auto sz = read<size_t>(in, n);
   for (size_t i = 0; i < sz; ++i) {
     args.push_back(decodeFrom(in, n));
+  }
+
+  if (const Prim* fn = is<Prim>(f)) {
+    if (fn->name() == "penum" && fn->representation() && !validPEnumApplication(args)) {
+      throw std::runtime_error("Decoded type description applies the type 'penum' to something other than a number and a variant of constructors without payloads");
+    }
+    if (fn->name() == "darray" && fn->representation()) {
+      if (!validDArrayApplication(fn, args)) {
+        throw std::runtime_error("Decoded type description applies the type 'darray' to something other than the element type of the array that it stands for");
+      }
+      // ('fn' is not used after this: it points into what 'f' held)
+      f = preludeDArrayFn();
+    }
   }
 
   return TApp::make(f, args);
@@ -4074,20 +4184,66 @@ MonoTypePtr decodeTLong(const bytes& in, unsigned int* n) {
   return TLong::make(read<long>(in, n));
 }
 
-MonoTypePtr decodeTExpr(const bytes& in, unsigned int* n) {
-  auto ebs = read<std::vector<uint8_t>>(in, n);
-  ExprPtr e;
-  decode(ebs, &e);
-  return TExpr::make(e);
+// lets go of an expression one level at a time on the way out of a scope,
+// however the scope is left (see releaseNesting)
+namespace {
+struct releasedOnExit {
+  ExprPtr& e;
+  explicit releasedOnExit(ExprPtr& e) : e(e) { }
+  ~releasedOnExit() {
+    try {
+      releaseNesting(this->e);
+    } catch (...) {
+      // (out of memory for the list of levels: the expression's own destructor has it)
+    }
+  }
+  releasedOnExit(const releasedOnExit&) = delete;
+  releasedOnExit& operator=(const releasedOnExit&) = delete;
+};
 }
 
-MonoTypePtr decodeFrom(const bytes& in, unsigned int* n) {
+MonoTypePtr decodeTExpr(const bytes& in, unsigned int* n) {
+  // the expression may hold types that hold expressions in turn (in an
+  // assumption, or annotated on a node), each decoded through here, so this is
+  // where that nesting is bounded
+  decodeQuoteNesting quoteNesting;
+
+  // (the expression's bytes are taken in one piece, not a byte at a time)
+  auto esz = read<size_t>(in, n);
+  ensureAvail(in, *n, esz);
+  std::vector<uint8_t> ebs(in.begin() + *n, in.begin() + *n + static_cast<std::ptrdiff_t>(esz));
+  *n += static_cast<unsigned int>(esz);
+
+  // Once decoded, neither the expression nor the copy made of it below is left
+  // to its destructor here, which recurs once per level of an expression that
+  // may be as deep as the decoder allows -- whether this returns or throws.
+  // (That is not so of what a decode that fails part-way had already built:
+  // the decoder lets go of that itself as it unwinds, level by level of its
+  // own recursion.)
+  ExprPtr e, quoted;
+  releasedOnExit releaseQuoted(quoted);
+  releasedOnExit releaseDecoded(e);
+  decode(ebs, &e);
+
+  // An encoded expression can be annotated with a type at every node, and here
+  // those are whatever the description says they are. The expression is
+  // interned for everyone who writes one that prints the same (TExpr::make),
+  // and stays interned if the description is refused afterwards, so its
+  // annotations would become the types of somebody else's program. Only the
+  // expression is taken from a description (clone() leaves every node's
+  // annotation behind; a type that the expression ascribes, 'e :: T', is part
+  // of it and stays); it is typed where it is used, like a quoted one is.
+  quoted = ExprPtr(e->clone());
+  return TExpr::make(quoted);
+}
+
+MonoTypePtr decodeFrom(const bytes& in, unsigned int* n, bool applied) {
   // every nested type is decoded through here, so this is where the nesting a
   // description describes is bounded
   decodeNesting nesting;
 
   switch (read<int>(in, n)) {
-  case Prim::type_case_id:       return decodePrim(in, n);
+  case Prim::type_case_id:       return decodePrim(in, n, applied);
   case OpaquePtr::type_case_id:  return decodeOpaquePtr(in, n);
   case TVar::type_case_id:       return decodeTVar(in, n);
   case TGen::type_case_id:       return decodeTGen(in, n);

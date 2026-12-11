@@ -1734,6 +1734,269 @@ TEST(TypeInf, DecodeAtTheNestingBoundFitsOnASmallStack) {
   EXPECT_TRUE(embedsExpression(run.result));
 }
 
+// A type description can carry an expression (TExpr), and an encoded
+// expression can be annotated with a type at every node. Type-level
+// expressions are interned by their printed form, which leaves those
+// annotations out, so the expression decoded here is the one that a program
+// writing the same expression afterwards gets back out of its own types (a
+// file reference carries the expression that yields its file, and loads from
+// it are compiled from that). The types that a file or a peer annotated it
+// with must not come along with it.
+TEST(TypeInf, DecodedTypeLevelExpressionsCarryNoTypes) {
+  auto la = LexicalAnnotation::null();
+
+  // aVarInADescription.feed, typed as the description likes
+  ExprPtr rec = var("aVarInADescription", la);
+  rec->type(qualtype(Record::make(Record::Members{Record::Member("sizes", primty("long")), Record::Member("feed", primty("long"))})));
+  ExprPtr prj(new Proj(rec, "feed", la));
+  prj->type(qualtype(primty("long")));
+
+  // [TExpr][length][expression], put together by hand so that the decoder is
+  // the first to intern these expressions (texpr() here would be)
+  auto quote = [](const ExprPtr& e) {
+    std::vector<uint8_t> ebs;
+    encode(e, &ebs);
+
+    const int    tag = TExpr::type_case_id;
+    const size_t len = ebs.size();
+    std::vector<unsigned char> enc(sizeof(tag) + sizeof(len));
+    memcpy(&enc[0], &tag, sizeof(tag));
+    memcpy(&enc[sizeof(tag)], &len, sizeof(len));
+    enc.insert(enc.end(), ebs.begin(), ebs.end());
+    return enc;
+  };
+
+  // the encoder's own output for an annotated expression does carry the types
+  // (or there is nothing here to leave behind)
+  {
+    std::vector<uint8_t> ebs;
+    encode(prj, &ebs);
+    ExprPtr rt;
+    decode(ebs, &rt);
+    EXPECT_TRUE(rt->type() != QualTypePtr());
+  }
+
+  MonoTypePtr  decoded = decode(quote(prj));
+  const TExpr* te      = is<TExpr>(decoded);
+  EXPECT_TRUE(te != nullptr);
+  EXPECT_EQ(show(te->expr()), "aVarInADescription.feed");
+
+  const Proj* dprj = is<Proj>(te->expr());
+  EXPECT_TRUE(dprj != nullptr);
+  EXPECT_TRUE(dprj->type() == QualTypePtr());
+  EXPECT_TRUE(dprj->record()->type() == QualTypePtr());
+
+  // and this is the expression that the next one to write it shares
+  ExprPtr mine(new Proj(var("aVarInADescription", la), "feed", la));
+  const TExpr* shared = is<TExpr>(texpr(mine));
+  EXPECT_TRUE(shared != nullptr);
+  EXPECT_TRUE(shared->expr().get() == te->expr().get());
+
+  // A quote inside a type that the description's expression ascribes, or
+  // that it annotates a node with, is decoded the same way. The description
+  // is written by the encoder, which has to make those types to write them,
+  // and making one interns its expression: so they are made, written, and
+  // forgotten again (nothing holds them past this block), and the decoder is
+  // the first to intern them after that.
+  std::vector<unsigned char> around;
+  {
+    ExprPtr ascribedIn = var("aVarInAnAscribedType", la);
+    ascribedIn->type(qualtype(primty("long")));
+    ExprPtr annotatedIn = var("aVarInAnAnnotatedType", la);
+    annotatedIn->type(qualtype(primty("long")));
+
+    ExprPtr unit(new Unit(la));
+    unit->type(qualtype(arrayty(texpr(annotatedIn))));
+    ExprPtr ascribed = assume(unit, arrayty(texpr(ascribedIn)), la);
+    ascribed->type(qualtype(primty("long")));
+
+    around = quote(ascribed);
+  }
+  compactMTypeMemory();
+
+  MonoTypePtr  aroundTy = decode(around);
+  const TExpr* ate      = is<TExpr>(aroundTy);
+  EXPECT_TRUE(ate != nullptr);
+  const Assump* as = is<Assump>(ate->expr());
+  EXPECT_TRUE(as != nullptr);
+  EXPECT_TRUE(as->type() == QualTypePtr());
+  EXPECT_TRUE(as->expr()->type() == QualTypePtr());
+
+  // the type an assumption ascribes is part of the expression: it is kept and
+  // printed, and the expression quoted in it has no types either
+  EXPECT_EQ(show(ate->expr()), "()::[aVarInAnAscribedType]");
+  const Array* asty = is<Array>(as->ty()->monoType());
+  EXPECT_TRUE(asty != nullptr);
+  const TExpr* inAscribed = is<TExpr>(asty->type());
+  EXPECT_TRUE(inAscribed != nullptr);
+  EXPECT_TRUE(inAscribed->expr()->type() == QualTypePtr());
+
+  // the annotated type went with the annotation, but the expression quoted in
+  // it was decoded on the way, and is the one that the next to write it gets
+  ExprPtr mineToo = var("aVarInAnAnnotatedType", la);
+  const TExpr* inAnnotated = is<TExpr>(texpr(mineToo));
+  EXPECT_TRUE(inAnnotated != nullptr);
+  EXPECT_TRUE(inAnnotated->expr().get() != mineToo.get());
+  EXPECT_TRUE(inAnnotated->expr()->type() == QualTypePtr());
+}
+
+// A quoted expression can hold a type that holds a quoted expression, and so
+// on, and each such level is copied out of the one around it and printed, with
+// everything inside it, when it is decoded (the type is interned by the
+// printed form of its expression). Only the general nesting bound limited how
+// deep the two alternate, at about a thousand levels, each costing as much as
+// the whole description. How deeply they alternate has a much lower bound of
+// its own, whichever way the type gets into the expression.
+TEST(TypeInf, DecodeBoundsQuotedExpressionsNestedInTypes) {
+  auto la = LexicalAnnotation::null();
+
+  // `qnf(qnv::`qnf(qnv::...`qnv`)`)`, as the encoder writes it
+  auto ascribed = [&la](size_t levels) {
+    MonoTypePtr ty = texpr(var("qnv", la));
+    for (size_t i = 1; i < levels; ++i) {
+      ty = texpr(fncall(var("qnf", la), assume(var("qnv", la), ty, la), la));
+    }
+    return ty;
+  };
+  // the same nesting through the type annotated on a node, which is not
+  // printed (so each level has a name of its own to be interned by)
+  auto annotated = [&la](size_t levels) {
+    MonoTypePtr ty = texpr(var("qna", la));
+    for (size_t i = 1; i < levels; ++i) {
+      ExprPtr v = var("qna" + str::from(i), la);
+      v->type(qualtype(ty));
+      ty = texpr(v);
+    }
+    return ty;
+  };
+  auto roundTrip = [](const MonoTypePtr& ty) {
+    std::vector<unsigned char> enc;
+    encode(ty, &enc);
+    return decode(enc);
+  };
+  auto refusal = [](const std::function<void()>& f) {
+    try {
+      f();
+    } catch (const std::exception& ex) {
+      return std::string(ex.what());
+    }
+    return std::string();
+  };
+  const std::string refused = "nests quoted expressions more than " + str::from(maxDecodeQuoteNesting) + " levels deep";
+
+  // a quote inside a quote is as deep as these ordinarily go, and everything
+  // up to the bound still decodes, to the type that was written (types are
+  // interned, so that is the same type and not just an equal one)
+  EXPECT_EQ(maxDecodeQuoteNesting, 4U); // (the texts below are written out for this bound)
+  EXPECT_EQ(show(roundTrip(ascribed(2))), "qnf(qnv::qnv)");
+  EXPECT_EQ(show(roundTrip(ascribed(maxDecodeQuoteNesting))), "qnf(qnv::qnf(qnv::qnf(qnv::qnv)))");
+  EXPECT_TRUE(roundTrip(ascribed(maxDecodeQuoteNesting)).get() == ascribed(maxDecodeQuoteNesting).get());
+  EXPECT_EQ(decodeQuoteNestingDepth, 0U);
+
+  // by way of annotations only the outermost name is printed, but the levels
+  // inside it are in the description, each quoted in the type annotated on
+  // the level around it, and are decoded and counted (or the same route one
+  // level deeper would not be refused, below)
+  {
+    std::vector<unsigned char> enc;
+    encode(annotated(maxDecodeQuoteNesting), &enc);
+    const std::string text(enc.begin(), enc.end());
+    EXPECT_TRUE(text.find("qna1") != std::string::npos);
+    EXPECT_TRUE(text.find("qna2") != std::string::npos);
+    EXPECT_TRUE(text.find("qna3") != std::string::npos);
+    EXPECT_EQ(show(decode(enc)), "qna3");
+  }
+  EXPECT_EQ(decodeQuoteNestingDepth, 0U);
+
+  // one level past it is refused, by either way into the expression ...
+  EXPECT_TRUE(refusal([&]() { roundTrip(ascribed(maxDecodeQuoteNesting + 1)); }).find(refused) != std::string::npos);
+  EXPECT_EQ(decodeQuoteNestingDepth, 0U);
+  EXPECT_TRUE(refusal([&]() { roundTrip(annotated(maxDecodeQuoteNesting + 1)); }).find(refused) != std::string::npos);
+  EXPECT_EQ(decodeQuoteNestingDepth, 0U);
+
+  // ... and whether the description is of a type or of an expression that
+  // carries the type
+  std::vector<uint8_t> eenc;
+  encode(assume(var("qnv", la), ascribed(maxDecodeQuoteNesting + 1), la), &eenc);
+  EXPECT_TRUE(refusal([&]() { ExprPtr rt; decode(eenc, &rt); }).find(refused) != std::string::npos);
+  EXPECT_EQ(decodeQuoteNestingDepth, 0U);
+
+  // quotes beside each other are not nested in each other: the count is of
+  // depth, and a level is given back when its quote has been decoded
+  MonoTypes beside;
+  for (size_t i = 0; i < 3 * maxDecodeQuoteNesting; ++i) {
+    beside.push_back(ascribed(maxDecodeQuoteNesting));
+  }
+  // (all that can go wrong here is a refusal)
+  EXPECT_TRUE(roundTrip(tuplety(beside)).get() == tuplety(beside).get());
+
+  // and a refusal leaves nothing counted for the next description
+  EXPECT_EQ(show(roundTrip(ascribed(maxDecodeQuoteNesting))), "qnf(qnv::qnf(qnv::qnf(qnv::qnv)))");
+}
+
+// An assumption writes its type to the stream it is given, piece by piece as
+// the type prints, as every other expression and type writes its parts. It
+// used to print the type into a string of its own and copy that to the stream,
+// and the type may quote an expression that has an assumption in it in turn:
+// what was innermost was then copied once for every level around it, each
+// time a quoted expression was printed -- and one is printed whenever its type
+// is made (TExpr::make). This counts what reaches the stream rather than
+// timing anything: no piece of it may be longer than the longest name.
+namespace {
+class pieceSizes : public std::streambuf {
+public:
+  size_t      longest = 0;
+  std::string text;
+protected:
+  std::streamsize xsputn(const char* s, std::streamsize n) override {
+    this->longest = std::max(this->longest, static_cast<size_t>(n));
+    this->text.append(s, static_cast<size_t>(n));
+    return n;
+  }
+  int_type overflow(int_type c) override {
+    if (!traits_type::eq_int_type(c, traits_type::eof())) {
+      this->longest = std::max<size_t>(this->longest, 1);
+      this->text.push_back(traits_type::to_char_type(c));
+    }
+    return traits_type::not_eof(c);
+  }
+};
+}
+
+TEST(TypeInf, AnAssumptionPrintsItsTypeInPlace) {
+  auto la = LexicalAnnotation::null();
+
+  // what is printed is what was printed before: the type as it stands, its
+  // variables under their own names
+  EXPECT_EQ(show(assume(var("x", la), primty("int"), la)), "x::int");
+  EXPECT_EQ(show(assume(var("x", la), functy(list(tvar("zz")), arrayty(tvar("q"))), la)), "x::(zz) -> [q]");
+  EXPECT_EQ(
+    show(assume(var("x", la), qualtype(list(std::make_shared<Constraint>("Show", list(tvar("zz")))), tvar("zz")), la)),
+    "x::Show zz => zz"
+  );
+  EXPECT_EQ(showAnnotated(assume(var("x", la), tvar("zz"), la)), "(x)::zz");
+
+  // `v::(`v::(`v::(aLongNameInnermost)`)`)`
+  const std::string name = "aLongNameInnermostOfTheseAssumptions";
+  ExprPtr e = var(name, la);
+  for (size_t i = 0; i < 3; ++i) {
+    e = assume(var("v", la), tuplety(list(texpr(e), primty("int"))), la);
+  }
+
+  pieceSizes   pieces;
+  std::ostream out(&pieces);
+  e->show(out);
+  EXPECT_EQ(pieces.text, show(e));
+  EXPECT_TRUE(pieces.text.find(name) != std::string::npos);
+  EXPECT_TRUE(pieces.longest <= name.size());
+
+  pieceSizes   apieces;
+  std::ostream aout(&apieces);
+  e->showAnnotated(aout);
+  EXPECT_EQ(apieces.text, showAnnotated(e));
+  EXPECT_TRUE(apieces.longest <= name.size());
+}
+
 // Instance resolution recurses through instance generators, and the memos that
 // stop a well-founded recursive instance from looping never see an instance
 // whose context asks about a type larger than its head: every step asks about
@@ -2028,6 +2291,158 @@ TEST(TypeInf, ADecodedTypeCannotLayOutAStdVector) {
   EXPECT_TRUE(*decoded(darrayty(primty("char"))) == *darrayty(primty("char")));
   MonoTypePtr preludeDArray = tapp(primty("darray", tabs(str::strings("a"), arrayty(tvar("a")))), list(primty("char")));
   EXPECT_TRUE(*decoded(preludeDArray) == *preludeDArray);
+}
+
+// Three prelude types have instances that cast a value to what one of the
+// type's arguments says, whatever the representation in a description lays
+// out: 'Array (darray a) a' casts to an array of 'a', 'UnpackEnum (penum t v)
+// v' to a 't' and then to a 'v', and the 'cseq' instances to a file reference. A 'darray' laid
+// out as bytes and applied to '[[char]]' compiled 'element(x, 0L)' at
+// '[[char]]': bytes followed as pointers by whoever read the value. hog -z
+// stored such a field as the bytes it is and wrote that type to the log file.
+TEST(TypeInf, ADecodedTypeCannotDisagreeWithWhatAPreludeInstanceCastsTo) {
+  auto decoded = [](const MonoTypePtr& ty) {
+    bytes enc;
+    encode(ty, &enc);
+    return decode(enc);
+  };
+  MonoTypePtr strs = arrayty(arrayty(primty("char")));
+
+  // darray: both forms that exist are still read, applied to their own element
+  // type, alone or inside another type. The form that names its element type
+  // (what darrayty used to write, and what files have in them) is read as the
+  // prelude's form, an array of the argument's name, which is what darrayty
+  // writes now
+  auto oldForm = [](const MonoTypePtr& t) { return tapp(primty("darray", tabs(str::strings("x"), arrayty(t))), list(t)); };
+  MonoTypePtr prelude = tapp(primty("darray", tabs(str::strings("a"), arrayty(tvar("a")))), list(strs));
+  EXPECT_TRUE(*darrayty(strs) == *prelude);
+  EXPECT_TRUE(*decoded(prelude) == *prelude);
+  EXPECT_TRUE(*decoded(oldForm(strs)) == *prelude);
+  EXPECT_TRUE(*decoded(fileRefTy(arrayty(oldForm(strs)))) == *fileRefTy(arrayty(prelude)));
+  EXPECT_TRUE(*repType(decoded(oldForm(strs))) == *arrayty(strs));
+  EXPECT_TRUE(*repType(decoded(prelude)) == *arrayty(strs));
+
+  // the body and the argument can't disagree
+  MonoTypePtr bytesFn = primty("darray", tabs(str::strings("x"), arrayty(primty("byte"))));
+  EXPECT_EXCEPTION_MSG(decoded(tapp(bytesFn, list(strs))), std::runtime_error, "'darray'");
+  EXPECT_EXCEPTION(decoded(Record::make(Record::Members{Record::Member("a", primty("long")), Record::Member("b", tapp(bytesFn, list(strs)))})));
+  EXPECT_EXCEPTION(decoded(tapp(primty("darray", tabs(str::strings("x"), arrayty(arrayty(tvar("x"))))), list(primty("char")))));
+  // (an element type may mention a variable with the function's own argument
+  //  name, as the arrays in a recursive type over 'x' did when darrayty wrote
+  //  this form: it is read as an array of the argument, which is what the
+  //  instance casts it to. So may the argument mention one named as the
+  //  prelude's function names its own)
+  EXPECT_TRUE(*repType(decoded(oldForm(tuplety(list(tvar("a"), primty("int")))))) == *arrayty(tuplety(list(tvar("a"), primty("int")))));
+  EXPECT_TRUE(*decoded(oldForm(arrayty(tvar("x")))) == *darrayty(arrayty(tvar("x"))));
+  MonoTypePtr inRecX = Recursive::make("x", tuplety(list(primty("int"), oldForm(fileRefTy(tvar("x"))))));
+  EXPECT_TRUE(*decoded(inRecX) == *Recursive::make("x", tuplety(list(primty("int"), darrayty(fileRefTy(tvar("x")))))));
+  // (an array holds an opaque C++ type in one form, in place or not. Inside
+  //  another type the two are different layouts)
+  MonoTypePtr blob = OpaquePtr::make("Blob", 16, true);
+  EXPECT_TRUE(*decoded(oldForm(blob)) == *darrayty(blob));
+  EXPECT_EXCEPTION_MSG(decoded(tapp(primty("darray", tabs(str::strings("x"), arrayty(tuplety(list(OpaquePtr::make("Blob", 16, false)))))), list(tuplety(list(blob))))), std::runtime_error, "'darray'");
+  // (nor is the old form read once something was substituted in its argument
+  //  alone, which is how it came to disagree)
+  EXPECT_EXCEPTION_MSG(decoded(instantiate(list(primty("long")), oldForm(tgen(0)))), std::runtime_error, "'darray'");
+  // nor can it take another number of arguments
+  EXPECT_EXCEPTION(decoded(tapp(primty("darray", tabs(str::strings("a"), arrayty(tvar("a")))), list(primty("char"), primty("char")))));
+  EXPECT_EXCEPTION(decoded(tapp(primty("darray", tabs(str::strings("a", "b"), arrayty(tvar("a")))), list(primty("char"), primty("char")))));
+  // and the form that names its element type is read only where it is applied
+  // to that type: on its own, something else could apply it to another
+  EXPECT_EXCEPTION_MSG(decoded(bytesFn), std::runtime_error, "'darray'");
+  EXPECT_EXCEPTION_MSG(decoded(arrayty(bytesFn)), std::runtime_error, "'darray'");
+  EXPECT_EXCEPTION_MSG(decoded(fileRefTy(bytesFn)), std::runtime_error, "'darray'");
+  EXPECT_EXCEPTION_MSG(decoded(tapp(primty("other", tabs(str::strings("f"), tvar("f"))), list(bytesFn))), std::runtime_error, "'darray'");
+  EXPECT_EXCEPTION_MSG(decoded(primty("holder", arrayty(bytesFn))), std::runtime_error, "'darray'");
+  // (nor through another application, or as the head of an application's head)
+  EXPECT_EXCEPTION_MSG(decoded(tapp(tapp(tabs(str::strings("z"), bytesFn), list(primty("int"))), list(strs))), std::runtime_error, "'darray'");
+  EXPECT_EXCEPTION_MSG(decoded(tapp(tapp(bytesFn, list(strs)), list(primty("int")))), std::runtime_error, "'darray'");
+  // on its own it is the prelude's function, whatever it calls its argument
+  MonoTypePtr bare = primty("darray", tabs(str::strings("a"), arrayty(tvar("a"))));
+  EXPECT_TRUE(*decoded(bare) == *bare);
+  EXPECT_TRUE(*decoded(primty("darray", tabs(str::strings("q"), arrayty(tvar("q"))))) == *bare);
+  EXPECT_TRUE(*decoded(tapp(primty("darray", tabs(str::strings("q"), arrayty(tvar("q")))), list(strs))) == *prelude);
+  EXPECT_EXCEPTION(decoded(tapp(primty("darray", tabs(str::strings("a"), arrayty(tvar("a")))), MonoTypes())));
+
+  // read as the prelude's form, its element type can't be left behind by what
+  // happens to the argument afterwards: substitution, instantiation and
+  // unification reach the argument of an application, but not the
+  // representation of a named type
+  MonoTypePtr ofVar = decoded(oldForm(tvar("v")));
+  EXPECT_TRUE(*ofVar == *darrayty(tvar("v")));
+  MonoTypeSubst vIsStrs;
+  vIsStrs["v"] = strs;
+  EXPECT_TRUE(*repType(substitute(vIsStrs, ofVar)) == *arrayty(strs));
+  EXPECT_TRUE(*decoded(oldForm(tgen(0))) == *darrayty(tgen(0)));
+  EXPECT_TRUE(*repType(instantiate(list(strs), decoded(oldForm(tgen(0))))) == *arrayty(strs));
+  // (the unifier takes the head of an application as a part like any other,
+  //  so a variable there comes to stand for the function and applies it again)
+  {
+    MonoTypeUnifier u(std::make_shared<TEnv>());
+    mgu(tapp(tvar("darrayfn"), list(tvar("darrayarg"))), decoded(oldForm(primty("byte"))), &u);
+    MonoTypePtr reapplied = u.substitute(tapp(tvar("darrayfn"), list(strs)));
+    EXPECT_TRUE(*reapplied == *darrayty(strs));
+    EXPECT_TRUE(*repType(reapplied) == *arrayty(strs));
+  }
+  // (and whatever is written in the element type, a type function too)
+  MonoTypePtr hidden = tapp(tabs(str::strings("y"), tvar("q")), list(primty("int")));
+  EXPECT_TRUE(*decoded(oldForm(hidden)) == *darrayty(hidden));
+  EXPECT_TRUE(*decoded(oldForm(arrayty(hidden))) == *darrayty(arrayty(hidden)));
+  // arrays inside a recursive type, and an array of a recursive or an
+  // existential type
+  MonoTypePtr inRec = Recursive::make("r", tuplety(list(primty("int"), oldForm(fileRefTy(tvar("r"))))));
+  EXPECT_TRUE(*decoded(inRec) == *Recursive::make("r", tuplety(list(primty("int"), darrayty(fileRefTy(tvar("r")))))));
+  MonoTypePtr lst = Recursive::make("r", sumtype(primty("unit"), tuplety(list(primty("int"), fileRefTy(tvar("r"))))));
+  EXPECT_TRUE(*decoded(oldForm(lst)) == *darrayty(lst));
+  MonoTypePtr ex = Exists::make("e", tuplety(list(tvar("e"), primty("int"))));
+  EXPECT_TRUE(*decoded(oldForm(ex)) == *darrayty(ex));
+  EXPECT_TRUE(*decoded(oldForm(oldForm(primty("char")))) == *darrayty(darrayty(primty("char"))));
+  MonoTypePtr preludeOfVar = tapp(primty("darray", tabs(str::strings("a"), arrayty(tvar("a")))), list(tvar("v")));
+  EXPECT_TRUE(*decoded(preludeOfVar) == *preludeOfVar);
+  // (named without a representation it has no layout, as before)
+  EXPECT_TRUE(*decoded(tapp(primty("darray"), list(strs))) == *tapp(primty("darray"), list(strs)));
+
+  // penum: a type function to its first argument, applied to a number and to
+  // the variant of constructors without payloads that it is the ID of, as
+  // enums are lifted
+  MonoTypePtr colors  = Variant::make(Variant::Members{Variant::Member("red", primty("unit"), 0), Variant::Member("blue", primty("unit"), 1)});
+  MonoTypePtr penumFn = primty("penum", tabs(str::strings("r", "v"), tvar("r")));
+  MonoTypePtr penum   = tapp(penumFn, list(primty("short"), colors));
+  EXPECT_TRUE(*decoded(penum) == *penum);
+  for (const char* number : {"bool", "char", "byte", "short", "int", "long"}) {
+    MonoTypePtr e = tapp(penumFn, list(primty(number), colors));
+    EXPECT_TRUE(*decoded(e) == *e);
+    EXPECT_TRUE(*repType(decoded(e)) == *primty(number));
+  }
+  EXPECT_EXCEPTION_MSG(decoded(tapp(primty("penum", tabs(str::strings("r", "v"), primty("byte"))), list(primty("long"), colors))), std::runtime_error, "'penum'");
+  EXPECT_EXCEPTION(decoded(tapp(primty("penum", tabs(str::strings("r", "v"), tvar("v"))), list(primty("int"), colors))));
+  EXPECT_EXCEPTION(decoded(tapp(primty("penum", tabs(str::strings("r", "r"), tvar("r"))), list(primty("int"), colors))));
+  EXPECT_EXCEPTION(decoded(tapp(primty("penum", tabs(str::strings("r"), tvar("r"))), list(primty("int")))));
+  EXPECT_EXCEPTION(decoded(primty("penum", primty("int"))));
+  // the value is cast to the second argument too, and shown by its IDs
+  MonoTypePtr chars = arrayty(primty("char"));
+  EXPECT_EXCEPTION_MSG(decoded(tapp(penumFn, list(primty("int"), Record::make(Record::Members{Record::Member("a", chars), Record::Member("b", chars)})))), std::runtime_error, "'penum'");
+  EXPECT_EXCEPTION(decoded(tapp(penumFn, list(primty("int"), chars))));
+  EXPECT_EXCEPTION(decoded(tapp(penumFn, list(primty("int"), Variant::make(Variant::Members{Variant::Member("red", primty("unit"), 0), Variant::Member("blue", chars, 1)})))));
+  EXPECT_EXCEPTION(decoded(tapp(penumFn, list(primty("int"), Variant::make(Variant::Members{Variant::Member("red", primty("unit"), 0), Variant::Member("blue", primty("int"), 1)})))));
+  EXPECT_EXCEPTION(decoded(tapp(penumFn, list(primty("int"), Variant::make(Variant::Members())))));
+  EXPECT_EXCEPTION(decoded(tapp(penumFn, list(primty("int"), tvar("v")))));
+  // and the number is one
+  EXPECT_EXCEPTION(decoded(tapp(penumFn, list(primty("double"), colors))));
+  EXPECT_EXCEPTION(decoded(tapp(penumFn, list(chars, colors))));
+  EXPECT_EXCEPTION(decoded(tapp(penumFn, list(tvar("t"), colors))));
+  EXPECT_EXCEPTION(decoded(tapp(penumFn, list(primty("int"), colors, colors))));
+  // on its own, something else could apply it to anything
+  EXPECT_EXCEPTION_MSG(decoded(penumFn), std::runtime_error, "'penum'");
+  EXPECT_EXCEPTION_MSG(decoded(arrayty(penumFn)), std::runtime_error, "'penum'");
+
+  // cseq: a type function of three arguments to a file reference
+  MonoTypePtr cseqFn = primty("cseq", tabs(str::strings("T", "M", "S"), fileRefTy(tuplety(list(tvar("T"), tvar("M"))))));
+  MonoTypePtr cseq   = tapp(cseqFn, list(primty("int"), primty("long"), tlong(100)));
+  EXPECT_TRUE(*decoded(cseq) == *cseq);
+  EXPECT_EXCEPTION_MSG(decoded(tapp(primty("cseq", tabs(str::strings("T", "M", "S"), primty("byte"))), list(primty("int"), primty("long"), tlong(100)))), std::runtime_error, "'cseq'");
+  EXPECT_EXCEPTION(decoded(tapp(primty("cseq", tabs(str::strings("T", "M"), fileRefTy(tvar("T")))), list(primty("int"), primty("long")))));
+  EXPECT_EXCEPTION(decoded(primty("cseq", fileRefTy(primty("int")))));
 }
 
 // A variant value carries its constructor's ID and nothing else of it, and the

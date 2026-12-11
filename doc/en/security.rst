@@ -387,6 +387,14 @@ peers, below), and where the decoded type is then walked:
        type and the innermost; a deeper one throws ``std::runtime_error``
    * - Nesting of an encoded type or expression read by ``hobbes::decode``
      - 2,000 levels (``maxDecodeNesting`` in ``hobbes/util/codec.H``)
+   * - Quoted expressions nested inside each other in what ``hobbes::decode``
+       reads (a type that holds an expression whose ascribed or annotated
+       type holds an expression, and so on)
+     - 4 levels (``maxDecodeQuoteNesting`` in ``hobbes/util/codec.H``); a
+       deeper one throws ``std::runtime_error``. Each level is copied and
+       printed again when it is decoded, so this is far below the bound
+       above, and below what source text can nest: such a type is refused
+       although Hobbes encoded it
    * - Translating a type to its LLVM form
      - 1,000 levels in one translation (``maxTranslateNesting`` in
        ``lib/hobbes/eval/ctype.C``)
@@ -561,6 +569,27 @@ body of another named function applied there, and not in the representation
 of a named type mentioned there. That leaves
 the body of a named type function, where the function's own argument names
 can still need a set at each level, within the budget for each statement.
+
+A description can give a named type a representation, and instances are found
+for a type by its name. Where a prelude instance casts a value to what the
+name stands for, ``decode`` holds the description to it: a ``bitvec`` is an
+array of bytes, a ``vector`` (a lifted ``std::vector``) can't be given a
+representation at all, a ``cseq`` is a type function of three arguments to a
+file reference, a ``penum`` is a type function to its first argument and is
+read only where it is applied to a whole number type and a variant of
+constructors without payloads, and a ``darray`` is a type function to an
+array that, applied, is an array of exactly the type it is applied to. (A
+``darray`` written over its element type, as ``darrayty`` used to write it,
+is read as one written over its argument's name, as the prelude and
+``darrayty`` write it, so that its layout follows its argument whatever the
+argument later becomes; unapplied, only the form over its argument's name
+is read.)
+Without the rule for ``darray``, one laid out as bytes and applied to an
+array of strings was read as strings by ``element`` and by
+comprehensions: bytes from a file or a log producer followed as pointers.
+``carray``, ``mseq`` and ``slmap`` are not held to the prelude's
+definitions, because their instances read a value's fields through whatever
+its representation is. A type defined by a C++ caller is not checked at all.
 
 Types are shared in memory, so a type that a type-level application reduced
 to can be a few records that print at gigabytes, which is why those errors
@@ -869,6 +898,37 @@ interchange format for data from arbitrary sources.
   segment's header, indices and per-page byte counts. An out-of-bounds read
   or write, an unbounded allocation, or a loop that does not terminate,
   triggered by a corrupt or crafted file or segment, is a defect — report it.
+
+A type description can hold an expression (a type-level expression, as the
+type of a file reference names its file), and a decoded description is
+untrusted wherever it came from: a file, a ``hog`` producer or an RPC peer.
+
+* ``hobbes::fregion``'s typed reader (``hobbes::reader``) and ``hog`` refuse a
+  stored or sent type with an expression anywhere in it. They can only do
+  that once the description is decoded, and a decoded expression stays
+  known to the process, by its printed form, to everyone who writes the same
+  expression afterwards. So of an expression quoted inside a type,
+  ``hobbes::decode`` keeps the expression only: the types that the encoding
+  annotates its nodes with are dropped. A type that the expression ascribes
+  (``e :: T``) is part of the expression and stays. An encoded expression
+  that is decoded by itself (``decode`` to an ``ExprPtr``, as the RPC server
+  does with a peer's) keeps its annotations; its callers infer its types
+  again.
+* A load, store or signal through a file reference compiles the expression
+  that names its file. That expression is typed again there, in the
+  compiler's global scope, whatever types it has been given elsewhere, and
+  has to be a file; otherwise the compile fails with ``Cannot type expression
+  at global scope`` or ``Not a file at global scope``.
+* That leaves the expression itself. A decoded quoted expression is still
+  interned by its printed form, so one that prints like an expression a
+  program uses, and is decoded before the program first uses it, is the
+  expression the program gets: its content, not only its lack of types. And
+  printing does not determine an expression: a variable whose name has a dot
+  in it prints like a field access, a double prints six significant digits,
+  and in an ascribed type a type variable can be named like a primitive. So
+  the program's use can fail to compile, and keep failing for as long as
+  anything holds that type, or it can be compiled, or sent to a peer, with
+  the description's constant in place of its own. This is open.
 
 Compressed series (``cseq``, ``hobbes/cfregion.H``) store counts that say how
 much to decode rather than where to read, so they are bounded by the bits
