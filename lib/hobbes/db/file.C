@@ -277,6 +277,11 @@ struct storedInPlaceF : public switchType<bool> {
 }
 
 bool isStorableType(const MonoTypePtr& ty) {
+  // each type under this one is reduced as it is reached (storedInPlace), and
+  // this is asked before the type has been laid out, so those reductions
+  // share one budget for their work here as they do in a layout
+  // (maxReductionWork, in lang/type.H)
+  TypeReductionWork work;
   storedInPlaceF f;
 
   // (following what reader::unsafeLoad does with each type)

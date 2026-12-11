@@ -290,9 +290,8 @@ static MonoTypePtr applyTypeFn(const TAbs* tf, const MonoTypes& args, const TApp
   // The depth is bounded above, and the work here: carried on into arguments
   // that name one another's variables, a substitution can visit 2^n nodes for n
   // arguments, so this step has the work budget that a reduction in the type
-  // system has (and its budget for sets of type variable names). The budget
-  // is this step's own: the steps that one translation makes one after
-  // another do not share one.
+  // system has (and its budget for sets of type variable names): the budget
+  // of the translation that this is a step of (see toLLVM).
   return applyTypeFnWithinBounds(tf, args, app, !closed);
 }
 
@@ -339,6 +338,11 @@ static MonoTypePtr applyTypeFn(const TAbs* tf, const MonoTypes& args, const TApp
   }
   throw std::runtime_error("Can't translate to LLVM monotype: " + show(v));
 }
+
+// (toLLVM without the budget that the outermost call holds: what translation
+// calls as it recurs, so that a level of nesting costs no more stack than it did)
+static llvm::Type* translateUnlessUnit(const MonoTypePtr& ty, bool asArg);
+static Types       translateUnlessUnit(const MonoTypes& tys, bool asArg);
 
 class translateTypeF : public switchType<llvm::Type*> {
 public:
@@ -419,11 +423,11 @@ public:
   }
 
   llvm::Type* with(const Func* v) const override {
-    return asPtrIf(functionType(toLLVM(v->parameters(), true), toLLVM(v->result(), true)), asArg);
+    return asPtrIf(functionType(translateUnlessUnit(v->parameters(), true), translateUnlessUnit(v->result(), true)), asArg);
   }
 
   llvm::Type* with(const Exists* v) const override {
-    return toLLVM(unpackedType(v), true);
+    return translateUnlessUnit(unpackedType(v), true);
   }
 
   llvm::Type* with(const Recursive*) const override {
@@ -461,7 +465,7 @@ static llvm::Type* translateType(const MonoTypePtr& ty, bool asArg) {
   return r;
 }
 
-llvm::Type* toLLVM(const MonoTypePtr& ty, bool asArg) {
+static llvm::Type* translateUnlessUnit(const MonoTypePtr& ty, bool asArg) {
   if (isUnit(ty)) {
     return voidType();
   } else {
@@ -469,14 +473,29 @@ llvm::Type* toLLVM(const MonoTypePtr& ty, bool asArg) {
   }
 }
 
-Types toLLVM(const MonoTypes& tys, bool asArg) {
+static Types translateUnlessUnit(const MonoTypes& tys, bool asArg) {
   Types r;
   for (const auto &ty : tys) {
     if (!asArg || !isUnit(ty)) {
-      r.push_back(toLLVM(ty, asArg));
+      r.push_back(translateUnlessUnit(ty, asArg));
     }
   }
   return r;
+}
+
+// One translation has one budget for the work of the reductions it makes, the
+// ones that sizing its types makes included (maxReductionWork, in lang/type.H).
+// A type that can't be sized within a bound is not translated: isUnit throws
+// for it, where it once answered "not unit" (an answer that could change the
+// next time it was asked, after the function type had been made by this one).
+llvm::Type* toLLVM(const MonoTypePtr& ty, bool asArg) {
+  TypeReductionWork work;
+  return translateUnlessUnit(ty, asArg);
+}
+
+Types toLLVM(const MonoTypes& tys, bool asArg) {
+  TypeReductionWork work;
+  return translateUnlessUnit(tys, asArg);
 }
 
 }
