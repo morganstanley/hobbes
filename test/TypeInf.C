@@ -2556,6 +2556,324 @@ TEST(TypeInf, TypeApplicationRespectsTheBindersOfTypeFunctions) {
   EXPECT_TRUE(*repType(tapp(f, list(cyc, primty("int")))) == *cyc);
 }
 
+// Substituting the arguments of a type-level application for its parameters is
+// transitive: an argument that names a parameter is itself substituted into. So
+// in '(\x0 .. xn-1.x0) [..[x1]..] .. [..[xn]..]', where each argument leads to
+// the next parameter, the substitution goes from one argument into the next and
+// recurs as deep as all of them together, though the type nests no deeper than
+// one of them. Only the deepest argument used to be counted against the nesting
+// of the reduction, so 50 arguments of 1,900 arrays each (all that a decoder
+// accepts) ran the stack out in hobbes::decode. The body and the deepest
+// argument are counted as they were, each argument that is reached from inside
+// another one is counted on top of them while it is substituted into, and the
+// links of the chain that is walked to tell a cycle count as work.
+TEST(TypeInf, ReductionWhoseArgumentsChainIsBounded) {
+  // each argument is the next parameter, 'depth' arrays deep
+  auto chain = [](size_t n, size_t depth, const std::string& sfx) {
+    str::seq  params;
+    MonoTypes args;
+    for (size_t i = 0; i < n; ++i) {
+      MonoTypePtr arg = tvar("x" + str::from(i + 1) + sfx);
+      for (size_t d = 0; d < depth; ++d) {
+        arg = arrayty(arg);
+      }
+      params.push_back("x" + str::from(i) + sfx);
+      args.push_back(arg);
+    }
+    return tapp(tabs(params, tvar("x0" + sfx)), args);
+  };
+
+  // a short chain is followed to its end
+  EXPECT_TRUE(*repType(chain(10, 0, "a")) == *tvar("x10a"));
+  EXPECT_TRUE(*repTypeStep(chain(10, 0, "b")) == *tvar("x10b"));
+  EXPECT_TRUE(*repType(chain(2, 1, "c")) == *MonoTypePtr(arrayty(arrayty(tvar("x2c")))));
+
+  // Arguments that are counted as deep, and that lead to one another: each is
+  // 'x(i+1) -> DEEP', with DEEP 1,400 arrays of int, so it counts 1,402 levels
+  // while it is substituted into -- and the substitution is never in more than
+  // one DEEP at a time (they are beside the way to the next argument, not on
+  // it), so however many are counted, it recurs no deeper than about 1,410
+  // levels: less than LayoutOfATypeThatUnfoldsWithoutEndIsRefused already
+  // takes a substitution, here or if the count were wrong. The body and the
+  // deepest argument are 1,403, and each argument reached from another one
+  // 1,402 more: three arguments are 4,207 levels (4,208 through repType,
+  // which counts a level for the reduction itself where repTypeStep does
+  // not), within the bound of 5,000, and four are 5,609 (5,610).
+  MonoTypePtr deepLeaf = primty("int");
+  for (size_t d = 0; d < 1400; ++d) {
+    deepLeaf = arrayty(deepLeaf);
+  }
+  auto besideDeep = [&deepLeaf](size_t n, const std::string& sfx) {
+    str::seq  params;
+    MonoTypes args;
+    for (size_t i = 0; i < n; ++i) {
+      params.push_back("x" + str::from(i) + sfx);
+      args.push_back(functy(tvar("x" + str::from(i + 1) + sfx), deepLeaf));
+    }
+    return tapp(tabs(params, tvar("x0" + sfx)), args);
+  };
+  // closed, as a type has to be for a record to lay it out: '(\q x1 .. xn.chain) int'
+  auto boundBesideDeep = [&besideDeep](size_t n, const std::string& sfx) {
+    str::seq params = str::strings("q");
+    for (size_t i = 0; i < n; ++i) {
+      params.push_back("x" + str::from(i + 1) + sfx);
+    }
+    return tapp(tabs(params, besideDeep(n, sfx)), list(primty("int")));
+  };
+  EXPECT_TRUE(is<Func>(repType(besideDeep(3, "d"))) != nullptr);
+  EXPECT_TRUE(is<Func>(repTypeStep(besideDeep(3, "e"))) != nullptr);
+
+  const char* nests = "Type-level reduction nests more than";
+  const MonoTypePtr deep4 = besideDeep(4, "f");
+  EXPECT_EXCEPTION_MSG(repType(deep4), std::exception, nests);
+  EXPECT_EXCEPTION_MSG(repTypeStep(deep4), std::exception, nests);
+  const MonoTypePtr bound4 = boundBesideDeep(4, "g");
+  EXPECT_EXCEPTION_MSG(Record::make(list(Record::Member("f", bound4))), std::exception, nests);
+
+  // a chain of plain variables is walked from each of them to tell a cycle, so
+  // it costs the square of its length in links: 1,000 are followed (500,000
+  // links), and 3,000 refused (well short of the nesting bound)
+  EXPECT_TRUE(*repType(chain(1000, 0, "h")) == *tvar("x1000h"));
+  EXPECT_TRUE(reductionWorkStats().lastCharged > 500000);
+  const MonoTypePtr long3000 = chain(3000, 0, "i");
+  EXPECT_EXCEPTION_MSG(repType(long3000), std::exception, "Type-level reduction visits more than");
+  EXPECT_EXCEPTION_MSG(repTypeStep(long3000), std::exception, "Type-level reduction visits more than");
+
+  // An argument is measured before it is substituted, used or not, and that
+  // counts as work: '(\a b.[a]) int BIG' cost the same whatever the size of
+  // 'BIG', so that an ignored argument handed on to many applications was
+  // measured for nothing at each of them. What counts is each look at a type,
+  // from each type that holds it, since that is what measuring costs: counted
+  // by distinct types, a record of 10,000 ints was 2.
+  MonoTypePtr big = primty("long");
+  for (size_t i = 0; i < 500; ++i) {
+    big = Func::make(arrayty(primty("byte"), static_cast<long>(70000 + i)), big);
+  }
+  auto ignoring = [](const MonoTypePtr& b) {
+    return tapp(tabs(str::strings("a", "b"), arrayty(tvar("a"))), list(primty("int"), b));
+  };
+  EXPECT_TRUE(*repType(ignoring(primty("char"))) == *MonoTypePtr(arrayty(primty("int"))));
+  const size_t small = reductionWorkStats().lastCharged;
+  EXPECT_TRUE(small < 20);
+  EXPECT_TRUE(*repType(ignoring(big)) == *MonoTypePtr(arrayty(primty("int"))));
+  // (at each of 500 levels a function type, its array, and the array's element
+  // type and length; 'long' at the end takes the place of 'char')
+  EXPECT_EQ(reductionWorkStats().lastCharged, small + 4 * 500);
+  const MonoTypePtr wide = tuplety(MonoTypes(10000, primty("int")));
+  EXPECT_TRUE(*repType(ignoring(wide)) == *MonoTypePtr(arrayty(primty("int"))));
+  // (the record in place of 'char', and a look at 'int' for each member)
+  EXPECT_EQ(reductionWorkStats().lastCharged, small + 10000);
+
+  // arguments that lead to no parameter do not add up, however many there are
+  str::seq params;
+  for (size_t i = 0; i < 3000; ++i) {
+    params.push_back("x" + str::from(i));
+  }
+  EXPECT_TRUE(*repType(tapp(tabs(params, arrayty(tvar("x0"))), MonoTypes(params.size(), primty("int")))) == *MonoTypePtr(arrayty(primty("int"))));
+  EXPECT_TRUE(reductionWorkStats().lastCharged < 10000);
+}
+
+// A single step of reduction (repTypeStep, which resolving a Data constraint
+// asks for) substituted with no budget at all. Where each argument names the
+// next parameter twice, 'v0' becomes 'v1 -> v1', each 'v1' becomes 'v2 -> v2',
+// and the substitution visits 2^n nodes for n arguments while the type it makes
+// stays n nodes (its parts are shared): 40 arguments in a statement type kept
+// 'hog -s' from opening a session for anyone. A step has the work budget that a
+// whole reduction has.
+TEST(TypeInf, ReductionStepWhoseTermDoublesIsRefused) {
+  auto doubling = [](size_t n) {
+    str::seq  vns;
+    MonoTypes args;
+    for (size_t i = 0; i <= n; ++i) {
+      vns.push_back("v" + str::from(i));
+    }
+    for (size_t i = 1; i <= n; ++i) {
+      args.push_back(functy(tvar(vns[i]), tvar(vns[i])));
+    }
+    args.push_back(primty("int"));
+    return tapp(primty("dstep", tabs(vns, tvar(vns[0]))), args);
+  };
+  auto doubled = [](size_t n) {
+    MonoTypePtr t = primty("int");
+    for (size_t i = 0; i < n; ++i) {
+      t = functy(t, t);
+    }
+    return t;
+  };
+
+  // for 14 arguments 2^15 variables are replaced, and from each of them the
+  // chain of those being replaced is walked to tell a cycle, which counts too:
+  // 491,579 in all. For 16 that is past the bound of 1,000,000
+  EXPECT_TRUE(*repTypeStep(doubling(2)) == *doubled(2));
+  EXPECT_TRUE(*repTypeStep(doubling(14)) == *doubled(14));
+  EXPECT_TRUE(reductionWorkStats().lastCharged > (1U << 15) && reductionWorkStats().lastCharged < maxReductionWork);
+
+  const MonoTypePtr d16 = doubling(16);
+  EXPECT_EXCEPTION_MSG(repTypeStep(d16), std::exception, "Type-level reduction visits more than");
+  // (it was refused for having spent the budget, and not for anything else)
+  EXPECT_TRUE(reductionWorkStats().lastCharged > maxReductionWork - 100);
+
+  // A step also builds the types it substitutes into, and with them their sets
+  // of type variable names, which a whole reduction charges to a budget of
+  // their own (ReductionBoundsTheTypeVariableSetsItBuilds). A step is charged
+  // the same: 'p99 -> (.. -> p0)' with a variable of 205 characters for each
+  // parameter needs a set at each level, of all the names inside it
+  auto widening = [](size_t n) {
+    str::seq    params;
+    MonoTypes   args;
+    MonoTypePtr body;
+    for (size_t i = 0; i < n; ++i) {
+      params.push_back("p" + str::from(i));
+      args.push_back(tvar(std::string(200, 'V') + str::from(i)));
+      body = body ? MonoTypePtr(Func::make(tvar(params.back()), body)) : MonoTypePtr(tvar(params.back()));
+    }
+    return tapp(primty("dwide", tabs(params, body)), args);
+  };
+  EXPECT_TRUE(is<Func>(repTypeStep(widening(10))) != nullptr);
+  const MonoTypePtr w100 = widening(100);
+  EXPECT_EXCEPTION_MSG(repTypeStep(w100), std::exception, "bytes for the sets of type variable names");
+}
+
+// The work of a reduction is not only the nodes its substitutions visit: a node
+// is made again as it is visited, which copies the names in it (and hashes and
+// compares them), and a name in a decoded type description is as long as the
+// description says. With
+//   let a = T in let b = p a .. a in let c = p b .. b in let d = p c .. c in let e = p d .. d in [e]
+// ('let v = t in b' for '(\v.b) t') 'T' is visited about twice as often as the
+// fourth power of the uses of each variable. With 25 uses that is within the
+// budget, and with 'T' a primitive whose name is most of a 250KB description it
+// was 199GB of names copied -- 46 seconds in which a net REPL answered nobody.
+// The names copied count as work too (one for each 64 bytes). A type-level
+// expression is named by its printed form, and printed at every visit to make
+// it again, so what is printed counts as well.
+TEST(TypeInf, ReductionWorkCountsTheNamesCopied) {
+  auto let = [](const std::string& v, const MonoTypePtr& t, const MonoTypePtr& b) {
+    return tapp(tabs(str::strings(v), b), list(t));
+  };
+  // with 'uses' of each variable, the leaf is visited uses + uses^2 + uses^3 + 2*uses^4 times
+  auto multiplied = [&let](size_t uses, const MonoTypePtr& leaf) {
+    MonoTypePtr body = arrayty(tvar("e"));
+    for (const char* vs : {"ed", "dc", "cb", "ba"}) {
+      body = let(std::string(1, vs[0]), tapp(primty("p"), MonoTypes(uses, tvar(std::string(1, vs[1])))), body);
+    }
+    return let("a", leaf, body);
+  };
+  auto charged = [&multiplied](size_t uses, const MonoTypePtr& leaf) {
+    EXPECT_TRUE(is<Array>(repType(multiplied(uses, leaf))) != nullptr);
+    return reductionWorkStats().lastCharged;
+  };
+  auto la = LexicalAnnotation::null();
+
+  // Each kind of type that carries a name, with a short name and with one of
+  // 640 bytes, which counts 10 more each time it is copied (80 more, for the
+  // text of an expression). The sizes are small -- 3 uses, so 201 visits of the
+  // leaf and 128KB of names copied -- as what is checked is the count
+  const size_t      leafVisits = 3 + 9 + 27 + 2 * 81;
+  const std::string n(640, 'A');
+  const std::vector<std::pair<MonoTypePtr, MonoTypePtr>> leaves = {
+    {MonoTypePtr(Prim::make("B")),                                      MonoTypePtr(Prim::make(n))},
+    {OpaquePtr::make("B", 8, false),                                    OpaquePtr::make(n, 8, false)},
+    {tstring("B"),                                                      tstring(n)},
+    {MonoTypePtr(tabs(str::strings("B"), primty("int"))),               MonoTypePtr(tabs(str::strings(n), primty("int")))},
+    {Variant::make(list(Variant::Member("B", primty("unit"), 0))),      Variant::make(list(Variant::Member(n, primty("unit"), 0)))},
+    {Record::make(list(Record::Member("B", primty("int")))),            Record::make(list(Record::Member(n, primty("int"))))},
+    {Exists::make("B", primty("int")),                                  Exists::make(n, primty("int"))},
+    {Recursive::make("B", primty("int")),                               Recursive::make(n, primty("int"))},
+    {MonoTypePtr(tvar("B")),                                            MonoTypePtr(tvar(n))}
+  };
+  for (const auto& leaf : leaves) {
+    const size_t shortName = charged(3, leaf.first);
+    const size_t longName  = charged(3, leaf.second);
+    EXPECT_TRUE(shortName >= leafVisits && shortName < 2000);
+    EXPECT_EQ(longName, shortName + 10 * leafVisits);
+  }
+  const size_t shortExpr = charged(3, texpr(ExprPtr(new Var("B", la))));
+  const size_t longExpr  = charged(3, texpr(ExprPtr(new Var(n, la))));
+  EXPECT_EQ(longExpr, shortExpr + 80 * leafVisits);
+
+  // and so a long name can be visited only as often as the budget has room for
+  // it: 6 uses are 2,850 visits, within the budget 350 times over for a short
+  // name, and past it for one of 25,600 bytes (400 more for each visit: 73MB
+  // of names would have been copied)
+  EXPECT_TRUE(charged(6, primty("B")) < 6000);
+  const MonoTypePtr refused = multiplied(6, primty(std::string(25600, 'A').c_str()));
+  EXPECT_EXCEPTION_MSG(repType(refused), std::exception, "Type-level reduction visits more than");
+}
+
+// A binder that binds a name being substituted for hides it in its body. The
+// substitution used to carry on there with a copy of itself less that name, a
+// copy for every such binder, and the copies for binders nested in one another
+// were all live at once: a type function of 10,601 arguments around 1,990 nested
+// binders of them (a 261KB description, and about 2,000 visits) took 19 million
+// map entries and 1.7GB. The names bound are kept in one set instead.
+//
+// What this test can see of that is a proxy. Making a substitution visitor
+// counts as work for each entry of its substitution, and exactly one visitor is
+// made for an application now, so the charge asserted here would grow by an
+// entry per parameter per binder if a visitor were made at each binder again.
+// A copy made some other way, without a visitor, would not show here.
+TEST(TypeInf, SubstitutionUnderShadowingBindersDoesNotCopyTheSubstitution) {
+  const size_t nparams = 300;
+  using Binder = std::function<MonoTypePtr(const std::string&, const MonoTypePtr&)>;
+  const std::vector<std::pair<std::string, Binder>> binders = {
+    {"e", [](const std::string& n, const MonoTypePtr& b) { return Exists::make(n, b); }},
+    {"r", [](const std::string& n, const MonoTypePtr& b) { return Recursive::make(n, b); }},
+    {"f", [](const std::string& n, const MonoTypePtr& b) { return MonoTypePtr(tabs(str::strings(n), b)); }}
+  };
+  for (const auto& binder : binders) {
+    // (\v0 .. v299 z.z -> B v299. .. B v0.[z]) int .. int long
+    auto nested = [&](const MonoTypePtr& inner) {
+      MonoTypePtr t = inner;
+      for (size_t i = 0; i < nparams; ++i) {
+        t = binder.second("v" + str::from(i) + binder.first, t);
+      }
+      return t;
+    };
+    str::seq  params;
+    MonoTypes args;
+    for (size_t i = 0; i < nparams; ++i) {
+      params.push_back("v" + str::from(i) + binder.first);
+      args.push_back(primty("int"));
+    }
+    params.push_back("z");
+    args.push_back(primty("long"));
+
+    // (beside a use of 'z', as a type function alone is taken to have no variables)
+    const MonoTypePtr app = tapp(tabs(params, functy(tvar("z"), nested(arrayty(tvar("z"))))), args);
+    EXPECT_TRUE(*repType(app) == *functy(primty("long"), nested(arrayty(primty("long")))));
+
+    // 301 entries, a look at each of the 301 arguments and at the 300 binders
+    // to measure them, and a visit for each binder and what is around and in
+    // them (1,233 in all, and 1,533 where the binders are type functions,
+    // which count one more for each name they bind): a copy for each binder
+    // would have been 45,000 entries more
+    EXPECT_TRUE(reductionWorkStats().lastCharged >= 2 * nparams);
+    EXPECT_TRUE(reductionWorkStats().lastCharged < 6 * nparams);
+  }
+
+  // and a binder hides what it always did: its own name, in its body, also in
+  // what replaces another variable there -- and nothing outside of it
+  auto x = tvar("x");
+  auto y = tvar("y");
+  auto i = primty("int");
+  auto l = primty("long");
+  auto ap = [](const MonoTypePtr& body, const MonoTypes& args) { return tapp(tabs(str::strings("x", "y"), body), args); };
+
+  EXPECT_TRUE(*repType(ap(tuplety(list(x, Exists::make("x", tuplety(list(x, y))), x)), list(i, l)))
+              == *tuplety(list(i, Exists::make("x", tuplety(list(x, l))), i)));
+  EXPECT_TRUE(*repType(ap(tuplety(list(x, Recursive::make("x", tuplety(list(x, y))), x)), list(i, l)))
+              == *tuplety(list(i, Recursive::make("x", tuplety(list(x, l))), i)));
+
+  // the argument for 'y' names 'x', which is replaced where 'y' stands outside
+  // of the binder and left alone (and so bound) where it stands inside
+  EXPECT_TRUE(*repType(ap(functy(y, Exists::make("x", y)), list(i, arrayty(x))))
+              == *functy(arrayty(i), Exists::make("x", arrayty(x))));
+
+  // a name bound twice stays bound when the inner binder is left
+  EXPECT_TRUE(*repType(ap(functy(y, Exists::make("x", tuplety(list(Exists::make("x", x), x)))), list(i, l)))
+              == *functy(l, Exists::make("x", tuplety(list(Exists::make("x", x), x)))));
+}
+
 // Type inference refines each node's constraints as it types the node, and those
 // are all the unresolved constraints of the nodes under it. In a chain of
 // 'x.f0*y.g0 ~ x.f1*y.g1 ~ ...' none is resolved until the whole expression is

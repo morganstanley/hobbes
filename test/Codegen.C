@@ -236,7 +236,14 @@ TEST(Codegen, TypeTranslationNestingIsBounded) {
 
   // a reduction is a level too: deep types that reduce as they go still
   // translate, up to the same bound
-  EXPECT_TRUE(toLLVM(nestType(n - 1, &inIdApp)) != nullptr);
+  // (toLLVM asks first whether the type is unit, and this one can't be sized:
+  // the type system's reduction of it runs out of steps, or of work first now
+  // that measuring the argument of each step counts as work. It is 'not unit'
+  // either way, and translated.)
+  const MonoTypePtr idNest = nestType(n - 1, &inIdApp);
+  EXPECT_EXCEPTION(sizeOf(idNest));
+  EXPECT_TRUE(!isUnit(idNest));
+  EXPECT_TRUE(toLLVM(idNest) != nullptr);
   EXPECT_EXCEPTION_MSG(toLLVM(nestType(n, &inIdApp)), std::runtime_error, refused);
 
   // so a level that is an alias for a structure counts twice (the application,
@@ -300,6 +307,35 @@ TEST(Codegen, TypeTranslationNestingIsBounded) {
   EXPECT_EXCEPTION_MSG(toLLVM(whole), std::runtime_error, refused);
   EXPECT_TRUE(toLLVM(half) != nullptr);
   EXPECT_TRUE(toLLVM(whole) != nullptr);
+
+  // The work of a step is bounded as well as its depth. Carried on into
+  // arguments that name one another's variables, one substitution visits 2^n
+  // nodes for n arguments -- 'v0' for '(v1 * v1)', 'v1' for '(v2 * v2)', ... --
+  // and translation made that substitution with no bound on it. (As the
+  // element type of an array, so that it is translation that reduces it and
+  // not the question of its size before that; and pairs, so that what it
+  // reduces to is a type that an array can hold.)
+  auto doubling = [](size_t k) {
+    str::seq  vns;
+    MonoTypes args;
+    for (size_t i = 0; i <= k; ++i) {
+      vns.push_back("v" + str::from(i));
+    }
+    for (size_t i = 1; i <= k; ++i) {
+      args.push_back(tuplety(list(tvar(vns[i]), tvar(vns[i]))));
+    }
+    args.push_back(primty("int"));
+    return tapp(primty("CodegenDoublingStep", tabs(vns, tvar(vns[0]))), args);
+  };
+  const MonoTypePtr d10 = doubling(10);
+  EXPECT_TRUE(toLLVM(arrayty(d10)) != nullptr);
+  const size_t charged10 = reductionWorkStats().lastCharged;
+  EXPECT_TRUE(charged10 > (1U << 11) && charged10 < maxReductionWork / 4);
+  // (it reduced to 2^10 ints)
+  EXPECT_EQ(sizeOf(d10), static_cast<unsigned int>(sizeof(int) << 10));
+
+  const MonoTypePtr d16 = arrayty(doubling(16));
+  EXPECT_EXCEPTION_MSG(toLLVM(d16), std::runtime_error, "Type-level reduction visits more than");
 }
 
 // The bound is only a defense if reaching it fits on the stack. It is sized to
