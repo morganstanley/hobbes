@@ -38,6 +38,42 @@ static std::recursive_mutex hccmtx;
 hlock:: hlock() { hccmtx.lock();   }
 hlock::~hlock() { hccmtx.unlock(); }
 
+// (each of these puts back what its own file keeps per thread)
+void abandonTypeWork();           // lang/type.C
+void abandonTranslationWork();    // eval/ctype.C
+void abandonInferenceWork();      // lang/typeinf.C
+void abandonExprWork();           // lang/expr.C
+void abandonParserWork();         // parse/parser.C
+void abandonInstanceResolution(); // lang/preds/class.C
+
+void cc::abandonInterruptedWork() {
+  hlock _;
+
+  // (as the outermost drain does when its batch fails: see drainUnqualifyDefs)
+  this->drainingDefs = false;
+  this->drainDefs.clear();
+  for (const auto& vname : this->drainTypeBindings) {
+    if (this->tenv->hasBinding(vname) && !hasValueBinding(vname)) {
+      this->tenv->unbind(vname);
+    }
+  }
+  this->drainTypeBindings.clear();
+}
+
+void abandonThreadWork() {
+  abandonTypeWork();
+  abandonTranslationWork();
+  abandonInferenceWork();
+  abandonExprWork();
+  abandonParserWork();
+  abandonInstanceResolution();
+
+  // (kept in headers, for the decoders that are templates there)
+  decodeNestingDepth      = 0;
+  decodeQuoteNestingDepth = 0;
+  ty::reflectDecodeDepth  = 0;
+}
+
 // the compiler
 cc::cc() :
   // init local resources

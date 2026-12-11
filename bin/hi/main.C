@@ -243,14 +243,28 @@ char** completions(const char* pfx, int start, int) {
 // allow expression evaluation to be interrupted
 static bool terminating = false;
 static sigjmp_buf continueInterrupt;
+static size_t     interruptedRegion = 0; // the memory region that evaluation starts in
 [[noreturn]] void interruptEval(int) {
   siglongjmp(continueInterrupt, 42);
 }
 class interruption_error : public std::exception { };
 void installInterruptHandler() {
+  interruptedRegion = hobbes::setThreadRegion(0);
+  hobbes::setThreadRegion(interruptedRegion);
+
   if (sigsetjmp(continueInterrupt,1) == 0) {
     signal(SIGINT, &interruptEval);
   } else if (!terminating) {
+    // the jump here ran no destructors: whatever the library was keeping track
+    // of on this thread for the work that was interrupted is still set, the
+    // compiler is still in the middle of what it was compiling, and if a
+    // global was being initialized the thread is still allocating in the
+    // region for globals, which is the one that would be reset after this line
+    hobbes::abandonThreadWork();
+    if (eval != nullptr) {
+      eval->abandonInterruptedWork();
+    }
+    hobbes::setThreadRegion(interruptedRegion);
     throw interruption_error();
   } else {
     exit(-1);

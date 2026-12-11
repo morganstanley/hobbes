@@ -338,6 +338,18 @@ void TClass::forgetResolutions() {
   ++instanceGeneration;
 }
 
+// (see abandonThreadWork, in eval/cc.H: no resolution is in progress on this
+// thread any more, and a class that was in the middle of one still has the
+// type it was asked about memoized as "assumed satisfiable", which the next
+// request would take for an answer -- so what the classes remember is
+// forgotten, as it is when an instance is defined)
+void abandonInstanceResolution() {
+  instanceResolutionSizes.clear();
+  instanceResolutionGrowthSteps = 0;
+  resolutionsInProgress         = 0;
+  ++instanceGeneration;
+}
+
 void TClass::refreshResolutions() const {
   if (resolutionsInProgress == 0) {
     requestGeneration = instanceGeneration.load();
