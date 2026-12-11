@@ -1734,6 +1734,269 @@ TEST(TypeInf, DecodeAtTheNestingBoundFitsOnASmallStack) {
   EXPECT_TRUE(embedsExpression(run.result));
 }
 
+// A type description can carry an expression (TExpr), and an encoded
+// expression can be annotated with a type at every node. Type-level
+// expressions are interned by their printed form, which leaves those
+// annotations out, so the expression decoded here is the one that a program
+// writing the same expression afterwards gets back out of its own types (a
+// file reference carries the expression that yields its file, and loads from
+// it are compiled from that). The types that a file or a peer annotated it
+// with must not come along with it.
+TEST(TypeInf, DecodedTypeLevelExpressionsCarryNoTypes) {
+  auto la = LexicalAnnotation::null();
+
+  // aVarInADescription.feed, typed as the description likes
+  ExprPtr rec = var("aVarInADescription", la);
+  rec->type(qualtype(Record::make(Record::Members{Record::Member("sizes", primty("long")), Record::Member("feed", primty("long"))})));
+  ExprPtr prj(new Proj(rec, "feed", la));
+  prj->type(qualtype(primty("long")));
+
+  // [TExpr][length][expression], put together by hand so that the decoder is
+  // the first to intern these expressions (texpr() here would be)
+  auto quote = [](const ExprPtr& e) {
+    std::vector<uint8_t> ebs;
+    encode(e, &ebs);
+
+    const int    tag = TExpr::type_case_id;
+    const size_t len = ebs.size();
+    std::vector<unsigned char> enc(sizeof(tag) + sizeof(len));
+    memcpy(&enc[0], &tag, sizeof(tag));
+    memcpy(&enc[sizeof(tag)], &len, sizeof(len));
+    enc.insert(enc.end(), ebs.begin(), ebs.end());
+    return enc;
+  };
+
+  // the encoder's own output for an annotated expression does carry the types
+  // (or there is nothing here to leave behind)
+  {
+    std::vector<uint8_t> ebs;
+    encode(prj, &ebs);
+    ExprPtr rt;
+    decode(ebs, &rt);
+    EXPECT_TRUE(rt->type() != QualTypePtr());
+  }
+
+  MonoTypePtr  decoded = decode(quote(prj));
+  const TExpr* te      = is<TExpr>(decoded);
+  EXPECT_TRUE(te != nullptr);
+  EXPECT_EQ(show(te->expr()), "aVarInADescription.feed");
+
+  const Proj* dprj = is<Proj>(te->expr());
+  EXPECT_TRUE(dprj != nullptr);
+  EXPECT_TRUE(dprj->type() == QualTypePtr());
+  EXPECT_TRUE(dprj->record()->type() == QualTypePtr());
+
+  // and this is the expression that the next one to write it shares
+  ExprPtr mine(new Proj(var("aVarInADescription", la), "feed", la));
+  const TExpr* shared = is<TExpr>(texpr(mine));
+  EXPECT_TRUE(shared != nullptr);
+  EXPECT_TRUE(shared->expr().get() == te->expr().get());
+
+  // A quote inside a type that the description's expression ascribes, or
+  // that it annotates a node with, is decoded the same way. The description
+  // is written by the encoder, which has to make those types to write them,
+  // and making one interns its expression: so they are made, written, and
+  // forgotten again (nothing holds them past this block), and the decoder is
+  // the first to intern them after that.
+  std::vector<unsigned char> around;
+  {
+    ExprPtr ascribedIn = var("aVarInAnAscribedType", la);
+    ascribedIn->type(qualtype(primty("long")));
+    ExprPtr annotatedIn = var("aVarInAnAnnotatedType", la);
+    annotatedIn->type(qualtype(primty("long")));
+
+    ExprPtr unit(new Unit(la));
+    unit->type(qualtype(arrayty(texpr(annotatedIn))));
+    ExprPtr ascribed = assume(unit, arrayty(texpr(ascribedIn)), la);
+    ascribed->type(qualtype(primty("long")));
+
+    around = quote(ascribed);
+  }
+  compactMTypeMemory();
+
+  MonoTypePtr  aroundTy = decode(around);
+  const TExpr* ate      = is<TExpr>(aroundTy);
+  EXPECT_TRUE(ate != nullptr);
+  const Assump* as = is<Assump>(ate->expr());
+  EXPECT_TRUE(as != nullptr);
+  EXPECT_TRUE(as->type() == QualTypePtr());
+  EXPECT_TRUE(as->expr()->type() == QualTypePtr());
+
+  // the type an assumption ascribes is part of the expression: it is kept and
+  // printed, and the expression quoted in it has no types either
+  EXPECT_EQ(show(ate->expr()), "()::[aVarInAnAscribedType]");
+  const Array* asty = is<Array>(as->ty()->monoType());
+  EXPECT_TRUE(asty != nullptr);
+  const TExpr* inAscribed = is<TExpr>(asty->type());
+  EXPECT_TRUE(inAscribed != nullptr);
+  EXPECT_TRUE(inAscribed->expr()->type() == QualTypePtr());
+
+  // the annotated type went with the annotation, but the expression quoted in
+  // it was decoded on the way, and is the one that the next to write it gets
+  ExprPtr mineToo = var("aVarInAnAnnotatedType", la);
+  const TExpr* inAnnotated = is<TExpr>(texpr(mineToo));
+  EXPECT_TRUE(inAnnotated != nullptr);
+  EXPECT_TRUE(inAnnotated->expr().get() != mineToo.get());
+  EXPECT_TRUE(inAnnotated->expr()->type() == QualTypePtr());
+}
+
+// A quoted expression can hold a type that holds a quoted expression, and so
+// on, and each such level is copied out of the one around it and printed, with
+// everything inside it, when it is decoded (the type is interned by the
+// printed form of its expression). Only the general nesting bound limited how
+// deep the two alternate, at about a thousand levels, each costing as much as
+// the whole description. How deeply they alternate has a much lower bound of
+// its own, whichever way the type gets into the expression.
+TEST(TypeInf, DecodeBoundsQuotedExpressionsNestedInTypes) {
+  auto la = LexicalAnnotation::null();
+
+  // `qnf(qnv::`qnf(qnv::...`qnv`)`)`, as the encoder writes it
+  auto ascribed = [&la](size_t levels) {
+    MonoTypePtr ty = texpr(var("qnv", la));
+    for (size_t i = 1; i < levels; ++i) {
+      ty = texpr(fncall(var("qnf", la), assume(var("qnv", la), ty, la), la));
+    }
+    return ty;
+  };
+  // the same nesting through the type annotated on a node, which is not
+  // printed (so each level has a name of its own to be interned by)
+  auto annotated = [&la](size_t levels) {
+    MonoTypePtr ty = texpr(var("qna", la));
+    for (size_t i = 1; i < levels; ++i) {
+      ExprPtr v = var("qna" + str::from(i), la);
+      v->type(qualtype(ty));
+      ty = texpr(v);
+    }
+    return ty;
+  };
+  auto roundTrip = [](const MonoTypePtr& ty) {
+    std::vector<unsigned char> enc;
+    encode(ty, &enc);
+    return decode(enc);
+  };
+  auto refusal = [](const std::function<void()>& f) {
+    try {
+      f();
+    } catch (const std::exception& ex) {
+      return std::string(ex.what());
+    }
+    return std::string();
+  };
+  const std::string refused = "nests quoted expressions more than " + str::from(maxDecodeQuoteNesting) + " levels deep";
+
+  // a quote inside a quote is as deep as these ordinarily go, and everything
+  // up to the bound still decodes, to the type that was written (types are
+  // interned, so that is the same type and not just an equal one)
+  EXPECT_EQ(maxDecodeQuoteNesting, 4U); // (the texts below are written out for this bound)
+  EXPECT_EQ(show(roundTrip(ascribed(2))), "qnf(qnv::qnv)");
+  EXPECT_EQ(show(roundTrip(ascribed(maxDecodeQuoteNesting))), "qnf(qnv::qnf(qnv::qnf(qnv::qnv)))");
+  EXPECT_TRUE(roundTrip(ascribed(maxDecodeQuoteNesting)).get() == ascribed(maxDecodeQuoteNesting).get());
+  EXPECT_EQ(decodeQuoteNestingDepth, 0U);
+
+  // by way of annotations only the outermost name is printed, but the levels
+  // inside it are in the description, each quoted in the type annotated on
+  // the level around it, and are decoded and counted (or the same route one
+  // level deeper would not be refused, below)
+  {
+    std::vector<unsigned char> enc;
+    encode(annotated(maxDecodeQuoteNesting), &enc);
+    const std::string text(enc.begin(), enc.end());
+    EXPECT_TRUE(text.find("qna1") != std::string::npos);
+    EXPECT_TRUE(text.find("qna2") != std::string::npos);
+    EXPECT_TRUE(text.find("qna3") != std::string::npos);
+    EXPECT_EQ(show(decode(enc)), "qna3");
+  }
+  EXPECT_EQ(decodeQuoteNestingDepth, 0U);
+
+  // one level past it is refused, by either way into the expression ...
+  EXPECT_TRUE(refusal([&]() { roundTrip(ascribed(maxDecodeQuoteNesting + 1)); }).find(refused) != std::string::npos);
+  EXPECT_EQ(decodeQuoteNestingDepth, 0U);
+  EXPECT_TRUE(refusal([&]() { roundTrip(annotated(maxDecodeQuoteNesting + 1)); }).find(refused) != std::string::npos);
+  EXPECT_EQ(decodeQuoteNestingDepth, 0U);
+
+  // ... and whether the description is of a type or of an expression that
+  // carries the type
+  std::vector<uint8_t> eenc;
+  encode(assume(var("qnv", la), ascribed(maxDecodeQuoteNesting + 1), la), &eenc);
+  EXPECT_TRUE(refusal([&]() { ExprPtr rt; decode(eenc, &rt); }).find(refused) != std::string::npos);
+  EXPECT_EQ(decodeQuoteNestingDepth, 0U);
+
+  // quotes beside each other are not nested in each other: the count is of
+  // depth, and a level is given back when its quote has been decoded
+  MonoTypes beside;
+  for (size_t i = 0; i < 3 * maxDecodeQuoteNesting; ++i) {
+    beside.push_back(ascribed(maxDecodeQuoteNesting));
+  }
+  // (all that can go wrong here is a refusal)
+  EXPECT_TRUE(roundTrip(tuplety(beside)).get() == tuplety(beside).get());
+
+  // and a refusal leaves nothing counted for the next description
+  EXPECT_EQ(show(roundTrip(ascribed(maxDecodeQuoteNesting))), "qnf(qnv::qnf(qnv::qnf(qnv::qnv)))");
+}
+
+// An assumption writes its type to the stream it is given, piece by piece as
+// the type prints, as every other expression and type writes its parts. It
+// used to print the type into a string of its own and copy that to the stream,
+// and the type may quote an expression that has an assumption in it in turn:
+// what was innermost was then copied once for every level around it, each
+// time a quoted expression was printed -- and one is printed whenever its type
+// is made (TExpr::make). This counts what reaches the stream rather than
+// timing anything: no piece of it may be longer than the longest name.
+namespace {
+class pieceSizes : public std::streambuf {
+public:
+  size_t      longest = 0;
+  std::string text;
+protected:
+  std::streamsize xsputn(const char* s, std::streamsize n) override {
+    this->longest = std::max(this->longest, static_cast<size_t>(n));
+    this->text.append(s, static_cast<size_t>(n));
+    return n;
+  }
+  int_type overflow(int_type c) override {
+    if (!traits_type::eq_int_type(c, traits_type::eof())) {
+      this->longest = std::max<size_t>(this->longest, 1);
+      this->text.push_back(traits_type::to_char_type(c));
+    }
+    return traits_type::not_eof(c);
+  }
+};
+}
+
+TEST(TypeInf, AnAssumptionPrintsItsTypeInPlace) {
+  auto la = LexicalAnnotation::null();
+
+  // what is printed is what was printed before: the type as it stands, its
+  // variables under their own names
+  EXPECT_EQ(show(assume(var("x", la), primty("int"), la)), "x::int");
+  EXPECT_EQ(show(assume(var("x", la), functy(list(tvar("zz")), arrayty(tvar("q"))), la)), "x::(zz) -> [q]");
+  EXPECT_EQ(
+    show(assume(var("x", la), qualtype(list(std::make_shared<Constraint>("Show", list(tvar("zz")))), tvar("zz")), la)),
+    "x::Show zz => zz"
+  );
+  EXPECT_EQ(showAnnotated(assume(var("x", la), tvar("zz"), la)), "(x)::zz");
+
+  // `v::(`v::(`v::(aLongNameInnermost)`)`)`
+  const std::string name = "aLongNameInnermostOfTheseAssumptions";
+  ExprPtr e = var(name, la);
+  for (size_t i = 0; i < 3; ++i) {
+    e = assume(var("v", la), tuplety(list(texpr(e), primty("int"))), la);
+  }
+
+  pieceSizes   pieces;
+  std::ostream out(&pieces);
+  e->show(out);
+  EXPECT_EQ(pieces.text, show(e));
+  EXPECT_TRUE(pieces.text.find(name) != std::string::npos);
+  EXPECT_TRUE(pieces.longest <= name.size());
+
+  pieceSizes   apieces;
+  std::ostream aout(&apieces);
+  e->showAnnotated(aout);
+  EXPECT_EQ(apieces.text, showAnnotated(e));
+  EXPECT_TRUE(apieces.longest <= name.size());
+}
+
 // Instance resolution recurses through instance generators, and the memos that
 // stop a well-founded recursive instance from looping never see an instance
 // whose context asks about a type larger than its head: every step asks about

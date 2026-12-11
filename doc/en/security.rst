@@ -387,6 +387,14 @@ peers, below), and where the decoded type is then walked:
        type and the innermost; a deeper one throws ``std::runtime_error``
    * - Nesting of an encoded type or expression read by ``hobbes::decode``
      - 2,000 levels (``maxDecodeNesting`` in ``hobbes/util/codec.H``)
+   * - Quoted expressions nested inside each other in what ``hobbes::decode``
+       reads (a type that holds an expression whose ascribed or annotated
+       type holds an expression, and so on)
+     - 4 levels (``maxDecodeQuoteNesting`` in ``hobbes/util/codec.H``); a
+       deeper one throws ``std::runtime_error``. Each level is copied and
+       printed again when it is decoded, so this is far below the bound
+       above, and below what source text can nest: such a type is refused
+       although Hobbes encoded it
    * - Translating a type to its LLVM form
      - 1,000 levels in one translation (``maxTranslateNesting`` in
        ``lib/hobbes/eval/ctype.C``)
@@ -738,6 +746,37 @@ interchange format for data from arbitrary sources.
   segment's header, indices and per-page byte counts. An out-of-bounds read
   or write, an unbounded allocation, or a loop that does not terminate,
   triggered by a corrupt or crafted file or segment, is a defect — report it.
+
+A type description can hold an expression (a type-level expression, as the
+type of a file reference names its file), and a decoded description is
+untrusted wherever it came from: a file, a ``hog`` producer or an RPC peer.
+
+* ``hobbes::fregion``'s typed reader (``hobbes::reader``) and ``hog`` refuse a
+  stored or sent type with an expression anywhere in it. They can only do
+  that once the description is decoded, and a decoded expression stays
+  known to the process, by its printed form, to everyone who writes the same
+  expression afterwards. So of an expression quoted inside a type,
+  ``hobbes::decode`` keeps the expression only: the types that the encoding
+  annotates its nodes with are dropped. A type that the expression ascribes
+  (``e :: T``) is part of the expression and stays. An encoded expression
+  that is decoded by itself (``decode`` to an ``ExprPtr``, as the RPC server
+  does with a peer's) keeps its annotations; its callers infer its types
+  again.
+* A load, store or signal through a file reference compiles the expression
+  that names its file. That expression is typed again there, in the
+  compiler's global scope, whatever types it has been given elsewhere, and
+  has to be a file; otherwise the compile fails with ``Cannot type expression
+  at global scope`` or ``Not a file at global scope``.
+* That leaves the expression itself. A decoded quoted expression is still
+  interned by its printed form, so one that prints like an expression a
+  program uses, and is decoded before the program first uses it, is the
+  expression the program gets: its content, not only its lack of types. And
+  printing does not determine an expression: a variable whose name has a dot
+  in it prints like a field access, a double prints six significant digits,
+  and in an ascribed type a type variable can be named like a primitive. So
+  the program's use can fail to compile, and keep failing for as long as
+  anything holds that type, or it can be compiled, or sent to a peer, with
+  the description's constant in place of its own. This is open.
 
 Compressed series (``cseq``, ``hobbes/cfregion.H``) store counts that say how
 much to decode rather than where to read, so they are bounded by the bits

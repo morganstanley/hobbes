@@ -3844,11 +3844,57 @@ MonoTypePtr decodeTLong(const bytes& in, unsigned int* n) {
   return TLong::make(read<long>(in, n));
 }
 
+// lets go of an expression one level at a time on the way out of a scope,
+// however the scope is left (see releaseNesting)
+namespace {
+struct releasedOnExit {
+  ExprPtr& e;
+  explicit releasedOnExit(ExprPtr& e) : e(e) { }
+  ~releasedOnExit() {
+    try {
+      releaseNesting(this->e);
+    } catch (...) {
+      // (out of memory for the list of levels: the expression's own destructor has it)
+    }
+  }
+  releasedOnExit(const releasedOnExit&) = delete;
+  releasedOnExit& operator=(const releasedOnExit&) = delete;
+};
+}
+
 MonoTypePtr decodeTExpr(const bytes& in, unsigned int* n) {
-  auto ebs = read<std::vector<uint8_t>>(in, n);
-  ExprPtr e;
+  // the expression may hold types that hold expressions in turn (in an
+  // assumption, or annotated on a node), each decoded through here, so this is
+  // where that nesting is bounded
+  decodeQuoteNesting quoteNesting;
+
+  // (the expression's bytes are taken in one piece, not a byte at a time)
+  auto esz = read<size_t>(in, n);
+  ensureAvail(in, *n, esz);
+  std::vector<uint8_t> ebs(in.begin() + *n, in.begin() + *n + static_cast<std::ptrdiff_t>(esz));
+  *n += static_cast<unsigned int>(esz);
+
+  // Once decoded, neither the expression nor the copy made of it below is left
+  // to its destructor here, which recurs once per level of an expression that
+  // may be as deep as the decoder allows -- whether this returns or throws.
+  // (That is not so of what a decode that fails part-way had already built:
+  // the decoder lets go of that itself as it unwinds, level by level of its
+  // own recursion.)
+  ExprPtr e, quoted;
+  releasedOnExit releaseQuoted(quoted);
+  releasedOnExit releaseDecoded(e);
   decode(ebs, &e);
-  return TExpr::make(e);
+
+  // An encoded expression can be annotated with a type at every node, and here
+  // those are whatever the description says they are. The expression is
+  // interned for everyone who writes one that prints the same (TExpr::make),
+  // and stays interned if the description is refused afterwards, so its
+  // annotations would become the types of somebody else's program. Only the
+  // expression is taken from a description (clone() leaves every node's
+  // annotation behind; a type that the expression ascribes, 'e :: T', is part
+  // of it and stays); it is typed where it is used, like a quoted one is.
+  quoted = ExprPtr(e->clone());
+  return TExpr::make(quoted);
 }
 
 MonoTypePtr decodeFrom(const bytes& in, unsigned int* n) {

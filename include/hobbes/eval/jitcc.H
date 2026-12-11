@@ -76,6 +76,8 @@ public:
   llvm::Value* compile(const std::string& vname, const ExprPtr& exp);
 
   // backtrack on local-scope to compile an expression that uses only global data
+  // (the file of a file reference: a copy of the expression is typed in the global
+  //  type environment, whatever is annotated on 'exp', and must be a file there)
   llvm::Value* compileAtGlobalScope(const ExprPtr& exp);
 
   // compile a function or a set of mutually-recursive functions
