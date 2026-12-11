@@ -522,9 +522,12 @@ MonoType::FreeTypeVarNames::FreeTypeVarNames() : ns(noFreeTVars()) { }
 // length); the set of a type variable itself is not charged, as a description
 // has to spell each of those out.
 //
-// Types made any other way (by the parser, by type inference) are not charged,
-// and neither is a type without type variables, which is every type of a stored
-// or sent value.
+// Types made any other way (by the parser, by type inference) are not charged
+// -- unless they are made inside a layout or a translation to LLVM types, which
+// holds the budget for the reductions it makes (TypeReductionWork) and makes
+// little else: an application whose head was reduced, as its size is asked for.
+// Neither is a type without type variables, which is every type of a stored or
+// sent value.
 static const size_t typeVarSetNameCharge = 64;
 
 // (counted per thread, so that what one thread reads is what it built)
@@ -536,29 +539,8 @@ TypeVarSetStats typeVarSetStats() {
 
 static thread_local size_t* typeVarSetBudget = nullptr;
 
-// the budget of the outermost decode or reduction on this thread, while it runs
-namespace {
-class typeVarSetBytesBudget {
-public:
-  typeVarSetBytesBudget() : bytes(maxTypeVarSetBytes), outermost(typeVarSetBudget == nullptr) {
-    if (this->outermost) {
-      typeVarSetBudget = &this->bytes;
-    }
-  }
-  ~typeVarSetBytesBudget() {
-    if (this->outermost) {
-      typeVarSetBudget = nullptr;
-
-      typeVarSetsBuilt.maxBytesCharged = std::max(typeVarSetsBuilt.maxBytesCharged, maxTypeVarSetBytes - this->bytes);
-    }
-  }
-  typeVarSetBytesBudget(const typeVarSetBytesBudget&) = delete;
-  typeVarSetBytesBudget& operator=(const typeVarSetBytesBudget&) = delete;
-private:
-  size_t bytes;
-  bool   outermost;
-};
-}
+// (the budget is held by TypeReductionWork, with the budget for the work of
+// reductions: see below)
 
 // a set of names that no part of a type has already
 static TypeVarNamesPtr newFreeTVars(MonoType::TypeVarNames&& ns) {
@@ -981,6 +963,8 @@ static unsigned int computeAlignment(const MonoTypePtr& pty) {
 // description grows with its paths rather than its size.
 unsigned int alignment(const MonoTypePtr& pty) {
   if (pty->memoryAlignment == static_cast<unsigned int>(-1)) {
+    // (one budget for the reductions of the whole layout: see maxReductionWork)
+    TypeReductionWork work;
     pty->memoryAlignment = computeAlignment(pty);
   }
   return pty->memoryAlignment;
@@ -1461,6 +1445,7 @@ MonoTypePtr Variant::tailType() const {
 // possibly too simplistic to account for alignment rules
 // we should try to unify this logic with record alignment-determination logic
 unsigned int Variant::payloadOffset() const {
+  TypeReductionWork work; // (the constructors are laid out on one budget)
   unsigned int o = sizeof(int);
   for (const auto& m : this->ms) {
     o = std::max<unsigned int>(o, align<unsigned int>(sizeof(int), alignment(m.type)));
@@ -1470,6 +1455,8 @@ unsigned int Variant::payloadOffset() const {
 
 unsigned int Variant::payloadSize() const {
   if (this->payloadSizeM == static_cast<unsigned int>(-1)) {
+    TypeReductionWork work; // (the constructors are laid out on one budget)
+
     // the memo is written once, with the finished maximum: sizing a member can
     // throw (and variants are interned, so this one outlives the failure), and
     // a running maximum kept in the memo would then be taken for the answer
@@ -1483,6 +1470,8 @@ unsigned int Variant::payloadSize() const {
 }
 
 unsigned int Variant::size() const {
+  TypeReductionWork work; // (the constructors are laid out on one budget)
+
   // align to strictest field
   unsigned int malign = sizeof(int);
   for (const auto& m : this->ms) {
@@ -1538,7 +1527,16 @@ inline bool isHiddenFieldName(const std::string& fn) {
 }
 
 MonoTypePtr Record::make(const Members& ms) {
-  return makeType<RecordMem, Record>(Record::withResolvedMemoryLayout(ms));
+  // The members are laid out on one budget. The record itself is made outside
+  // of it: the budget bounds the sets of type variable names that reductions
+  // build, and a record of type variables made while types are inferred (a
+  // wide tuple pattern) builds a set of its own that is no reduction's.
+  Members lms;
+  {
+    TypeReductionWork work;
+    lms = Record::withResolvedMemoryLayout(ms);
+  }
+  return makeType<RecordMem, Record>(lms);
 }
 
 Record::Record(const Record::Members& tms) : ms(tms), maxFieldAlignmentM(-1) {
@@ -1736,6 +1734,7 @@ unsigned int maxFieldAlignmentF(const Record::Members& ms) {
 
 unsigned int Record::maxFieldAlignment() const {
   if (this->maxFieldAlignmentM == static_cast<unsigned int>(-1)) {
+    TypeReductionWork work; // (the members are laid out on one budget)
     this->maxFieldAlignmentM = maxFieldAlignmentF(this->ms);
   }
   return this->maxFieldAlignmentM;
@@ -1746,6 +1745,19 @@ unsigned int Record::size() const {
   if (this->ms.empty()) {
     return 0;
   }
+
+  // A record with a member whose type is not known yet has no layout (see
+  // withResolvedMemoryLayout: its offsets are left undetermined), and so no
+  // size. Worked out from those offsets it had one all the same, of 0 for
+  // '(a * bool)', which made that record unit while types were inferred, as
+  // no record that it could become is.
+  for (const auto& m : this->ms) {
+    if (m.offset < 0) {
+      throw type_has_no_size("Can't determine size of record before the types of its members are known: " + showRecord(this->ms));
+    }
+  }
+
+  TypeReductionWork work; // (the members are laid out on one budget)
 
   // align to strictest field
   unsigned int malign = maxFieldAlignment();
@@ -3097,9 +3109,9 @@ static thread_local unsigned int reductionNestingDepth = 0;
 // applyTypeFnWithinBounds).
 //
 // The budget is shared by the reductions nested under one, as the nesting above
-// is, and by all of the reductions that decoding one type description makes.
-// The reductions that a layout or a translation to LLVM types makes one after
-// another each have their own.
+// is; by all of the reductions that decoding one type description makes; and by
+// all of the reductions that one layout or one translation to LLVM types makes
+// one after another (TypeReductionWork, in type.H).
 static thread_local size_t* reductionWork = nullptr;
 
 static thread_local ReductionWorkStats reductionWorkCharged = {0, 0};
@@ -3108,32 +3120,33 @@ ReductionWorkStats reductionWorkStats() {
   return reductionWorkCharged;
 }
 
-// the budgets of the outermost reduction (or decode) on this thread, while it runs
-namespace {
-class reductionWorkBudget {
-public:
-  reductionWorkBudget() : work(maxReductionWork), outermost(reductionWork == nullptr) {
-    if (this->outermost) {
-      reductionWork = &this->work;
-    }
+// the budgets of the outermost decode, layout, translation or reduction on this
+// thread, while it runs
+TypeReductionWork::TypeReductionWork() :
+  work(maxReductionWork), typeVarSetBytes(maxTypeVarSetBytes),
+  outermostWork(reductionWork == nullptr), outermostTypeVarSets(typeVarSetBudget == nullptr)
+{
+  if (this->outermostWork) {
+    reductionWork = &this->work;
   }
-  ~reductionWorkBudget() {
-    if (this->outermost) {
-      reductionWork = nullptr;
-
-      reductionWorkCharged.lastCharged = maxReductionWork - this->work;
-      reductionWorkCharged.maxCharged  = std::max(reductionWorkCharged.maxCharged, reductionWorkCharged.lastCharged);
-    }
+  // (what is built is bounded along with what is visited)
+  if (this->outermostTypeVarSets) {
+    typeVarSetBudget = &this->typeVarSetBytes;
   }
-  reductionWorkBudget(const reductionWorkBudget&) = delete;
-  reductionWorkBudget& operator=(const reductionWorkBudget&) = delete;
-private:
-  size_t work;
-  bool   outermost;
+}
 
-  // (what the reduction builds is bounded along with what it visits)
-  typeVarSetBytesBudget typeVarSets;
-};
+TypeReductionWork::~TypeReductionWork() {
+  if (this->outermostTypeVarSets) {
+    typeVarSetBudget = nullptr;
+
+    typeVarSetsBuilt.maxBytesCharged = std::max(typeVarSetsBuilt.maxBytesCharged, maxTypeVarSetBytes - this->typeVarSetBytes);
+  }
+  if (this->outermostWork) {
+    reductionWork = nullptr;
+
+    reductionWorkCharged.lastCharged = maxReductionWork - this->work;
+    reductionWorkCharged.maxCharged  = std::max(reductionWorkCharged.maxCharged, reductionWorkCharged.lastCharged);
+  }
 }
 
 [[noreturn]] static void throwReductionWorkExhausted(const MonoType* app) {
@@ -3155,7 +3168,7 @@ MonoTypePtr applyTypeFnWithinBounds(const TAbs* tf, const MonoTypes& args, const
 
   // (a caller with no budgets of its own gets them for this step: repTypeStep,
   // and a translation to LLVM types)
-  reductionWorkBudget budgets;
+  TypeReductionWork budgets;
 
   // The body and the arguments are measured here, before the substitution has
   // stacked up the frames that the measure is there to bound (measuring recurs
@@ -3240,7 +3253,7 @@ MonoTypePtr repType(const MonoTypePtr& t) {
     return t->repTypeMemo;
   }
   size_t steps = maxRepTypeSteps;
-  reductionWorkBudget work;
+  TypeReductionWork work;
   MonoTypePtr r = repTypeWithin(t, &steps);
   if (r.get() != t.get()) {
     t->repTypeMemo = r;
@@ -3282,13 +3295,19 @@ public:
   }
 
   nat with(const OpaquePtr*  v) const override { return v->storedContiguously() ? v->size() : sizeof(void*); }
-  [[noreturn]] nat with(const TVar*       v) const override { throw std::runtime_error("Can't determine size of type variable '" + v->name() + "'"); }
-  [[noreturn]] nat with(const TGen*       v) const override { throw std::runtime_error("Can't determine size of polytype argument #" + str::from(v->id())); }
+  [[noreturn]] nat with(const TVar*       v) const override { throw type_has_no_size("Can't determine size of type variable '" + v->name() + "'"); }
+  [[noreturn]] nat with(const TGen*       v) const override { throw type_has_no_size("Can't determine size of polytype argument #" + str::from(v->id())); }
   nat with(const FixedArray* v) const override {
     // the length is part of a type description that can be read from a file or
     // handed over by an untrusted peer, and the size is returned as a 'nat', so
     // a length that cannot describe a value in memory has to be rejected rather
     // than multiplied out into a wrapped-around answer
+    //
+    // (a length that is not a number yet is not that: the array has no size
+    // until it is)
+    if (is<TLong>(v->length()) == nullptr) {
+      throw type_has_no_size("Can't determine size of array from non-fixed length: " + showBounded(v->length()));
+    }
     const long len = v->requireLength();
     if (len < 0) {
       throw std::runtime_error("Can't determine size of array of negative length: " + showBounded(v));
@@ -3308,7 +3327,7 @@ public:
   nat with(const Recursive*   ) const override { return sizeof(void*); }
 
   [[noreturn]] nat with(const TAbs* v) const override {
-    throw std::runtime_error("Can't determine size of type abstraction: " + showBounded(v));
+    throw type_has_no_size("Can't determine size of type abstraction: " + showBounded(v));
   }
 
   nat with(const TApp* v) const override {
@@ -3368,7 +3387,7 @@ public:
     if (hd != whole->fn()) {
       return r(tapp(hd, whole->args()));
     }
-    throw std::runtime_error("Can't determine size of monotype: " + showBounded(whole));
+    throw type_has_no_size("Can't determine size of monotype: " + showBounded(whole));
   }
 
   // type-level values/expressions have no runtime content (they're equivalent to unit)
@@ -3400,7 +3419,7 @@ private:
     } else if (pn == "void") {
       return 0; // <-- this should be harmless since you can't make one of these anyway
     } else {
-      throw std::runtime_error("Can't determine size of unknown primitive type: " + pn);
+      throw type_has_no_size("Can't determine size of unknown primitive type: " + pn);
     }
   }
 
@@ -3429,6 +3448,8 @@ private:
 
 unsigned int sizeOf(const MonoTypePtr& mt) {
   if (mt->memorySize == static_cast<unsigned int>(-1)) {
+    // (one budget for the reductions of the whole layout: see maxReductionWork)
+    TypeReductionWork work;
     layoutNesting nesting(mt);
     mt->memorySize = switchOf(mt, sizeOfF());
   }
@@ -4092,7 +4113,7 @@ MonoTypePtr decode(const std::vector<unsigned char>& in) {
   // laying out each record and variant in a description reduces its members' types,
   // and those reductions share one work budget, so that a description with many
   // members that each reduce just within the budget is still bounded as a whole
-  reductionWorkBudget work;
+  TypeReductionWork work;
   unsigned int n = 0;
   return decodeFrom(in, &n);
 }

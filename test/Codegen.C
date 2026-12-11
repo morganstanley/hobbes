@@ -217,8 +217,12 @@ TEST(Codegen, TypeTranslationNestingIsBounded) {
   EXPECT_EXCEPTION_MSG(toLLVM(tapp(selfArr, list(selfArr))), std::runtime_error, refused);
 
   // and '(\x.x x) (\x.x x)', which reduces to itself without holding anything
+  // (as the element type of an array, so that it is translation that reduces
+  // it: toLLVM asks first whether its type is unit, and on its own this one is
+  // refused there, by the type system's reduction of it)
   const MonoTypePtr selfApp(Prim::make("selfApp", tabs(str::strings("x"), tapp(tvar("x"), list(tvar("x"))))));
-  EXPECT_EXCEPTION_MSG(toLLVM(tapp(selfApp, list(selfApp))), std::runtime_error, refused);
+  EXPECT_EXCEPTION_MSG(toLLVM(arrayty(tapp(selfApp, list(selfApp)))), std::runtime_error, refused);
+  EXPECT_EXCEPTION_MSG(toLLVM(tapp(selfApp, list(selfApp))), std::runtime_error, "does not reduce");
 
   // structural nesting far past the bound (kept to a few thousand levels:
   // interned types are compacted level by level at exit)
@@ -236,15 +240,21 @@ TEST(Codegen, TypeTranslationNestingIsBounded) {
 
   // a reduction is a level too: deep types that reduce as they go still
   // translate, up to the same bound
-  // (toLLVM asks first whether the type is unit, and this one can't be sized:
-  // the type system's reduction of it runs out of steps, or of work first now
-  // that measuring the argument of each step counts as work. It is 'not unit'
-  // either way, and translated.)
+  // (under an array, which is one level, so that the question toLLVM asks
+  // first, whether its type is unit, is not asked of the nest: see below)
+  EXPECT_TRUE(toLLVM(arrayty(nestType(n - 2, &inIdApp))) != nullptr);
+  EXPECT_EXCEPTION_MSG(toLLVM(arrayty(nestType(n - 1, &inIdApp))), std::runtime_error, refused);
+
+  // The nest itself can't be sized: the type system's reduction of it measures
+  // what is left of the argument at each step, and runs out of work. That does
+  // not make it "not unit". Whether a type can be sized within a bound depends
+  // on what was sized before, so an answer given by it could change, and the
+  // compiler has to get the same answer for a type each time it asks: the
+  // question throws, and so does the translation that asks it.
   const MonoTypePtr idNest = nestType(n - 1, &inIdApp);
-  EXPECT_EXCEPTION(sizeOf(idNest));
-  EXPECT_TRUE(!isUnit(idNest));
-  EXPECT_TRUE(toLLVM(idNest) != nullptr);
-  EXPECT_EXCEPTION_MSG(toLLVM(nestType(n, &inIdApp)), std::runtime_error, refused);
+  EXPECT_EXCEPTION_MSG(sizeOf(idNest), std::runtime_error, "Type-level reduction visits more than");
+  EXPECT_EXCEPTION_MSG(isUnit(idNest), std::runtime_error, "Type-level reduction visits more than");
+  EXPECT_EXCEPTION_MSG(toLLVM(idNest), std::runtime_error, "Type-level reduction visits more than");
 
   // so a level that is an alias for a structure counts twice (the application,
   // then what it reduces to), and reaches the bound at half the nesting
@@ -416,6 +426,86 @@ static std::string translateOnASmallStack(const MonoTypePtr& ty) {
   return error.empty() ? std::string("translated") : error;
 }
 
+// One translation has one budget for the work of the reductions it makes, as one
+// layout has, and the sizes that it asks for are on the same budget. The types
+// are small and flat (see TypeInf/LayoutSharesOneReductionWorkBudget): what is
+// checked is the count.
+static MonoTypes codegenWideApps(const std::string& fn, bool sized, size_t n) {
+  static const MonoTypePtr wide = []() {
+    Record::Members ms;
+    for (size_t i = 0; i < 1000; ++i) {
+      ms.push_back(Record::Member("f" + str::from(i), primty("int")));
+    }
+    return Record::make(ms);
+  }();
+  const MonoTypePtr len  = sized ? tlong(1) : tlong(0);
+  const MonoTypePtr body = tuplety(list(FixedArray::make(tvar("x"), len), tvar("y")));
+  const MonoTypePtr f    = primty(fn.c_str(), tabs(str::strings("x", "y"), body));
+
+  MonoTypes r;
+  for (size_t i = 0; i < n; ++i) {
+    r.push_back(tapp(f, list(wide, FixedArray::make(FixedArray::make(primty("char"), tlong(static_cast<long>(i))), len))));
+  }
+  return r;
+}
+
+static MonoTypePtr codegenVariant(const MonoTypes& tys) {
+  Variant::Members ms;
+  for (size_t i = 0; i < tys.size(); ++i) {
+    ms.push_back(Variant::Member("c" + str::from(i), tys[i], static_cast<unsigned int>(i)));
+  }
+  return Variant::make(ms);
+}
+
+TEST(Codegen, TypeTranslationSharesOneReductionWorkBudget) {
+  c();
+
+  // one application: sized (the type system's reduction, which measures its
+  // arguments), then translated (translation's own, which need not)
+  EXPECT_TRUE(sizeOf(codegenWideApps("CodegenWideSized", true, 1)[0]) > 0);
+  const size_t sizing = reductionWorkStats().lastCharged;
+  EXPECT_TRUE(toLLVM(codegenWideApps("CodegenWideOne", true, 1)[0]) != nullptr);
+  const size_t one = reductionWorkStats().lastCharged;
+  EXPECT_TRUE(one > sizing && one < sizing + 100);
+
+  // a list of them (the parameters of a function) is one translation
+  EXPECT_EQ(toLLVM(codegenWideApps("CodegenWideList", true, 100), true).size(), static_cast<size_t>(100));
+  EXPECT_EQ(reductionWorkStats().lastCharged, 100 * one);
+
+  // and more than the budget affords is refused, where each alone is 1/400th
+  // of it
+  EXPECT_TRUE(600 * sizing > maxReductionWork);
+  EXPECT_EXCEPTION_MSG(toLLVM(codegenWideApps("CodegenWideListOfSixHundred", true, 600), true), std::runtime_error, "Type-level reduction visits more than");
+  EXPECT_EXCEPTION_MSG(toLLVM(codegenVariant(codegenWideApps("CodegenWideVariant", true, 600))), std::runtime_error, "Type-level reduction visits more than");
+}
+
+// The parameters of a function are left out of its LLVM type where they are
+// unit, and the arguments are left out where it is called, by asking the same
+// question again. A type that is unit, and more work to size than one budget
+// affords, was "not unit" the first time and unit the next (what the first
+// attempt finished is remembered): one parameter in the type, and no argument.
+TEST(Codegen, UnitParametersAreDecidedOnceOrNotAtAll) {
+  c();
+
+  const MonoTypePtr u = FixedArray::make(codegenVariant(codegenWideApps("CodegenWideUnit", false, 600)), tlong(0));
+  const MonoTypes params = list(primty("int"), u);
+
+  size_t translated = 0;
+  for (size_t i = 0; i < 4; ++i) {
+    try {
+      // (whenever there is an answer, it is the one answer)
+      EXPECT_EQ(toLLVM(params, true).size(), static_cast<size_t>(1));
+      EXPECT_TRUE(isUnit(u));
+      ++translated;
+    } catch (const std::runtime_error& ex) {
+      EXPECT_TRUE(std::string(ex.what()).find("Type-level reduction visits more than") != std::string::npos);
+      EXPECT_EQ(i, static_cast<size_t>(0));
+    }
+  }
+  EXPECT_EQ(translated, static_cast<size_t>(3));
+  EXPECT_TRUE(toLLVM(u, true)->isVoidTy());
+}
+
 TEST(Codegen, TypeTranslationAtTheNestingBoundFitsOnASmallStack) {
   c();
 
@@ -425,14 +515,14 @@ TEST(Codegen, TypeTranslationAtTheNestingBoundFitsOnASmallStack) {
   // as deep as the bound allows, and translated
   EXPECT_EQ(translateOnASmallStack(nestType(n - 1, &inFuncArg)), std::string("translated"));
   EXPECT_EQ(translateOnASmallStack(nestType(n - 1, &inRecord)),  std::string("translated"));
-  EXPECT_EQ(translateOnASmallStack(nestType(n - 1, &inIdApp)),   std::string("translated"));
+  EXPECT_EQ(translateOnASmallStack(arrayty(nestType(n - 2, &inIdApp))), std::string("translated"));
 
   // past it, and refused from the full depth of the bound
   EXPECT_TRUE(translateOnASmallStack(nestType(2 * n, &inFuncArg)).find(refused) != std::string::npos);
   EXPECT_TRUE(translateOnASmallStack(nestType(2 * n, &inRecord)).find(refused) != std::string::npos);
 
   const MonoTypePtr selfApp(Prim::make("selfApp", tabs(str::strings("x"), tapp(tvar("x"), list(tvar("x"))))));
-  EXPECT_TRUE(translateOnASmallStack(tapp(selfApp, list(selfApp))).find(refused) != std::string::npos);
+  EXPECT_TRUE(translateOnASmallStack(arrayty(tapp(selfApp, list(selfApp)))).find(refused) != std::string::npos);
   const MonoTypePtr selfArr(Prim::make("selfArr", tabs(str::strings("x"), arrayty(tapp(tvar("x"), list(tvar("x")))))));
   EXPECT_TRUE(translateOnASmallStack(tapp(selfArr, list(selfArr))).find(refused) != std::string::npos);
 
