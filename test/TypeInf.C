@@ -2030,6 +2030,158 @@ TEST(TypeInf, ADecodedTypeCannotLayOutAStdVector) {
   EXPECT_TRUE(*decoded(preludeDArray) == *preludeDArray);
 }
 
+// Three prelude types have instances that cast a value to what one of the
+// type's arguments says, whatever the representation in a description lays
+// out: 'Array (darray a) a' casts to an array of 'a', 'UnpackEnum (penum t v)
+// v' to a 't' and then to a 'v', and the 'cseq' instances to a file reference. A 'darray' laid
+// out as bytes and applied to '[[char]]' compiled 'element(x, 0L)' at
+// '[[char]]': bytes followed as pointers by whoever read the value. hog -z
+// stored such a field as the bytes it is and wrote that type to the log file.
+TEST(TypeInf, ADecodedTypeCannotDisagreeWithWhatAPreludeInstanceCastsTo) {
+  auto decoded = [](const MonoTypePtr& ty) {
+    bytes enc;
+    encode(ty, &enc);
+    return decode(enc);
+  };
+  MonoTypePtr strs = arrayty(arrayty(primty("char")));
+
+  // darray: both forms that exist are still read, applied to their own element
+  // type, alone or inside another type. The form that names its element type
+  // (what darrayty used to write, and what files have in them) is read as the
+  // prelude's form, an array of the argument's name, which is what darrayty
+  // writes now
+  auto oldForm = [](const MonoTypePtr& t) { return tapp(primty("darray", tabs(str::strings("x"), arrayty(t))), list(t)); };
+  MonoTypePtr prelude = tapp(primty("darray", tabs(str::strings("a"), arrayty(tvar("a")))), list(strs));
+  EXPECT_TRUE(*darrayty(strs) == *prelude);
+  EXPECT_TRUE(*decoded(prelude) == *prelude);
+  EXPECT_TRUE(*decoded(oldForm(strs)) == *prelude);
+  EXPECT_TRUE(*decoded(fileRefTy(arrayty(oldForm(strs)))) == *fileRefTy(arrayty(prelude)));
+  EXPECT_TRUE(*repType(decoded(oldForm(strs))) == *arrayty(strs));
+  EXPECT_TRUE(*repType(decoded(prelude)) == *arrayty(strs));
+
+  // the body and the argument can't disagree
+  MonoTypePtr bytesFn = primty("darray", tabs(str::strings("x"), arrayty(primty("byte"))));
+  EXPECT_EXCEPTION_MSG(decoded(tapp(bytesFn, list(strs))), std::runtime_error, "'darray'");
+  EXPECT_EXCEPTION(decoded(Record::make(Record::Members{Record::Member("a", primty("long")), Record::Member("b", tapp(bytesFn, list(strs)))})));
+  EXPECT_EXCEPTION(decoded(tapp(primty("darray", tabs(str::strings("x"), arrayty(arrayty(tvar("x"))))), list(primty("char")))));
+  // (an element type may mention a variable with the function's own argument
+  //  name, as the arrays in a recursive type over 'x' did when darrayty wrote
+  //  this form: it is read as an array of the argument, which is what the
+  //  instance casts it to. So may the argument mention one named as the
+  //  prelude's function names its own)
+  EXPECT_TRUE(*repType(decoded(oldForm(tuplety(list(tvar("a"), primty("int")))))) == *arrayty(tuplety(list(tvar("a"), primty("int")))));
+  EXPECT_TRUE(*decoded(oldForm(arrayty(tvar("x")))) == *darrayty(arrayty(tvar("x"))));
+  MonoTypePtr inRecX = Recursive::make("x", tuplety(list(primty("int"), oldForm(fileRefTy(tvar("x"))))));
+  EXPECT_TRUE(*decoded(inRecX) == *Recursive::make("x", tuplety(list(primty("int"), darrayty(fileRefTy(tvar("x")))))));
+  // (an array holds an opaque C++ type in one form, in place or not. Inside
+  //  another type the two are different layouts)
+  MonoTypePtr blob = OpaquePtr::make("Blob", 16, true);
+  EXPECT_TRUE(*decoded(oldForm(blob)) == *darrayty(blob));
+  EXPECT_EXCEPTION_MSG(decoded(tapp(primty("darray", tabs(str::strings("x"), arrayty(tuplety(list(OpaquePtr::make("Blob", 16, false)))))), list(tuplety(list(blob))))), std::runtime_error, "'darray'");
+  // (nor is the old form read once something was substituted in its argument
+  //  alone, which is how it came to disagree)
+  EXPECT_EXCEPTION_MSG(decoded(instantiate(list(primty("long")), oldForm(tgen(0)))), std::runtime_error, "'darray'");
+  // nor can it take another number of arguments
+  EXPECT_EXCEPTION(decoded(tapp(primty("darray", tabs(str::strings("a"), arrayty(tvar("a")))), list(primty("char"), primty("char")))));
+  EXPECT_EXCEPTION(decoded(tapp(primty("darray", tabs(str::strings("a", "b"), arrayty(tvar("a")))), list(primty("char"), primty("char")))));
+  // and the form that names its element type is read only where it is applied
+  // to that type: on its own, something else could apply it to another
+  EXPECT_EXCEPTION_MSG(decoded(bytesFn), std::runtime_error, "'darray'");
+  EXPECT_EXCEPTION_MSG(decoded(arrayty(bytesFn)), std::runtime_error, "'darray'");
+  EXPECT_EXCEPTION_MSG(decoded(fileRefTy(bytesFn)), std::runtime_error, "'darray'");
+  EXPECT_EXCEPTION_MSG(decoded(tapp(primty("other", tabs(str::strings("f"), tvar("f"))), list(bytesFn))), std::runtime_error, "'darray'");
+  EXPECT_EXCEPTION_MSG(decoded(primty("holder", arrayty(bytesFn))), std::runtime_error, "'darray'");
+  // (nor through another application, or as the head of an application's head)
+  EXPECT_EXCEPTION_MSG(decoded(tapp(tapp(tabs(str::strings("z"), bytesFn), list(primty("int"))), list(strs))), std::runtime_error, "'darray'");
+  EXPECT_EXCEPTION_MSG(decoded(tapp(tapp(bytesFn, list(strs)), list(primty("int")))), std::runtime_error, "'darray'");
+  // on its own it is the prelude's function, whatever it calls its argument
+  MonoTypePtr bare = primty("darray", tabs(str::strings("a"), arrayty(tvar("a"))));
+  EXPECT_TRUE(*decoded(bare) == *bare);
+  EXPECT_TRUE(*decoded(primty("darray", tabs(str::strings("q"), arrayty(tvar("q"))))) == *bare);
+  EXPECT_TRUE(*decoded(tapp(primty("darray", tabs(str::strings("q"), arrayty(tvar("q")))), list(strs))) == *prelude);
+  EXPECT_EXCEPTION(decoded(tapp(primty("darray", tabs(str::strings("a"), arrayty(tvar("a")))), MonoTypes())));
+
+  // read as the prelude's form, its element type can't be left behind by what
+  // happens to the argument afterwards: substitution, instantiation and
+  // unification reach the argument of an application, but not the
+  // representation of a named type
+  MonoTypePtr ofVar = decoded(oldForm(tvar("v")));
+  EXPECT_TRUE(*ofVar == *darrayty(tvar("v")));
+  MonoTypeSubst vIsStrs;
+  vIsStrs["v"] = strs;
+  EXPECT_TRUE(*repType(substitute(vIsStrs, ofVar)) == *arrayty(strs));
+  EXPECT_TRUE(*decoded(oldForm(tgen(0))) == *darrayty(tgen(0)));
+  EXPECT_TRUE(*repType(instantiate(list(strs), decoded(oldForm(tgen(0))))) == *arrayty(strs));
+  // (the unifier takes the head of an application as a part like any other,
+  //  so a variable there comes to stand for the function and applies it again)
+  {
+    MonoTypeUnifier u(std::make_shared<TEnv>());
+    mgu(tapp(tvar("darrayfn"), list(tvar("darrayarg"))), decoded(oldForm(primty("byte"))), &u);
+    MonoTypePtr reapplied = u.substitute(tapp(tvar("darrayfn"), list(strs)));
+    EXPECT_TRUE(*reapplied == *darrayty(strs));
+    EXPECT_TRUE(*repType(reapplied) == *arrayty(strs));
+  }
+  // (and whatever is written in the element type, a type function too)
+  MonoTypePtr hidden = tapp(tabs(str::strings("y"), tvar("q")), list(primty("int")));
+  EXPECT_TRUE(*decoded(oldForm(hidden)) == *darrayty(hidden));
+  EXPECT_TRUE(*decoded(oldForm(arrayty(hidden))) == *darrayty(arrayty(hidden)));
+  // arrays inside a recursive type, and an array of a recursive or an
+  // existential type
+  MonoTypePtr inRec = Recursive::make("r", tuplety(list(primty("int"), oldForm(fileRefTy(tvar("r"))))));
+  EXPECT_TRUE(*decoded(inRec) == *Recursive::make("r", tuplety(list(primty("int"), darrayty(fileRefTy(tvar("r")))))));
+  MonoTypePtr lst = Recursive::make("r", sumtype(primty("unit"), tuplety(list(primty("int"), fileRefTy(tvar("r"))))));
+  EXPECT_TRUE(*decoded(oldForm(lst)) == *darrayty(lst));
+  MonoTypePtr ex = Exists::make("e", tuplety(list(tvar("e"), primty("int"))));
+  EXPECT_TRUE(*decoded(oldForm(ex)) == *darrayty(ex));
+  EXPECT_TRUE(*decoded(oldForm(oldForm(primty("char")))) == *darrayty(darrayty(primty("char"))));
+  MonoTypePtr preludeOfVar = tapp(primty("darray", tabs(str::strings("a"), arrayty(tvar("a")))), list(tvar("v")));
+  EXPECT_TRUE(*decoded(preludeOfVar) == *preludeOfVar);
+  // (named without a representation it has no layout, as before)
+  EXPECT_TRUE(*decoded(tapp(primty("darray"), list(strs))) == *tapp(primty("darray"), list(strs)));
+
+  // penum: a type function to its first argument, applied to a number and to
+  // the variant of constructors without payloads that it is the ID of, as
+  // enums are lifted
+  MonoTypePtr colors  = Variant::make(Variant::Members{Variant::Member("red", primty("unit"), 0), Variant::Member("blue", primty("unit"), 1)});
+  MonoTypePtr penumFn = primty("penum", tabs(str::strings("r", "v"), tvar("r")));
+  MonoTypePtr penum   = tapp(penumFn, list(primty("short"), colors));
+  EXPECT_TRUE(*decoded(penum) == *penum);
+  for (const char* number : {"bool", "char", "byte", "short", "int", "long"}) {
+    MonoTypePtr e = tapp(penumFn, list(primty(number), colors));
+    EXPECT_TRUE(*decoded(e) == *e);
+    EXPECT_TRUE(*repType(decoded(e)) == *primty(number));
+  }
+  EXPECT_EXCEPTION_MSG(decoded(tapp(primty("penum", tabs(str::strings("r", "v"), primty("byte"))), list(primty("long"), colors))), std::runtime_error, "'penum'");
+  EXPECT_EXCEPTION(decoded(tapp(primty("penum", tabs(str::strings("r", "v"), tvar("v"))), list(primty("int"), colors))));
+  EXPECT_EXCEPTION(decoded(tapp(primty("penum", tabs(str::strings("r", "r"), tvar("r"))), list(primty("int"), colors))));
+  EXPECT_EXCEPTION(decoded(tapp(primty("penum", tabs(str::strings("r"), tvar("r"))), list(primty("int")))));
+  EXPECT_EXCEPTION(decoded(primty("penum", primty("int"))));
+  // the value is cast to the second argument too, and shown by its IDs
+  MonoTypePtr chars = arrayty(primty("char"));
+  EXPECT_EXCEPTION_MSG(decoded(tapp(penumFn, list(primty("int"), Record::make(Record::Members{Record::Member("a", chars), Record::Member("b", chars)})))), std::runtime_error, "'penum'");
+  EXPECT_EXCEPTION(decoded(tapp(penumFn, list(primty("int"), chars))));
+  EXPECT_EXCEPTION(decoded(tapp(penumFn, list(primty("int"), Variant::make(Variant::Members{Variant::Member("red", primty("unit"), 0), Variant::Member("blue", chars, 1)})))));
+  EXPECT_EXCEPTION(decoded(tapp(penumFn, list(primty("int"), Variant::make(Variant::Members{Variant::Member("red", primty("unit"), 0), Variant::Member("blue", primty("int"), 1)})))));
+  EXPECT_EXCEPTION(decoded(tapp(penumFn, list(primty("int"), Variant::make(Variant::Members())))));
+  EXPECT_EXCEPTION(decoded(tapp(penumFn, list(primty("int"), tvar("v")))));
+  // and the number is one
+  EXPECT_EXCEPTION(decoded(tapp(penumFn, list(primty("double"), colors))));
+  EXPECT_EXCEPTION(decoded(tapp(penumFn, list(chars, colors))));
+  EXPECT_EXCEPTION(decoded(tapp(penumFn, list(tvar("t"), colors))));
+  EXPECT_EXCEPTION(decoded(tapp(penumFn, list(primty("int"), colors, colors))));
+  // on its own, something else could apply it to anything
+  EXPECT_EXCEPTION_MSG(decoded(penumFn), std::runtime_error, "'penum'");
+  EXPECT_EXCEPTION_MSG(decoded(arrayty(penumFn)), std::runtime_error, "'penum'");
+
+  // cseq: a type function of three arguments to a file reference
+  MonoTypePtr cseqFn = primty("cseq", tabs(str::strings("T", "M", "S"), fileRefTy(tuplety(list(tvar("T"), tvar("M"))))));
+  MonoTypePtr cseq   = tapp(cseqFn, list(primty("int"), primty("long"), tlong(100)));
+  EXPECT_TRUE(*decoded(cseq) == *cseq);
+  EXPECT_EXCEPTION_MSG(decoded(tapp(primty("cseq", tabs(str::strings("T", "M", "S"), primty("byte"))), list(primty("int"), primty("long"), tlong(100)))), std::runtime_error, "'cseq'");
+  EXPECT_EXCEPTION(decoded(tapp(primty("cseq", tabs(str::strings("T", "M"), fileRefTy(tvar("T")))), list(primty("int"), primty("long")))));
+  EXPECT_EXCEPTION(decoded(primty("cseq", fileRefTy(primty("int")))));
+}
+
 // A variant value carries its constructor's ID and nothing else of it, and the
 // ID is what the payload is read back by. A description that gives one ID to
 // two constructors with different payloads therefore describes values that are
