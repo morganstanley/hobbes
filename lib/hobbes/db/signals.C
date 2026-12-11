@@ -20,11 +20,6 @@ namespace hobbes {
 using FRefT = std::pair<MonoTypePtr, ExprPtr>;
 FRefT assumeFRefT(const MonoTypePtr&, const LexicalAnnotation&);
 
-using UTFileConfig = std::pair<bool, MonoTypePtr>;
-using FileConfig = std::pair<bool, const Record *>;
-bool unpackFileType(const MonoTypePtr& fty, UTFileConfig* fcfg);
-bool unpackFileType(const MonoTypePtr& fty, FileConfig* fcfg);
-
 MonoTypePtr injFileReferences(const MonoTypePtr&, const ExprPtr&);
 
 // raise a signal when a particular range of bytes in a file have been changed
@@ -345,10 +340,14 @@ ExprPtr sigFileExpr(const ExprPtr& e) {
   throw annotated_error(*e, "Not a file signal expression: " + show(e));
 }
 
-MonoTypePtr sigFnType(const std::string& fn, const ExprPtr& db) {
-  FileConfig fcfg;
-  if (unpackFileType(db->type()->monoType(), &fcfg)) {
-    return functy(list(injFileReferences(fcfg.second->member(fn), db)), primty("bool"));
+// The file's structure is taken from the type of its signals (sty), not from
+// what is annotated on the file expression: that expression comes out of a
+// type, where it is shared by everyone who writes one that prints the same
+// (TExpr::make), so it may have been typed for another program, or (read from
+// a type description) not typed at all.
+MonoTypePtr sigFnType(const MonoTypePtr& sty, const std::string& fn, const ExprPtr& db) {
+  if (const Record* frec = signalRecord(sty)) {
+    return functy(list(injFileReferences(frec->member(fn), db)), primty("bool"));
   } else {
     throw annotated_error(*db, "Can't determine signal function type: " + show(db) + "." + fn);
   }
@@ -365,7 +364,7 @@ bool AddDBFieldSignal::refine(const TEnvPtr&, const HasField& hf, MonoTypeUnifie
       if (hf.recordExpr) {
         try {
           size_t uc = u->size();
-          mgu(fty, sigFnType(fn->value(), sigFileExpr(hf.recordExpr)), u);
+          mgu(fty, sigFnType(rty, fn->value(), sigFileExpr(hf.recordExpr)), u);
           return uc != u->size();
         } catch (...) {
           return false;
@@ -386,7 +385,7 @@ bool AddDBFieldSignal::satisfied(const TEnvPtr&, const HasField& hf, Definitions
     if (const TString* fn = is<TString>(fname)) {
       if (hf.recordExpr) {
         try {
-          return *fty == *sigFnType(fn->value(), sigFileExpr(hf.recordExpr));
+          return *fty == *sigFnType(rty, fn->value(), sigFileExpr(hf.recordExpr));
         } catch (...) {
           return false;
         }

@@ -1481,13 +1481,42 @@ void jitcc::forgetGlobalDecl(const std::string& vn) {
 #endif
 
 llvm::Value* jitcc::compileAtGlobalScope(const ExprPtr& exp) {
+  // An expression compiled this way comes out of a type (a file reference
+  // carries the expression that yields its file), and the expression that a
+  // type holds is shared by everyone who writes one that prints the same
+  // (TExpr::make). So it need not be the node that was inferred with the
+  // program being compiled: it may have been read from a type description and
+  // never typed, or typed for another program or by another compiler, and code
+  // generated from its annotations would lay out the caller's data by somebody
+  // else's types. They are not used here -- a copy is typed for the global
+  // scope that it is compiled in.
+  ExprPtr gexp(exp->clone());
+  try {
+    Definitions ds;
+    validateType(this->tenv, gexp, &ds);
+  } catch (std::exception& ex) {
+    // (not reported at the position of 'exp', which is wherever it was first written)
+    throw std::runtime_error("Cannot type expression at global scope: " + show(exp) + " (" + ex.what() + ")");
+  }
+
+  // what every caller makes of the result is a file (the reader* that loads
+  // and signals go through, or the writer* that allocations and stores do), so
+  // nothing else is compiled for them. Whether the file is open for writing
+  // is not looked at here.
+  if (!isFileType(gexp->type()->monoType())) {
+    throw std::runtime_error("Not a file at global scope: " + show(exp) + " :: " + showBounded(gexp->type()->monoType()));
+  }
+
+  // (put back as it was, not switched off: this may be reached while an outer
+  // expression is being compiled at global scope)
+  const bool ils = this->ignoreLocalScope;
   this->ignoreLocalScope = true;
   try {
-    llvm::Value* r = compile(exp);
-    this->ignoreLocalScope = false;
+    llvm::Value* r = compile(gexp);
+    this->ignoreLocalScope = ils;
     return r;
   } catch (...) {
-    this->ignoreLocalScope = false;
+    this->ignoreLocalScope = ils;
     throw;
   }
 }

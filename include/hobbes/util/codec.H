@@ -132,7 +132,8 @@ inline void ensureAvail(std::istream& in, size_t n, size_t esz) {
 // than by running the stack out on a description that is merely deep.
 //
 // The bound is above the nesting the compiler itself will build, so anything
-// hobbes can produce still round-trips through the codec.
+// hobbes can produce still round-trips through the codec -- except a type that
+// quotes expressions inside each other past maxDecodeQuoteNesting, below.
 static const unsigned int maxDecodeNesting = 2000;
 
 inline thread_local unsigned int decodeNestingDepth = 0;
@@ -151,6 +152,40 @@ public:
 
   decodeNesting(const decodeNesting&) = delete;
   decodeNesting& operator=(const decodeNesting&) = delete;
+};
+
+// A type can hold an encoded expression (a quoted expression, TExpr) and an
+// expression can hold encoded types (the type of an assumption, or the type
+// annotated on any node), so the two kinds of description nest in each other.
+// A level of that costs much more than a level of the ordinary kind: each is a
+// length-prefixed buffer that is copied out of the one around it and held
+// while it is decoded, and the type it makes is interned by the printed form
+// of its expression (TExpr::make), so everything inside a level is copied and
+// printed again at that level. Under the bound above alone, a description
+// that alternates the two a thousand deep costs a thousand times what the
+// same bytes cost at one level. So how deeply quoted expressions nest in each
+// other has a bound of its own, taken where a quoted expression is decoded,
+// and a much lower one: a quote inside a quote is already unusual. Source can
+// nest quotes deeper than this, and a type that does is refused here though
+// hobbes produced it.
+static const unsigned int maxDecodeQuoteNesting = 4;
+
+inline thread_local unsigned int decodeQuoteNestingDepth = 0;
+
+class decodeQuoteNesting {
+public:
+  decodeQuoteNesting() {
+    if (decodeQuoteNestingDepth >= maxDecodeQuoteNesting) {
+      throw std::runtime_error(
+        "Encoded data nests quoted expressions more than " + std::to_string(maxDecodeQuoteNesting) + " levels deep"
+      );
+    }
+    ++decodeQuoteNestingDepth;
+  }
+  ~decodeQuoteNesting() { --decodeQuoteNestingDepth; }
+
+  decodeQuoteNesting(const decodeQuoteNesting&) = delete;
+  decodeQuoteNesting& operator=(const decodeQuoteNesting&) = delete;
 };
 
 inline void encode(const std::string& x, std::ostream& out) {

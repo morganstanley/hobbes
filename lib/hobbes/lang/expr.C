@@ -907,16 +907,20 @@ const QualTypePtr& Assump::ty() const { return this->t; }
 void Assump::expr(const ExprPtr& ne) { this->e = ne; }
 void Assump::ty(const QualTypePtr& nt) { this->t = nt; }
 
+// The type is written straight to 'out', as it stands (showNoSimpl() does the
+// same into a string of its own). It may quote an expression that has an
+// assumption in it in turn, and each string on the way out was another copy of
+// everything inside it.
 void Assump::show(std::ostream& out) const {
   this->e->show(out);
   out << "::";
-  out << showNoSimpl(this->t);
+  this->t->show(out);
 }
 void Assump::showAnnotated(std::ostream& out) const {
   out << "(";
   this->e->showAnnotated(out);
   out << ")::";
-  out << showNoSimpl(this->t);
+  this->t->show(out);
 }
 
 // existential introduction
