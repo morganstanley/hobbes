@@ -1838,7 +1838,12 @@ TEST(Storage, ADecodedExpressionThatPrintsLikeAFileExpressionIsNotThatExpression
     rc.define("dfcOther",  "{ feed = dfcFeed, sizes = 3L }");
 
     // the load through the record that the description named is the
-    // program's own, like the one through a record that it did not name
+    // program's own, like the one through a record that it did not name.
+    // (These are run. The description is of a bare variable: it carries no
+    // types, and nothing here is laid out by anything but the program's own.
+    // Without the change the second does not compile -- its file expression
+    // is then the description's variable, which nobody defined, and typing
+    // that at global scope is refused -- so it would not run either.)
     EXPECT_EQ(rc.compileFn<long()>("sum(load(dfcOther.feed.prices))")(),  101L + 102L + 103L);
     EXPECT_EQ(rc.compileFn<long()>("sum(load(dfcMarket.feed.prices))")(), 101L + 102L + 103L);
 

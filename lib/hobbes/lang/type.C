@@ -2059,13 +2059,28 @@ long TLong::value() const { return this->x; }
 MonoTypePtr TExpr::make(const ExprPtr& e) {
   std::string key;
   MonoTypes   ascribed;
-  exprIdentity(e, &key, &ascribed);
+  bool        constrained = false;
+  exprIdentity(e, &key, &ascribed, &constrained);
+
+  // The type that is found by a key has to be the type that is found by the
+  // expression it holds, which is a copy. A copy has the same key as what it
+  // was copied from unless an ascribed type has constraints (a copy leaves
+  // out the ones that such a type repeats), so for those -- which source
+  // does not write inside a type, and a description cannot encode -- the copy
+  // is made first, and the key taken from it.
+  ExprPtr own;
+  if (constrained) {
+    own = ExprPtr(e->clone());
+    key.clear();
+    ascribed.clear();
+    exprIdentity(own, &key, &ascribed, &constrained);
+  }
 
   return
     std::const_pointer_cast<MonoType>(std::static_pointer_cast<const MonoType>(
       tctorMaps()->at<TExprMem>().get(
-        [&e, &ascribed](const std::string&) {
-          return new TExpr(e ? ExprPtr(e->clone()) : e, ascribed);
+        [&e, &own, &ascribed](const std::string&) {
+          return new TExpr(own ? own : (e ? ExprPtr(e->clone()) : e), ascribed);
         },
         key
       )
@@ -2074,8 +2089,6 @@ MonoTypePtr TExpr::make(const ExprPtr& e) {
 
 TExpr::TExpr(const ExprPtr& e, const MonoTypes& ascribed) : e(e), ascribed(ascribed) {
 }
-
-bool TExpr::ascribesTypes() const { return !this->ascribed.empty(); }
 
 void TExpr::show(std::ostream& out) const { this->e->show(out); }
 const ExprPtr& TExpr::expr() const { return this->e; }

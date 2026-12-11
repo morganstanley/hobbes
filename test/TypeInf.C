@@ -1,6 +1,7 @@
 
 #include "test.H"
 #include <hobbes/hobbes.H>
+#include <hobbes/lang/preds/typeof.H>
 #include <hobbes/db/series.H>
 #include <hobbes/util/codec.H>
 #include <hobbes/util/stream.H>
@@ -1901,11 +1902,17 @@ TEST(TypeInf, TypeLevelExpressionsThatPrintAlikeAreDifferentTypes) {
   EXPECT_TRUE(texpr(ExprPtr(new Double(nan, la))) == texpr(ExprPtr(new Double(nan, la))));
   EXPECT_TRUE(texpr(ExprPtr(new Double(0.0, la))) != texpr(ExprPtr(new Double(-0.0, la))));
 
-  // two that print alike do not unify either
+  // two that print alike do not unify either, and the failure says why
+  // its two sides look the same
   {
     cc c;
     MonoTypeUnifier u(c.typeEnv());
     EXPECT_EXCEPTION(mgu(texpr(var("idA.idB", la)), texpr(ExprPtr(new Proj(var("idA", la), "idB", la))), &u));
+    EXPECT_EXCEPTION_MSG(
+      mgu(texpr(ExprPtr(new Int(1, la))), texpr(ExprPtr(new Double(1.0, la))), &u),
+      std::exception,
+      "Cannot unify types: 1 != 1 (different types that print alike)"
+    );
   }
 }
 
@@ -1940,31 +1947,27 @@ TEST(TypeInf, ATypeLevelExpressionIsTheTypesOwnCopy) {
   EXPECT_TRUE(texpr(ExprPtr(new Proj(var("ownCopyRec", la), "feed", la))) == t);
 
   // the type made from the type's own expression is that type, with the
-  // types that it ascribes (this is what copying a type does)
+  // types that it ascribes
   MonoTypePtr ascribing = texpr(assume(var("ownCopyX", la), arrayty(texpr(var("ownCopyY", la))), la));
   const TExpr* ae = is<TExpr>(ascribing);
   EXPECT_TRUE(ae != nullptr);
-  EXPECT_TRUE(ae->ascribesTypes());
-  EXPECT_TRUE(!te->ascribesTypes());
   EXPECT_TRUE(texpr(ae->expr()) == ascribing);
   EXPECT_TRUE(texpr(te->expr()) == t);
-  EXPECT_TRUE(clone(ascribing) == ascribing);
 
-  // a substitution for a type variable that the expression ascribes does not
-  // change the expression that the type holds, by itself or inside another
-  // type that the substitution does change
-  {
-    cc c;
-    MonoTypePtr open = texpr(assume(var("ownCopyZ", la), tvar("ownCopyTV"), la));
-    MonoTypeUnifier u(c.typeEnv());
-    mgu(tvar("ownCopyTV"), primty("int"), &u);
-    u.substitute(open);
-    u.substitute(tuplety(list(tvar("ownCopyTV"), open)));
-    EXPECT_EQ(show(open), "ownCopyZ::ownCopyTV");
-    EXPECT_TRUE(open == texpr(assume(var("ownCopyZ", la), tvar("ownCopyTV"), la)));
-    EXPECT_TRUE(open != texpr(assume(var("ownCopyZ", la), primty("int"), la)));
-    EXPECT_TRUE(u.substitute(t) == t);
-  }
+  // also when an ascribed type repeats a constraint, which the copy that the
+  // type keeps leaves out: the type is found by the expression that it holds
+  Constraints twice;
+  twice.push_back(std::make_shared<Constraint>("OwnCopyK", list(primty("int"))));
+  twice.push_back(std::make_shared<Constraint>("OwnCopyK", list(primty("int"))));
+  ExprPtr constrained(new Assump(var("ownCopyQ", la), qualtype(twice, primty("int")), la));
+  MonoTypePtr  cty = texpr(constrained);
+  const TExpr* ce  = is<TExpr>(cty);
+  EXPECT_TRUE(ce != nullptr);
+  const Assump* cas = is<Assump>(ce->expr());
+  EXPECT_TRUE(cas != nullptr);
+  EXPECT_EQ(cas->ty()->constraints().size(), size_t(1));
+  EXPECT_TRUE(texpr(ce->expr()) == cty);
+  EXPECT_TRUE(texpr(constrained) == cty);
 }
 
 // A description decoded before a program first writes an expression does not
@@ -2023,10 +2026,66 @@ TEST(TypeInf, ADecodedExpressionDoesNotStandInForOneThatPrintsLikeIt) {
   EXPECT_TRUE(is<Proj>(is<TExpr>(laterTy)->expr()) != nullptr);
 }
 
+// An expression whose type is not closed is typed with new type variables
+// each time that it is typed, and a TypeOf constraint types its expression
+// each time it is looked at (the type is not kept with the expression, which
+// is shared). Unifying what it found with the constraint's type made every
+// pass of refinement report progress on variables that the next pass
+// replaced, up to the limit on passes: over a hundred thousand inferences to
+// refuse `[]`. Such a constraint is refused as it is on a first look. This
+// counts inferences rather than timing anything.
+TEST(TypeInf, TypeOfAnExpressionWithAnOpenTypeIsRefusedAtOnce) {
+  auto inferencesToRefuse = [](const std::function<void(cc&)>& f) {
+    cc c;
+    const size_t i0 = TypeofP::inferences();
+    bool refused = false;
+    std::string msg;
+    try {
+      f(c);
+    } catch (std::exception& ex) {
+      refused = true;
+      msg     = ex.what();
+    }
+    EXPECT_TRUE(refused);
+    EXPECT_TRUE(msg.find("did not converge") == std::string::npos);
+    return TypeofP::inferences() - i0;
+  };
+  const size_t fewInferences = 16; // (2 for an alias and 8 for an expression, as this is written; it was over 100000)
+
+  for (const char* open : {"[]", "\\x.x", "id"}) {
+    const std::string q = std::string("`") + open + "`";
+
+    const size_t alias = inferencesToRefuse([&q](cc& c) {
+      compile(&c, c.readModule("type TofOpen = (TypeOf " + q + " x) => x\ntofOpen :: TofOpen\ntofOpen = 1\n"));
+    });
+    EXPECT_TRUE(alias > 0);
+    EXPECT_TRUE(alias <= fewInferences);
+
+    const size_t expr = inferencesToRefuse([&q](cc& c) {
+      c.compileFn<void()>("let x = (unsafeCast(()) :: (TypeOf " + q + " x) => x) in ()");
+    });
+    EXPECT_TRUE(expr > 0);
+    EXPECT_TRUE(expr <= fewInferences);
+  }
+
+  // and a closed one is still decided, in as few
+  cc c;
+  const size_t i0 = TypeofP::inferences();
+  compile(&c, c.readModule("tofClosed = [1, 2]\ntype TofClosed = (TypeOf `tofClosed` x) => x\ntofClosedToo :: TofClosed\ntofClosedToo = [3]\n"));
+  EXPECT_EQ(c.compileFn<long()>("length(tofClosedToo)")(), 1L);
+  EXPECT_TRUE(TypeofP::inferences() - i0 > 0);
+  EXPECT_TRUE(TypeofP::inferences() - i0 <= fewInferences);
+}
+
 // The type of a quoted expression (TypeOf) is the type that it has where it
 // is asked about. It used to be kept on the expression inside the type, which
 // every compiler in the process shares, so the second compiler to quote a
 // name was told the type that the first had found for its own.
+//
+// (What is compiled here is run, and nothing here has a type that anybody
+// forged: there is no description. Without the change the second module does
+// not compile -- 'tofB = 3L' is not the int that its signature would say --
+// so nothing of it would run.)
 TEST(TypeInf, TypeOfAQuotedExpressionIsNotSharedBetweenCompilers) {
   cc a;
   compile(&a, a.readModule(
@@ -3238,8 +3297,8 @@ TEST(TypeInf, ReductionStepWhoseTermDoublesIsRefused) {
 // budget, and with 'T' a primitive whose name is most of a 250KB description it
 // was 199GB of names copied -- 46 seconds in which a net REPL answered nobody.
 // The names copied count as work too (one for each 64 bytes). A type-level
-// expression is named by its printed form, and printed at every visit to make
-// it again, so what is printed counts as well.
+// expression is walked at every visit to make its type again, and is charged
+// for by the length of what it prints.
 TEST(TypeInf, ReductionWorkCountsTheNamesCopied) {
   auto let = [](const std::string& v, const MonoTypePtr& t, const MonoTypePtr& b) {
     return tapp(tabs(str::strings(v), b), list(t));

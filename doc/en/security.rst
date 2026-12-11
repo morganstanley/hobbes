@@ -846,7 +846,7 @@ untrusted wherever it came from: a file, a ``hog`` producer or an RPC peer.
 * ``hobbes::fregion``'s typed reader (``hobbes::reader``) and ``hog`` refuse a
   stored or sent type with an expression anywhere in it. They can only do
   that once the description is decoded, and a decoded type stays known to the
-  process for as long as anything holds it.
+  process until nothing holds it and the type memo is next compacted.
 * An expression in a type is identified by what it is made of: its nodes,
   names and constants (a floating point constant by its bits), and the types
   that it ascribes (``e :: T``). How it prints does not identify it. A
@@ -856,13 +856,19 @@ untrusted wherever it came from: a file, a ``hog`` producer or an RPC peer.
   prints like. So a decoded description cannot supply the expression of a
   program that writes one which only prints the same, whichever of them comes
   first, and neither can another program: ``1`` and ``1.0`` quoted in types
-  are different types.
+  are different types. A failure to unify two such types shows both sides
+  alike and says so: ``Cannot unify types: 1 != 1 (different types that print
+  alike)``.
 * The type keeps its own copy of the expression, without the types that
   inference annotates on its nodes or that an encoding carries for them. So
   of an expression quoted inside a type, ``hobbes::decode`` keeps the
-  expression only, and what a program's type holds does not depend on whether
-  a description, another program or another compiler in the process made the
-  same type earlier. An encoded expression that is decoded by itself
+  expression only, and the expression and types that a program's type holds
+  do not depend on whether a description, another program or another
+  compiler in the process made the same type earlier. One thing does: the
+  copy keeps the source position of whichever expression the type was first
+  made from (a decoded one has none), so a diagnostic about the expression
+  can point there, and that source text is kept for as long as the type is.
+  An encoded expression that is decoded by itself
   (``decode`` to an ``ExprPtr``, as the RPC server does with a peer's) keeps
   its annotations; its callers infer its types again.
 * A load, store or signal through a file reference compiles the expression
@@ -871,6 +877,8 @@ untrusted wherever it came from: a file, a ``hog`` producer or an RPC peer.
   ``Cannot type expression at global scope`` or ``Not a file at global
   scope``. The type of a quoted expression (``TypeOf``) is likewise worked
   out where it is asked for, each time, and is not kept with the expression.
+  It has to be a closed type: an expression whose type has a type variable
+  left in it (``[]``, ``id``) is refused the first time it is looked at.
 
 Compressed series (``cseq``, ``hobbes/cfregion.H``) store counts that say how
 much to decode rather than where to read, so they are bounded by the bits

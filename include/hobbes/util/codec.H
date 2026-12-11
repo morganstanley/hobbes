@@ -160,8 +160,8 @@ public:
 // A level of that costs much more than a level of the ordinary kind: each is a
 // length-prefixed buffer that is copied out of the one around it and held
 // while it is decoded, and the type it makes is interned by the structure of
-// its expression (TExpr::make), so everything inside a level is copied and
-// walked again at that level. Under the bound above alone, a description
+// its expression (TExpr::make), which copies and walks everything inside a
+// level once more at that level. Under the bound above alone, a description
 // that alternates the two a thousand deep costs a thousand times what the
 // same bytes cost at one level. So how deeply quoted expressions nest in each
 // other has a bound of its own, taken where a quoted expression is decoded,

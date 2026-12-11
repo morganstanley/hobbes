@@ -21,6 +21,12 @@ public:
   PolyTypePtr lookup   (const std::string& vn)                                           const override;
   SymSet      bindings ()                                                                const override;
   FunDeps     dependencies(const ConstraintPtr&)                                         const override;
+
+  // Diagnostics, not a stable interface: how many times a quoted expression
+  // has been typed to decide one of these constraints, in the whole process.
+  // Tests use the difference to check that deciding one takes a few
+  // inferences and not one for every pass of refinement.
+  static size_t inferences();
 };
 
 }

@@ -766,10 +766,6 @@ public:
   static const int type_case_id = 14;
 
   static MonoTypePtr make(const ExprPtr&);
-
-  // does the expression ascribe a type anywhere ('e :: T')? Substituting for
-  // type variables changes nothing about an expression that does not.
-  bool ascribesTypes() const;
 private:
   ExprPtr   e;
   MonoTypes ascribed; // (held, not read: see TExpr::make)

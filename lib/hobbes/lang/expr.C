@@ -2507,6 +2507,12 @@ void decode(const std::vector<uint8_t>& d, ExprPtr* e) {
 // type is alive. (The types themselves, not the qualified type that the
 // expression has them in: that one can be changed where it stands.)
 //
+// 'constrained' says whether a type that the expression ascribes has
+// constraints. Copying an expression (clone()) copies such a type with any
+// constraint that it repeats left out, so the key of the copy can differ from
+// the key of what it was copied from: TExpr::make, which keeps a copy, takes
+// the key from the copy for these.
+//
 // Not written: the type annotated on a node, which is what inference made of
 // the expression where somebody used it, and where in a source file the
 // expression was read from.
@@ -2514,6 +2520,7 @@ namespace {
 struct identityOut {
   std::string* key;
   MonoTypes*   ascribed;
+  bool*        constrained;
 
   template <typename T>
     void raw(const T& x) const { this->key->append(reinterpret_cast<const char*>(&x), sizeof(x)); }
@@ -2527,6 +2534,9 @@ struct identityOut {
       return;
     }
     count(1 + qt->constraints().size());
+    if (!qt->constraints().empty()) {
+      *this->constrained = true;
+    }
     for (const auto& c : qt->constraints()) {
       name(c->name());
       count(c->arguments().size());
@@ -2711,10 +2721,13 @@ struct exprIdentityF : public switchExpr<UnitV> {
 };
 }
 
-void exprIdentity(const ExprPtr& e, std::string* key, MonoTypes* ascribed) {
+void exprIdentity(const ExprPtr& e, std::string* key, MonoTypes* ascribed, bool* constrained) {
+  *constrained = false;
+
   identityOut out;
-  out.key      = key;
-  out.ascribed = ascribed;
+  out.key         = key;
+  out.ascribed    = ascribed;
+  out.constrained = constrained;
   exprIdentityF(out).sub(e);
 }
 

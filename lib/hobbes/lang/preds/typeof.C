@@ -2,6 +2,7 @@
 #include <hobbes/lang/preds/typeof.H>
 #include <hobbes/lang/preds/class.H>
 #include <hobbes/lang/tyunqualify.H>
+#include <atomic>
 
 namespace hobbes {
 
@@ -27,6 +28,8 @@ static bool decodeTO(const ConstraintPtr& c, ExprPtr* e, MonoTypePtr* t) {
   return false;
 }
 
+static std::atomic<size_t> typeofInferences(0);
+
 static bool decideTO(const TEnvPtr& tenv, Definitions* ds, const ConstraintPtr& c, MonoTypePtr* t0, MonoTypePtr* t1) {
   ExprPtr e;
   if (!decodeTO(c, &e, t1)) {
@@ -39,16 +42,26 @@ static bool decideTO(const TEnvPtr& tenv, Definitions* ds, const ConstraintPtr& 
   // is typed for this environment each time, and the answer is the type of
   // the expression here rather than wherever it was asked about first.
   ExprPtr te(e->clone());
+  typeofInferences.fetch_add(1, std::memory_order_relaxed);
   *t0 = requireMonotype(unqualifyTypes(tenv, validateType(tenv, te, ds), ds)->type());
   return true;
 }
+
+size_t TypeofP::inferences() { return typeofInferences.load(std::memory_order_relaxed); }
 
 bool TypeofP::refine(const TEnvPtr& tenv, const ConstraintPtr& cst, MonoTypeUnifier* u, Definitions* ds) {
   MonoTypePtr t0, t1;
 
   size_t z = u->size();
   try {
-    if (decideTO(tenv, ds, cst, &t0, &t1) && hasFreeVariables(t1)) {
+    // An expression whose type is not closed ('[]', a function of any argument) is typed with
+    // new variables each time that it is typed here, so there is nothing in
+    // its type to settle on: unifying would add those variables to the
+    // unifier and report progress on every pass, without end. The constraint
+    // says nothing until the type is closed (and is not satisfied by an open
+    // one either, below), so this reports no progress and the constraint is
+    // found unsatisfiable at once.
+    if (decideTO(tenv, ds, cst, &t0, &t1) && hasFreeVariables(t1) && !hasFreeVariables(t0)) {
       mgu(t0, t1, u);
     }
   } catch (std::exception&) {

@@ -1374,21 +1374,22 @@ TEST(Parse, KnownTypesAreMeasuredOnceForARead) {
     EXPECT_EQ(nestingTermsMeasured(), w3);
 
     // a type that quotes an expression is not remembered (nor is a type
-    // over one), because the expression can be changed after it is measured.
-    // (That is the type's own copy of it: changing the expression that the
-    // type was made from changes nothing about the type.)
+    // over one): it is walked again each time it is measured. (The expression
+    // in it is the type's own copy, which nothing in the library writes to
+    // but which is not const, so a depth is not kept for it. Changing the
+    // expression that the type was made from changes nothing about the type.)
     LexicalAnnotation la;
-    App*        ap = new App(var("f", la), list(var("x", la)), la);
+    App*        ap = new App(var("nestKnownQuotedF", la), list(var("nestKnownQuotedX", la)), la);
     ExprPtr     q(ap);
-    MonoTypePtr qe = texpr(q);
-    MonoTypePtr qt = arrayty(qe);
+    MonoTypePtr qt = arrayty(texpr(q));
+    const size_t q0 = nestingTermsMeasured();
     const size_t qd = nestingDepth(qt);
-    ap->fn(fncall(var("g", la), list(var("h", la)), la));
+    const size_t q1 = nestingTermsMeasured();
+    ap->fn(fncall(var("nestKnownQuotedG", la), list(var("nestKnownQuotedH", la)), la));
     EXPECT_EQ(nestingDepth(qt), qd);
-    App* held = is<App>(is<TExpr>(qe)->expr());
-    EXPECT_TRUE(held != nullptr && held != ap);
-    held->fn(fncall(var("g", la), list(var("h", la)), la));
-    EXPECT_EQ(nestingDepth(qt), qd + 1);
+    const size_t q2 = nestingTermsMeasured();
+    EXPECT_TRUE(q1 - q0 > 0);
+    EXPECT_EQ(q2 - q1, q1 - q0);
   }
 }
 

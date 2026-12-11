@@ -317,7 +317,14 @@ const char* unify_type_mismatch::what() const noexcept {
       // one attempt, whose result every later call and every copy reports
       m.done = true;
       try {
-        m.text = std::string(m.prefix) + show(m.lhs) + " != " + show(m.rhs);
+        const std::string lhs = show(m.lhs);
+        const std::string rhs = show(m.rhs);
+        m.text = std::string(m.prefix) + lhs + " != " + rhs;
+        if (lhs == rhs && is<TExpr>(m.lhs) != nullptr && is<TExpr>(m.rhs) != nullptr) {
+          // (two expressions in types: '1' and '1.0', a variable named 'a.b'
+          // and the field 'b' of 'a')
+          m.text += " (different types that print alike)";
+        }
         unifyMismatchMessagesRendered.fetch_add(1, std::memory_order_relaxed);
       } catch (...) {
         m.failed = true;
@@ -489,17 +496,12 @@ struct substituteInto : public switchTyFn {
   MonoTypePtr with(const TExpr* v) const override {
     markVisited mv(this->uty);
 
-    // The expression belongs to the type (to everyone who has that type), and
-    // substituting into an expression is done in place: so into a copy, which
-    // makes the type of whatever expression comes of it. All there is to
-    // substitute into is the types that the expression ascribes -- the type's
-    // copy has no others.
-    if (!v->ascribesTypes()) {
-      return TExpr::make(v->expr());
-    }
-    ExprPtr e(v->expr()->clone());
-    substitute(this->s, e);
-    return MonoTypePtr(TExpr::make(e));
+    // (Not reached: such a type has no free variables as far as substitution
+    // is concerned, whatever types its expression ascribes, so substitute()
+    // returns it as it is before getting here. If it were reached, there
+    // would be nothing to do but that -- the expression belongs to the type,
+    // and to everyone who has that type, and is not to be written into.)
+    return TExpr::make(v->expr());
   }
 };
 
