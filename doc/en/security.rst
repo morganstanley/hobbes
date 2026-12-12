@@ -845,30 +845,45 @@ untrusted wherever it came from: a file, a ``hog`` producer or an RPC peer.
 
 * ``hobbes::fregion``'s typed reader (``hobbes::reader``) and ``hog`` refuse a
   stored or sent type with an expression anywhere in it. They can only do
-  that once the description is decoded, and a decoded expression stays
-  known to the process, by its printed form, to everyone who writes the same
-  expression afterwards. So of an expression quoted inside a type,
-  ``hobbes::decode`` keeps the expression only: the types that the encoding
-  annotates its nodes with are dropped. A type that the expression ascribes
-  (``e :: T``) is part of the expression and stays. An encoded expression
-  that is decoded by itself (``decode`` to an ``ExprPtr``, as the RPC server
-  does with a peer's) keeps its annotations; its callers infer its types
-  again.
+  that once the description is decoded, and a decoded type stays known to the
+  process until nothing holds it and the type memo is next compacted.
+* An expression in a type is identified by what it is made of: its nodes,
+  names and constants (a floating point constant by its bits), and the types
+  that it ascribes (``e :: T``). How it prints does not identify it. A
+  variable whose name has a dot in it prints like a field access, a double
+  prints six significant digits, and an ascribed type variable can be named
+  like a primitive; each of those is a different type from the one that it
+  prints like. So a decoded description cannot supply the expression of a
+  program that writes one which only prints the same, whichever of them comes
+  first, and neither can another program: ``1`` and ``1.0`` quoted in types
+  are different types. A failure to unify two such types shows both sides
+  alike and says so: ``Cannot unify types: 1 != 1 (different types that print
+  alike)``.
+* The type keeps its own copy of the expression, made without the types that
+  inference annotates on its nodes or that an encoding carries for them. So
+  of an expression quoted inside a type, ``hobbes::decode`` keeps the
+  expression only, and the expression that a program's type holds does not
+  depend on whether a description, another program or another compiler in
+  the process made the same type earlier. Two things do. The copy keeps the
+  source position of whichever expression the type was first made from (a
+  decoded one has none), so a diagnostic about the expression can point
+  there, and that source text is kept for as long as the type is. And see
+  ``TypeOf`` below. An encoded expression that is decoded by itself
+  (``decode`` to an ``ExprPtr``, as the RPC server does with a peer's) keeps
+  its annotations; its callers infer its types again.
 * A load, store or signal through a file reference compiles the expression
-  that names its file. That expression is typed again there, in the
-  compiler's global scope, whatever types it has been given elsewhere, and
+  that names its file. That expression is typed there, in the compiler's
+  global scope, whatever types are annotated on the type's copy of it, and
   has to be a file; otherwise the compile fails with ``Cannot type expression
   at global scope`` or ``Not a file at global scope``.
-* That leaves the expression itself. A decoded quoted expression is still
-  interned by its printed form, so one that prints like an expression a
-  program uses, and is decoded before the program first uses it, is the
-  expression the program gets: its content, not only its lack of types. And
-  printing does not determine an expression: a variable whose name has a dot
-  in it prints like a field access, a double prints six significant digits,
-  and in an ascribed type a type variable can be named like a primitive. So
-  the program's use can fail to compile, and keep failing for as long as
-  anything holds that type, or it can be compiled, or sent to a peer, with
-  the description's constant in place of its own. This is open.
+* The type of a quoted expression (``TypeOf``) is inferred the first time it
+  is asked for and kept on the type's copy of the expression, which every
+  compiler in the process shares. So a type that one compiler inferred for a
+  quoted expression is what another compiler in the same process is told
+  for the same expression, though the name in it may mean something else
+  there. This is as it has been, and is open. A decoded description cannot
+  supply that type: it carries no annotations into the type, and it cannot
+  stand in for a program's expression that is not the same expression.
 
 Compressed series (``cseq``, ``hobbes/cfregion.H``) store counts that say how
 much to decode rather than where to read, so they are bounded by the bits

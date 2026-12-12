@@ -2033,18 +2033,67 @@ void TLong::show(std::ostream& out) const { out << this->x << "L"; }
 long TLong::value() const { return this->x; }
 
 // type-level expressions (which should soon consume the type-level 'long' and 'string' constructions above
+//
+// Two expressions are the same type if they are the same expression: made of
+// the same nodes, names and constants, ascribing the same types. They need not
+// be the same object (or there would be a lot of equivalent types
+// unintentionally interpreted as distinct), and what inference has annotated
+// on either does not come into it, nor where it was written.
+//
+// They used to be the same type if they printed the same, and the type held
+// whichever expression was made into one first. Printing does not determine an
+// expression (see exprIdentity in lang/expr.C), and a type description decoded
+// from a file or a peer is made into types like anything else, so a
+// description could put an expression of its own choosing where a program
+// that came later wrote one that merely printed like it -- and a program
+// could do the same to another, with '1' and '1.0'.
+//
+// The type keeps a copy of the expression for itself, without annotations,
+// made when the type is: the expression that a type holds is then a function
+// of the key alone, and not of who made the type first or of what they or
+// anyone since has inferred for their own. (TypeOf still annotates that copy
+// with the type that it infers for it, as it did the expression that a type
+// used to share: that is one compiler's type, seen by every other in the
+// process, and nothing may be laid out by it. The key does not read
+// annotations, so the type is found the same before and after.) The key
+// names the types that the
+// expression ascribes by address, so the type holds those too. An entry in
+// the memo then keeps alive everything that its key points to, and a lookup
+// is made with a key whose types the caller holds: an address that matches is
+// a type that both hold, not one that was freed and its storage used again.
 MonoTypePtr TExpr::make(const ExprPtr& e) {
-  // XXX: a subtle point here -- rather than uniquely identify type-level expressions by expression pointers,
-  //      we identify them by _printed_ expression forms, under the assumption that this is adequate to uniquely
-  //      identify expressions in the global context (otherwise we'd wind up with a lot of equivalent types
-  //      unintentionally interpreted as distinct
+  std::string key;
+  MonoTypes   ascribed;
+  bool        constrained = false;
+  exprIdentity(e, &key, &ascribed, &constrained);
+
+  // The type that is found by a key has to be the type that is found by the
+  // expression it holds, which is a copy. A copy has the same key as what it
+  // was copied from unless an ascribed type has constraints (a copy leaves
+  // out the ones that such a type repeats), so for those -- which source can
+  // write in a quoted expression ('`e :: (TypeOf `f` x) => x`'), though a
+  // description cannot encode them -- the copy is made first, and the key
+  // taken from it.
+  ExprPtr own;
+  if (constrained) {
+    own = ExprPtr(e->clone());
+    key.clear();
+    ascribed.clear();
+    exprIdentity(own, &key, &ascribed, &constrained);
+  }
+
   return
     std::const_pointer_cast<MonoType>(std::static_pointer_cast<const MonoType>(
-      tctorMaps()->at<TExprMem>().get([e](const std::string&){return new TExpr(e);}, hobbes::show(e))
+      tctorMaps()->at<TExprMem>().get(
+        [&e, &own, &ascribed](const std::string&) {
+          return new TExpr(own ? own : (e ? ExprPtr(e->clone()) : e), ascribed);
+        },
+        key
+      )
     ));
 }
 
-TExpr::TExpr(const ExprPtr& e) : e(e) {
+TExpr::TExpr(const ExprPtr& e, const MonoTypes& ascribed) : e(e), ascribed(ascribed) {
 }
 
 void TExpr::show(std::ostream& out) const { this->e->show(out); }
@@ -2721,11 +2770,11 @@ public:
   MonoTypePtr with(const TString*    v) const override { visit(v->value());   return switchTyFn::with(v); }
   MonoTypePtr with(const TLong*      v) const override { visit();             return switchTyFn::with(v); }
 
-  // A type-level expression is named by its printed form, and is printed to make
-  // it again (TExpr::make). How long that form is can't be known without printing
-  // it, so under a budget it is printed once more here to be counted -- and
-  // printing costs more for each byte than copying a name does, so it is counted
-  // in smaller pieces.
+  // A type-level expression is named by its structure, and all of it is walked
+  // to make its type again (TExpr::make). How much there is of it is measured
+  // here by how long it prints, so under a budget it is printed to be counted
+  // -- and that costs more for each byte than copying a name does, so it is
+  // counted in smaller pieces.
   MonoTypePtr with(const TExpr* v) const override {
     if (this->work != nullptr) {
       spend(1 + hobbes::show(v->expr()).size() / exprTextBytesPerWork);
@@ -4193,27 +4242,24 @@ MonoTypePtr decodeTExpr(const bytes& in, unsigned int* n) {
   std::vector<uint8_t> ebs(in.begin() + *n, in.begin() + *n + static_cast<std::ptrdiff_t>(esz));
   *n += static_cast<unsigned int>(esz);
 
-  // Once decoded, neither the expression nor the copy made of it below is left
-  // to its destructor here, which recurs once per level of an expression that
-  // may be as deep as the decoder allows -- whether this returns or throws.
-  // (That is not so of what a decode that fails part-way had already built:
-  // the decoder lets go of that itself as it unwinds, level by level of its
-  // own recursion.)
-  ExprPtr e, quoted;
-  releasedOnExit releaseQuoted(quoted);
+  // Once decoded, the expression is not left to its destructor here, which
+  // recurs once per level of an expression that may be as deep as the decoder
+  // allows -- whether this returns or throws. (That is not so of what a
+  // decode that fails part-way had already built: the decoder lets go of that
+  // itself as it unwinds, level by level of its own recursion.)
+  ExprPtr e;
   releasedOnExit releaseDecoded(e);
   decode(ebs, &e);
 
   // An encoded expression can be annotated with a type at every node, and here
-  // those are whatever the description says they are. The expression is
-  // interned for everyone who writes one that prints the same (TExpr::make),
-  // and stays interned if the description is refused afterwards, so its
-  // annotations would become the types of somebody else's program. Only the
-  // expression is taken from a description (clone() leaves every node's
-  // annotation behind; a type that the expression ascribes, 'e :: T', is part
-  // of it and stays); it is typed where it is used, like a quoted one is.
-  quoted = ExprPtr(e->clone());
-  return TExpr::make(quoted);
+  // those are whatever the description says they are. None of that reaches
+  // the type: TExpr::make identifies the expression by its structure and
+  // keeps a copy of its own without annotations (as it does of an expression
+  // that a program writes), so the type made here is the one that anybody
+  // gets who writes this same expression, holding nothing that this
+  // description chose besides. A type that the expression ascribes, 'e :: T',
+  // is part of it and stays. It is typed where it is used, like a quoted one.
+  return TExpr::make(e);
 }
 
 MonoTypePtr decodeFrom(const bytes& in, unsigned int* n, bool applied) {
