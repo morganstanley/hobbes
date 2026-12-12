@@ -1375,8 +1375,8 @@ TEST(Parse, KnownTypesAreMeasuredOnceForARead) {
 
     // a type that quotes an expression is not remembered (nor is a type
     // over one): it is walked again each time it is measured. (The expression
-    // in it is the type's own copy, which nothing in the library writes to
-    // but which is not const, so a depth is not kept for it. Changing the
+    // in it is the type's own copy, which is not const and which TypeOf
+    // annotates with types, so a depth is not kept for it. Changing the
     // expression that the type was made from changes nothing about the type.)
     LexicalAnnotation la;
     App*        ap = new App(var("nestKnownQuotedF", la), list(var("nestKnownQuotedX", la)), la);

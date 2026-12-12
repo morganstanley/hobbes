@@ -2051,7 +2051,12 @@ long TLong::value() const { return this->x; }
 // The type keeps a copy of the expression for itself, without annotations,
 // made when the type is: the expression that a type holds is then a function
 // of the key alone, and not of who made the type first or of what they or
-// anyone since has inferred for their own. The key names the types that the
+// anyone since has inferred for their own. (TypeOf still annotates that copy
+// with the type that it infers for it, as it did the expression that a type
+// used to share: that is one compiler's type, seen by every other in the
+// process, and nothing may be laid out by it. The key does not read
+// annotations, so the type is found the same before and after.) The key
+// names the types that the
 // expression ascribes by address, so the type holds those too. An entry in
 // the memo then keeps alive everything that its key points to, and a lookup
 // is made with a key whose types the caller holds: an address that matches is

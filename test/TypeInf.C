@@ -1,7 +1,6 @@
 
 #include "test.H"
 #include <hobbes/hobbes.H>
-#include <hobbes/lang/preds/typeof.H>
 #include <hobbes/db/series.H>
 #include <hobbes/util/codec.H>
 #include <hobbes/util/stream.H>
@@ -2026,186 +2025,64 @@ TEST(TypeInf, ADecodedExpressionDoesNotStandInForOneThatPrintsLikeIt) {
   EXPECT_TRUE(is<Proj>(is<TExpr>(laterTy)->expr()) != nullptr);
 }
 
-// An expression whose type is not closed is typed with new type variables
-// each time that it is typed, and a TypeOf constraint types its expression
-// each time it is looked at (the type is not kept with the expression, which
-// is shared). Unifying what it found with the constraint's type made every
-// pass of refinement report progress on variables that the next pass
-// replaced, up to the limit on passes: over a hundred thousand inferences to
-// refuse `[]`. Refinement now reports no progress for such a constraint, and
-// it is refused when it comes to be resolved, as it was before the type
-// stopped being kept. This counts inferences rather than timing anything.
-TEST(TypeInf, TypeOfAnExpressionWithAnOpenTypeIsRefusedInAFewInferences) {
-  auto inferencesToRefuse = [](const std::function<void(cc&)>& f) {
+// TypeOf is as it was: the type of a quoted expression is inferred the first
+// time that it is asked for and kept on the expression that the type holds,
+// which is now the type's own copy (and is still shared by every compiler in
+// the process: see doc/en/security.rst). These hold it to what it did before
+// that copy existed.
+TEST(TypeInf, TypeOfKeepsTheTypeItInfersOnTheTypesExpression) {
+  auto la = LexicalAnnotation::null();
+
+  // a closed type is inferred once: after the first use it is on the
+  // expression, where the next use finds it
+  {
+    MonoTypePtr  q  = texpr(var("tofKeptV", la));
+    const TExpr* qe = is<TExpr>(q);
+    EXPECT_TRUE(qe != nullptr);
+    EXPECT_TRUE(qe->expr()->type() == QualTypePtr());
+
     cc c;
-    const size_t i0 = TypeofP::inferences();
-    bool refused = false;
-    std::string msg;
-    try {
-      f(c);
-    } catch (std::exception& ex) {
-      refused = true;
-      msg     = ex.what();
-    }
-    EXPECT_TRUE(refused);
-    EXPECT_TRUE(msg.find("did not converge") == std::string::npos);
-    return TypeofP::inferences() - i0;
-  };
-  const size_t fewInferences = 16; // (2 for an alias and 8 for an expression, as this is written; it was over 100000)
+    compile(&c, c.readModule(
+      "tofKeptV = 42\n"
+      "type TofKept = (TypeOf `tofKeptV` x) => x\n"
+      "tofKept :: TofKept\n"
+      "tofKept = 3\n"
+    ));
+    EXPECT_EQ(c.compileFn<int()>("tofKept")(), 3);
+    EXPECT_TRUE(qe->expr()->type() != QualTypePtr());
+    EXPECT_TRUE(*qe->expr()->type()->monoType() == *primty("int"));
 
-  for (const char* open : {"[]", "\\x.x", "id"}) {
-    const std::string q = std::string("`") + open + "`";
-
-    const size_t alias = inferencesToRefuse([&q](cc& c) {
-      compile(&c, c.readModule("type TofOpen = (TypeOf " + q + " x) => x\ntofOpen :: TofOpen\ntofOpen = 1\n"));
-    });
-    EXPECT_TRUE(alias > 0);
-    EXPECT_TRUE(alias <= fewInferences);
-
-    const size_t expr = inferencesToRefuse([&q](cc& c) {
-      c.compileFn<void()>("let x = (unsafeCast(()) :: (TypeOf " + q + " x) => x) in ()");
-    });
-    EXPECT_TRUE(expr > 0);
-    EXPECT_TRUE(expr <= fewInferences);
+    // (and the type is still found by the expression, typed or not)
+    EXPECT_TRUE(texpr(var("tofKeptV", la)) == q);
+    EXPECT_TRUE(texpr(qe->expr()) == q);
   }
 
-  // and a closed one is still decided, in as few
-  cc c;
-  const size_t i0 = TypeofP::inferences();
-  compile(&c, c.readModule("tofClosed = [1, 2]\ntype TofClosed = (TypeOf `tofClosed` x) => x\ntofClosedToo :: TofClosed\ntofClosedToo = [3]\n"));
-  EXPECT_EQ(c.compileFn<long()>("length(tofClosedToo)")(), 1L);
-  EXPECT_TRUE(TypeofP::inferences() - i0 > 0);
-  EXPECT_TRUE(TypeofP::inferences() - i0 <= fewInferences);
-}
-
-// Typing a quoted expression to decide a TypeOf constraint can need the type
-// of something whose own signature has a TypeOf constraint, and that is typed
-// in turn. A signature that quotes its own name, or two that quote each
-// other, went round without end and ran the stack out. An expression that is
-// already being typed is refused, with an error.
-TEST(TypeInf, ATypeOfThatDependsOnItselfIsRefused) {
-  auto refusal = [](const std::string& module, size_t* inferences) {
+  // an expression whose type is not closed is refused at once, not after
+  // refinement has gone round to its limit
+  for (const char* open : {"[]", "\\x.x"}) {
     cc c;
-    const size_t i0 = TypeofP::inferences();
     std::string msg;
     try {
-      compile(&c, c.readModule(module));
+      compile(&c, c.readModule(std::string("type TofOpen = (TypeOf `") + open + "` x) => x\ntofOpen :: TofOpen\ntofOpen = 1\n"));
     } catch (std::exception& ex) {
       msg = ex.what();
     }
-    *inferences = TypeofP::inferences() - i0;
-    return msg;
-  };
-
-  size_t self = 0;
-  EXPECT_TRUE(!refusal("tofSelf :: (TypeOf `tofSelf` x) => x\ntofSelf = 1\n", &self).empty());
-  EXPECT_TRUE(self <= 4); // (it is typed once, and refused on the way back in)
-
-  size_t mutual = 0;
-  EXPECT_TRUE(!refusal(
-    "tofMutA :: (TypeOf `tofMutB` x) => x\n"
-    "tofMutA = 1\n"
-    "tofMutB :: (TypeOf `tofMutA` x) => x\n"
-    "tofMutB = 2\n",
-    &mutual
-  ).empty());
-  EXPECT_TRUE(mutual <= 4);
-
-  // one that depends on another, which is not itself, is as it was
-  cc c;
-  compile(&c, c.readModule(
-    "tofBase = 42\n"
-    "type TofStep = (TypeOf `tofBase` x) => x\n"
-    "type TofStepToo = (TypeOf `newPrim()::TofStep` x) => x\n"
-    "tofTop :: TofStepToo\n"
-    "tofTop = 3\n"
-  ));
-  EXPECT_EQ(c.compileFn<int()>("tofTop")(), 3);
-}
-
-// A quoted expression can ascribe a type with a TypeOf constraint, which
-// quotes an expression in turn. The one inside was typed again each time the
-// one around it was looked at, several times at each level, so what a
-// constraint cost multiplied with every level of quoting: 6, 36, 186 and 936
-// inferences at one to four levels. What is found for the ones inside is kept
-// while the outermost is typed, and each level adds a few.
-TEST(TypeInf, TypeOfInferencesGrowLinearlyWithNestedQuotes) {
-  auto quoted = [](size_t levels) {
-    std::string e = "0";
-    for (size_t i = 1; i <= levels; ++i) {
-      const std::string v = "x" + str::from(i);
-      e = "(" + str::from(i) + " :: (TypeOf `" + e + "` " + v + ") => " + v + ")";
-    }
-    return e;
-  };
-
-  size_t counts[5] = {0, 0, 0, 0, 0};
-  for (size_t levels = 1; levels <= 4; ++levels) {
-    cc c;
-    const size_t i0 = TypeofP::inferences();
-    EXPECT_EQ(c.compileFn<int()>(quoted(levels))(), static_cast<int>(levels));
-    counts[levels] = TypeofP::inferences() - i0;
+    EXPECT_TRUE(!msg.empty());
+    EXPECT_TRUE(msg.find("did not converge") == std::string::npos);
   }
-  // (two for each level, as this is written)
-  EXPECT_EQ(counts[1], size_t(2));
-  EXPECT_EQ(counts[2], size_t(4));
-  EXPECT_EQ(counts[3], size_t(6));
-  EXPECT_EQ(counts[4], size_t(8));
 
-  // and a closed one under more and more enclosing lets costs the same
-  auto under = [](size_t lets) {
-    std::string e = "(1 :: (TypeOf `1` x) => x)";
-    for (size_t i = 0; i < lets; ++i) {
-      e = "(let v" + str::from(i) + " = " + str::from(i) + " in " + e + ")";
+  // a chain of signatures, each the type of the one before, compiles
+  {
+    std::string m = "tofChain0 = 7\n";
+    for (size_t i = 1; i <= 40; ++i) {
+      const std::string n = str::from(i);
+      m += "tofChain" + n + " :: (TypeOf `tofChain" + str::from(i - 1) + "` x) => x\n";
+      m += "tofChain" + n + " = " + n + "\n";
     }
-    return e;
-  };
-  size_t first = 0;
-  for (size_t lets : {1, 4, 16}) {
     cc c;
-    const size_t i0 = TypeofP::inferences();
-    EXPECT_EQ(c.compileFn<int()>(under(lets))(), 1);
-    const size_t n = TypeofP::inferences() - i0;
-    if (first == 0) { first = n; }
-    EXPECT_EQ(n, first);
+    compile(&c, c.readModule(m));
+    EXPECT_EQ(c.compileFn<int()>("tofChain40")(), 40);
   }
-}
-
-// The type of a quoted expression (TypeOf) is the type that it has where it
-// is asked about. It used to be kept on the expression inside the type, which
-// every compiler in the process shares, so the second compiler to quote a
-// name was told the type that the first had found for its own.
-//
-// (What is compiled here is run, and nothing here has a type that anybody
-// forged: there is no description. Without the change the second module does
-// not compile -- 'tofB = 3L' is not the int that its signature would say --
-// so nothing of it would run.)
-TEST(TypeInf, TypeOfAQuotedExpressionIsNotSharedBetweenCompilers) {
-  cc a;
-  compile(&a, a.readModule(
-    "tofShared = 42\n"
-    "type TofA = (TypeOf `tofShared` x) => x\n"
-    "tofA :: TofA\n"
-    "tofA = 3\n"
-  ));
-  EXPECT_EQ(a.compileFn<int()>("tofA")(), 3);
-
-  cc b;
-  compile(&b, b.readModule(
-    "tofShared = 42L\n"
-    "type TofB = (TypeOf `tofShared` x) => x\n"
-    "tofB :: TofB\n"
-    "tofB = 3L\n"
-  ));
-  EXPECT_EQ(b.compileFn<long()>("tofB")(), 3L);
-
-  // (and the first is still told its own)
-  compile(&a, a.readModule(
-    "type TofA2 = (TypeOf `tofShared` x) => x\n"
-    "tofA2 :: TofA2\n"
-    "tofA2 = 4\n"
-  ));
-  EXPECT_EQ(a.compileFn<int()>("tofA2")(), 4);
 }
 
 // A quoted expression can hold a type that holds a quoted expression, and so

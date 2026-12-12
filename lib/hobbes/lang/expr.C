@@ -1377,9 +1377,9 @@ using KnownTypeDepths = std::unordered_map<const MonoType*, std::pair<MonoTypePt
 // (see lang/expr.H), and how many terms have been walked to measure nesting.
 //
 // A type that quotes an expression is not remembered, nor is a type over one:
-// such a type is found by what its expression is made of, but nothing stops
-// the expression inside it from being changed afterwards (its setters), and
-// a depth remembered for it could then be out of date. What
+// such a type is found by what its expression is made of, but the expression
+// inside it can be changed afterwards (its setters, the types that TypeOf
+// annotates), and a depth remembered for it could then be out of date. What
 // else is under a type cannot change once the type is made.
 static thread_local KnownTypeDepths* knownTypeDepths    = nullptr;
 static thread_local size_t           nestingTermsWalked = 0;

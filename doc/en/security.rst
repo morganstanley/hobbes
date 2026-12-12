@@ -859,30 +859,31 @@ untrusted wherever it came from: a file, a ``hog`` producer or an RPC peer.
   are different types. A failure to unify two such types shows both sides
   alike and says so: ``Cannot unify types: 1 != 1 (different types that print
   alike)``.
-* The type keeps its own copy of the expression, without the types that
+* The type keeps its own copy of the expression, made without the types that
   inference annotates on its nodes or that an encoding carries for them. So
   of an expression quoted inside a type, ``hobbes::decode`` keeps the
-  expression only, and the expression and types that a program's type holds
-  do not depend on whether a description, another program or another
-  compiler in the process made the same type earlier. One thing does: the
-  copy keeps the source position of whichever expression the type was first
-  made from (a decoded one has none), so a diagnostic about the expression
-  can point there, and that source text is kept for as long as the type is.
-  An encoded expression that is decoded by itself
+  expression only, and the expression that a program's type holds does not
+  depend on whether a description, another program or another compiler in
+  the process made the same type earlier. Two things do. The copy keeps the
+  source position of whichever expression the type was first made from (a
+  decoded one has none), so a diagnostic about the expression can point
+  there, and that source text is kept for as long as the type is. And see
+  ``TypeOf`` below. An encoded expression that is decoded by itself
   (``decode`` to an ``ExprPtr``, as the RPC server does with a peer's) keeps
   its annotations; its callers infer its types again.
 * A load, store or signal through a file reference compiles the expression
   that names its file. That expression is typed there, in the compiler's
-  global scope, and has to be a file; otherwise the compile fails with
-  ``Cannot type expression at global scope`` or ``Not a file at global
-  scope``. The type of a quoted expression (``TypeOf``) is likewise worked
-  out where it is asked for, each time, and is not kept with the expression.
-  It has to be a closed type: for an expression whose type has a type
-  variable left in it (``[]``, ``id``) the constraint tells inference
-  nothing, and is refused when it comes to be resolved. A quoted expression
-  whose type depends on itself (a definition whose signature is ``TypeOf`` of
-  its own name, or two that quote each other) is an error, and so is a chain
-  of such dependencies more than 32 deep.
+  global scope, whatever types are annotated on the type's copy of it, and
+  has to be a file; otherwise the compile fails with ``Cannot type expression
+  at global scope`` or ``Not a file at global scope``.
+* The type of a quoted expression (``TypeOf``) is inferred the first time it
+  is asked for and kept on the type's copy of the expression, which every
+  compiler in the process shares. So a type that one compiler inferred for a
+  quoted expression is what another compiler in the same process is told
+  for the same expression, though the name in it may mean something else
+  there. This is as it has been, and is open. A decoded description cannot
+  supply that type: it carries no annotations into the type, and it cannot
+  stand in for a program's expression that is not the same expression.
 
 Compressed series (``cseq``, ``hobbes/cfregion.H``) store counts that say how
 much to decode rather than where to read, so they are bounded by the bits

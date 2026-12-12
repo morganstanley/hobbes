@@ -759,8 +759,11 @@ public:
   void show(std::ostream&) const override;
 
   // The type's own copy of the expression, which nobody else wrote and which
-  // is not annotated with types: it is the same expression whoever asks, so
-  // it is typed (in a copy) where it is used. It is not to be changed.
+  // is made without the types that inference annotates. It is the same
+  // object whoever asks, in any compiler, so what is annotated on it is not
+  // to be compiled from: it is typed (in a copy) where it is used. The one
+  // thing that writes to it is TypeOf (lang/preds/typeof.C), which keeps the
+  // type that it infers for the expression there.
   const ExprPtr& expr() const;
 
   static const int type_case_id = 14;

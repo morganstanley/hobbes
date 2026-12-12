@@ -1485,9 +1485,10 @@ llvm::Value* jitcc::compileAtGlobalScope(const ExprPtr& exp) {
   // carries the expression that yields its file), and the expression that a
   // type holds is the type's own copy, the same for everyone who writes that
   // expression (TExpr::make). It is not the node that was inferred with the
-  // program being compiled, and it carries no types: whatever is annotated on
-  // 'exp' is not used here either -- a copy is typed for the global scope
-  // that it is compiled in.
+  // program being compiled, and any types on it were put there by a TypeOf
+  // constraint, in whichever compiler asked first: code generated from them
+  // would lay out the caller's data by somebody else's types. They are not
+  // used here -- a copy is typed for the global scope that it is compiled in.
   ExprPtr gexp(exp->clone());
   try {
     Definitions ds;
