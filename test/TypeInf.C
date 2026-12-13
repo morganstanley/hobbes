@@ -3063,6 +3063,253 @@ TEST(TypeInf, ReductionWorkCountsTheNamesCopied) {
   EXPECT_EXCEPTION_MSG(repType(refused), std::exception, "Type-level reduction visits more than");
 }
 
+// A layout reduces the types it comes to one after another, and those reductions
+// share one budget for their work (maxReductionWork): with a budget for each, a
+// type function applied to two different types at each of k levels was 2^k
+// budgets. These types are small and flat -- some hundreds of applications in a
+// row, each of which measures an argument of 1,000 members -- so what they cost
+// is the same with or without the bound, and what is checked is the count.
+namespace {
+MonoTypePtr layoutWideRecord() {
+  Record::Members ms;
+  for (size_t i = 0; i < 1000; ++i) {
+    ms.push_back(Record::Member("f" + str::from(i), primty("int")));
+  }
+  return Record::make(ms);
+}
+
+// 'n' different applications of a type function to the wide record, which reduce
+// to different types: of size 0 ('[wide:0] * [char:0]' ...) or not
+MonoTypes layoutApps(const std::string& fn, bool sized, size_t n) {
+  static const MonoTypePtr wide = layoutWideRecord();
+  const MonoTypePtr len  = sized ? tlong(1) : tlong(0);
+  const MonoTypePtr body = tuplety(list(FixedArray::make(tvar("x"), len), tvar("y")));
+  const MonoTypePtr f    = primty(fn.c_str(), tabs(str::strings("x", "y"), body));
+
+  MonoTypes r;
+  for (size_t i = 0; i < n; ++i) {
+    r.push_back(tapp(f, list(wide, FixedArray::make(FixedArray::make(primty("char"), tlong(static_cast<long>(i))), len))));
+  }
+  return r;
+}
+
+MonoTypePtr layoutVariant(const MonoTypes& tys) {
+  Variant::Members ms;
+  for (size_t i = 0; i < tys.size(); ++i) {
+    ms.push_back(Variant::Member("c" + str::from(i), tys[i], static_cast<unsigned int>(i)));
+  }
+  return Variant::make(ms);
+}
+
+// 'k' arrays of one element around a type: a level of layout each
+MonoTypePtr layoutNest(size_t k, MonoTypePtr t) {
+  for (size_t i = 0; i < k; ++i) {
+    t = FixedArray::make(t, tlong(1));
+  }
+  return t;
+}
+
+// what is thrown for a type that could not be sized, if anything is
+enum class Unsized { No, HasNoSize, Other };
+Unsized whyUnsized(const MonoTypePtr& t) {
+  try {
+    sizeOf(t);
+    return Unsized::No;
+  } catch (const type_has_no_size&) {
+    return Unsized::HasNoSize;
+  } catch (const std::runtime_error&) {
+    return Unsized::Other;
+  }
+}
+}
+
+TEST(TypeInf, LayoutSharesOneReductionWorkBudget) {
+  // one application, sized alone
+  EXPECT_TRUE(sizeOf(layoutApps("LayoutOne", true, 1)[0]) > 0);
+  const size_t one = reductionWorkStats().lastCharged;
+  EXPECT_TRUE(one > 2000 && one < 3000);
+
+  // 100 of them as the constructors of a variant: one layout, charged for all
+  // of them (where each had a budget of its own, the last was charged 'one')
+  const MonoTypePtr v100 = layoutVariant(layoutApps("LayoutHundred", true, 100));
+  EXPECT_TRUE(sizeOf(v100) > 0);
+  EXPECT_EQ(reductionWorkStats().lastCharged, 100 * one);
+
+  // the same through each way into a layout
+  EXPECT_TRUE(alignment(layoutVariant(layoutApps("LayoutAligned", true, 100))) > 0);
+  EXPECT_EQ(reductionWorkStats().lastCharged, 100 * one);
+  EXPECT_TRUE(is<Variant>(layoutVariant(layoutApps("LayoutPayload", true, 100)))->payloadSize() > 0);
+  EXPECT_EQ(reductionWorkStats().lastCharged, 100 * one);
+  EXPECT_TRUE(is<Variant>(layoutVariant(layoutApps("LayoutOffset", true, 100)))->payloadOffset() > 0);
+  EXPECT_EQ(reductionWorkStats().lastCharged, 100 * one);
+  EXPECT_TRUE(!isUnit(layoutVariant(layoutApps("LayoutIsUnit", true, 100))));
+  EXPECT_EQ(reductionWorkStats().lastCharged, 100 * one);
+
+  Record::Members ms;
+  for (const auto& ty : layoutApps("LayoutRecord", true, 100)) {
+    ms.push_back(Record::Member("f" + str::from(ms.size()), ty));
+  }
+  EXPECT_TRUE(is<Record>(Record::make(ms)) != nullptr);
+  EXPECT_EQ(reductionWorkStats().lastCharged, 100 * one);
+
+  // 600 are more than one budget, where each is 1/400th of one: refused
+  EXPECT_TRUE(600 * one > maxReductionWork && 400 * one < maxReductionWork);
+  const MonoTypePtr v600 = layoutVariant(layoutApps("LayoutSixHundred", true, 600));
+  EXPECT_EXCEPTION_MSG(sizeOf(v600), std::runtime_error, "Type-level reduction visits more than");
+  EXPECT_TRUE(reductionWorkStats().lastCharged > maxReductionWork - one && reductionWorkStats().lastCharged <= maxReductionWork);
+
+  ms.clear();
+  for (const auto& ty : layoutApps("LayoutRecordSixHundred", true, 600)) {
+    ms.push_back(Record::Member("f" + str::from(ms.size()), ty));
+  }
+  EXPECT_EXCEPTION_MSG(Record::make(ms), std::runtime_error, "Type-level reduction visits more than");
+
+  // The bound is on one layout, and not on the type. What a layout finished
+  // before it ran out is remembered, so the next one starts further on: here
+  // the second has only the applications left that the first could not afford.
+  EXPECT_TRUE(sizeOf(v600) > 0);
+  EXPECT_EQ(reductionWorkStats().lastCharged, 600 * one - (maxReductionWork - (maxReductionWork % one)));
+}
+
+// Whether a type is unit decides what the compiler leaves out, and it asks at
+// more than one moment (see isUnit), so the answers for a type must agree. A
+// type has no size for one of two kinds of reason. What it is: a type variable,
+// a type function -- and then it is "not unit" whenever it is asked about. Or a
+// bound that sizing it reached, which depends on what was sized before and on
+// what the question was asked inside of: that is no answer, and the question
+// throws.
+TEST(TypeInf, TypesWithNoSizeAreNotUnitAndSayWhy) {
+  const MonoTypes noSize = {
+         tvar("a"),
+         tgen(0),
+         MonoTypePtr(tabs(str::strings("x"), tvar("x"))),
+         primty("LayoutNoSuchPrimitive"),
+         tapp(primty("wpipe"), list(primty("int"))),
+         tapp(tvar("f"), list(primty("int"))),
+         FixedArray::make(primty("int"), tvar("n")),
+         FixedArray::make(tvar("a"), tlong(3)),
+         Record::make(list(Record::Member("x", tvar("a")))),
+         // (these two had sizes, 0 and 4, worked out from offsets that were not determined)
+         tuplety(list(tvar("a"), primty("bool"))),
+         tuplety(list(tvar("a"), primty("int"))),
+         Variant::make(list(Variant::Member("x", tvar("a"), 0)))
+  };
+  for (const auto& ty : noSize) {
+    EXPECT_TRUE(whyUnsized(ty) == Unsized::HasNoSize);
+    EXPECT_TRUE(!isUnit(ty));
+    EXPECT_TRUE(!isUnit(ty));
+  }
+
+  // a size that can't be represented is not that: the type is not "not unit
+  // yet"
+  const MonoTypePtr negative = FixedArray::make(primty("int"), tlong(-1));
+  EXPECT_TRUE(whyUnsized(negative) == Unsized::Other);
+  EXPECT_EXCEPTION(isUnit(negative));
+
+  // nor is a type-level application with no normal form
+  const MonoTypePtr selfApp = primty("LayoutSelfApp", tabs(str::strings("x"), tapp(tvar("x"), list(tvar("x")))));
+  const MonoTypePtr omega   = tapp(selfApp, list(selfApp));
+  EXPECT_TRUE(whyUnsized(omega) == Unsized::Other);
+  EXPECT_EXCEPTION_MSG(isUnit(omega), std::runtime_error, "does not reduce");
+}
+
+// A type that is unit, and too much work to size in one layout. It was "not
+// unit" when it could not be sized and unit once it could be (what the first
+// attempt finished is remembered): a function whose type was made between the
+// two had a parameter that its callers did not pass.
+TEST(TypeInf, IsUnitNeverAnswersForATypeItCouldNotSizeWithinTheWorkBound) {
+  const MonoTypePtr u = FixedArray::make(layoutVariant(layoutApps("LayoutUnitSixHundred", false, 600)), tlong(0));
+
+  EXPECT_EXCEPTION_MSG(isUnit(u), std::runtime_error, "Type-level reduction visits more than");
+
+  size_t answers = 0, notUnit = 0;
+  for (size_t i = 0; i < 4; ++i) {
+    try {
+      if (!isUnit(u)) {
+        ++notUnit;
+      }
+      ++answers;
+    } catch (const std::runtime_error&) {
+    }
+  }
+  EXPECT_EQ(notUnit, static_cast<size_t>(0));
+  EXPECT_EQ(answers, static_cast<size_t>(4));
+  EXPECT_EQ(sizeOf(u), static_cast<unsigned int>(0));
+}
+
+// The depth of a layout is bounded too, and a type's depth is counted from
+// where the question is asked: a type met at the bottom of a layout 200 levels
+// deep can't be sized there, and can be on its own. That did not make it "not
+// unit" on main either, where the same exception was taken for the answer.
+TEST(TypeInf, IsUnitNeverAnswersForATypeItCouldNotSizeWithinTheNestingBound) {
+  EXPECT_TRUE(isUnit(primty("unit")));
+
+  // 200 levels around a type that has not been sized: one level too many
+  const MonoTypePtr leaf = primty("LayoutUnsizedUnit", primty("unit"));
+  const MonoTypePtr deep = layoutNest(200, leaf);
+  EXPECT_TRUE(whyUnsized(deep) == Unsized::Other);
+  EXPECT_EXCEPTION_MSG(isUnit(deep), std::runtime_error, "Type layout nests more than");
+
+  // the type at the bottom was not decided by that: it is unit, asked about on
+  // its own, though it could not be sized where it was met
+  EXPECT_TRUE(isUnit(leaf));
+
+  // and now that its size is remembered the layout around it is within the
+  // bound, and unit: the one answer that it has ever had
+  EXPECT_TRUE(isUnit(deep));
+
+  // A named type is a level deeper than what it stands for, so the name can
+  // be past the bound where its representation is just within it. They were
+  // "not unit" and unit, and the compiler asks about the representation of an
+  // argument where it asks about the name for the parameter.
+  const MonoTypePtr rep   = layoutNest(199, primty("LayoutUnsizedUnitUnderAName", primty("unit")));
+  const MonoTypePtr named = primty("LayoutNamedNest", rep);
+  EXPECT_EXCEPTION_MSG(isUnit(named), std::runtime_error, "Type layout nests more than");
+  EXPECT_TRUE(isUnit(rep));
+  EXPECT_TRUE(isUnit(named));
+}
+
+// A record leaves its members of size 0 out of its layout (alignedMembers), and
+// the compiler leaves a member out of the code it makes by isUnit: for every
+// member of a record that could be made, those agree. A member that can't be
+// sized within a bound is a record that can't be made.
+TEST(TypeInf, RecordLayoutAndIsUnitAgreeAboutEveryMember) {
+  const MonoTypePtr rep   = layoutNest(199, primty("LayoutUnsizedUnitInARecord", primty("unit")));
+  const MonoTypePtr named = primty("LayoutNamedNestInARecord", rep);
+  const MonoTypePtr zero  = layoutApps("LayoutRecordZero", false, 1)[0];
+
+  const Record::Members ms = list(
+    Record::Member("a", primty("int")),
+    Record::Member("u", named),
+    Record::Member("z", zero),
+    Record::Member("b", primty("int")),
+    Record::Member("v", primty("unit"))
+  );
+  EXPECT_EXCEPTION_MSG(Record::make(ms), std::runtime_error, "Type layout nests more than");
+
+  EXPECT_TRUE(isUnit(rep));
+  const MonoTypePtr rty = Record::make(ms);
+  const Record*     r   = is<Record>(rty);
+  EXPECT_TRUE(r != nullptr);
+
+  size_t kept = 0;
+  for (const auto& m : r->members()) {
+    EXPECT_EQ(isUnit(m.type), sizeOf(m.type) == 0);
+    if (!isUnit(m.type)) {
+      ++kept;
+    }
+  }
+  EXPECT_EQ(kept, static_cast<size_t>(2));
+  EXPECT_EQ(r->alignedMembers().size(), kept);
+  for (const auto& am : r->alignedMembers()) {
+    EXPECT_TRUE(!isUnit(am.type));
+  }
+  EXPECT_EQ(r->index("a"), static_cast<unsigned int>(0));
+  EXPECT_EQ(r->index("b"), static_cast<unsigned int>(1));
+  EXPECT_EQ(r->alignedIndex("b"), r->index("b"));
+  EXPECT_EQ(sizeOf(rty), static_cast<unsigned int>(2 * sizeof(int)));
+}
+
 // A binder that binds a name being substituted for hides it in its body. The
 // substitution used to carry on there with a copy of itself less that name, a
 // copy for every such binder, and the copies for binders nested in one another

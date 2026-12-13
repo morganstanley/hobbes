@@ -133,7 +133,9 @@ using MonoTypes = std::vector<MonoTypePtr>;
 
 // Types share their sets of free type variable names (MonoType::freeTVars), and
 // a set is built only for a type whose parts can't supply one. While one type
-// description is decoded, or one type-level application reduced, the sets built
+// description is decoded, or one type-level application reduced (or all of
+// those that one layout or one translation to LLVM types reduces, together with
+// what else it builds), the sets built
 // may take this much in all (64 bytes and its length for each name in each set),
 // and a type that needs more is refused with a std::runtime_error.
 //
@@ -165,12 +167,14 @@ TypeVarSetStats typeVarSetStats();
 // and the arguments before the substitution starts. A type whose reduction
 // needs more is refused with a std::runtime_error.
 //
-// The budget belongs to the outermost reduction on a thread (repType, or one
-// step of repTypeStep or of a translation to LLVM types), and the reductions
-// nested in it draw from it; all of the reductions made in decoding one type
-// description share one. It is not shared by the reductions that a layout
-// (sizeOf, alignment) or a translation makes one after another: each of those
-// has its own.
+// The budget belongs to the outermost of these on a thread, and everything
+// nested in it draws from it: decoding one type description, one layout
+// (sizeOf, alignment, isUnit, and the sizes and offsets that a record or a
+// variant works out for itself), one translation to LLVM types (toLLVM,
+// together with the sizes it asks for), or else one reduction (repType, one
+// step of repTypeStep). A layout or a translation reduces the types it comes
+// to one after another, so with a budget for each reduction a type function
+// applied to two different types at each of k levels was 2^k budgets.
 //
 // Measured by logging what each budget had been charged when it finished, over
 // one run of the test suite (a Release build on macOS): outside of the tests
@@ -188,6 +192,34 @@ struct ReductionWorkStats {
   size_t maxCharged;
 };
 ReductionWorkStats reductionWorkStats();
+
+// The scope that holds the budgets above (and the one for sets of type variable
+// names, maxTypeVarSetBytes): the outermost one alive on a thread owns them, and
+// one made inside it does nothing. It is here for the library's own use, in
+// eval/ctype.C (there is no header private to the library to put it in), and is
+// not meant for embedders: it has to be a local variable, destroyed on the
+// thread that made it, and one held across unrelated work has all of that work
+// spend one budget.
+//
+// The thread remembers the outermost scope by the address of its budgets, so a
+// scope has to be left by returning or by an exception. Code that leaves one
+// with longjmp (as 'hi' leaves whatever is running when it is interrupted: see
+// interruptEval in bin/hi/main.C) leaves the thread pointing at a frame that
+// is gone, and later scopes on that thread take themselves to be inside it.
+// That was so of a reduction or a decode, and is now so of every layout and
+// translation.
+class TypeReductionWork {
+public:
+  TypeReductionWork();
+  ~TypeReductionWork();
+  TypeReductionWork(const TypeReductionWork&) = delete;
+  TypeReductionWork& operator=(const TypeReductionWork&) = delete;
+private:
+  size_t work;
+  size_t typeVarSetBytes;
+  bool   outermostWork;
+  bool   outermostTypeVarSets;
+};
 
 inline std::ostream& operator<<(std::ostream& out, const MonoTypePtr& t) {
   t->show(out);
@@ -1385,12 +1417,45 @@ inline bool isVoid(const MonoTypePtr& t) {
 // determine the size of monotypes
 unsigned int sizeOf(const MonoTypePtr& mt);
 
+// What sizeOf throws for a type that has no size because of what it is: a type
+// variable or a polytype argument, a type function, a primitive or an
+// application that nothing gives a size to, an array whose length is not a
+// number yet, a record whose offsets have not been determined. Whether a type
+// has such a part where its size depends on it is a function of the type alone.
+//
+// Every other failure to size a type is a plain std::runtime_error: a bound
+// that was reached (the nesting of a layout, the steps, nesting or work of a
+// reduction, the sets of type variable names built) or a size that can't be
+// represented. Whether a bound is reached is not a function of the type: it
+// depends on what is under way around the question and on what has been sized
+// before (sizes and reductions are remembered as they are finished, so an
+// attempt that runs out gets further the next time).
+class type_has_no_size : public std::runtime_error {
+public:
+  explicit type_has_no_size(const std::string& msg) : std::runtime_error(msg) { }
+};
+
 // a type is equivalent to unit if its size is 0
+//
+// The compiler asks this of one type at more than one moment and leaves unit
+// values out by the answer (a parameter where a function is defined, the
+// argument where it is called, a field where a record is built and where it is
+// read), so the answers for a type have to agree: every answer given for a type
+// in a process is the same, or else the question throws. 'true' is given only
+// for a size of 0 that was worked out, and that is remembered on the type.
+// 'false' is given only for a size that was worked out, or for a type with no
+// size (type_has_no_size, "not unit yet": a type with a type variable in it is
+// asked about while types are inferred). A type with a type variable in it can
+// still have a size, where the size does not depend on the variable (an array
+// '[a]' is a pointer, 'quote a' is nothing); a record has none until its
+// offsets are determined, which is when every member's type is known unless
+// it was made with its offsets given. A type that could not be sized for any
+// other reason has not been decided, and the exception is the caller's.
 inline bool isUnit(const MonoTypePtr& t) {
   try {
     return sizeOf(t) == 0;
-  } catch (std::exception&) {
-    return false; // well if we can't get a size, it must not be unit (yet?)
+  } catch (const type_has_no_size&) {
+    return false;
   }
 }
 

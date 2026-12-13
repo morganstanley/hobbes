@@ -414,10 +414,12 @@ peers, below), and where the decoded type is then walked:
        body uses, and each argument reached from inside another one while it
        is substituted into, so arguments that name one another's parameters
        add up
-   * - The work of one outermost reduction's substitutions (``repType``, or
-       one step of ``repTypeStep`` or of LLVM translation), shared by all
-       the reductions made while ``hobbes::decode`` reads one type
-       description
+   * - The work of the substitutions of all the reductions made while
+       ``hobbes::decode`` reads one type description, in one layout
+       (``sizeOf``, ``alignment``, ``isUnit``, and the sizes and offsets that
+       a record or a variant works out for itself), in one translation
+       (``toLLVM``, with the sizes it asks for), or else in one outermost
+       reduction (``repType``, one step of ``repTypeStep``)
      - 1,000,000 units (``maxReductionWork`` in ``hobbes/lang/type.H``): one
        for each node visited, one more for each 64 bytes of names in the
        node and for each 8 bytes an embedded expression prints at, one for
@@ -429,7 +431,8 @@ peers, below), and where the decoded type is then walked:
        throws ``std::runtime_error`` ("Type-level reduction visits more than
        ...")
    * - Sets of type variable names built while ``hobbes::decode`` reads one
-       type description, or while one type-level application is reduced
+       type description, or in one layout, one translation or else one
+       outermost reduction (as the work above is shared)
      - 1 MiB (``maxTypeVarSetBytes`` in ``hobbes/lang/type.H``), charging 64
        bytes and its length for each name in each set; a type that needs
        more throws ``std::runtime_error``
@@ -449,10 +452,10 @@ nodes it visits, because a description sizes what a visit costs: a name in it
 is as long as it says, and a node is made again (its names copied, hashed and
 compared) each time it is visited. Ordinary names count nothing; a
 250,000-character name visited 800,000 times used to be copied that often.
-``repTypeStep`` and the reductions that LLVM translation makes, which had no
-bound on their work, have this budget for each step (and the budget for sets
-of type variable names, below), unless the step is made inside a reduction
-or a decode, whose budget it then draws on. The body of the function and the
+``repTypeStep``, which had no bound on its work, has this budget for each
+step (and the budget for sets of type variable names, below), unless the step
+is made inside a reduction, a layout, a translation or a decode, whose budget
+it then draws on. The body of the function and the
 arguments of an application are measured before the substitution starts (in
 a translation the arguments are measured only if one of them has type
 variables), whether the function uses the arguments or not. That counts a
@@ -463,17 +466,80 @@ time it is charged, so a reduction can exceed its budget by one walk of the
 application it is refused at; and the type named in a refusal is counted
 only up to the 1,000 nodes that are shown.
 
-The budget is one reduction's, not one type's. A layout (``sizeOf``,
-``alignment``) and a translation (``toLLVM``) reduce the types they come to
-one after another -- the payload of each constructor of a variant, each
-member of a record -- and each of those reductions has a budget of its own,
-so the cost of laying out or translating a type is bounded by the number of
-reductions it starts times the budget, not by the budget. Only
-``hobbes::decode`` holds one budget across all the reductions it makes, and
-that covers the decode alone: a type that is laid out after it was decoded
-is laid out on fresh budgets. The budget is per description where
-descriptions are decoded one at a time: each statement type of a ``hog``
-session and each type annotation of an encoded expression has its own.
+The budget is one layout's and one translation's, and not one reduction's. A
+layout (``sizeOf``, ``alignment``) and a translation (``toLLVM``) reduce the
+types they come to one after another -- the payload of each constructor of a
+variant, each member of a record -- and where each of those reductions had a
+budget of its own, a type function applied to two different types at each of
+``k`` levels was ``2^k`` budgets. ``hobbes::decode`` holds one budget across
+the reductions it makes, and that covers the decode alone (it lays out the
+records it reads and not the variants): a type that is laid out or translated
+after it was decoded has one more budget for each layout and each translation
+that is asked for. The budget is per description where descriptions are
+decoded one at a time: each statement type of a ``hog`` session and each type
+annotation of an encoded expression has its own.
+
+What that does not bound:
+
+* A caller that sizes or translates ``n`` types one after another (the
+  payloads of a variant as code is made for each, the statements of a
+  session) spends up to ``n`` budgets. That is linear in what the caller
+  walks, and no longer exponential in the nesting of one type.
+* What a layout finished before it was refused is remembered (sizes,
+  alignments and completed reductions are kept on the types), so asking
+  again gets further, and a type that costs several budgets is sized after
+  that many attempts. Each attempt is bounded.
+* The budget counts the work of reductions. The walk of a layout itself is
+  not counted: it sizes each type of the description and each type that
+  reductions made once (and looks again, each time it is reached, at an
+  application that does not reduce, along as many as 1,000 applications in
+  its function position), so it is bounded by the size of the description
+  and by the budget.
+* Constraint resolution (``lib/hobbes/lang/preds``) takes an exception from
+  resolving an instance to mean that the instance does not apply, whatever the
+  exception: a bound reached there is a constraint that does not hold, and
+  not an error of its own.
+
+A refusal is an exception, and ``isUnit`` lets it through. It used to take
+any failure to size a type as "not unit", and whether a type can be sized
+within a bound is not a function of the type: a sizing that runs out has
+remembered the parts it finished, so the next attempt gets further, and how
+deep a layout nests depends on what the question is asked inside of. The
+compiler asks whether a type is unit at more than one moment -- for the
+parameters of a function where it is defined and for the arguments where it
+is called, for a field where a record is built and where it is read -- and
+leaves unit values out by the answer, so a type that was "not unit" and then
+unit was a function called with fewer arguments than it has. Now every answer
+that ``isUnit`` gives for a type in a process is the same. It is ``true``
+only for a size of 0 that was worked out (and is kept on the type), and
+``false`` only for a size that was worked out or for a type that has no size
+because of what it is (``hobbes::type_has_no_size``, which ``sizeOf`` throws
+for a type variable or a polytype argument, a type function, a primitive or
+an application that nothing gives a size to, an array whose length is not a
+number yet, a record whose offsets have not been determined); any other
+failure is thrown to whoever asked. Nothing is recorded about a type but its
+size. (A record with a type variable for a member has no offsets until the
+variable is known, and used to have a size all the same, worked out from
+offsets that had not been determined: ``(a * bool)`` and ``(a * ())`` had
+size 0, and were unit while types were inferred. They have none now. A record
+made with its offsets given, as a decoded description can give them, is sized
+by them as it was, type variable or not.)
+
+So a type that can't be sized within a bound is no longer compiled as if it
+were not unit: ``toLLVM`` refuses it where it used to translate it. That
+takes a type that reaches one of the bounds on sizing where its translation
+reaches none of its own: 1,000 steps in one reduction, the work budget, or
+200 levels of layout. The first to be reached by applications of an alias
+for its argument (``\x.x``) nested in one another is the steps, at three a
+level: 300 levels are sized and translated, and from 334 levels to the 999
+that translation allows (2,997 units) they were translated and are refused
+now ("Type-level application does not reduce", or at 999 levels the work
+budget, which sizing spends first there because it measures what is left of
+the argument at every level). Over one run of the test suite as it was before this change,
+``isUnit`` was asked 33,616 times about a type that could not be sized:
+33,610 times for a type variable, in a type that types were still being
+inferred for, and 6 times for a bound, all of them in the two tests of
+translation's own bounds that nest aliases that deep.
 
 These figures were measured by logging what each budget had been charged when
 it finished, over one run of the test suite (a Release build on macOS).
@@ -481,7 +547,8 @@ Outside of the tests of the bounds on types themselves (the reduction,
 layout and decode bound tests in ``test/TypeInf.C`` and the
 ``TypeTranslation`` tests in ``test/Codegen.C``), the most that one budget
 was charged is 371 units (``Storage/CFRegion_H2C``), with every compile of
-the prelude included. ``hobbes::reductionWorkStats`` is instrumentation, as
+the prelude included; that is one reduction, and no layout or translation
+there made reductions costing more than that in all. ``hobbes::reductionWorkStats`` is instrumentation, as
 ``typeVarSetStats`` is (its maximum is never reset).
 
 A binder (``exists``, a recursive type, a type function) that binds a
