@@ -2,8 +2,10 @@
 #include "test.H"
 #include <hobbes/hobbes.H>
 #include <hobbes/db/series.H>
+#include <hobbes/parse/parser.H>
 #include <hobbes/util/codec.H>
 #include <hobbes/util/stream.H>
+#include <algorithm>
 #include <cctype>
 #include <cstring>
 #include <map>
@@ -3595,6 +3597,314 @@ TEST(TypeInf, RecordLayoutAndIsUnitAgreeAboutEveryMember) {
   EXPECT_EQ(r->index("b"), static_cast<unsigned int>(1));
   EXPECT_EQ(r->alignedIndex("b"), r->index("b"));
   EXPECT_EQ(sizeOf(rty), static_cast<unsigned int>(2 * sizeof(int)));
+}
+
+// A thread that leaves the library by longjmp (hi, interrupted) runs no
+// destructors, so what the library keeps per thread about the work under way is
+// left as it was: the budget of a scope whose frame is gone, depths never given
+// back. abandonThreadWork puts that back, and says what it found.
+//
+// Nothing jumps in these tests, and no signal is sent. What is "abandoned" is
+// either a scope that is made and never destroyed, or -- for the state that
+// only the library's own scopes set -- the scopes that are live when the
+// library calls back into the test, which are then left in the ordinary way
+// (they give back no more than is still counted). Each runs on a thread of its
+// own, so that the state of the thread that runs the tests is not what is
+// tested, and reports back: a failed expectation throws, and an exception that
+// leaves a thread ends the process.
+namespace {
+
+// (only what is set, so that a failure shows what was not expected)
+std::string showWork(const AbandonedThreadWork& w) {
+  std::ostringstream ss;
+  if (w.reductionWork) { ss << " reductionWork"; }
+  if (w.typeVarSets)   { ss << " typeVarSets"; }
+  if (w.inferenceWork) { ss << " inferenceWork"; }
+  if (w.parserSize)    { ss << " parserSize"; }
+  if (w.exprDepths)    { ss << " exprDepths"; }
+  if (w.exprReleases)  { ss << " exprReleases"; }
+  const auto count = [&ss](const char* n, size_t c) { if (c != 0) { ss << " " << n << "=" << c; } };
+  count("layoutNesting",                 w.layoutNesting);
+  count("reductionNesting",              w.reductionNesting);
+  count("translationNesting",            w.translationNesting);
+  count("inferenceNesting",              w.inferenceNesting);
+  count("decodeNesting",                 w.decodeNesting);
+  count("decodeQuoteNesting",            w.decodeQuoteNesting);
+  count("reflectDecodeNesting",          w.reflectDecodeNesting);
+  count("instanceResolutionSteps",       w.instanceResolutionSteps);
+  count("instanceResolutionGrowthSteps", w.instanceResolutionGrowthSteps);
+  count("resolutionsInProgress",         w.resolutionsInProgress);
+  count("importDirectories",             w.importDirectories);
+  return ss.str();
+}
+
+// run 'fn' on a thread of its own; what it throws is thrown again here
+void onItsOwnThread(const std::function<void()>& fn) {
+  std::string failed;
+  std::thread t([&]() {
+    try {
+      fn();
+    } catch (std::exception& ex) {
+      failed = std::string("on its own thread: ") + ex.what();
+    } catch (...) {
+      failed = "on its own thread: threw something that is not an exception";
+    }
+  });
+  t.join();
+  if (!failed.empty()) {
+    throw std::runtime_error(failed);
+  }
+}
+
+// calls back when it is asked whether its constraint can be satisfied (which
+// is as the call says), or to refine it
+struct CallingUnqualifier : public Unqualifier {
+  std::function<bool(const TEnvPtr&)> asked;
+  explicit CallingUnqualifier(const std::function<bool(const TEnvPtr&)>& asked) : asked(asked) { }
+
+  bool refine(const TEnvPtr& tenv, const ConstraintPtr&, MonoTypeUnifier*, Definitions*) override { this->asked(tenv); return false; }
+  bool satisfied(const TEnvPtr&, const ConstraintPtr&, Definitions*) const override { return true; }
+  bool satisfiable(const TEnvPtr& tenv, const ConstraintPtr&, Definitions*) const override { return this->asked(tenv); }
+  void explain(const TEnvPtr&, const ConstraintPtr&, const ExprPtr&, Definitions*, annmsgs*) override { }
+  ExprPtr unqualify(const TEnvPtr&, const ConstraintPtr&, const ExprPtr& e, Definitions*) const override { return e; }
+  PolyTypePtr lookup(const std::string&) const override { return PolyTypePtr(); }
+  SymSet bindings() const override { return SymSet(); }
+  FunDeps dependencies(const ConstraintPtr&) const override { return FunDeps(); }
+};
+
+}
+
+TEST(TypeInf, AbandonedThreadWorkIsForgotten) {
+  size_t one = 0, nested = 0, after = 0;
+  std::string was, wasAfter;
+
+  onItsOwnThread([&]() {
+    sizeOf(layoutApps("AbandonOne", true, 1)[0]);
+    one = reductionWorkStats().lastCharged;
+
+    // a scope that is never left: as far as the thread knows, everything
+    // after it is nested in it, and spends its budget
+    void* frame = ::operator new(sizeof(TypeReductionWork));
+    new (frame) TypeReductionWork();
+
+    sizeOf(layoutVariant(layoutApps("AbandonNested", true, 3)));
+    nested = reductionWorkStats().lastCharged; // (no budget finished: still what it was)
+
+    was      = showWork(abandonThreadWork());
+    wasAfter = showWork(abandonThreadWork());
+
+    sizeOf(layoutVariant(layoutApps("AbandonAfter", true, 2)));
+    after = reductionWorkStats().lastCharged;
+
+    ::operator delete(frame); // (not destroyed: its frame "is gone")
+  });
+
+  EXPECT_TRUE(one > 0);
+  EXPECT_EQ(nested, one);
+  EXPECT_EQ(after, 2 * one);
+  EXPECT_EQ(was, " reductionWork typeVarSets");
+  EXPECT_EQ(wasAfter, "");
+}
+
+// the budgets and depths whose scopes a program can open itself: each is found
+// set, is put back, and is not counted below zero when its scope is left
+TEST(TypeInf, AbandonThreadWorkPutsBackEachBudgetAndDepth) {
+  std::vector<std::string> was;
+
+  onItsOwnThread([&]() {
+    const auto abandon = [&was]() {
+      was.push_back(showWork(abandonThreadWork()));
+      was.push_back(showWork(abandonThreadWork())); // (put back: nothing the second time)
+    };
+
+    { TypeReductionWork work; abandon(); }
+    { ParserSizeScope size; abandon(); }
+    { NestingDepthScope depths; abandon(); }
+    { decodeNesting a, b, c; abandon(); }
+    { decodeQuoteNesting a, b; abandon(); }
+    { ty::reflectDecodeGuard a; abandon(); }
+    abandon(); // (every scope above has been left since its depth was put back)
+
+    // and what was put back is the thread's again: a scope opened now is the
+    // outermost, and holds a budget of its own
+    {
+      TypeReductionWork work;
+      sizeOf(layoutApps("AbandonEach", true, 1)[0]);
+    }
+    was.push_back(reductionWorkStats().lastCharged > 0 ? "charged" : "not charged");
+  });
+
+  EXPECT_EQ(
+    str::cdelim(was, "|"),
+    " reductionWork typeVarSets||"
+    " parserSize||"
+    " exprDepths||"
+    " decodeNesting=3||"
+    " decodeQuoteNesting=2||"
+    " reflectDecodeNesting=1||"
+    "||"
+    "charged"
+  );
+}
+
+// released expressions are drained by the outermost destructor on the thread,
+// and one that is reached from inside the drain leaves its children on the
+// list. A drain that was abandoned was "under way" for good, and nothing
+// released on that thread afterwards was ever destroyed.
+TEST(TypeInf, AbandonThreadWorkLetsReleasedExpressionsDrainAgain) {
+  std::vector<std::string> log;
+
+  onItsOwnThread([&]() {
+    const auto la = LexicalAnnotation::null();
+
+    // 'inner' is released from inside the release of 'outer', which is inside a drain
+    const auto releaseInner = [&log](Expr* e) { log.push_back("inner released"); delete e; };
+    const auto releaseOuter = [&](Expr* e) {
+      log.push_back("drain:" + showWork(abandonThreadWork()));
+      log.push_back("again:" + showWork(abandonThreadWork()));
+      {
+        ExprPtr inner(new Var("inner", la), releaseInner);
+        ExprPtr holdsInner(new App(inner, Exprs(), la));
+        inner.reset();
+      } // (holdsInner is destroyed here: is its child released now, or left on the list?)
+      log.push_back("outer released");
+      delete e;
+    };
+
+    ExprPtr outer(new Var("outer", la), releaseOuter);
+    ExprPtr holdsOuter(new App(outer, Exprs(), la));
+    outer.reset();
+    holdsOuter.reset();
+    log.push_back("after:" + showWork(abandonThreadWork()));
+  });
+
+  const std::vector<std::string> expected = {
+    "drain: exprReleases", "again:", "inner released", "outer released", "after:"
+  };
+  EXPECT_EQ(log.size(), expected.size());
+  for (size_t i = 0; i < std::min(log.size(), expected.size()); ++i) {
+    EXPECT_EQ(log[i], expected[i]);
+  }
+}
+
+// An inference holds the budget for the constraints it refines while it asks
+// each constraint's unqualifier to refine it.
+TEST(TypeInf, AbandonThreadWorkPutsBackTheInferenceBudget) {
+  std::vector<std::string> was;
+
+  onItsOwnThread([&]() {
+    cc c;
+    c.typeEnv()->bind("AbandonRefine", UnqualifierPtr(new CallingUnqualifier([&was](const TEnvPtr&) {
+      if (was.empty()) {
+        was.push_back(showWork(abandonThreadWork()));
+        was.push_back(showWork(abandonThreadWork()));
+      }
+      return true;
+    })));
+    c.typeEnv()->bind("abandonRefined", polytype(qualtype(list(std::make_shared<Constraint>("AbandonRefine", list(primty("int")))), primty("int"))));
+
+    Definitions ds;
+    validateType(c.typeEnv(), var("abandonRefined", LexicalAnnotation::null()), &ds);
+    was.push_back(showWork(abandonThreadWork())); // (the inference has been left since)
+  });
+
+  const std::vector<std::string> expected = { " inferenceWork", "", "" };
+  EXPECT_EQ(was.size(), expected.size());
+  for (size_t i = 0; i < std::min(was.size(), expected.size()); ++i) {
+    EXPECT_EQ(was[i], expected[i]);
+  }
+}
+
+// A class that is asked whether a type has an instance remembers the type as
+// "assumed satisfiable" while it finds out, and an instance generator counts a
+// step while it is asked. Abandoned there, the class would answer the next
+// request for that type from what it had assumed. So the classes forget what
+// they remember: asked again, from inside the first request, the class works
+// the answer out again (and asks the constraint in the instance's context a
+// second time) where it would have answered from its memo.
+TEST(TypeInf, AbandonThreadWorkHasClassesForgetWhatTheyAssumed) {
+  std::vector<std::string> was;
+  size_t asked = 0;
+  bool   first = false, again = false;
+
+  onItsOwnThread([&]() {
+    cc c;
+    const ConstraintPtr request = std::make_shared<Constraint>("AbandonC", list(arrayty(primty("int"))));
+
+    c.typeEnv()->bind("AbandonCtx", UnqualifierPtr(new CallingUnqualifier([&](const TEnvPtr& tenv) {
+      if (++asked == 1) {
+        was.push_back(showWork(abandonThreadWork()));
+        was.push_back(showWork(abandonThreadWork()));
+
+        Definitions ds;
+        again = satisfiable(tenv, request, &ds);
+      }
+      return true;
+    })));
+    compile(&c, c.readModule(
+      "class AbandonC a where\n"
+      "  abandonC :: a -> int\n"
+      "instance (AbandonCtx a) => AbandonC [a] where\n"
+      "  abandonC _ = 1\n"
+    ));
+    asked = 0;
+    was.clear();
+
+    Definitions ds;
+    first = satisfiable(c.typeEnv(), request, &ds);
+    was.push_back(showWork(abandonThreadWork())); // (the steps have been left since)
+  });
+
+  // (the constraint in the context is asked about twice for each time the
+  // instance generator is: to refine it, and whether it can be satisfied)
+  EXPECT_TRUE(first);
+  EXPECT_TRUE(again);
+  EXPECT_EQ(asked, static_cast<size_t>(4));
+  const std::vector<std::string> expected = { " instanceResolutionSteps=1 resolutionsInProgress=2", "", "" };
+  EXPECT_EQ(was.size(), expected.size());
+  for (size_t i = 0; i < std::min(was.size(), expected.size()); ++i) {
+    EXPECT_EQ(was[i], expected[i]);
+  }
+}
+
+// An instance generator whose context asks about a larger type than its head
+// counts a step that "grew", against a bound on how many may. The count is put
+// back with the steps, and the steps that are then left count no lower than
+// zero.
+TEST(TypeInf, AbandonThreadWorkPutsBackInstanceStepsThatGrew) {
+  std::vector<std::string> was;
+
+  onItsOwnThread([&]() {
+    cc c;
+    size_t asked = 0;
+    c.typeEnv()->bind("AbandonGrowCtx", UnqualifierPtr(new CallingUnqualifier([&](const TEnvPtr&) {
+      // asked twice for each step (to refine, and whether it can be satisfied):
+      // for 'AbandonGrow int', then for the 'AbandonGrow [int]' in its context,
+      // which is where the resolution is stopped
+      if (++asked == 3) {
+        was.push_back(showWork(abandonThreadWork()));
+        was.push_back(showWork(abandonThreadWork()));
+      }
+      return asked < 3;
+    })));
+    compile(&c, c.readModule(
+      "class AbandonGrow a where\n"
+      "  abandonGrow :: a -> int\n"
+      "instance (AbandonGrowCtx a, AbandonGrow [a]) => AbandonGrow a where\n"
+      "  abandonGrow _ = 1\n"
+    ));
+    asked = 0;
+    was.clear();
+
+    Definitions ds;
+    was.push_back(satisfiable(c.typeEnv(), std::make_shared<Constraint>("AbandonGrow", list(primty("int"))), &ds) ? "satisfiable" : "not satisfiable");
+    was.push_back(showWork(abandonThreadWork())); // (the steps have been left since)
+  });
+
+  EXPECT_EQ(
+    str::cdelim(was, "|"),
+    " instanceResolutionSteps=2 instanceResolutionGrowthSteps=1 resolutionsInProgress=4||not satisfiable|"
+  );
 }
 
 // A binder that binds a name being substituted for hides it in its body. The

@@ -904,7 +904,8 @@ public:
     }
     *depth += levels;
   }
-  ~nestingGuard() { *depth -= levels; }
+  // (not below zero: abandonThreadWork may have put the depth back since)
+  ~nestingGuard() { *depth = *depth > levels ? *depth - levels : 0; }
 
   nestingGuard(const nestingGuard&) = delete;
   nestingGuard& operator=(const nestingGuard&) = delete;
@@ -3208,6 +3209,19 @@ TypeReductionWork::~TypeReductionWork() {
     reductionWorkCharged.lastCharged = maxReductionWork - this->work;
     reductionWorkCharged.maxCharged  = std::max(reductionWorkCharged.maxCharged, reductionWorkCharged.lastCharged);
   }
+}
+
+// (see abandonThreadWork, in lang/threadwork.H)
+void abandonTypeWork(AbandonedThreadWork* was) {
+  was->reductionWork    = reductionWork != nullptr;
+  was->typeVarSets      = typeVarSetBudget != nullptr;
+  was->reductionNesting = reductionNestingDepth;
+  was->layoutNesting    = layoutNestingDepth;
+
+  reductionWork         = nullptr;
+  typeVarSetBudget      = nullptr;
+  reductionNestingDepth = 0;
+  layoutNestingDepth    = 0;
 }
 
 [[noreturn]] static void throwReductionWorkExhausted(const MonoType* app) {

@@ -126,9 +126,15 @@ namespace {
       ++resolutionsInProgress;
     }
     ~InstanceResolutionStep() {
-      --resolutionsInProgress;
-      instanceResolutionSizes.pop_back();
-      if (this->grew) {
+      // (none of these below what is there: abandonThreadWork may have put
+      // them back since this step was entered)
+      if (resolutionsInProgress > 0) {
+        --resolutionsInProgress;
+      }
+      if (!instanceResolutionSizes.empty()) {
+        instanceResolutionSizes.pop_back();
+      }
+      if (this->grew && instanceResolutionGrowthSteps > 0) {
         --instanceResolutionGrowthSteps;
       }
     }
@@ -152,7 +158,9 @@ namespace {
       ++resolutionsInProgress;
     }
     ~ProvisionalMemo() {
-      --resolutionsInProgress;
+      if (resolutionsInProgress > 0) { // (see ~InstanceResolutionStep)
+        --resolutionsInProgress;
+      }
       if (std::uncaught_exceptions() > this->unwinding) {
         try {
           this->memo.insert(this->mts, false);
@@ -335,6 +343,24 @@ namespace {
 }
 
 void TClass::forgetResolutions() {
+  ++instanceGeneration;
+}
+
+// (see abandonThreadWork, in lang/threadwork.H: no resolution is in progress
+// on this thread any more, and a class that was in the middle of one still has
+// the type it was asked about memoized as "assumed satisfiable", which the next
+// request would take for an answer -- so what the classes remember is
+// forgotten, as it is when an instance is defined. Which class it was is not
+// known here, and the count is the process's: every class of every compiler
+// in the process derives again what it had memoized, on every call.)
+void abandonInstanceResolution(AbandonedThreadWork* was) {
+  was->instanceResolutionSteps       = instanceResolutionSizes.size();
+  was->instanceResolutionGrowthSteps = instanceResolutionGrowthSteps;
+  was->resolutionsInProgress         = resolutionsInProgress;
+
+  instanceResolutionSizes.clear();
+  instanceResolutionGrowthSteps = 0;
+  resolutionsInProgress         = 0;
   ++instanceGeneration;
 }
 

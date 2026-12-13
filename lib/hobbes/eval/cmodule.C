@@ -72,6 +72,26 @@ void popModuleDir() {
     modulePaths().resize(modulePaths().size() - 1);
 }
 
+// how many of the directories at the end of that list are there for an import
+// that is under way on this thread (see 'compile' for an import, below): the
+// rest are the ones that the program put there, to stay
+static thread_local size_t importDirsUnderWay = 0;
+
+// (see abandonThreadWork, in lang/threadwork.H: an import that was abandoned
+// left the directory of the file that made it in front of every other, and
+// every later import on the thread was looked for there first. The count is of
+// directories and does not say which: if the program pushes one of its own
+// while an import is under way, that one is at the end and is what is taken
+// out. And an import abandoned after its directory was pushed and before it
+// was counted, two statements apart in 'compile' below, leaves it.)
+void abandonImports(AbandonedThreadWork* was) {
+  was->importDirectories = importDirsUnderWay;
+
+  ModulePaths& mps = modulePaths();
+  mps.resize(mps.size() - std::min(mps.size(), importDirsUnderWay));
+  importDirsUnderWay = 0;
+}
+
 // import a "module" from a path spec (A.B.C => [.|$MODULEPATH]/A/B/C.*)
 void import(cc *e, const std::string &mname) {
   for (size_t p = modulePaths().size(); p > 0; --p) {
@@ -440,12 +460,21 @@ void compile(const ModulePtr &m, cc *e, const InstanceDef *id) {
 
 // compile import statements
 void compile(const ModulePtr &, cc *e, const MImport *mimp) {
+  // (popped only if it is still counted: abandonThreadWork takes the
+  // directories of the imports under way off the list itself)
+  const auto done = []() {
+    if (importDirsUnderWay > 0) {
+      --importDirsUnderWay;
+      popModuleDir();
+    }
+  };
   pushModuleDir(mimp->path());
+  ++importDirsUnderWay;
   try {
     import(e, mimp->name());
-    popModuleDir();
+    done();
   } catch (std::exception &) {
-    popModuleDir();
+    done();
     throw;
   }
 }

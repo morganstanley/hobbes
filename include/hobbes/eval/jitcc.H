@@ -97,6 +97,17 @@ public:
   void bindScope(const std::string& vn, llvm::Value* v);
   void popScope();
   size_t scopeDepth() const;
+
+  // For the thread that was generating code here when it left by longjmp (see
+  // cc::abandonInterruptedWork): back to the one scope that there is when
+  // nothing is being compiled, to looking names up in it, and to writing
+  // instructions where nothing reads them. What was being generated is not
+  // undone -- see there. (Called while a compilation is live on this compiler
+  // and carries on, it has closed that compilation's scopes under it: closing
+  // them again is harmless, but what it compiles next is looked up without
+  // them.)
+  void abandonInterruptedWork();
+
   bool   boundInScope(const std::string& vn) const; // in the innermost scope only
   void   unbindScope(const std::string& vn);        // from the innermost scope only
 

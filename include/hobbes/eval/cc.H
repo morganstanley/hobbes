@@ -202,6 +202,52 @@ public:
   LetRec::Bindings drainDefs;
   str::seq drainTypeBindings; // names the current batch gave types to (undone if it fails)
   void drainUnqualifyDefs(const Definitions &ds);
+
+  // For the thread that was compiling in this compiler when it left the
+  // library by longjmp (see abandonThreadWork, in lang/threadwork.H). Call it
+  // on that thread, with nothing of this compiler's running on it: it takes
+  // the compiler's lock, which the abandoned frames may still hold, and only
+  // the thread that held it can take it again -- any other thread waits for
+  // good.
+  //
+  // Put back:
+  //  * the batch of definitions that was being typed is dropped, as it is when
+  //    typing it fails. Without this the compiler still takes itself to be in
+  //    the middle of that batch, and every later definition is added to it
+  //    and never compiled.
+  //  * the scopes of local variables that the functions being generated had
+  //    opened are closed, and looking names up in local scopes is switched
+  //    back on. Without this a later expression that used the name of an
+  //    argument of an abandoned function was compiled to read that argument.
+  //  * instructions are written where nothing reads them again, and not into
+  //    the function that was being generated.
+  //
+  // Not put back, because only the abandoned frames knew of it (an exception
+  // thrown from the same place undoes all of this, from a list that is in the
+  // frame that was abandoned):
+  //  * each function that was being generated is still in the module that the
+  //    next function is added to. If one has a block with no terminator,
+  //    compiling that module fails or crashes in LLVM, and that is the module
+  //    of whatever is compiled next.
+  //  * the names of those functions are still bound to them: in the scope they
+  //    were compiled in, which for a definition is the outermost one, that is
+  //    never closed, and among the global declarations. So such a name counts
+  //    as defined (hasValueBinding), can't be defined again, and an expression
+  //    that uses it is compiled to call the function that was never finished.
+  //  * the expressions of the definitions being compiled stay recorded for
+  //    inlining, under those names.
+  //  * a global whose initializer was interrupted has its storage, its symbol
+  //    and its type as far as the code generator knows, and no value; the
+  //    type environment may not have it at all.
+  //  * names that the batch had already given types to, and that the abandoned
+  //    frame alone knew of, keep their types; whether they have values is as
+  //    above.
+  // So this compiler is only known to be good afterwards if the thread was not
+  // generating code when it left (not inside jitcc's compileFunctions or
+  // defineGlobal), and nothing here can tell whether it was. After an
+  // interrupt, the only way to be sure of a compiler is to make another.
+  void abandonInterruptedWork();
+
   void unsweetenDefs(const Definitions &ds);
 
   // compile an expression and associate it with a name

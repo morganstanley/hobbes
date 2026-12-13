@@ -243,14 +243,54 @@ char** completions(const char* pfx, int start, int) {
 // allow expression evaluation to be interrupted
 static bool terminating = false;
 static sigjmp_buf continueInterrupt;
+static size_t     interruptedRegion = 0; // the memory region that evaluation starts in
+static sigset_t   interruptibleMask;     // the signals blocked while a line is evaluated
 [[noreturn]] void interruptEval(int) {
   siglongjmp(continueInterrupt, 42);
 }
 class interruption_error : public std::exception { };
+
+// where the jump lands: SIGINT is blocked here (see installInterruptHandler),
+// and is unblocked however this is left -- putting the compiler back can throw,
+// and the next line would otherwise have taken "SIGINT blocked" for the mask
+// to evaluate under, with no way left to interrupt anything
+static void putBackInterruptedWork() {
+  struct Unblock {
+    ~Unblock() { pthread_sigmask(SIG_SETMASK, &interruptibleMask, nullptr); }
+  } unblock;
+
+  hobbes::abandonThreadWork();
+  if (eval != nullptr) {
+    eval->abandonInterruptedWork();
+  }
+  hobbes::setThreadRegion(interruptedRegion);
+}
+
 void installInterruptHandler() {
+  interruptedRegion = hobbes::setThreadRegion(0);
+  hobbes::setThreadRegion(interruptedRegion);
+
+  // the jump lands with the signals blocked that were blocked here, so with
+  // SIGINT blocked: a second interrupt waits until what the first one left has
+  // been put back (it used to be deliverable at once, and one that arrived
+  // while the compiler was dropping its batch of definitions started that
+  // again from inside itself)
+  sigset_t interrupt;
+  sigemptyset(&interrupt);
+  sigaddset(&interrupt, SIGINT);
+  pthread_sigmask(SIG_BLOCK, &interrupt, &interruptibleMask);
+
   if (sigsetjmp(continueInterrupt,1) == 0) {
     signal(SIGINT, &interruptEval);
+    pthread_sigmask(SIG_SETMASK, &interruptibleMask, nullptr);
   } else if (!terminating) {
+    // the jump here ran no destructors: whatever the library was keeping track
+    // of on this thread for the work that was interrupted is still set, the
+    // compiler is still in the middle of what it was compiling, and if a
+    // global was being initialized the thread is still allocating in the
+    // region for globals, which is the one that would be reset after this line
+    // (nothing in this frame is used: it returned before the jump)
+    putBackInterruptedWork();
     throw interruption_error();
   } else {
     exit(-1);

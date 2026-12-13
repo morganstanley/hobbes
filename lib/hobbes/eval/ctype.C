@@ -112,6 +112,12 @@ static const unsigned int maxTranslateNesting = 1000;
 
 static thread_local unsigned int translateNestingDepth = 0;
 
+// (see abandonThreadWork, in lang/threadwork.H)
+void abandonTranslationWork(AbandonedThreadWork* was) {
+  was->translationNesting = translateNestingDepth;
+  translateNestingDepth   = 0;
+}
+
 namespace {
 class translateNesting {
 public:
@@ -130,7 +136,8 @@ public:
     }
     ++translateNestingDepth;
   }
-  ~translateNesting() { --translateNestingDepth; }
+  // (not below zero: abandonThreadWork may have put the depth back since)
+  ~translateNesting() { if (translateNestingDepth > 0) { --translateNestingDepth; } }
 
   translateNesting(const translateNesting&) = delete;
   translateNesting& operator=(const translateNesting&) = delete;
