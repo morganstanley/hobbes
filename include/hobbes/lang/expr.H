@@ -1519,6 +1519,13 @@ void decode(ExprPtr*,       std::istream&);
 void encode(const ExprPtr&, std::vector<uint8_t>*);
 void decode(const std::vector<uint8_t>&, ExprPtr*);
 
+// what identifies an expression inside a type: a key written from its
+// structure (not from how it prints, and not from the types annotated on it),
+// with the types that it ascribes, which the key names by address and so only
+// means something while they are held, and whether any of those types has
+// constraints (see lang/expr.C)
+void exprIdentity(const ExprPtr&, std::string* key, MonoTypes* ascribed, bool* constrained);
+
 // determine whether or not an expression is fully annotated everywhere with a singular type
 bool hasSingularType(const ExprPtr&);
 

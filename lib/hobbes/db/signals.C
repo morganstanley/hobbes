@@ -342,9 +342,9 @@ ExprPtr sigFileExpr(const ExprPtr& e) {
 
 // The file's structure is taken from the type of its signals (sty), not from
 // what is annotated on the file expression: that expression comes out of a
-// type, where it is shared by everyone who writes one that prints the same
-// (TExpr::make), so it may have been typed for another program, or (read from
-// a type description) not typed at all.
+// type, where it is the type's own copy, shared by everyone who writes the
+// same expression (TExpr::make), so it may not be typed at all, or (by a
+// TypeOf constraint) typed for another program.
 MonoTypePtr sigFnType(const MonoTypePtr& sty, const std::string& fn, const ExprPtr& db) {
   if (const Record* frec = signalRecord(sty)) {
     return functy(list(injFileReferences(frec->member(fn), db)), primty("bool"));
