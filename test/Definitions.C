@@ -1,6 +1,10 @@
 
 #include <hobbes/hobbes.H>
 #include "test.H"
+#include <fstream>
+#include <thread>
+#include <sys/stat.h>
+#include <unistd.h>
 
 using namespace hobbes;
 static cc& c() { static __thread cc* x = nullptr; if (x == nullptr) { x = new cc(); } return *x; }
@@ -58,3 +62,108 @@ TEST(Definitions, StructsWithFns) {
   EXPECT_EQ(c().compileFn<int()>("sum(prof.x)")(), 6);
 }
 
+
+// A compiler that is in the middle of typing a batch of definitions adds every
+// definition it is given to the batch, for whoever is draining it to compile.
+// A thread that left the compiler there without unwinding (hi, interrupted)
+// left it that way for good: nothing defined afterwards was ever compiled.
+// cc::abandonInterruptedWork drops the batch, as a failure to type it does.
+// (Nothing jumps here, and no signal is sent: the compiler is put in the
+// state that the abandoned frame would have left it in.)
+TEST(Definitions, AbandonedDefinitionBatchIsDropped) {
+  cc c;
+  const auto la = LexicalAnnotation::null();
+
+  c.drainingDefs = true;
+  c.drainDefs.push_back(LetRec::Binding("abandonedDef", constant(static_cast<int>(1), la)));
+  c.typeEnv()->bind("abandonedDef", polytype(primty("int")));
+  c.drainTypeBindings.push_back("abandonedDef");
+
+  c.abandonInterruptedWork();
+  EXPECT_TRUE(!c.drainingDefs);
+  EXPECT_TRUE(c.drainDefs.empty());
+  EXPECT_TRUE(c.drainTypeBindings.empty());
+  EXPECT_TRUE(!c.typeEnv()->hasBinding("abandonedDef"));
+
+  // the name can be defined, and what is defined now is compiled
+  c.define("abandonedDef", "20");
+  c.define("afterAbandonedDef", "abandonedDef + 22");
+  EXPECT_EQ(c.compileFn<int()>("afterAbandonedDef")(), 42);
+}
+
+// An import puts the directory of the file that makes it in front of the
+// directories that modules are looked for in, for as long as it runs, and a
+// thread that left an import without unwinding left it there: every later
+// import on the thread was looked for in that directory first.
+// abandonThreadWork takes the directories of the imports under way back out,
+// and leaves the ones that the program put there itself.
+//
+// Nothing jumps here. The imported module calls back into the test while it is
+// being compiled, the call is where the thread "is abandoned", and the import
+// is then left in the ordinary way.
+namespace {
+cc*                 importingCC = nullptr;
+AbandonedThreadWork importsWere, importsWereAfter;
+std::string         importAfterAbandon;
+
+int abandonImportsUnderWay() {
+  importsWere      = abandonThreadWork();
+  importsWereAfter = abandonThreadWork();
+
+  // a module that is only in the importing file's directory can't be found now
+  try {
+    import(importingCC, "abandonimportother");
+    importAfterAbandon = "found";
+  } catch (std::exception& ex) {
+    importAfterAbandon = ex.what();
+  }
+  return 1;
+}
+}
+
+TEST(Definitions, AbandonedImportsLeaveNoDirectoryBehind) {
+  const std::string dir  = "/tmp/hobbes-abandon-import." + str::from(getpid());
+  const std::string kept = dir + "/kept";
+  ::mkdir(dir.c_str(), 0700);
+  ::mkdir(kept.c_str(), 0700);
+  { std::ofstream f((dir + "/abandonimportouter.hob").c_str()); f << "import abandonimportinner\n"; }
+  { std::ofstream f((dir + "/abandonimportinner.hob").c_str()); f << "abandonImportCalled = abandonImportsUnderWay()\n"; }
+  { std::ofstream f((dir + "/abandonimportother.hob").c_str()); f << "abandonImportOther = 1\n"; }
+  { std::ofstream f((kept + "/abandonimportkept.hob").c_str()); f << "abandonImportKept = 42\n"; }
+
+  std::string failed;
+  int         keptValue = 0;
+  size_t      afterImport = 1;
+  std::thread t([&]() {
+    try {
+      cc c;
+      importingCC = &c;
+      c.bind("abandonImportsUnderWay", &abandonImportsUnderWay);
+
+      pushModuleDir(kept); // (the program's own, to stay)
+      compile(&c, c.readModuleFile(dir + "/abandonimportouter.hob"));
+      afterImport = abandonThreadWork().importDirectories; // (the import has been left since)
+
+      compile(&c, c.readModule("import abandonimportkept\n"));
+      keptValue = c.compileFn<int()>("abandonImportKept")();
+    } catch (std::exception& ex) {
+      failed = ex.what();
+    }
+    importingCC = nullptr;
+  });
+  t.join();
+
+  ::unlink((dir + "/abandonimportouter.hob").c_str());
+  ::unlink((dir + "/abandonimportinner.hob").c_str());
+  ::unlink((dir + "/abandonimportother.hob").c_str());
+  ::unlink((kept + "/abandonimportkept.hob").c_str());
+  ::rmdir(kept.c_str());
+  ::rmdir(dir.c_str());
+
+  EXPECT_EQ(failed, "");
+  EXPECT_EQ(importsWere.importDirectories, static_cast<size_t>(1));
+  EXPECT_EQ(importsWereAfter.importDirectories, static_cast<size_t>(0));
+  EXPECT_EQ(importAfterAbandon, "No such module to load: abandonimportother");
+  EXPECT_EQ(afterImport, static_cast<size_t>(0));
+  EXPECT_EQ(keptValue, 42);
+}

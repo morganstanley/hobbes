@@ -574,3 +574,49 @@ TEST(Codegen, TypeTranslationAtTheNestingBoundFitsOnASmallStack) {
     EXPECT_TRUE(translateOnASmallStack(ty).find(refused) != std::string::npos);
   }
 }
+
+// The code generator opens a scope for the arguments of each function it
+// compiles, and writes the function's instructions through one builder. A
+// thread that left it there without unwinding (hi, interrupted) left the
+// scopes open -- a later expression that used the name of an argument of an
+// abandoned function was compiled to read that argument, since local scopes
+// are looked in before the globals -- and left the builder writing into the
+// abandoned function. jitcc::abandonInterruptedWork closes the scopes and
+// points the builder at a block that belongs to no function. (Nothing jumps
+// here, and no signal is sent: the scopes are opened and the builder moved as
+// the abandoned frames would have left them.)
+TEST(Codegen, AbandonedCodeGenerationScopesAreClosed) {
+  hlock _;
+  cc c;
+  jitcc j(c.typeEnv());
+  EXPECT_EQ(j.scopeDepth(), static_cast<size_t>(1));
+
+  llvm::Function* f = j.allocFunction("abandonedFn", MonoTypes(), primty("unit"));
+  EXPECT_TRUE(f != nullptr);
+  llvm::BasicBlock* body = withContext([&](llvm::LLVMContext& ctx) {
+    llvm::BasicBlock* bb = llvm::BasicBlock::Create(ctx, "entry", f);
+    j.builder()->SetInsertPoint(bb);
+    return bb;
+  });
+  j.pushScope();
+  j.bindScope("abandonedArg", f);
+  j.pushScope();
+  EXPECT_EQ(j.scopeDepth(), static_cast<size_t>(3));
+
+  EXPECT_TRUE(j.isDefined("abandonedArg"));
+
+  j.abandonInterruptedWork();
+  EXPECT_EQ(j.scopeDepth(), static_cast<size_t>(1));
+  EXPECT_TRUE(!j.isDefined("abandonedArg"));
+
+  // a compilation that was live, and carries on, closes its scopes again: the
+  // one that globals are bound in stays
+  j.popScope();
+  j.popScope();
+  EXPECT_EQ(j.scopeDepth(), static_cast<size_t>(1));
+
+  llvm::BasicBlock* at = j.builder()->GetInsertBlock();
+  EXPECT_TRUE(at != nullptr);
+  EXPECT_TRUE(at != body);
+  EXPECT_TRUE(at->getParent() == nullptr);
+}

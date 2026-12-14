@@ -427,7 +427,10 @@ public:
   void pushScope() { vtenv.emplace_back(); }
 
   /// Destroys the inner scope
-  void popScope() { vtenv.pop_back(); }
+  // (never the first one, that the globals of a module are bound in: a
+  // compilation that jitcc::abandonInterruptedWork closed the scopes of, and
+  // that then carries on, closes them again)
+  void popScope() { if (vtenv.size() > 1) { vtenv.pop_back(); } }
 
   /// How many scopes are open
   [[nodiscard]] size_t depth() const { return vtenv.size(); }
@@ -1456,7 +1459,9 @@ void jitcc::bindScope(const std::string& vn, llvm::Value* v) {
 }
 
 void jitcc::popScope() {
-  this->vtenv.pop_back();
+  if (this->vtenv.size() > 1) { // (see VTEnv::popScope, above)
+    this->vtenv.pop_back();
+  }
 }
 
 size_t jitcc::scopeDepth() const {
@@ -1686,6 +1691,28 @@ void jitcc::unsafeCompileFunctions(UCFS* ufs) {
   }
 
   rollback.armed = false;
+}
+
+void jitcc::abandonInterruptedWork() {
+  // the scopes of the functions that were being compiled hold their arguments,
+  // and a name is looked for there before it is looked for among the globals:
+  // left open, a later expression that used one of those names would have been
+  // compiled to read an argument of a function that it is not in
+  while (this->scopeDepth() > 1) {
+    this->popScope();
+  }
+
+  // (an expression that was being compiled at global scope had switched the
+  // local scopes off, for every expression after it)
+  this->ignoreLocalScope = false;
+
+  // the builder was writing into the function that was being generated. The
+  // block that it was to go back to was known to the abandoned frame alone, but
+  // between compilations it is always the one made with the builder, that
+  // belongs to no function: so another of those
+  withContext([this](llvm::LLVMContext& c) {
+    this->builder()->SetInsertPoint(llvm::BasicBlock::Create(c, "dummy"));
+  });
 }
 
 void jitcc::restoreInsertPoint(llvm::BasicBlock* ibb) {

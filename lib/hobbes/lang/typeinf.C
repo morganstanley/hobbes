@@ -256,7 +256,8 @@ struct inferenceDepthGuard {
     }
     ++inferenceDepth;
   }
-  ~inferenceDepthGuard() { --inferenceDepth; }
+  // (not below zero: abandonThreadWork may have put the depth back since)
+  ~inferenceDepthGuard() { if (inferenceDepth > 0) { --inferenceDepth; } }
   inferenceDepthGuard(const inferenceDepthGuard&) = delete;
   inferenceDepthGuard& operator=(const inferenceDepthGuard&) = delete;
 };
@@ -753,6 +754,15 @@ private:
   size_t work;
   bool   outermost;
 };
+}
+
+// (see abandonThreadWork, in lang/threadwork.H)
+void abandonInferenceWork(AbandonedThreadWork* was) {
+  was->inferenceWork    = inferenceRefineWork != nullptr;
+  was->inferenceNesting = inferenceDepth;
+
+  inferenceRefineWork = nullptr;
+  inferenceDepth      = 0;
 }
 
 static void spendInferenceRefineWork(size_t n) {

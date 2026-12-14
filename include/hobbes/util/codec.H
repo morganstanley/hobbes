@@ -148,7 +148,9 @@ public:
     }
     ++decodeNestingDepth;
   }
-  ~decodeNesting() { --decodeNestingDepth; }
+  // (not below zero: abandonThreadWork, in lang/threadwork.H, may have put the
+  // depth back since)
+  ~decodeNesting() { if (decodeNestingDepth > 0) { --decodeNestingDepth; } }
 
   decodeNesting(const decodeNesting&) = delete;
   decodeNesting& operator=(const decodeNesting&) = delete;
@@ -182,7 +184,7 @@ public:
     }
     ++decodeQuoteNestingDepth;
   }
-  ~decodeQuoteNesting() { --decodeQuoteNestingDepth; }
+  ~decodeQuoteNesting() { if (decodeQuoteNestingDepth > 0) { --decodeQuoteNestingDepth; } }
 
   decodeQuoteNesting(const decodeQuoteNesting&) = delete;
   decodeQuoteNesting& operator=(const decodeQuoteNesting&) = delete;

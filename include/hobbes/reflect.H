@@ -1385,7 +1385,9 @@ public:
   // guarded traversal (see above); safe to call more than once
   void release() {
     if (this->held) {
-      --reflectDecodeDepth;
+      if (reflectDecodeDepth > 0) { // (hobbes::abandonThreadWork may have put it back since)
+        --reflectDecodeDepth;
+      }
       this->held = false;
     }
   }

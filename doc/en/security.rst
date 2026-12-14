@@ -500,6 +500,87 @@ What that does not bound:
   exception: a bound reached there is a constraint that does not hold, and
   not an error of its own.
 
+The scopes that hold these budgets, and the depths counted against the
+nesting bounds above, are kept per thread and put back by destructors. ``hi``
+leaves whatever is running when it is interrupted (Ctrl-C) with ``longjmp``
+out of the signal handler, which runs none: the thread was left pointing at a
+budget in a stack frame that was gone, which the next layout, reduction,
+inference or parse counted its work down in, and at depths that were never
+given back. ``hi`` now does three things where the jump lands, with SIGINT
+blocked until they are done (a second interrupt used to be deliverable in the
+middle of them):
+
+* It calls ``hobbes::abandonThreadWork`` (``hobbes/lang/threadwork.H``), which
+  puts back what the library keeps per thread for work under way: the budgets
+  for reduction work, type variable sets, inference and parser size; the
+  nesting depths of layout, reduction, translation, inference and the three
+  decoders; the depths that expression nesting had remembered, and the drain
+  of released expressions; the steps of an instance resolution; and the
+  directories that imports under way had put in front of the module search
+  path (an interrupted import left its file's directory there, and every later
+  import was looked for in it first). It returns which of them were set. It
+  also has the type classes forget what they had memoized, since a resolution
+  that was interrupted leaves a type "assumed satisfiable": that is every
+  class of every compiler in the process, as when an instance is defined.
+* It calls ``cc::abandonInterruptedWork`` on its compiler, which drops the
+  batch of definitions that was being typed (the compiler otherwise took
+  itself to be in the middle of that batch for good, and compiled no later
+  definition), closes the scopes of local variables that the functions being
+  generated had opened (a later expression that used the name of an argument
+  of one of them was otherwise compiled to read that argument), switches
+  local scopes back on if an expression was being compiled at global scope,
+  and points the instruction builder away from the function that was being
+  generated.
+* It puts the thread back in the memory region it was in: a global's
+  initializer runs in the region that globals are kept in, and interrupted
+  there, the thread stayed in it, and the reset that follows every line freed
+  the globals.
+
+That does not make the jump safe, and this is not a complete list of what it
+leaves:
+
+* The compiler's code generation is not undone, because only the abandoned
+  frames knew what to undo. Each function that was being generated is still in
+  the module that the next one is added to; if it has a block with no
+  terminator, compiling that module fails or crashes in LLVM, and that is the
+  module of whatever is compiled next. Its name is still bound to it, in the
+  outermost scope if it was a definition and among the global declarations:
+  the name counts as defined, cannot be defined again, and an expression that
+  uses it is compiled to call a function that was never finished. A global
+  whose initializer was interrupted has storage, a symbol and a type as far
+  as the code generator knows, and no value. Expressions recorded for inlining
+  stay recorded under those names. The compiler is only known to be good
+  afterwards if the interrupt landed outside code generation, and nothing
+  tells ``hi`` whether it did.
+* What the abandoned frames held is not released: memory, and locks. The
+  locks on the compiler, the parser and the LLVM context are recursive, so
+  the interrupted thread can take them again and another thread never can. A
+  lock that is not recursive stays held if the thread was inside it, and the
+  thread itself then stops at it: the allocator's, the ones inside LLVM's JIT,
+  the one on a network connection's requests. If LLVM's JIT was linking, what
+  it was in the middle of is left as it was.
+* A parse that was interrupted is left under way: its buffers, the path that
+  it resolves the imports it reads against, the file that positions are
+  reported against, and the memory that parses release between them, which is
+  then never released.
+* Per-thread state of network requests and event dispatch is not put back
+  (``hi`` does not evaluate a line inside either).
+* The jump itself: ``hi`` calls ``sigsetjmp`` in a function that returns
+  before the line is evaluated, so the jump lands in a frame that no longer
+  exists, which C does not define. The handler stays installed after the line
+  has finished, so an interrupt at the prompt jumps to the buffer of a line
+  that is over. SIGINT is not blocked on any other thread, so with
+  ``HOBBES_COMPILE_THREADS`` set it can be delivered to one of LLVM's compile
+  threads, which then jumps to the main thread's buffer; and while the main
+  thread has it blocked to put things back, a SIGINT sent to the process can
+  only be delivered to one of those threads. Blocking SIGINT in the threads
+  that the library starts would close that, and is not done. And the code that
+  runs after the jump allocates, though the handler may have interrupted the
+  allocator.
+
+An embedding program that leaves the library the same way has the same to do,
+and the same left over.
+
 A refusal is an exception, and ``isUnit`` lets it through. It used to take
 any failure to size a type as "not unit", and whether a type can be sized
 within a bound is not a function of the type: a sizing that runs out has

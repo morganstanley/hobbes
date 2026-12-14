@@ -2,6 +2,7 @@
 #ifndef HOBBES_LANG_TYPE_HPP_INCLUDED
 #define HOBBES_LANG_TYPE_HPP_INCLUDED
 
+#include <hobbes/lang/threadwork.H>
 #include <hobbes/util/array.H>
 #include <hobbes/util/hash.H>
 #include <hobbes/util/lannotation.H>
@@ -207,7 +208,8 @@ ReductionWorkStats reductionWorkStats();
 // interruptEval in bin/hi/main.C) leaves the thread pointing at a frame that
 // is gone, and later scopes on that thread take themselves to be inside it.
 // That was so of a reduction or a decode, and is now so of every layout and
-// translation.
+// translation. A thread that has been left that way calls abandonThreadWork
+// (lang/threadwork.H) before it uses the library again, as 'hi' does.
 class TypeReductionWork {
 public:
   TypeReductionWork();
