@@ -758,16 +758,25 @@ class TExpr : public MonoTypeCase<TExpr> {
 public:
   void show(std::ostream&) const override;
 
+  // The type's own copy of the expression, which nobody else wrote and which
+  // is made without the types that inference annotates. It is the same
+  // object whoever asks, in any compiler, so what is annotated on it is not
+  // to be compiled from: it is typed (in a copy) where it is used. The one
+  // thing that writes to it is TypeOf (lang/preds/typeof.C), which infers its
+  // type in place: that annotates every node (also when the inference fails
+  // part-way), and rewrites a type that the expression ascribes if it has
+  // type variables. See TExpr::make.
   const ExprPtr& expr() const;
 
   static const int type_case_id = 14;
 
   static MonoTypePtr make(const ExprPtr&);
 private:
-  ExprPtr e;
-  
+  ExprPtr   e;
+  MonoTypes ascribed; // (held, not read: see TExpr::make)
+
   friend class MonoType;
-  TExpr(const ExprPtr&);
+  TExpr(const ExprPtr&, const MonoTypes&);
 };
 
 template <typename Case>

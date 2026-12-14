@@ -213,7 +213,11 @@ struct encodeCtorForm : public switchType<std::string> {
   }
 
   std::string with(const TExpr* v) const override {
-    return "expr:" + show(v);
+    // two of these unify only if they are the same type, and what they print
+    // as does not say that they are (see TExpr::make): this form has to be
+    // different for different expressions, which the type's address is for
+    // the types held while they are unified
+    return "expr:" + str::from(reinterpret_cast<uintptr_t>(v));
   }
 };
 
@@ -313,7 +317,14 @@ const char* unify_type_mismatch::what() const noexcept {
       // one attempt, whose result every later call and every copy reports
       m.done = true;
       try {
-        m.text = std::string(m.prefix) + show(m.lhs) + " != " + show(m.rhs);
+        const std::string lhs = show(m.lhs);
+        const std::string rhs = show(m.rhs);
+        m.text = std::string(m.prefix) + lhs + " != " + rhs;
+        if (lhs == rhs && is<TExpr>(m.lhs) != nullptr && is<TExpr>(m.rhs) != nullptr) {
+          // (two expressions in types: '1' and '1.0', a variable named 'a.b'
+          // and the field 'b' of 'a')
+          m.text += " (different types that print alike)";
+        }
         unifyMismatchMessagesRendered.fetch_add(1, std::memory_order_relaxed);
       } catch (...) {
         m.failed = true;
@@ -484,8 +495,13 @@ struct substituteInto : public switchTyFn {
 
   MonoTypePtr with(const TExpr* v) const override {
     markVisited mv(this->uty);
-    ExprPtr e = substitute(this->s, v->expr());
-    return MonoTypePtr(TExpr::make(e));
+
+    // (Not reached: such a type has no free variables as far as substitution
+    // is concerned, whatever types its expression ascribes, so substitute()
+    // returns it as it is before getting here. If it were reached, there
+    // would be nothing to do but that -- the expression belongs to the type,
+    // and to everyone who has that type, and is not to be written into.)
+    return TExpr::make(v->expr());
   }
 };
 

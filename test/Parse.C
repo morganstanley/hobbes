@@ -154,13 +154,13 @@ TEST(Parse, PatternsBindingTooManyNamesAreRejected) {
 
 TEST(Parse, DeepQuotedExpressionsAreRejected) {
   // a quoted expression is folded into a type as it is parsed, and making
-  // that type prints the expression (TExpr::make interns it by its printed
-  // form) -- one stack frame per level, before the parse has returned
-  // anything the nesting bound could be checked on. That holds wherever a
-  // quote may appear: as an expression, and as a type in a module's type
-  // definition. The quote's expression is now bounded before the type is
-  // made; an unfixed build crashes in show() here rather than failing the
-  // test.
+  // that type walks the expression (TExpr::make interns it by its structure,
+  // and used to by printing it) -- one stack frame per level, before the
+  // parse has returned anything the nesting bound could be checked on. That
+  // holds wherever a quote may appear: as an expression, and as a type in a
+  // module's type definition. The quote's expression is now bounded before
+  // the type is made; an unfixed build crashes in that walk here rather than
+  // failing the test.
   std::string chain = "N";
   for (size_t i = 0; i < 150000; ++i) {
     chain += "<N";
@@ -1374,14 +1374,22 @@ TEST(Parse, KnownTypesAreMeasuredOnceForARead) {
     EXPECT_EQ(nestingTermsMeasured(), w3);
 
     // a type that quotes an expression is not remembered (nor is a type
-    // over one), because the expression can be changed after it is measured
+    // over one): it is walked again each time it is measured. (The expression
+    // in it is the type's own copy, which is not const and which TypeOf
+    // annotates with types, so a depth is not kept for it. Changing the
+    // expression that the type was made from changes nothing about the type.)
     LexicalAnnotation la;
-    App*        ap = new App(var("f", la), list(var("x", la)), la);
+    App*        ap = new App(var("nestKnownQuotedF", la), list(var("nestKnownQuotedX", la)), la);
     ExprPtr     q(ap);
     MonoTypePtr qt = arrayty(texpr(q));
+    const size_t q0 = nestingTermsMeasured();
     const size_t qd = nestingDepth(qt);
-    ap->fn(fncall(var("g", la), list(var("h", la)), la));
-    EXPECT_EQ(nestingDepth(qt), qd + 1);
+    const size_t q1 = nestingTermsMeasured();
+    ap->fn(fncall(var("nestKnownQuotedG", la), list(var("nestKnownQuotedH", la)), la));
+    EXPECT_EQ(nestingDepth(qt), qd);
+    const size_t q2 = nestingTermsMeasured();
+    EXPECT_TRUE(q1 - q0 > 0);
+    EXPECT_EQ(q2 - q1, q1 - q0);
   }
 }
 
