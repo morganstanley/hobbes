@@ -576,6 +576,80 @@ struct pqueue_config {
   uint8_t*           data;        // the actual queue data
 };
 
+// which accounts may open the shared memory segment of a queue?
+//
+// A queue's segment holds everything its producer logs before hog has stored
+// it, and whoever can open it read-write shares the queue's indices and wait
+// state with the producer. Segment names are predictable and live in one
+// namespace for the whole host, with no directory whose mode could keep other
+// accounts out, so the segment's own mode is the only control there is.
+//
+//   Owner : mode 0600. Only the producer's own account (and root) can open
+//           the segment, so hog has to run as that account or as root.
+//   Group : mode 0660. For a hog that runs as another account in the
+//           producer's group (the group the producer runs as, which becomes
+//           the segment's; not one of its supplementary groups).
+//
+// The mode is exactly that, whatever the umask: Linux applies the umask to a
+// new segment and macOS does not, so the segment is given its mode again once
+// it exists.
+//
+// A producer chooses with the environment variable HOBBES_STORE_SHM_ACCESS
+// ("owner" or "group"; unset or empty means "owner"), or by giving the
+// writer's constructor one of these. There is no way to ask for access by
+// every account.
+enum class SharedMemAccess { Owner, Group };
+
+inline SharedMemAccess sharedMemAccess() {
+  const char* v = ::getenv("HOBBES_STORE_SHM_ACCESS");
+  if (v == nullptr || *v == '\0' || ::strcmp(v, "owner") == 0) {
+    return SharedMemAccess::Owner;
+  }
+  if (::strcmp(v, "group") == 0) {
+    return SharedMemAccess::Group;
+  }
+  // a value we do not know is not a reason to guess at a wider mode
+  throw std::runtime_error("HOBBES_STORE_SHM_ACCESS must be 'owner' or 'group', not '" + std::string(v) + "'");
+}
+
+inline mode_t sharedMemMode(SharedMemAccess a) {
+  const mode_t owner = S_IRUSR | S_IWUSR;
+  return a == SharedMemAccess::Group ? (owner | S_IRGRP | S_IWGRP) : owner;
+}
+
+// make a shared memory segment that did not exist, for the accounts that
+// 'access' names and nobody else, or throw.
+//
+// This never opens a segment that is already there (O_EXCL). One that exists
+// belongs to somebody else, who can resize it and has given it whatever mode
+// they liked; a producer that opened it would log into memory that another
+// account owns.
+inline int createSharedMem(const std::string& shmname, SharedMemAccess access) {
+  const mode_t mode = sharedMemMode(access);
+
+  int shfd = shm_open(shmname.c_str(), O_RDWR | O_CREAT | O_EXCL, mode);
+  if (shfd == -1) {
+    if (errno == EEXIST) {
+      throw std::runtime_error("Failed to allocate shared memory for '" + shmname + "': a segment of that name already exists (does it belong to another account?)");
+    }
+    throw std::runtime_error("Failed to allocate shared memory for '" + shmname + "': " + strerror(errno));
+  }
+
+  // the umask may have taken bits away (it never adds any): put them back,
+  // and do not go on with a segment whose mode is not the one asked for
+  struct stat sb;
+  bool exact = fstat(shfd, &sb) == 0 && (sb.st_mode & 07777) == mode;
+  if (!exact) {
+    exact = fchmod(shfd, mode) == 0 && fstat(shfd, &sb) == 0 && (sb.st_mode & 07777) == mode;
+  }
+  if (!exact) {
+    close(shfd);
+    shm_unlink(shmname.c_str());
+    throw std::runtime_error("Failed to set the mode of shared memory for '" + shmname + "'");
+  }
+  return shfd;
+}
+
 // shared memory queue data
 struct ShQueueHeader {
   uint32_t ready;  // set to 1 when the queue has been fully constructed and is ready to read
@@ -603,8 +677,8 @@ private:
   // the writer's own copy of its position in the queue. Only the writer ever
   // advances the write index, so it is kept here and published to the segment
   // on push rather than re-read from the wi word each time. That word lives in
-  // the shared mapping, which the peer -- and, with the segment's 0666
-  // permissions, any local user -- can overwrite with any value; deriving the
+  // the shared mapping, which the peer -- and any other account the segment's
+  // mode lets in -- can overwrite with any value; deriving the
   // memcpy target from it let a poisoned wi steer the producer's own write far
   // outside the queue (STRFR-434014). A private copy the peer cannot reach is
   // the reader-side index check's counterpart for the producer.
@@ -624,7 +698,8 @@ private:
   }
   inline uint32_t           advance(uint32_t i)             const { return (i + 1) % this->cfg.count; }
 public:
-  writer(const bytes& meta, const std::string& shmname, size_t qvalsz, size_t count, const WaitPolicy wp) : waitFn(hobbes::storage::waitFn(wp)), wakeFn(hobbes::storage::wakeFn(wp)) {
+  writer(const bytes& meta, const std::string& shmname, size_t qvalsz, size_t count, const WaitPolicy wp, const SharedMemAccess access = sharedMemAccess()) : waitFn(hobbes::storage::waitFn(wp)), wakeFn(hobbes::storage::wakeFn(wp)) {
+    // a segment left under this name by an earlier process of this account
     shm_unlink(shmname.c_str());
 
     // sections of shared memory should be aligned to page boundaries
@@ -633,11 +708,10 @@ public:
       throw std::runtime_error("Failed to query system page size for '" + shmname + "': " + strerror(errno));
     }
   
-    // create the shared memory region
-    int shfd = shm_open(shmname.c_str(), O_RDWR | O_CREAT, S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP | S_IROTH | S_IWOTH);
-    if (shfd == -1) {
-      throw std::runtime_error("Failed to allocate shared memory for '" + shmname + "': " + strerror(errno));
-    }
+    // create the shared memory region. A segment that is still there after
+    // the unlink above belongs to somebody who could not be made to give it
+    // up, and this fails rather than use it (see createSharedMem)
+    int shfd = createSharedMem(shmname, access);
   
     // our meta-data section comes first up to the first page boundary
     // then our data section comes next
@@ -898,7 +972,8 @@ inline QueueConnection consumeQueue(const std::string& shmname) {
   }
 
   // see if we can open this shared memory region
-  int shfd = shm_open(shmname.c_str(), O_RDWR, S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP | S_IROTH | S_IWOTH);
+  // (this never creates the segment, so it has no mode to give)
+  int shfd = shm_open(shmname.c_str(), O_RDWR, 0);
   if (shfd == -1) {
     throw std::runtime_error("Failed to open shared memory for '" + shmname + "': " + strerror(errno));
   }
@@ -1907,7 +1982,6 @@ struct StorageGroup {
       return *this->pipe;
     } else {
       std::lock_guard<std::mutex> mqguard(this->mqmtx);
-      pts.push_back(thisProcThread());
 
       // allocate a shared memory queue for this group, register it with the group server
       bytes meta;
@@ -1927,6 +2001,10 @@ struct StorageGroup {
             reconnectSHM(&this->mqserver, Name::str(), wp, pts);
           }
         );
+
+      // only a queue that exists is one to register again on reconnecting (a
+      // writer that could not be made throws, on every attempt)
+      pts.push_back(thisProcThread());
 
       try {
         registerSHMAlloc(&this->mqserver, Name::str(), wp);

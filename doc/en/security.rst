@@ -897,6 +897,41 @@ interchange format for data from arbitrary sources.
   use filesystem permissions to control who can write them: a writer shares a
   memory mapping with every reader. The same holds for who may connect to a
   ``hog`` group's local socket.
+* A producer creates its queue segment for its own account alone (mode
+  ``0600``), whatever its umask, and fails rather than use a segment that is
+  already there under its name and that it could not remove. Segment names
+  are predictable and every account on the host shares their namespace, with
+  no directory whose mode could restrict it, so the segment's mode is what
+  decides who can read what the producer logs and who can write the queue's
+  indices. ``hog`` therefore has to run as the producer's account or as root.
+  Where it runs as another account, start the producer with
+  ``HOBBES_STORE_SHM_ACCESS=group`` in its environment: the segment is then
+  created ``0660``, again whatever the umask, and ``hog`` has to be a member
+  of the group the producer runs as (its effective group, which becomes the
+  segment's). That is the segment only: the producer also has to be able to
+  connect to the group's socket, which ``hog`` creates under its own umask,
+  so give ``hog`` a umask (``002``, say) that leaves the socket writable by
+  the producer's account. There is no setting that opens a segment to every account, and
+  a value other than ``owner`` or ``group`` makes the producer's first log
+  statement throw. An account that creates a segment under a name a producer
+  is going to use can still make that producer fail to start logging; it
+  cannot make it log into that segment.
+
+  **This is a breaking change** wherever ``hog`` runs as an account that is
+  neither the producer's nor root. Until now that worked on Linux when the
+  producer's umask left the group or everyone write access (``002``, a
+  common default, or ``000``), and on macOS always, since macOS does not
+  apply the umask to shared memory. Such a ``hog`` now reports that it failed
+  to open the shared memory (permission denied) and closes the producer's
+  connection, until the producer is given the setting and ``hog`` is in its
+  group. The producer is not told: nothing reads its queue, so once the
+  queue is full a ``Reliable`` group blocks in its log statements and an
+  ``Unreliable`` one drops them.
+* The mode covers the segment only. A group's socket, the files ``hog``
+  writes and its ``.txn`` files are created with ``0666`` less ``hog``'s
+  umask, and the directories ``hog`` makes for its files with ``0777`` less
+  the umask, as before: give ``hog`` a umask and directories that suit the
+  data.
 * Even so, the reader's structural validation must be safe on arbitrary
   bytes. That covers everything a reader takes from the file or segment to
   decide where to read next: file headers, page metadata, environment

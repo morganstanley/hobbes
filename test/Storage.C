@@ -5201,6 +5201,176 @@ TEST(Storage, TransactionBlocksStayInsideTheFile) {
   }
 }
 
+// A queue's segment has a predictable name in a namespace that every account
+// on the host shares, so its mode is all that decides who can read what a
+// producer logs and who can write the queue's indices. The writer makes it for
+// its own account alone unless it is asked to let its group in, and it never
+// takes over a segment that is already there.
+static mode_t queueSegmentMode(const std::string& name) {
+  int fd = shm_open(name.c_str(), O_RDONLY, 0);
+  if (fd < 0) {
+    throw std::runtime_error("cannot open the segment '" + name + "': " + strerror(errno));
+  }
+  struct stat sb;
+  const int r = fstat(fd, &sb);
+  close(fd);
+  if (r != 0) {
+    throw std::runtime_error("cannot stat the segment '" + name + "'");
+  }
+  return sb.st_mode & 0777;
+}
+
+// run f with the process's umask set to m
+template <typename F>
+static void withUmask(mode_t m, F f) {
+  const mode_t was = umask(m);
+  try {
+    f();
+  } catch (...) {
+    umask(was);
+    throw;
+  }
+  umask(was);
+}
+
+TEST(Storage, AQueueSegmentIsOpenToItsOwnerOnly) {
+  const std::string name = "/hobbes-unittest-own." + str::from(getpid());
+
+  // whatever the umask would have let through, or taken from the owner
+  for (mode_t m : {static_cast<mode_t>(0), static_cast<mode_t>(002), static_cast<mode_t>(022), static_cast<mode_t>(0777)}) {
+    withUmask(m, [&] {
+      storage::writer w(storage::bytes(), name, 64, 4, storage::WaitPolicy::Spin, storage::SharedMemAccess::Owner);
+      EXPECT_EQ(queueSegmentMode(name), static_cast<mode_t>(0600));
+
+      // and its own account still consumes it
+      storage::QueueConnection qc = storage::consumeQueue(name);
+      munmap(qc.data, qc.datasz);
+      close(qc.shfd);
+    });
+  }
+}
+
+TEST(Storage, AQueueSegmentIsSharedWithItsGroupOnlyOnRequest) {
+  const std::string name = "/hobbes-unittest-grp." + str::from(getpid());
+
+  withUmask(0, [&] {
+    storage::writer w(storage::bytes(), name, 64, 4, storage::WaitPolicy::Spin, storage::SharedMemAccess::Group);
+    EXPECT_EQ(queueSegmentMode(name), static_cast<mode_t>(0660));
+  });
+  // a request for the group is not undone by a umask that would take it away
+  for (mode_t m : {static_cast<mode_t>(022), static_cast<mode_t>(077)}) {
+    withUmask(m, [&] {
+      storage::writer w(storage::bytes(), name, 64, 4, storage::WaitPolicy::Spin, storage::SharedMemAccess::Group);
+      EXPECT_EQ(queueSegmentMode(name), static_cast<mode_t>(0660));
+    });
+  }
+}
+
+// closes a descriptor and removes a segment's name when a test is done with them
+struct TestSegmentName {
+  std::string name;
+  int         fd = -1;
+  explicit TestSegmentName(const std::string& n) : name(n) { shm_unlink(n.c_str()); }
+  ~TestSegmentName() {
+    if (this->fd >= 0) { close(this->fd); }
+    shm_unlink(this->name.c_str());
+  }
+};
+
+TEST(Storage, AQueueWriterReplacesASegmentLeftUnderItsName) {
+  // a segment left behind under the writer's name, open to everybody
+  TestSegmentName old("/hobbes-unittest-old." + str::from(getpid()));
+  withUmask(0, [&] { old.fd = shm_open(old.name.c_str(), O_RDWR | O_CREAT, 0666); });
+  EXPECT_TRUE(old.fd >= 0);
+  EXPECT_EQ(queueSegmentMode(old.name), static_cast<mode_t>(0666));
+
+  storage::writer w(storage::bytes(), old.name, 64, 4, storage::WaitPolicy::Spin, storage::SharedMemAccess::Owner);
+
+  // the writer has a segment of its own, not that one: the old one is still
+  // empty, and the name now leads to one that only its owner can open
+  struct stat sb;
+  EXPECT_EQ(fstat(old.fd, &sb), 0);
+  EXPECT_EQ(sb.st_size, static_cast<off_t>(0));
+  EXPECT_EQ(queueSegmentMode(old.name), static_cast<mode_t>(0600));
+}
+
+// The writer removes what its own account left under its name, which is all
+// it can remove. What makes its segment is refused by one that is still there
+// -- as another account's would be -- and leaves that one as it was.
+TEST(Storage, AQueueSegmentThatExistsIsNotTakenOver) {
+  TestSegmentName theirs("/hobbes-unittest-exc." + str::from(getpid()));
+  withUmask(0, [&] { theirs.fd = shm_open(theirs.name.c_str(), O_RDWR | O_CREAT, 0666); });
+  EXPECT_TRUE(theirs.fd >= 0);
+
+  for (auto a : {storage::SharedMemAccess::Owner, storage::SharedMemAccess::Group}) {
+    bool refused = false;
+    try {
+      close(storage::createSharedMem(theirs.name, a));
+    } catch (std::exception& ex) {
+      refused = std::string(ex.what()).find("exists") != std::string::npos;
+    }
+    EXPECT_TRUE(refused);
+    EXPECT_EQ(queueSegmentMode(theirs.name), static_cast<mode_t>(0666));
+  }
+}
+
+TEST(Storage, QueueSegmentAccessIsReadFromTheEnvironment) {
+  const char* var = "HOBBES_STORE_SHM_ACCESS";
+
+  // put the variable back however this test ends, so that a failure here is
+  // not followed by every later writer refusing a value this test left
+  struct Restore {
+    const char* var;
+    bool        had;
+    std::string saved;
+    explicit Restore(const char* v) : var(v), had(getenv(v) != nullptr), saved(had ? getenv(v) : "") { }
+    ~Restore() {
+      if (this->had) {
+        setenv(this->var, this->saved.c_str(), 1);
+      } else {
+        unsetenv(this->var);
+      }
+    }
+  } restore(var);
+
+  unsetenv(var);
+  EXPECT_TRUE(storage::sharedMemAccess() == storage::SharedMemAccess::Owner);
+  setenv(var, "", 1);
+  EXPECT_TRUE(storage::sharedMemAccess() == storage::SharedMemAccess::Owner);
+  setenv(var, "owner", 1);
+  EXPECT_TRUE(storage::sharedMemAccess() == storage::SharedMemAccess::Owner);
+  setenv(var, "group", 1);
+  EXPECT_TRUE(storage::sharedMemAccess() == storage::SharedMemAccess::Group);
+
+  // nothing asks for every account, and a value that is not understood is an
+  // error rather than a guess
+  for (const char* v : {"world", "all", "0666", "Group", "group "}) {
+    setenv(var, v, 1);
+    bool refused = false;
+    try {
+      storage::sharedMemAccess();
+    } catch (std::exception&) {
+      refused = true;
+    }
+    EXPECT_TRUE(refused);
+  }
+
+  // and it is what a writer goes by when it is not told otherwise
+  const std::string name = "/hobbes-unittest-env." + str::from(getpid());
+  withUmask(0, [&] {
+    setenv(var, "group", 1);
+    {
+      storage::writer w(storage::bytes(), name, 64, 4, storage::WaitPolicy::Spin);
+      EXPECT_EQ(queueSegmentMode(name), static_cast<mode_t>(0660));
+    }
+    unsetenv(var);
+    {
+      storage::writer w(storage::bytes(), name, 64, 4, storage::WaitPolicy::Spin);
+      EXPECT_EQ(queueSegmentMode(name), static_cast<mode_t>(0600));
+    }
+  });
+}
+
 // hog refuses a statement whose type is not a description of plain data
 // (whyNotPlainData in lang/type.H: hidden members, file references, functions,
 // ...), because it reads a producer's bytes by that type. That must not get in

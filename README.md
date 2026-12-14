@@ -604,6 +604,8 @@ This shows that we can use this program to consume and store data in one of thre
 2. temporary local storage (batched, compressed) pending successful sends to a remote process
 3. a network server, storing into local files from remote processes
 
+`hog` has to run as the same account as the producer, or as root: a producer creates its shared memory queue for its own account alone (mode `0600`).  To let a `hog` under another account consume it, start the producer with `HOBBES_STORE_SHM_ACCESS=group` in its environment and put `hog`'s account in the group the producer runs as; the queue is then created `0660`.  `hog`'s umask also has to leave its group socket writable by the producer's account (`002`, say).  There is no setting that opens a queue to every account.  **This is a breaking change** for a `hog` under another account, which until now could open the queue on Linux when the producer's umask allowed it (`002` or `000`) and on macOS always; [doc/en/security.rst](doc/en/security.rst) says more.
+
 For our test program above, it will be enough to just store data locally.  We must run the `hog` consumer first before starting the producer (our test program).  If we run `hog` and then start our test program, we should see `hog` produce output that looks like:
 
 ```

@@ -5,6 +5,8 @@ Consuming logs with hog
 
 When our producer code runs and starts logging, it initialises a shared memory region of the appropriate size and with a name which is visible to Hobbes logging consumers.
 
+The producer creates that region for its own account alone (mode ``0600``), so ``hog`` has to run as the same account as the producer, or as root. To let a ``hog`` that runs as another account in the producer's group consume it, start the producer with ``HOBBES_STORE_SHM_ACCESS=group`` in its environment; the region is then created with mode ``0660``, and ``hog`` has to be a member of the group the producer runs as, with a umask (``002``, say) that leaves its group socket writable by the producer's account. This is a breaking change for a ``hog`` that ran as another account and relied on the producer's umask (or, on macOS, on nothing at all) to open the region. The security chapter says what this does and does not keep out.
+
 Over time, as the application logs, the ringbuffer which backs onto the shared memory region will fill up, and depending on the reliability semantics specified in the ``DEFINE_STORAGE_GROUP`` invocation, further writes will either block or fail.
 
 To prevent this from happening, a performant consumer must service the queue and provide further processing for log messages. One such consumer which is pre-written with some solid default behaviour is ``hog``.
