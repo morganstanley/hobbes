@@ -8,18 +8,10 @@ against its own user table, the peer credentials of a Unix socket -- can supply
 its own handshake on both sides, without libhobbes depending on any such
 library.
 
-This is the netREPL counterpart of [hog's pluggable transport](hog-custom-transport.md),
-with one deliberate difference in scope: it replaces the **authentication
-handshake**, not the transport.
-
-> **Authentication only, not encryption.** After the handshake the connection
-> is the same plaintext socket it always was. netREPL reads and writes the raw
-> descriptor from the event loop, from the header-only C++ client and from
-> JIT-compiled Hobbes code, so there is no single place to wrap it. For a
-> remote peer, keep the listener on loopback (or a Unix socket) and carry the
-> connection through a same-host TLS proxy or an SSH/stunnel tunnel. A
-> handshake authenticates whoever opened the connection; it does not stop an
-> attacker on the path from reading or altering what follows.
+A provider can also protect the RPC stream after the handshake. The shared
+secret and other handshake-only providers use a plaintext RPC stream. For
+remote access with those providers, keep the listener on loopback or a Unix
+socket and carry the connection through a same-host TLS proxy or tunnel.
 
 ## The shape of a handshake
 
@@ -320,10 +312,46 @@ private:
 Connection c("localhost:8080", GssClientAuth("hobbes@server.example.com"));
 ```
 
-The security context is established and then discarded: netREPL has nowhere to
-apply `gss_wrap` to the session that follows. That is the limit stated at the
-top -- Kerberos here answers "who connected", and a tunnel still has to answer
-"who can read it".
+This example uses Kerberos for authentication and a tunnel for transport
+protection. An embedding can also retain the context to protect netREPL
+records directly.
+
+## Protecting the RPC stream
+
+1. Return `true` from `protectsRecords()` on the listener and client
+   authenticators. Use the same mechanism name on both peers.
+2. Override `releaseRecordProtector()` on both handshake sessions. Transfer
+   the negotiated keys or context into an application implementation of
+   `hobbes::net::NetREPLRecordProtector` from `hobbes/netrecord.H`. The server
+   calls it before sending its acceptance. The client calls it after
+   `accepted()` has checked the server's final token. A null protector or
+   exception fails the connection.
+3. Have `seal()` protect each outgoing fragment and `open()` verify each
+   incoming token before returning any bytes. The provider is responsible for
+   enforcing the negotiated confidentiality, integrity, replay and sequence
+   requirements. With GSSAPI, for example, retain the context for
+   `gss_wrap` and `gss_unwrap` and enforce their returned status and
+   confidentiality state. Authenticate the chosen mode in the provider's
+   handshake if it supports both protected and handshake-only variants.
+   The framing version and mechanism name are visible on the wire.
+
+The compiler-backed `installNetREPL(..., cc*, authenticator)` overloads,
+`DEFINE_NET_CLIENT`, `DEFINE_ASYNC_NET_CLIENT`, and `hobbes::Client` (including
+Hobbes `Connect`) support protected sessions. The raw `Server*` listener and
+the fd-only client helpers `initSession(int, ...)` and `authenticateSession`
+reject protected mode. To build a client directly on the C++ serializers,
+use `openNetREPLSocket` and keep the returned `NetREPLSocket` with the
+connection. The caller owns the descriptor. A custom `io<T>` specialization
+can accept `const NetREPLSocket&` and pass it to the standard serializers to
+support both modes. Use the socket descriptor for readiness polling, and let
+the client or serializers handle all protected reads and writes.
+
+Hobbes frames records and takes care of partial socket I/O. Each token is
+preceded by a network-order 32-bit length and must be between 1 byte and 1 MiB.
+A record carries up to 64 KiB of verified plaintext. Record boundaries can fall
+anywhere in an RPC. Providers should bound their own work and validate
+incoming tokens before expanding them. They run on the listener's event loop
+and should use local state without blocking or accessing the socket.
 
 ## Wire format
 
@@ -334,7 +362,8 @@ native `size_t`, as everywhere else in this protocol.
 |---|---|---|
 | nothing (unauthenticated) | `0x00010000` | requests |
 | a shared secret (mechanism `shared-secret`) | `0x00010001` | `[size_t n][secret]`, answered by one status byte |
-| any other mechanism | `0x00010002` | `[size_t n][mechanism name]`, then token rounds |
+| a named handshake-only mechanism | `0x00010002` | `[size_t n][mechanism name]`, then token rounds |
+| a named protected mechanism | `0x00010003` | the same token rounds, then protected records |
 
 A token round is `[size_t n][token]` from the client, answered by a status
 byte from the server:
@@ -364,7 +393,7 @@ else, and never calls `Server::authenticated`.
   descriptor (not the event loop) until it goes away, as with the shared
   secret. Limit who can reach the port.
 - **Install before serving.** The authenticator is read once
-  (`mechanism()`, `maxTokenBytes()`) when the listener is installed and is
+  (`mechanism()`, `protectsRecords()`, `maxTokenBytes()`) when the listener is installed and is
   kept for the life of the listener. `newSession` and `step` are called on the
   thread running that listener's event loop.
 - **A null authenticator is an error**, not an unauthenticated listener:

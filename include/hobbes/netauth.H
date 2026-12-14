@@ -9,10 +9,9 @@
  *   Kerberos/GSSAPI context, a signed token -- and libhobbes links against
  *   none of them. See doc/en/netrepl-custom-authentication.md.
  *
- *   This authenticates the peer when the connection is opened. It does not
- *   encrypt or integrity-protect what follows: for a remote peer, keep the
- *   listener on loopback and carry the connection through a same-host TLS
- *   proxy or tunnel.
+ *   An authenticator can also supply a per-connection record protector
+ *   to cover subsequent traffic. Authentication-only mechanisms keep
+ *   using the ordinary socket.
  *
  *   This header is self-contained so the header-only client in net.H can use
  *   it without linking libhobbes.
@@ -21,6 +20,7 @@
 #ifndef HOBBES_NETAUTH_H_INCLUDED
 #define HOBBES_NETAUTH_H_INCLUDED
 
+#include <hobbes/netrecord.H>
 #include <cerrno>
 #include <cstdint>
 #include <cstring>
@@ -37,6 +37,7 @@ namespace hobbes { namespace net {
 static constexpr uint32_t netREPLVersion             = 0x00010000; // no authentication
 static constexpr uint32_t netREPLSharedSecretVersion = 0x00010001; // the built-in shared secret
 static constexpr uint32_t netREPLMechanismVersion    = 0x00010002; // a named mechanism
+static constexpr uint32_t netREPLProtectedVersion    = 0x00010003; // a named mechanism, then protected records
 
 // the server's answer to each client token
 static constexpr uint8_t netREPLAuthRejected          = 0;
@@ -75,6 +76,9 @@ public:
   // server as well (GSSAPI mutual authentication) verifies it here and throws
   // if the server has not proven itself.
   virtual void accepted(const std::string& /*finalToken*/) {}
+
+  // Called once after mutual authentication, when protectsRecords() is true.
+  virtual std::unique_ptr<NetREPLRecordProtector> releaseRecordProtector() { return nullptr; }
 };
 
 // How a client authenticates to a net REPL listener. One of these may open
@@ -86,6 +90,9 @@ public:
   // Names the mechanism, and must equal the listener's
   // NetREPLAuthenticator::mechanism(). At most maxNetREPLMechanismNameBytes.
   virtual std::string mechanism() const = 0;
+
+  // Selects the protected wire version. Both peers must explicitly select it.
+  virtual bool protectsRecords() const { return false; }
 
   // The largest server token this client will read.
   virtual size_t maxTokenBytes() const { return defaultMaxNetREPLAuthTokenBytes; }
@@ -130,9 +137,17 @@ private:
 // anything else is sent on it. Blocks until the server accepts or refuses.
 // Throws if the session is not authenticated; the socket is left open for the
 // caller to close. 'peer' only names the server in error messages.
-inline void authenticateSession(int s, const NetREPLClientAuthenticator& auth, const std::string& peer = std::string()) {
+inline std::unique_ptr<NetREPLRecordProtector> authenticateSessionImpl(
+    int s, const NetREPLClientAuthenticator& auth, const std::string& peer, bool allowProtectedRecords) {
   const std::string mechanism    = auth.mechanism();
   const bool        sharedSecret = mechanism == netREPLSharedSecretMechanism();
+  const bool        protectedRecords = auth.protectsRecords();
+  if (protectedRecords && !allowProtectedRecords) {
+    throw std::runtime_error("Protected net REPL sessions require a client that uses the record protector");
+  }
+  if (sharedSecret && protectedRecords) {
+    throw std::runtime_error("The net REPL shared-secret mechanism does not support protected records");
+  }
 
   if (mechanism.empty() || mechanism.size() > maxNetREPLMechanismNameBytes) {
     throw std::runtime_error("A netREPL authentication mechanism name must be between 1 and 64 bytes");
@@ -208,7 +223,8 @@ inline void authenticateSession(int s, const NetREPLClientAuthenticator& auth, c
   // send, so a server that refuses the opening and hangs up cannot leave the
   // client part way through writing it
   std::string out;
-  const uint32_t version = sharedSecret ? netREPLSharedSecretVersion : netREPLMechanismVersion;
+  const uint32_t version = protectedRecords ? netREPLProtectedVersion :
+                           sharedSecret ? netREPLSharedSecretVersion : netREPLMechanismVersion;
   put(&out, &version, sizeof(version));
   if (!sharedSecret) {
     putSized(&out, mechanism);
@@ -243,7 +259,14 @@ inline void authenticateSession(int s, const NetREPLClientAuthenticator& auth, c
     case netREPLAuthAccepted:
     case netREPLAuthAcceptedWithToken:
       session->accepted(serverToken);
-      return;
+      if (protectedRecords) {
+        auto protector = session->releaseRecordProtector();
+        if (!protector) {
+          throw rejected("the authenticator did not supply a record protector");
+        }
+        return protector;
+      }
+      return nullptr;
     case netREPLAuthContinue:
       break;
     case netREPLAuthWrongMechanism:
@@ -256,6 +279,16 @@ inline void authenticateSession(int s, const NetREPLClientAuthenticator& auth, c
     }
   }
   throw rejected("the '" + mechanism + "' handshake did not finish in " + std::to_string(maxNetREPLAuthRounds) + " rounds");
+}
+
+inline std::unique_ptr<NetREPLRecordProtector> authenticateSessionWithRecords(
+    int s, const NetREPLClientAuthenticator& auth, const std::string& peer = std::string()) {
+  return authenticateSessionImpl(s, auth, peer, true);
+}
+
+inline void authenticateSession(int s, const NetREPLClientAuthenticator& auth,
+                                const std::string& peer = std::string()) {
+  authenticateSessionImpl(s, auth, peer, false);
 }
 
 }}

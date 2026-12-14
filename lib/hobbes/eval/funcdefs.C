@@ -673,14 +673,18 @@ static void readFromChannel(FDMemoryChannel* ch, char* b, size_t sz) {
   ch->inPos += sz;
 }
 
+// Implemented by net.C for compiled Connect expressions over protected sockets.
+bool readProtectedNetREPLClient(int fd, char* data, size_t size);
+bool writeProtectedNetREPLClient(int fd, const char* data, size_t size);
+
 void readOrMark(int fd, char* b, size_t sz) {
   if (FDMemoryChannel* ch = memoryChannelFor(fd)) {
     readFromChannel(ch, b, sz);
     return;
   }
   try {
-    fdread(fd,b,sz);
-  } catch (std::exception&) {
+    if (!readProtectedNetREPLClient(fd, b, sz)) fdread(fd, b, sz);
+  } catch (...) {
     markBadFD(fd);
     memset(b,0,sz);
   }
@@ -752,8 +756,9 @@ long fdReadBlockLen(int fd, long elemBytes) {
     readFromChannel(ch, reinterpret_cast<char*>(&n), sizeof(n));
   } else {
     try {
-      fdread(fd, reinterpret_cast<char*>(&n), sizeof(n));
-    } catch (const std::exception&) {
+      auto* bytes = reinterpret_cast<char*>(&n);
+      if (!readProtectedNetREPLClient(fd, bytes, sizeof(n))) fdread(fd, bytes, sizeof(n));
+    } catch (...) {
       markBadFD(fd);
       throw std::runtime_error("BlockCodec array length is truncated");
     }
@@ -803,8 +808,8 @@ void writeOrMark(int fd, const char* b, size_t sz) {
     return;
   }
   try {
-    fdwrite(fd, b, sz);
-  } catch (std::exception&) {
+    if (!writeProtectedNetREPLClient(fd, b, sz)) fdwrite(fd, b, sz);
+  } catch (...) {
     markBadFD(fd);
   }
 }

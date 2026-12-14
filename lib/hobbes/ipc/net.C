@@ -693,6 +693,7 @@ struct NetREPLRegistration {
   std::shared_ptr<NetREPLAuthenticator> authenticator;
   std::string mechanism;
   uint32_t    version = net::netREPLVersion; // the version word a client must open with
+  bool        protectedRecords = false;
   bool        namesMechanism = false;        // ... and whether the mechanism's name follows it
   size_t      maxTokenBytes = 0;
 };
@@ -1086,6 +1087,9 @@ struct BufferedConn {
   size_t                       inPos = 0;
   std::string                  out;
   size_t                       outSent = 0;
+  std::unique_ptr<net::NetREPLRecordStream> records;
+  std::string                  outRecord;
+  size_t                       outRecordSent = 0;
   std::unique_ptr<InvokeFiber> invoke;
   size_t                       invokeBase = 0;
   DirectInvoke                 direct;
@@ -1324,7 +1328,12 @@ NetREPLRegistration describeAuthenticator(const std::shared_ptr<NetREPLAuthentic
     throw std::runtime_error("A netREPL authentication mechanism name must be between 1 and 64 bytes");
   }
   r.namesMechanism = r.mechanism != net::netREPLSharedSecretMechanism();
-  r.version        = r.namesMechanism ? net::netREPLMechanismVersion : net::netREPLSharedSecretVersion;
+  r.protectedRecords = authenticator->protectsRecords();
+  if (r.protectedRecords && !r.namesMechanism) {
+    throw std::runtime_error("The net REPL shared-secret mechanism does not support protected records");
+  }
+  r.version = r.protectedRecords ? net::netREPLProtectedVersion :
+              r.namesMechanism ? net::netREPLMechanismVersion : net::netREPLSharedSecretVersion;
   r.maxTokenBytes  = authenticator->maxTokenBytes();
   if (r.maxTokenBytes > net::maxNetREPLAuthTokenBytesLimit) {
     throw std::runtime_error("A netREPL authenticator may not accept tokens larger than 1MB");
@@ -1404,10 +1413,28 @@ FrameScan scanRequestFrame(const char* b, size_t n, size_t* frameLen, size_t* wa
 // Send what the socket will take of a connection's queued replies, without
 // waiting. False if the connection has failed.
 bool flushReplies(int c, BufferedConn& k) {
-  while (k.outSent < k.out.size()) {
-    ssize_t r = send(c, k.out.data() + k.outSent, k.out.size() - k.outSent, MSG_DONTWAIT | netREPLSendFlags);
+  // Keep the work of sealing a large reply bounded per event-loop turn.
+  size_t sealedBytes = 0;
+  const size_t sealBudget = 4 * 1024 * 1024;
+  while (k.outSent < k.out.size() || !k.outRecord.empty()) {
+    if (k.records && k.outRecord.empty()) {
+      if (sealedBytes >= sealBudget) {
+        return true;
+      }
+      const size_t n = std::min(k.out.size() - k.outSent, net::maxNetREPLRecordPlaintextBytes);
+      k.outRecord = k.records->seal(k.out.data() + k.outSent, n);
+      k.outSent += n;
+      sealedBytes += n;
+    }
+    const auto& out = k.records ? k.outRecord : k.out;
+    size_t& sent = k.records ? k.outRecordSent : k.outSent;
+    const ssize_t r = send(c, out.data() + sent, out.size() - sent, MSG_DONTWAIT | netREPLSendFlags);
     if (r > 0) {
-      k.outSent += static_cast<size_t>(r);
+      sent += static_cast<size_t>(r);
+      if (k.records && sent == out.size()) {
+        k.outRecord.clear();
+        k.outRecordSent = 0;
+      }
     } else if (r < 0 && errno == EINTR) {
       continue;
     } else if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
@@ -1459,7 +1486,8 @@ Pull pullBytes(int c, BufferedConn& k) {
   size_t base = k.in.size();
   k.in.resize(base + chunk);
   for (;;) {
-    ssize_t r = recv(c, &k.in[base], chunk, MSG_DONTWAIT);
+    const ssize_t r = k.records ? k.records->read(c, &k.in[base], chunk, MSG_DONTWAIT)
+                                : recv(c, &k.in[base], chunk, MSG_DONTWAIT);
     if (r > 0) {
       k.in.resize(base + static_cast<size_t>(r));
       return Pull::Got;
@@ -1681,6 +1709,7 @@ const size_t maxBytesReadPerWakeup = 4 * 1024 * 1024;
 bool stepBufferedConnection(int c, Server* s, BufferedInvoker* bi, BufferedConn& k, bool* again, bool* needsStack) {
   size_t handled   = 0;
   size_t bytesRead = 0;
+  size_t pulls = 0;
   bool   quiet     = false; // the last read found nothing more to read
   bool   last      = false; // ... and nothing more may be read for this request
   for (;;) {
@@ -1727,11 +1756,13 @@ bool stepBufferedConnection(int c, Server* s, BufferedInvoker* bi, BufferedConn&
       // request the peer did not finish
       return false;
     }
-    if (bytesRead >= maxBytesReadPerWakeup) {
+    if (bytesRead >= maxBytesReadPerWakeup || (k.records && pulls == maxRequestsPerWakeup)) {
+      *again = k.records && k.records->hasPlaintext();
       break; // the rest is still readable, so the loop calls again
     }
     const size_t before = k.unusedSize();
     const Pull   pulled = pullBytes(c, k);
+    ++pulls;
     if (pulled == Pull::Failed) {
       return false;
     } else if (pulled == Pull::Eof) {
@@ -2049,6 +2080,13 @@ bool authenticatePeer(int c, const NetREPLRegistration& reg, HandshakeState* st,
       result = st->session->step(token, &reply);
       if (result == NetREPLAuthSession::Result::Accept) {
         *identity = st->session->peerIdentity();
+        if (reg.protectedRecords) {
+          auto protector = st->session->releaseRecordProtector();
+          if (!protector) {
+            throw std::runtime_error("The net REPL authenticator did not supply a record protector");
+          }
+          bufferedConn(c)->records.reset(new net::NetREPLRecordStream(std::move(protector)));
+        }
       }
     }
   } catch (...) {
@@ -2229,6 +2267,9 @@ int installNetREPL(const std::string &filepath, Server *svr) {
 int installNetREPL(int port, Server *svr,
                    const std::shared_ptr<NetREPLAuthenticator>& authenticator) {
   auto described = describeAuthenticator(authenticator);
+  if (described.protectedRecords) {
+    throw std::runtime_error("Protected net REPL listeners require the compiler (cc*) overload");
+  }
   int s = allocateServer(port, "127.0.0.1");
   registerNetREPL(s, svr, std::move(described));
   return s;
@@ -2237,6 +2278,9 @@ int installNetREPL(int port, Server *svr,
 int installNetREPL(const std::string &host, int port, Server *svr,
                    const std::shared_ptr<NetREPLAuthenticator>& authenticator) {
   auto described = describeAuthenticator(authenticator);
+  if (described.protectedRecords) {
+    throw std::runtime_error("Protected net REPL listeners require the compiler (cc*) overload");
+  }
   int s = allocateServer(port, host);
   registerNetREPL(s, svr, std::move(described));
   return s;
@@ -2245,6 +2289,9 @@ int installNetREPL(const std::string &host, int port, Server *svr,
 int installNetREPL(const std::string &filepath, Server *svr,
                    const std::shared_ptr<NetREPLAuthenticator>& authenticator) {
   auto described = describeAuthenticator(authenticator);
+  if (described.protectedRecords) {
+    throw std::runtime_error("Protected net REPL listeners require the compiler (cc*) overload");
+  }
   int s = allocateFileSocketServer(filepath);
   registerNetREPL(s, svr, std::move(described));
   return s;
@@ -2417,24 +2464,76 @@ Client::Client(const std::string &hostport)
 Client::Client(const std::string &hostport, const std::string& sharedSecret)
     : Client(hostport, net::NetREPLSharedSecret(sharedSecret)) {}
 
-// The handshake (net::authenticateSession) sends its opening in one send that
-// cannot raise SIGPIPE. A listener that refuses it (one without an
-// authenticator sees a version word it does not speak and hangs up) can close
-// the connection while the first token is still being written; Linux has no
-// SO_NOSIGPIPE, so a plain write() there killed the client process instead of
-// letting it report the refusal.
+namespace {
+
+// Compiled Connect expressions still pass an int to BlockCodec. Only protected
+// Client objects register here, for exactly the lifetime of their descriptor.
+struct ProtectedClientSockets {
+  std::mutex mutex;
+  std::map<int, std::shared_ptr<net::NetREPLSocket>> sockets;
+  std::atomic<size_t> count{0};
+};
+
+ProtectedClientSockets& protectedClients() {
+  static auto* clients = new ProtectedClientSockets;
+  return *clients;
+}
+
+std::shared_ptr<net::NetREPLSocket> protectedClientSocket(int fd) {
+  auto& clients = protectedClients();
+  if (clients.count.load() == 0) {
+    return nullptr;
+  }
+  std::lock_guard<std::mutex> lock(clients.mutex);
+  auto it = clients.sockets.find(fd);
+  return it == clients.sockets.end() ? nullptr : it->second;
+}
+
+}
+
+bool readProtectedNetREPLClient(int fd, char* data, size_t size) {
+  if (auto socket = protectedClientSocket(fd)) {
+    net::recvData(*socket, reinterpret_cast<uint8_t*>(data), size);
+    return true;
+  }
+  return false;
+}
+
+bool writeProtectedNetREPLClient(int fd, const char* data, size_t size) {
+  if (auto socket = protectedClientSocket(fd)) {
+    net::sendData(*socket, reinterpret_cast<const uint8_t*>(data), size);
+    return true;
+  }
+  return false;
+}
+
 Client::Client(const std::string &hostport, const net::NetREPLClientAuthenticator& auth)
     : hostport(hostport), eid(0), rbno(0), reno(0) {
   this->c = connectSocket(hostport);
   try {
-    net::authenticateSession(this->c, auth, hostport);
+    auto socket = net::openNetREPLSocket(this->c, &auth, hostport);
+    if (socket.records) {
+      this->protectedSocket = std::make_shared<net::NetREPLSocket>(std::move(socket));
+      auto& clients = protectedClients();
+      std::lock_guard<std::mutex> lock(clients.mutex);
+      clients.sockets.emplace(this->c, this->protectedSocket);
+      ++clients.count;
+    }
   } catch (...) {
     close(this->c);
     throw;
   }
 }
 
-Client::~Client() { close(this->c); }
+Client::~Client() {
+  if (this->protectedSocket) {
+    auto& clients = protectedClients();
+    std::lock_guard<std::mutex> lock(clients.mutex);
+    clients.sockets.erase(this->c);
+    --clients.count;
+  }
+  close(this->c);
+}
 
 const std::string &Client::remoteHost() const { return this->hostport; }
 
@@ -2533,14 +2632,14 @@ void Client::requireUsable() const {
 }
 
 exprid Client::remoteExpr(const ExprPtr &expr, const MonoTypePtr &inty) {
+  requireUsable();
+
   // have we already exchanged this exprty?
   ExprTy exprty(expr.get(), inty.get());
   auto etid = this->exprTyToID.find(exprty);
   if (etid != this->exprTyToID.end()) {
     return etid->second;
   }
-
-  requireUsable();
 
   // first we send the ID, expression, and the input type
   exprid rid = ++this->eid;
@@ -2577,11 +2676,13 @@ exprid Client::remoteExpr(const ExprPtr &expr, const MonoTypePtr &inty) {
     return std::runtime_error(std::string(what) + ": " + why);
   };
 
+  const net::NetREPLSocket plain(this->c);
+  const auto& socket = this->protectedSocket ? *this->protectedSocket : plain;
   try {
-    fdwrite(this->c, uint8_t(1));
-    fdwrite(this->c, rid);
-    fdwrite(this->c, exprd);
-    fdwrite(this->c, intyd);
+    net::io<uint8_t>::write(socket, 1);
+    net::io<exprid>::write(socket, rid);
+    net::sendBytes(socket, exprd);
+    net::sendBytes(socket, intyd);
   } catch (std::exception& ex) {
     throw failed("Could not send a compile-time type query", ex);
   }
@@ -2589,7 +2690,7 @@ exprid Client::remoteExpr(const ExprPtr &expr, const MonoTypePtr &inty) {
   // then we expect to get back a result type
   uint8_t v = 0;
   try {
-    fdread(this->c, &v);
+    net::io<uint8_t>::read(socket, &v);
   } catch (std::exception& ex) {
     throw failed("No answer to a compile-time type query", ex);
   }
@@ -2597,7 +2698,7 @@ exprid Client::remoteExpr(const ExprPtr &expr, const MonoTypePtr &inty) {
   if (v == 1) {
     RawData outtyd;
     try {
-      fdread(this->c, &outtyd);
+      net::recvSizedBytes(socket, &outtyd);
     } catch (std::exception& ex) {
       throw failed("Truncated answer to a compile-time type query", ex);
     }
@@ -2613,7 +2714,7 @@ exprid Client::remoteExpr(const ExprPtr &expr, const MonoTypePtr &inty) {
   } else if (v == 0) {
     std::string errmsg;
     try {
-      fdread(this->c, &errmsg);
+      net::recvString(socket, &errmsg);
     } catch (std::exception& ex) {
       throw failed("Truncated error from a compile-time type query", ex);
     }
@@ -2684,6 +2785,7 @@ size_t Client::appendReadFn(ReadFn f) {
 }
 
 char *Client::readValue(size_t x) {
+  requireUsable();
   if (x < this->rbno) {
     // too late, we've already read past this
     std::cerr << "Can't read remote value out of sequence." << std::endl;
@@ -2699,8 +2801,13 @@ char *Client::readValue(size_t x) {
     this->readFns.pop();
     ++this->rbno;
 
-    // if something happened to the socket, kill the process (too severe?)
+    // A protected connection must fail the call rather than return a value
+    // decoded from missing bytes or abort its embedding process.
     if (unmarkBadFD(this->c)) {
+      if (this->protectedSocket) {
+        this->retire("I/O error on a protected net REPL session");
+        requireUsable();
+      }
       std::cerr << "I/O error on socket" << std::endl;
       abort();
     }

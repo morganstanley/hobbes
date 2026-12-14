@@ -599,16 +599,16 @@ template <> struct io<CustomIDEnum> {
         "Blue", static_cast<uint32_t>(CustomIDEnum::Blue), ty::prim("unit")));
     return ty::variant(cs);
   }
-  static void write(int s, const CustomIDEnum &x) {
+  static void write(const NetREPLSocket& s, const CustomIDEnum &x) {
     io<uint32_t>::write(s, static_cast<uint32_t>(x));
   }
-  static void read(int s, CustomIDEnum *x) {
+  static void read(const NetREPLSocket& s, CustomIDEnum *x) {
     io<uint32_t>::read(s, reinterpret_cast<uint32_t *>(x));
   }
 
   using async_read_state = io<uint32_t>::async_read_state;
   static void prepare(async_read_state *o) { io<uint32_t>::prepare(o); }
-  static bool accum(int s, async_read_state *o, CustomIDEnum *x) {
+  static bool accum(const NetREPLSocket& s, async_read_state *o, CustomIDEnum *x) {
     return io<uint32_t>::accum(s, o, reinterpret_cast<uint32_t *>(x));
   }
 };
@@ -887,19 +887,59 @@ const std::string testAuthMechanism = "test-challenge";
 const std::string testAuthUser      = "alice";
 const std::string testAuthKey       = "alice-test-only-key";
 
+// Reversible framing and a sequence check for tests, with no cryptography.
+class TestRecordProtector : public net::NetREPLRecordProtector {
+public:
+  std::string seal(const char* data, size_t size) override {
+    std::string token(1, 'R');
+    token.append(reinterpret_cast<const char*>(&sent), sizeof(sent));
+    ++sent;
+    token.append(std::reverse_iterator<const char*>(data + size),
+                 std::reverse_iterator<const char*>(data));
+    return token;
+  }
+
+  std::string open(const char* data, size_t size) override {
+    uint32_t seq = 0;
+    const size_t header = 1 + sizeof(seq);
+    if (size <= header || data[0] != 'R') {
+      throw std::runtime_error("Invalid test record");
+    }
+    std::memcpy(&seq, data + 1, sizeof(seq));
+    if (seq != received++) {
+      throw std::runtime_error("Invalid test sequence number");
+    }
+    return std::string(std::reverse_iterator<const char*>(data + size),
+                       std::reverse_iterator<const char*>(data + header));
+  }
+
+private:
+  uint32_t sent = 0;
+  uint32_t received = 0;
+};
+
 class TestChallengeAuthenticator : public NetREPLAuthenticator {
 public:
+  explicit TestChallengeAuthenticator(bool protectedRecords = false, bool supplyProtector = true)
+    : protectedRecords(protectedRecords), supplyProtector(supplyProtector) {}
+
+  bool protectsRecords() const override { return protectedRecords; }
   std::string mechanism() const override { return testAuthMechanism; }
   size_t maxTokenBytes() const override { return 256; }
 
   std::unique_ptr<NetREPLAuthSession> newSession(int) override {
-    return std::unique_ptr<NetREPLAuthSession>(new Session(++this->sessions));
+    return std::unique_ptr<NetREPLAuthSession>(new Session(++this->sessions, supplyProtector));
   }
 
 private:
   class Session : public NetREPLAuthSession {
   public:
-    explicit Session(int n) : challenge("challenge-" + str::from(n)) {}
+    Session(int n, bool supplyProtector)
+      : challenge("challenge-" + str::from(n)), supplyProtector(supplyProtector) {}
+
+    std::unique_ptr<net::NetREPLRecordProtector> releaseRecordProtector() override {
+      return proven && supplyProtector ? std::make_unique<TestRecordProtector>() : nullptr;
+    }
 
     Result step(const std::string& token, std::string* reply) override {
       if (this->user.empty()) {
@@ -934,16 +974,23 @@ private:
     std::string challenge;
     std::string user;
     bool        proven = false;
+    bool        supplyProtector;
   };
 
+  bool protectedRecords;
+  bool supplyProtector;
   int sessions = 0; // only the listener's event loop makes sessions
 };
 
 class TestChallengeClient : public net::NetREPLClientAuthenticator {
 public:
   TestChallengeClient(const std::string& user, const std::string& key,
-                      const std::string& mechanism = testAuthMechanism)
-      : user(user), key(key), mech(mechanism) {}
+                      const std::string& mechanism = testAuthMechanism,
+                      bool protectedRecords = false, bool supplyProtector = true)
+      : user(user), key(key), mech(mechanism), protectedRecords(protectedRecords),
+        supplyProtector(supplyProtector) {}
+
+  bool protectsRecords() const override { return protectedRecords; }
 
   std::string mechanism() const override { return this->mech; }
 
@@ -972,9 +1019,15 @@ private:
         throw std::runtime_error("the server did not prove itself");
       }
       ++this->auth.verified;
+      verified = true;
+    }
+
+    std::unique_ptr<net::NetREPLRecordProtector> releaseRecordProtector() override {
+      return verified && auth.supplyProtector ? std::make_unique<TestRecordProtector>() : nullptr;
     }
 
   private:
+    bool verified = false;
     const TestChallengeClient& auth;
     bool named = false;
   };
@@ -982,6 +1035,8 @@ private:
   std::string user;
   std::string key;
   std::string mech;
+  bool protectedRecords;
+  bool supplyProtector;
   mutable std::atomic<int> verified{0};
 };
 
@@ -1030,6 +1085,8 @@ RecordingNetREPLServer& recordingServer() {
 }
 
 int customAuthServerPort = -1;    // a cc behind the test mechanism
+int protectedAuthServerPort = -1;
+int missingProtectorServerPort = -1;
 int recordingAuthServerPort = -1; // recordingServer() behind the same mechanism
 bool customAuthServerReady = false;
 std::mutex customAuthServerMtx;
@@ -1055,6 +1112,14 @@ void runCustomAuthTestServers() {
     const int r = installFrom(p + 1, [](int port) {
       installNetREPL(port, &recordingServer(), std::make_shared<TestChallengeAuthenticator>());
     });
+    const int protectedPort = installFrom(r + 1, [](int port) {
+      installNetREPL(port, &c(), std::make_shared<TestChallengeAuthenticator>(true));
+    });
+    const int missingProtectorPort = installFrom(protectedPort + 1, [](int port) {
+      installNetREPL(port, &c(), std::make_shared<TestChallengeAuthenticator>(true, false));
+    });
+    protectedAuthServerPort = protectedPort;
+    missingProtectorServerPort = missingProtectorPort;
     customAuthServerPort    = p;
     recordingAuthServerPort = r;
     installed = true;
@@ -3450,4 +3515,100 @@ TEST(Net, aRetiredConnectionIsNotReusedForTheNextQuery) {
     EXPECT_TRUE(std::string(ex.what()).find("retired") != std::string::npos);
   }
   EXPECT_TRUE(threw);
+}
+
+namespace hobbes {
+void readOrMark(int fd, char* data, size_t size);
+void writeOrMark(int fd, const char* data, size_t size);
+}
+
+TEST(Net, protectedRecordsCoverSynchronousAndAsynchronousRPCs) {
+  startCustomAuthTestServers();
+  const int port = protectedAuthServerPort;
+  const TestChallengeClient auth(testAuthUser, testAuthKey, testAuthMechanism, true);
+  testNotingServerPort();
+
+  PayloadClient sync(timedConnection(port), auth);
+  const std::string payload(2 * net::maxNetREPLRecordPlaintextBytes + 13, 'a');
+  EXPECT_EQ(sync.echo(payload), payload);
+  const auto numbers = sync.upTo(10000);
+  EXPECT_EQ(numbers.size(), size_t(10001));
+  EXPECT_EQ(numbers.at(10000), int64_t(10000));
+  sync.reconnect(timedConnection(port), auth);
+  EXPECT_EQ(sync.echo("after reconnect"), "after reconnect");
+
+  AsyncClient async(timedConnection(port), auth);
+  async.add(1, 2, [](int) { EXPECT_TRUE(false); });
+  async.reconnect(timedConnection(port), auth);
+  int result = 0;
+  bool receivedUnitVariant = false;
+  async.add(20, 22, [&](int value) { result = value; });
+  async.nothing([&](const V& actual) {
+    EXPECT_EQ(actual, V::Nothing(hobbes::unit()));
+    receivedUnitVariant = true;
+  });
+  for (int i = 0; i < 30 && async.pendingRequests() != 0; ++i) {
+    pollfd pfd = {async.fd(), POLLIN, 0};
+    if (poll(&pfd, 1, 1000) > 0) async.step();
+  }
+  EXPECT_EQ(async.pendingRequests(), size_t(0));
+  EXPECT_EQ(result, 42);
+  EXPECT_TRUE(receivedUnitVariant);
+
+  hobbes::Client dynamic("localhost:" + str::from(port), auth);
+  auto rid = dynamic.remoteExpr(c().readExpr(R"(\x.x)"), primty("int"));
+  EXPECT_EQ(show(dynamic.output(rid)), "int");
+
+  // The same descriptor primitives used by compiled Connect invocations must
+  // protect both the command and its arguments and verify the reply.
+  const uint8_t invoke = HNET_CMD_INVOKE;
+  const int argument = 42;
+  writeOrMark(dynamic.fd(), reinterpret_cast<const char*>(&invoke), sizeof(invoke));
+  writeOrMark(dynamic.fd(), reinterpret_cast<const char*>(&rid), sizeof(rid));
+  writeOrMark(dynamic.fd(), reinterpret_cast<const char*>(&argument), sizeof(argument));
+  const size_t reply = dynamic.appendReadFn([](int fd) -> char* {
+    auto value = std::make_unique<int>();
+    readOrMark(fd, reinterpret_cast<char*>(value.get()), sizeof(int));
+    return reinterpret_cast<char*>(value.release());
+  });
+  auto answer = std::unique_ptr<int>(reinterpret_cast<int*>(dynamic.readValue(reply)));
+  EXPECT_EQ(*answer, argument);
+}
+
+TEST(Net, protectedRecordModeRequiresMatchingPeersAndProtectors) {
+  startCustomAuthTestServers();
+  const TestChallengeClient auth(testAuthUser, testAuthKey, testAuthMechanism, true);
+  const TestChallengeClient plain(testAuthUser, testAuthKey);
+  const TestChallengeClient missing(testAuthUser, testAuthKey, testAuthMechanism, true, false);
+  EXPECT_EXCEPTION(SyncClient(timedConnection(protectedAuthServerPort), plain));
+  EXPECT_EXCEPTION(SyncClient(timedConnection(customAuthServerPort), auth));
+  EXPECT_EXCEPTION(SyncClient(timedConnection(protectedAuthServerPort), missing));
+  EXPECT_EXCEPTION(SyncClient(timedConnection(missingProtectorServerPort), auth));
+  EXPECT_EXCEPTION(installNetREPL(0, &recordingServer(), std::make_shared<TestChallengeAuthenticator>(true)));
+}
+
+TEST(Net, incompleteAndInvalidProtectedRecordsDoNotStallTheListener) {
+  startCustomAuthTestServers();
+  const int port = protectedAuthServerPort;
+  const TestChallengeClient auth(testAuthUser, testAuthKey, testAuthMechanism, true);
+  const int fd = timedConnection(port);
+  auto socket = net::openNetREPLSocket(fd, &auth);
+  const uint32_t length = htonl(5);
+  const char* bytes = reinterpret_cast<const char*>(&length);
+  EXPECT_TRUE(sendAll(fd, std::string(bytes, 1)));
+  {
+    SyncClient healthy(timedConnection(port), auth);
+    EXPECT_EQ(healthy.add(20, 22), 42);
+  }
+  EXPECT_TRUE(sendAll(fd, std::string(bytes + 1, sizeof(length) - 1) + "bogus"));
+  char received = 0;
+  EXPECT_EQ(recv(fd, &received, 1, 0), ssize_t(0));
+  close(fd);
+
+  const int oversized = timedConnection(port);
+  net::openNetREPLSocket(oversized, &auth);
+  const uint32_t tooLarge = htonl(net::maxNetREPLRecordTokenBytes + 1);
+  EXPECT_TRUE(sendAll(oversized, std::string(reinterpret_cast<const char*>(&tooLarge), sizeof(tooLarge))));
+  EXPECT_EQ(recv(oversized, &received, 1, 0), ssize_t(0));
+  close(oversized);
 }
