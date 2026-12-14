@@ -674,12 +674,11 @@ what it does not:
   mechanism's: Hobbes enforces only the framing -- that no command is read
   before the handshake is accepted, that tokens and rounds are bounded, and
   that a peer stalling in the handshake does not stall the event loop.
-* It does **not** encrypt or integrity-protect the session. After the
-  handshake the connection is the same plaintext socket, whatever the
-  mechanism negotiated; an attacker on the path can read and alter requests
-  made by an authenticated peer. Keep the listener on loopback and carry
-  remote connections through a same-host TLS proxy or tunnel, exactly as with
-  the shared secret.
+* Handshake-only providers leave the RPC stream in plaintext. Keep those
+  listeners on loopback and carry remote traffic through a same-host TLS proxy
+  or tunnel. A provider used with the compiler-backed listener can instead
+  require protected records on both sides. Its record protector supplies
+  confidentiality and integrity according to the application policy.
 * The server's half of a custom handshake runs on the event loop shared by
   every listener in the process. An authenticator that blocks there -- for
   instance by calling out to a network service to validate a token -- stalls
@@ -810,10 +809,10 @@ must replace the ``X-Hobbes-Proxy-Secret`` request header with that file's
 value; never accept the value supplied by the external client. Keep the secret
 file readable only by the service account.
 
-Hobbes does not authenticate end users or encrypt transport. Terminate TLS and
-authenticate users in the fronting proxy. The proxy-to-Hobbes hop is
-authenticated by the shared secret or authenticator but is not encrypted, so
-keep it on the same host or on a network segment you trust.
+Terminate end-user TLS and authenticate users in the fronting proxy. Keep a
+plaintext proxy-to-Hobbes hop on the same host or a trusted network segment.
+Compiler-backed netREPL listeners can also require application-provided
+record protection on that hop.
 
 **Implication:** only expose Hobbes RPC endpoints on trusted internal
 networks. If the transport crosses anything less trusted, the embedding
@@ -1100,9 +1099,9 @@ Guidance for embedding applications
   or web pages open in a browser on the host, are not trusted to send it
   requests. Put remotely exposed HTTP and netREPL endpoints behind
   an authenticated, encrypted same-host fronting proxy. Configure the netREPL
-  shared secret (or a custom authenticator) on both sides of the local hop;
-  neither encrypts it. Wrap other remotely exposed
-  endpoints in authenticated, encrypted transports.
+  shared secret or a custom authenticator on both sides of the local hop.
+  A custom netREPL provider can also require protected records there. Wrap
+  other remotely exposed endpoints in authenticated, encrypted transports.
 * Don't rely on ``option Safe`` to contain code you don't trust.
 * Only call ``cc::enableProcessSpawning``, ``cc::enableRemoteConnections``,
   ``cc::enableRemoteInvocation``, ``cc::enableFileWrites`` or

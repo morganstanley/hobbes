@@ -60,8 +60,45 @@ namespace hobbes { namespace net {
 
 using bytes = std::vector<uint8_t>;
 
-// basic socket I/O
-inline void sendData(int socket, const uint8_t* d, size_t sz) {
+// Keep the negotiated record state with the client. Plain descriptors still
+// work with the header-only serializers and carry no record state.
+struct NetREPLSocket {
+  NetREPLSocket(int fd) : fd(fd) {}
+  // Older custom io<T> specializations take an int. They remain usable on
+  // plain connections and must accept NetREPLSocket to use protected ones.
+  operator int() const {
+    if (records) throw std::runtime_error("This net REPL codec requires a plain socket");
+    return fd;
+  }
+  int fd;
+  std::unique_ptr<NetREPLRecordStream> records;
+  mutable bool failed = false;
+};
+
+inline void failProtectedSocket(const NetREPLSocket& socket) {
+  if (socket.records && !socket.failed) {
+    socket.failed = true;
+    const int error = errno;
+    shutdown(socket.fd, SHUT_RDWR);
+    errno = error;
+  }
+}
+
+inline ssize_t readSocket(const NetREPLSocket& socket, void* data, size_t size) {
+  if (socket.failed) throw std::runtime_error("Protected net REPL session has failed");
+  if (!socket.records) {
+    return recv(socket.fd, data, size, 0);
+  }
+  try {
+    return socket.records->read(socket.fd, data, size, 0);
+  } catch (...) {
+    failProtectedSocket(socket);
+    throw;
+  }
+}
+
+inline void sendSocketBytes(int socket, const void* data, size_t sz) {
+  const auto* d = static_cast<const char*>(data);
   size_t i = 0;
   while (i < sz) {
     ssize_t c = ::send(socket, d + i, sz - i, HNET_SEND_FLAGS);
@@ -72,13 +109,33 @@ inline void sendData(int socket, const uint8_t* d, size_t sz) {
   }
 }
 
-inline void sendString(int socket, const std::string& s) {
+inline void sendData(const NetREPLSocket& socket, const uint8_t* data, size_t size) {
+  if (socket.failed) throw std::runtime_error("Protected net REPL session has failed");
+  if (!socket.records) {
+    sendSocketBytes(socket.fd, data, size);
+    return;
+  }
+  try {
+    while (size != 0) {
+      const size_t n = std::min(size, maxNetREPLRecordPlaintextBytes);
+      const auto frame = socket.records->seal(reinterpret_cast<const char*>(data), n);
+      sendSocketBytes(socket.fd, frame.data(), frame.size());
+      data += n;
+      size -= n;
+    }
+  } catch (...) {
+    failProtectedSocket(socket);
+    throw;
+  }
+}
+
+inline void sendString(const NetREPLSocket& socket, const std::string& s) {
   size_t n = s.size();
   sendData(socket, reinterpret_cast<const uint8_t*>(&n), sizeof(n));
   sendData(socket, reinterpret_cast<const uint8_t*>(s.data()), n);
 }
 
-inline void sendBytes(int socket, const bytes& x) {
+inline void sendBytes(const NetREPLSocket& socket, const bytes& x) {
   size_t n = x.size();
   sendData(socket, reinterpret_cast<const uint8_t*>(&n), sizeof(n));
   if (n > 0) {
@@ -86,16 +143,18 @@ inline void sendBytes(int socket, const bytes& x) {
   }
 }
 
-inline void recvData(int socket, uint8_t* d, size_t sz) {
+inline void recvData(const NetREPLSocket& socket, uint8_t* d, size_t sz) {
   size_t i = 0;
   while (i < sz) {
-    ssize_t di = recv(socket, d + i, sz - i, 0);
+    ssize_t di = readSocket(socket, d + i, sz - i);
 
     if (di < 0) {
       if (errno != EINTR) {
+        failProtectedSocket(socket);
         throw std::runtime_error("Couldn't read socket: " + std::string(strerror(errno)));
       }
     } else if (di == 0) {
+      failProtectedSocket(socket);
       throw std::runtime_error("Remote process closed session prematurely");
     } else {
       i += di;
@@ -103,12 +162,22 @@ inline void recvData(int socket, uint8_t* d, size_t sz) {
   }
 }
 
-inline void recvString(int socket, std::string* x) {
+template <typename Container>
+inline void recvSizedBytes(const NetREPLSocket& socket, Container* x) {
   size_t n = 0;
   recvData(socket, reinterpret_cast<uint8_t*>(&n), sizeof(n));
 
-  x->resize(n);
-  recvData(socket, reinterpret_cast<uint8_t*>(&(*x)[0]), n);
+  x->clear();
+  while (x->size() < n) {
+    const size_t offset = x->size();
+    const size_t chunk = std::min(n - offset, maxNetREPLRecordPlaintextBytes);
+    x->resize(offset + chunk);
+    recvData(socket, reinterpret_cast<uint8_t*>(&(*x)[offset]), chunk);
+  }
+}
+
+inline void recvString(const NetREPLSocket& socket, std::string* x) {
+  recvSizedBytes(socket, x);
 }
 
 inline void setBlockingBit(int socket, bool block) {
@@ -117,15 +186,18 @@ inline void setBlockingBit(int socket, bool block) {
   fcntl(socket, F_SETFL, block ? (f & (~O_NONBLOCK)) : (f | O_NONBLOCK));
 }
 
-inline size_t recvDataPartial(int socket, uint8_t* d, size_t sz) {
-  ssize_t di = recv(socket, d, sz, 0);
+inline size_t recvDataPartial(const NetREPLSocket& socket, uint8_t* d, size_t sz) {
+  if (sz == 0) return 0;
+  ssize_t di = readSocket(socket, d, sz);
 
   if (di == 0) {
+    failProtectedSocket(socket);
     throw std::runtime_error("Remote process closed session prematurely");
   } else if (di < 0) {
     if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
       return 0;
     } else {
+      failProtectedSocket(socket);
       throw std::runtime_error("Couldn't read socket: " + std::string(strerror(errno)));
     }
   }
@@ -146,17 +218,8 @@ struct RPCDef {
 };
 using RPCDefs = std::vector<RPCDef>;
 
-// initiate a session on a connected socket by sending all of the RPC defs
-inline int initSessionImpl(int s, const RPCDefs& rpcds,
-                           const NetREPLClientAuthenticator* auth) {
-  if (auth == nullptr) {
-    auto version = HNET_VERSION;
-    sendData(s, reinterpret_cast<const uint8_t*>(&version), sizeof(version));
-  } else {
-    // sends the version word that selects the mechanism, then runs the handshake
-    authenticateSession(s, *auth);
-  }
-
+// Send the RPC definitions only after the connection's mode is established.
+inline void defineRPCs(const NetREPLSocket& s, const RPCDefs& rpcds) {
   for (const auto& rpcd : rpcds) {
     auto defCmd = HNET_CMD_DEFEXPR;
     sendData(s, &defCmd, sizeof(defCmd));
@@ -175,18 +238,49 @@ inline int initSessionImpl(int s, const RPCDefs& rpcds,
       throw std::runtime_error(m.str());
     }
   }
-  return s;
 }
 
-inline int initSession(int s, const RPCDefs& rpcds) {
-  return initSessionImpl(s, rpcds, nullptr);
+inline NetREPLSocket openNetREPLSocket(int fd, const NetREPLClientAuthenticator* auth,
+                                      const std::string& peer = std::string()) {
+  NetREPLSocket socket(fd);
+  if (auth == nullptr) {
+    const auto version = HNET_VERSION;
+    sendData(socket, reinterpret_cast<const uint8_t*>(&version), sizeof(version));
+  } else if (auto protector = authenticateSessionWithRecords(fd, *auth, peer)) {
+    socket.records.reset(new NetREPLRecordStream(std::move(protector)));
+  }
+  return socket;
 }
 
-// ... after authenticating to a listener that requires it: with the built-in
-// NetREPLSharedSecret, or any other NetREPLClientAuthenticator (netauth.H)
-inline int initSession(int s, const RPCDefs& rpcds,
-                       const NetREPLClientAuthenticator& auth) {
-  return initSessionImpl(s, rpcds, &auth);
+inline NetREPLSocket initClientSocket(int fd, const RPCDefs& rpcds,
+                                     const NetREPLClientAuthenticator* auth = nullptr) {
+  try {
+    auto socket = openNetREPLSocket(fd, auth);
+    defineRPCs(socket, rpcds);
+    return socket;
+  } catch (...) {
+    ::close(fd);
+    throw;
+  }
+}
+
+inline int initSessionImpl(int fd, const RPCDefs& rpcds, const NetREPLClientAuthenticator* auth) {
+  if (auth != nullptr) {
+    // The fd-only API cannot keep any negotiated record state.
+    authenticateSession(fd, *auth);
+    defineRPCs(fd, rpcds);
+  } else {
+    defineRPCs(openNetREPLSocket(fd, nullptr), rpcds);
+  }
+  return fd;
+}
+
+inline int initSession(int fd, const RPCDefs& rpcds) {
+  return initSessionImpl(fd, rpcds, nullptr);
+}
+
+inline int initSession(int fd, const RPCDefs& rpcds, const NetREPLClientAuthenticator& auth) {
+  return initSessionImpl(fd, rpcds, &auth);
 }
 
 inline addrinfo* lookupAddrInfo(const std::string& host, const std::string& port) {
@@ -286,12 +380,12 @@ template <typename T, typename P = void>
     struct io<T> { \
       static const bool can_memcpy = true; \
       static ty::desc    type()                   { return ty::prim(n); } \
-      static void        write(int s, const T& x) { sendData(s, reinterpret_cast<const uint8_t*>(&x), sizeof(x)); } \
-      static void        read(int s, T* x)        { recvData(s, reinterpret_cast<uint8_t*>(x), sizeof(T)); } \
+      static void        write(const NetREPLSocket& s, const T& x) { sendData(s, reinterpret_cast<const uint8_t*>(&x), sizeof(x)); } \
+      static void        read(const NetREPLSocket& s, T* x)        { recvData(s, reinterpret_cast<uint8_t*>(x), sizeof(T)); } \
       \
       typedef uint8_t async_read_state; \
       static void prepare(uint8_t* o) { *o = 0; } \
-      static bool accum(int s, uint8_t* o, T* x) { *o += recvDataPartial(s, reinterpret_cast<uint8_t*>(x) + *o, sizeof(T) - *o); return *o == sizeof(T); } \
+      static bool accum(const NetREPLSocket& s, uint8_t* o, T* x) { *o += recvDataPartial(s, reinterpret_cast<uint8_t*>(x) + *o, sizeof(T) - *o); return *o == sizeof(T); } \
     }
 PRIV_HNET_DEFINE_PRIMTYS(bool,     "bool");
 PRIV_HNET_DEFINE_PRIMTYS(uint8_t,  "byte");
@@ -314,12 +408,12 @@ template <>
     static const bool can_memcpy = false;
 
     static ty::desc type()                  { return ty::prim("unit"); }
-    static void     write(int, const unit&) { }
-    static void     read (int, unit*)       { }
+    static void     write(const NetREPLSocket&, const unit&) { }
+    static void     read (const NetREPLSocket&, unit*)       { }
 
     using async_read_state = uint8_t;
     static void prepare(uint8_t*) {}
-    static bool accum(int, uint8_t*, unit*) { return true; }
+    static bool accum(const NetREPLSocket&, uint8_t*, unit*) { return true; }
   };
 
 // support enumerations
@@ -328,12 +422,12 @@ template <typename T>
     static const bool can_memcpy = true;
 
     static ty::desc type()                   { return ty::enumdef(io<typename T::rep_t>::type(), T::meta()); }
-    static void     write(int s, const T& x) { io<typename T::rep_t>::write(s, static_cast<typename T::rep_t>(x.value)); }
-    static void     read(int s, T* x)        { io<typename T::rep_t>::read(s, reinterpret_cast<typename T::rep_t*>(&x->value)); }
+    static void     write(const NetREPLSocket& s, const T& x) { io<typename T::rep_t>::write(s, static_cast<typename T::rep_t>(x.value)); }
+    static void     read(const NetREPLSocket& s, T* x)        { io<typename T::rep_t>::read(s, reinterpret_cast<typename T::rep_t*>(&x->value)); }
 
     using async_read_state = uint8_t;
     static void prepare(uint8_t* o) { *o = 0; }
-    static bool accum(int s, uint8_t* o, T* x) { *o += recvDataPartial(s, reinterpret_cast<uint8_t*>(x) + *o, sizeof(typename T::rep_t) - *o); return *o == sizeof(typename T::rep_t); }
+    static bool accum(const NetREPLSocket& s, uint8_t* o, T* x) { *o += recvDataPartial(s, reinterpret_cast<uint8_t*>(x) + *o, sizeof(typename T::rep_t) - *o); return *o == sizeof(typename T::rep_t); }
   };
 
 // support variants
@@ -361,13 +455,13 @@ template <size_t n, typename ... Ts>
   };
 template <size_t tag, typename T, typename M>
   struct variantGenWrite {
-    static void fn(T* vd, int s) {
+    static void fn(T* vd, const NetREPLSocket& s) {
       io<T>::write(s, *vd);
     }
   };
 template <size_t tag, typename T, typename M>
   struct variantGenRead {
-    static void fn(T* vd, int s) {
+    static void fn(T* vd, const NetREPLSocket& s) {
       io<T>::read(s, vd);
     }
   };
@@ -384,7 +478,7 @@ template <size_t tag, typename T, typename M>
   };
 template <size_t tag, typename T, typename M>
   struct variantAsyncAccum {
-    static bool fn(T* p, int s, void* rs) {
+    static bool fn(T* p, const NetREPLSocket& s, void* rs) {
       using RSType = typename io<T>::async_read_state;
       return io<T>::accum(s, reinterpret_cast<RSType*>(rs), p);
     }
@@ -395,19 +489,19 @@ template <typename ... Ctors>
 
     static ty::desc type() { return descVariantTy<0, sizeof...(Ctors), Ctors...>::type(); }
 
-    static void write(int s, const variant<Ctors...>& x) {
+    static void write(const NetREPLSocket& s, const variant<Ctors...>& x) {
       io<uint32_t>::write(s, x.unsafeTag());
-      x.template apply<void, variantGenWrite, void, int>(s);
+      x.template apply<void, variantGenWrite, void, const NetREPLSocket&>(s);
     }
     // the tag is received outside of the variant being read into: it may
     // never arrive whole, or may name no constructor, and until its payload
     // has replaced the old one, the variant is still what it was (and will be
     // destroyed as that if the read fails)
-    static void read(int s, variant<Ctors...>* x) {
+    static void read(const NetREPLSocket& s, variant<Ctors...>* x) {
       uint32_t tag = 0;
       io<uint32_t>::read(s, &tag);
       x->unsafeReset(tag);
-      variantApp<void, variantGenRead, void, tuple<Ctors...>, int>::apply(tag, x->unsafePayload(), s);
+      variantApp<void, variantGenRead, void, tuple<Ctors...>, const NetREPLSocket&>::apply(tag, x->unsafePayload(), s);
     }
 
     using TagState = typename io<uint32_t>::async_read_state;
@@ -425,20 +519,19 @@ template <typename ... Ctors>
       o->tag     = 0;
       io<uint32_t>::prepare(&o->tagState);
     }
-    static bool accum(int s, async_read_state* o, variant<Ctors...>* x) {
+    static bool accum(const NetREPLSocket& s, async_read_state* o, variant<Ctors...>* x) {
       if (o->readTag) {
         // as in 'read', the tag accumulates outside of the variant (and of
         // the payload state, a variant too) until it can select their payloads
-        if (io<uint32_t>::accum(s, &o->tagState, &o->tag)) {
-          x->unsafeReset(o->tag);
-          o->payloadState.unsafeReset(o->tag);
-          variantApp<void, variantAsyncInit, void, tuple<Ctors...>, void*>::apply(o->tag, x->unsafePayload(), o->payloadState.unsafePayload());
-          o->readTag = false;
+        if (!io<uint32_t>::accum(s, &o->tagState, &o->tag)) {
+          return false;
         }
-        return false;
-      } else {
-        return variantApp<bool, variantAsyncAccum, void, tuple<Ctors...>, int, void*>::apply(x->unsafeTag(), x->unsafePayload(), s, o->payloadState.unsafePayload());
+        x->unsafeReset(o->tag);
+        o->payloadState.unsafeReset(o->tag);
+        variantApp<void, variantAsyncInit, void, tuple<Ctors...>, void*>::apply(o->tag, x->unsafePayload(), o->payloadState.unsafePayload());
+        o->readTag = false;
       }
+      return variantApp<bool, variantAsyncAccum, void, tuple<Ctors...>, const NetREPLSocket&, void*>::apply(x->unsafeTag(), x->unsafePayload(), s, o->payloadState.unsafePayload());
     }
   };
 
@@ -464,12 +557,12 @@ template <typename T>
       return ty::variant(cs);
     }
 
-    static void write(int s, const T& x) { io<VT>::write(s, *reinterpret_cast<const VT*>(&x)); }
-    static void read (int s, T* x)       { io<VT>::read(s, reinterpret_cast<VT*>(x)); }
+    static void write(const NetREPLSocket& s, const T& x) { io<VT>::write(s, *reinterpret_cast<const VT*>(&x)); }
+    static void read (const NetREPLSocket& s, T* x)       { io<VT>::read(s, reinterpret_cast<VT*>(x)); }
 
     using async_read_state = typename io<VT>::async_read_state;
     static void prepare(async_read_state* o)            { io<VT>::prepare(o); }
-    static bool accum(int s, async_read_state* o, T* x) { return io<VT>::accum(s, o, reinterpret_cast<VT*>(x)); }
+    static bool accum(const NetREPLSocket& s, async_read_state* o, T* x) { return io<VT>::accum(s, o, reinterpret_cast<VT*>(x)); }
   };
 
 // support pairs
@@ -479,11 +572,11 @@ template <typename U, typename V>
 
     static ty::desc type() { return ty::tup(-1, io<U>::type(), -1, io<V>::type()); }
 
-    static void write(int s, const std::pair<U,V>& p) {
+    static void write(const NetREPLSocket& s, const std::pair<U,V>& p) {
       io<U>::write(s, p.first);
       io<V>::write(s, p.second);
     }
-    static void read(int s, std::pair<U,V>* p) {
+    static void read(const NetREPLSocket& s, std::pair<U,V>* p) {
       io<U>::read(s, &p->first);
       io<V>::read(s, &p->second);
     }
@@ -504,17 +597,14 @@ template <typename U, typename V>
       io<V>::prepare(&o->sndState);
     }
 
-    static bool accum(int s, async_read_state* o, std::pair<U, V>* x) {
+    static bool accum(const NetREPLSocket& s, async_read_state* o, std::pair<U, V>* x) {
       if (o->readFirst) {
-        if (io<U>::accum(s, &o->fstState, &x->first)) {
-          o->readFirst = false;
+        if (!io<U>::accum(s, &o->fstState, &x->first)) {
+          return false;
         }
-      } else {
-        if (io<V>::accum(s, &o->sndState, &x->second)) {
-          return true;
-        }
+        o->readFirst = false;
       }
-      return false;
+      return io<V>::accum(s, &o->sndState, &x->second);
     }
   };
 
@@ -528,8 +618,8 @@ template <typename T, size_t N>
   struct FixedArrMemcpyReadWrite {
     static const bool can_memcpy = false;
 
-    static void read(int s, T (*x)[N]) { recvData(s, reinterpret_cast<uint8_t*>(x), sizeof(T) * N); }
-    static void write(int s, const T (&x)[N]) { sendData(s, reinterpret_cast<const uint8_t*>(x), sizeof(T) * N); }
+    static void read(const NetREPLSocket& s, T (*x)[N]) { recvData(s, reinterpret_cast<uint8_t*>(x), sizeof(T) * N); }
+    static void write(const NetREPLSocket& s, const T (&x)[N]) { sendData(s, reinterpret_cast<const uint8_t*>(x), sizeof(T) * N); }
 
     struct async_read_state {
       size_t bytesRead;
@@ -539,7 +629,7 @@ template <typename T, size_t N>
       o->bytesRead = 0;
     }
 
-    static bool accum(int s, async_read_state* o, T (*x)[N]) {
+    static bool accum(const NetREPLSocket& s, async_read_state* o, T (*x)[N]) {
       const auto len = sizeof(T) * N;
       auto* buf = reinterpret_cast<uint8_t*>(&((*x)[0]));
       o->bytesRead += recvDataPartial(s, buf + o->bytesRead, len - o->bytesRead);
@@ -551,13 +641,13 @@ template <typename T, size_t N>
   struct FixedArrIterReadWrite {
     static const bool can_memcpy = false;
 
-    static void read(int s, T (*x)[N]) {
+    static void read(const NetREPLSocket& s, T (*x)[N]) {
       for (auto i = 0; i < N; ++i) {
         io<T>::read(s, &(*x)[i]);
       }
     }
 
-    static void write(int s, const T (&x)[N]) {
+    static void write(const NetREPLSocket& s, const T (&x)[N]) {
       for (auto i = 0; i < N; ++i) {
         io<T>::write(s, x[i]);
       }
@@ -575,7 +665,7 @@ template <typename T, size_t N>
       io<T>::prepare(&o->elemS);
     }
 
-    static bool accum(int s, async_read_state* o, T (*x)[N]) {
+    static bool accum(const NetREPLSocket& s, async_read_state* o, T (*x)[N]) {
       if (io<T>::accum(s, &o->elemS, &(*x)[o->idx])) {
         ++o->idx;
         io<T>::prepare(&o->elemS);
@@ -595,8 +685,8 @@ template <typename T>
   struct io<std::vector<T>, typename tbool<io<T>::can_memcpy>::type> {
     static const bool can_memcpy = false;
     static ty::desc type() { return ty::array(io<T>::type()); }
-    static void write(int s, const std::vector<T>& x) { size_t n = x.size(); io<size_t>::write(s, n); if (n > 0) sendData(s, reinterpret_cast<const uint8_t*>(&x[0]), sizeof(T) * n); }
-    static void read(int s, std::vector<T>* x) { size_t n = 0; io<size_t>::read(s, &n); x->resize(n); if (n > 0) recvData(s, reinterpret_cast<uint8_t*>(&(*x)[0]), n); }
+    static void write(const NetREPLSocket& s, const std::vector<T>& x) { size_t n = x.size(); io<size_t>::write(s, n); if (n > 0) sendData(s, reinterpret_cast<const uint8_t*>(&x[0]), sizeof(T) * n); }
+    static void read(const NetREPLSocket& s, std::vector<T>* x) { size_t n = 0; io<size_t>::read(s, &n); x->resize(n); if (n > 0) recvData(s, reinterpret_cast<uint8_t*>(&(*x)[0]), sizeof(T) * n); }
 
     // async reading of mem-copyable vectors
     struct async_read_state {
@@ -613,7 +703,7 @@ template <typename T>
       io<size_t>::prepare(&o->lenS);
     }
 
-    static bool accum(int s, async_read_state* o, std::vector<T>* x) {
+    static bool accum(const NetREPLSocket& s, async_read_state* o, std::vector<T>* x) {
       if (o->readLen) {
         if (io<size_t>::accum(s, &o->lenS, &o->byteLen)) {
           x->resize(o->byteLen);
@@ -633,14 +723,14 @@ template <typename T>
   struct io<std::vector<T>, typename tbool<!io<T>::can_memcpy>::type> {
     static const bool can_memcpy = false;
     static ty::desc type() { return ty::array(io<T>::type()); }
-    static void write(int s, const std::vector<T>& x) {
+    static void write(const NetREPLSocket& s, const std::vector<T>& x) {
       size_t n = x.size();
       io<size_t>::write(s, n);
       for (size_t i = 0; i < n; ++i) {
         io<T>::write(s, x[i]);
       }
     }
-    static void read(int s, std::vector<T>* x) {
+    static void read(const NetREPLSocket& s, std::vector<T>* x) {
       size_t n = 0;
       io<size_t>::read(s, &n);
       x->resize(n);
@@ -665,7 +755,7 @@ template <typename T>
       io<size_t>::prepare(&o->lenS);
     }
 
-    static bool accum(int s, async_read_state* o, std::vector<T>* x) {
+    static bool accum(const NetREPLSocket& s, async_read_state* o, std::vector<T>* x) {
       if (o->readLen) {
         if (io<size_t>::accum(s, &o->lenS, &o->idx)) {
           x->resize(o->idx);
@@ -688,7 +778,7 @@ template <typename K, typename T>
   struct io<std::map<K,T>> {
     static const bool can_memcpy = false;
     static ty::desc type() { return io<std::vector<std::pair<K,T>>>::type(); }
-    static void write(int s, const std::map<K,T>& x) {
+    static void write(const NetREPLSocket& s, const std::map<K,T>& x) {
       size_t n = x.size();
       io<size_t>::write(s, n);
       for (const auto& xp : x) {
@@ -696,7 +786,7 @@ template <typename K, typename T>
         io<T>::write(s, xp.second);
       }
     }
-    static void read(int s, std::map<K,T>* x) {
+    static void read(const NetREPLSocket& s, std::map<K,T>* x) {
       size_t n = 0;
       io<size_t>::read(s, &n);
       for (size_t i = 0; i < n; ++i) {
@@ -726,7 +816,7 @@ template <typename K, typename T>
       o->readS = ReadS::LenS;
       io<size_t>::prepare(&o->lenS);
     }
-    static bool accum(int s, async_read_state* o, std::map<K,T>* x) {
+    static bool accum(const NetREPLSocket& s, async_read_state* o, std::map<K,T>* x) {
       switch (o->readS) {
       case ReadS::LenS:
         if (io<size_t>::accum(s, &o->lenS, &o->len)) {
@@ -758,14 +848,14 @@ template <>
   struct io<const char*> {
     static const bool can_memcpy = false;
     static ty::desc type() { return ty::array(io<char>::type()); }
-    static void write(int s, const char* x) { size_t n = strlen(x); io<size_t>::write(s, n); sendData(s, reinterpret_cast<const uint8_t*>(x), n); }
+    static void write(const NetREPLSocket& s, const char* x) { size_t n = strlen(x); io<size_t>::write(s, n); sendData(s, reinterpret_cast<const uint8_t*>(x), n); }
   };
 template <>
   struct io<std::string> {
     static const bool can_memcpy = false;
     static ty::desc type() { return ty::array(io<char>::type()); }
-    static void write(int s, const std::string& x) { io<size_t>::write(s, x.size()); sendData(s, reinterpret_cast<const uint8_t*>(&x[0]), x.size()); }
-    static void read(int s, std::string* x) { size_t n = 0; io<size_t>::read(s, &n); x->resize(n); recvData(s, reinterpret_cast<uint8_t*>(&(*x)[0]), n); }
+    static void write(const NetREPLSocket& s, const std::string& x) { io<size_t>::write(s, x.size()); sendData(s, reinterpret_cast<const uint8_t*>(&x[0]), x.size()); }
+    static void read(const NetREPLSocket& s, std::string* x) { recvString(s, x); }
 
     // async reading of strings
     struct async_read_state {
@@ -782,7 +872,7 @@ template <>
       io<size_t>::prepare(&o->lenS);
     }
 
-    static bool accum(int s, async_read_state* o, std::string* x) {
+    static bool accum(const NetREPLSocket& s, async_read_state* o, std::string* x) {
       if (o->readLen) {
         if (io<size_t>::accum(s, &o->lenS, &o->byteLen)) {
           x->resize(o->byteLen);
@@ -813,16 +903,16 @@ template <size_t i, size_t n, typename ... Fs>
     }
     static ty::desc type() { ty::Struct::Fields fs; accFields(&fs); return ty::record(fs); }
 
-    static void write(int s, const tuple<Fs...>& x) { io<H>::write(s,   x.template at<i>()); Recurse::write(s, x); }
-    static void read (int s, tuple<Fs...>*       x) { io<H>::read (s, &x->template at<i>()); Recurse::read(s, x); }
+    static void write(const NetREPLSocket& s, const tuple<Fs...>& x) { io<H>::write(s,   x.template at<i>()); Recurse::write(s, x); }
+    static void read (const NetREPLSocket& s, tuple<Fs...>*       x) { io<H>::read (s, &x->template at<i>()); Recurse::read(s, x); }
   };
 template <size_t n, typename ... Fs>
   struct tupInd<n, n, Fs...> {
     static void accFields(ty::Struct::Fields*) { }
     static ty::desc type() { return ty::prim("unit"); }
 
-    static void write(int, const tuple<Fs...>&) { }
-    static void read (int, tuple<Fs...>*      ) { }
+    static void write(const NetREPLSocket&, const tuple<Fs...>&) { }
+    static void read (const NetREPLSocket&, tuple<Fs...>*      ) { }
   };
 template <size_t tag, typename T, typename M>
   struct tupAsyncInit {
@@ -834,7 +924,7 @@ template <size_t tag, typename T, typename M>
   };
 template <size_t tag, typename S, typename Tup>
   struct tupAsyncAcc {
-    static bool fn(S* rs, int s, Tup* x) {
+    static bool fn(S* rs, const NetREPLSocket& s, Tup* x) {
       return io<typename tupType<tag, Tup>::type>::accum(s, rs, &x->template at<tag>());
     }
   };
@@ -843,8 +933,8 @@ template <typename ... Fs>
   struct io<tuple<Fs...>> {
     static const bool can_memcpy = false;
     static ty::desc type()                          { return tupInd<0, sizeof...(Fs), Fs...>::type(); }
-    static void write(int s, const tuple<Fs...>& x) { tupInd<0, sizeof...(Fs), Fs...>::write(s, x); }
-    static void read (int s, tuple<Fs...>* x)       { tupInd<0, sizeof...(Fs), Fs...>::read (s, x); }
+    static void write(const NetREPLSocket& s, const tuple<Fs...>& x) { tupInd<0, sizeof...(Fs), Fs...>::write(s, x); }
+    static void read (const NetREPLSocket& s, tuple<Fs...>* x)       { tupInd<0, sizeof...(Fs), Fs...>::read (s, x); }
 
     using SAsTuple = typename fmap<AsyncStateOf, tuple<Fs...>>::type;
     using async_read_state = typename toVariant<SAsTuple>::type;
@@ -853,15 +943,13 @@ template <typename ... Fs>
       o->unsafeTag() = 0;
       variantApp<void, tupAsyncInit, void, tuple<Fs...>, void*>::apply(o->unsafeTag(), o->unsafePayload(), o->unsafePayload());
     }
-    static bool accum(int s, async_read_state* o, tuple<Fs...>* x) {
-      if (o->template apply<bool, tupAsyncAcc, tuple<Fs...>, int, tuple<Fs...>*>(s, x)) {
+    static bool accum(const NetREPLSocket& s, async_read_state* o, tuple<Fs...>* x) {
+      while (o->template apply<bool, tupAsyncAcc, tuple<Fs...>, const NetREPLSocket&, tuple<Fs...>*>(s, x)) {
         if (o->unsafeTag() == sizeof...(Fs)-1) {
           return true;
-        } else {
-          ++o->unsafeTag();
-          variantApp<void, tupAsyncInit, void, tuple<Fs...>, void*>::apply(o->unsafeTag(), o->unsafePayload(), o->unsafePayload());
-          return false;
         }
+        ++o->unsafeTag();
+        variantApp<void, tupAsyncInit, void, tuple<Fs...>, void*>::apply(o->unsafeTag(), o->unsafePayload(), o->unsafePayload());
       }
       return false;
     }
@@ -884,25 +972,25 @@ template <typename T>
     static ty::desc type() { ty::Struct::Fields fs; defStructF df(&fs); T::meta(df); return ty::record(fs); }
 
     using TT = typename T::as_tuple_type;
-    static void write(int s, const T& x) { io<TT>::write(s, *reinterpret_cast<const TT*>(&x)); }
-    static void read (int s, T* x)       { io<TT>::read (s, reinterpret_cast<TT*>(x)); }
+    static void write(const NetREPLSocket& s, const T& x) { io<TT>::write(s, *reinterpret_cast<const TT*>(&x)); }
+    static void read (const NetREPLSocket& s, T* x)       { io<TT>::read (s, reinterpret_cast<TT*>(x)); }
 
     using async_read_state = typename io<TT>::async_read_state;
     static void prepare(async_read_state* o) { io<TT>::prepare(o); }
-    static bool accum(int s, async_read_state* o, T* x) { return io<TT>::accum(s, o, reinterpret_cast<TT*>(x)); }
+    static bool accum(const NetREPLSocket& s, async_read_state* o, T* x) { return io<TT>::accum(s, o, reinterpret_cast<TT*>(x)); }
   };
 
 // sequence serialization
 template <typename ... Ts>
   struct oSeq {
     static const size_t count = 0;
-    static void write(int, const Ts&...) { }
+    static void write(const NetREPLSocket&, const Ts&...) { }
   };
 template <typename T, typename ... Ts>
   struct oSeq<T, Ts...> {
     static const size_t count = 1 + oSeq<Ts...>::count;
 
-    static void write(int socket, const T& x, const Ts&... xs) {
+    static void write(const NetREPLSocket& socket, const T& x, const Ts&... xs) {
       io<T>::write(socket, x);
       oSeq<Ts...>::write(socket, xs...);
     }
@@ -915,12 +1003,12 @@ template <typename T>
     static const bool can_memcpy = io<RT>::can_memcpy;
 
     static ty::desc type()                   { return ty::prim(T::name(), io<RT>::type()); }
-    static void     write(int s, const T& x) { io<RT>::write(s, x.value); }
-    static void     read (int s, T* x)       { io<RT>::read (s, &x->value); }
+    static void     write(const NetREPLSocket& s, const T& x) { io<RT>::write(s, x.value); }
+    static void     read (const NetREPLSocket& s, T* x)       { io<RT>::read (s, &x->value); }
 
     using async_read_state = typename io<RT>::async_read_state;
     static void prepare(async_read_state* o)            { io<RT>::prepare(o); }
-    static bool accum(int s, async_read_state* o, T* x) { return io<typename T::type>::accum(s, o, &x->value); }
+    static bool accum(const NetREPLSocket& s, async_read_state* o, T* x) { return io<typename T::type>::accum(s, o, &x->value); }
   };
 
 /*****************************
@@ -944,43 +1032,89 @@ template <typename ... Args>
     static bytes outputType() { return ty::encoding(ty::prim("unit")); }
   };
 
+template <typename... Args>
+inline void sendInvocation(const NetREPLSocket& socket, uint32_t exprid, const Args&... args) {
+  try {
+    io<uint8_t>::write(socket, HNET_CMD_INVOKE);
+    io<uint32_t>::write(socket, exprid);
+    oSeq<Args...>::write(socket, args...);
+  } catch (...) {
+    failProtectedSocket(socket);
+    throw;
+  }
+}
+
+// Asynchronous clients switch to blocking writes, then poll for replies.
+template <typename... Args>
+inline void sendAsyncInvocation(const NetREPLSocket& socket, uint32_t exprid, const Args&... args) {
+  setBlockingBit(socket.fd, true);
+  try {
+    sendInvocation(socket, exprid, args...);
+  } catch (...) {
+    setBlockingBit(socket.fd, false);
+    throw;
+  }
+  setBlockingBit(socket.fd, false);
+}
+
+// Preserve direct RPCFunc/AsyncRPCFunc callers that pass a plain fd by
+// pointer. The reference follows the descriptor if its owner replaces it.
+class RPCSocketRef {
+public:
+  RPCSocketRef(NetREPLSocket* socket) : socket(socket) {}
+  RPCSocketRef(int* fd) : fd(fd) {}
+
+  const NetREPLSocket& get(NetREPLSocket& plain) const {
+    if (socket) return *socket;
+    plain.fd = *fd;
+    return plain;
+  }
+
+private:
+  NetREPLSocket* socket = nullptr;
+  int* fd = nullptr;
+};
+
 // synchronous request/reply
 template <typename F>
   struct RPCFunc {
   };
 template <typename R, typename ... Args>
   struct RPCFunc<R(Args...)> {
-    RPCFunc(int* socket, uint32_t exprid) : socket(socket), exprid(exprid) { }
+    RPCFunc(RPCSocketRef socket, uint32_t exprid) : socket(socket), exprid(exprid) { }
 
     R operator()(const Args&... args) {
-      int s = *this->socket;
+      NetREPLSocket plain(-1);
+      const auto& s = this->socket.get(plain);
 
-      io<uint8_t>::write(s, HNET_CMD_INVOKE);
-      io<uint32_t>::write(s, this->exprid);
-      oSeq<Args...>::write(s, args...);
+      sendInvocation(s, this->exprid, args...);
 
       R result;
-      io<R>::read(s, &result);
+      try {
+        io<R>::read(s, &result);
+      } catch (...) {
+        failProtectedSocket(s);
+        throw;
+      }
       return result;
     }
   private:
-    int*     socket;
-    uint32_t exprid;
+    RPCSocketRef socket;
+    uint32_t     exprid;
   };
 template <typename ... Args>
   struct RPCFunc<void(Args...)> {
-    RPCFunc(int* socket, uint32_t exprid) : socket(socket), exprid(exprid) { }
+    RPCFunc(RPCSocketRef socket, uint32_t exprid) : socket(socket), exprid(exprid) { }
 
     void operator()(const Args&... args) {
-      int s = *this->socket;
+      NetREPLSocket plain(-1);
+      const auto& s = this->socket.get(plain);
 
-      io<uint8_t>::write(s, HNET_CMD_INVOKE);
-      io<uint32_t>::write(s, this->exprid);
-      oSeq<Args...>::write(s, args...);
+      sendInvocation(s, this->exprid, args...);
     }
   private:
-    int*     socket;
-    uint32_t exprid;
+    RPCSocketRef socket;
+    uint32_t     exprid;
   };
 
 #define PRIV_HNET_CLIENT_MAKE_EXPRID(n, _, __) , exprID_##n
@@ -991,10 +1125,10 @@ template <typename ... Args>
 #define DEFINE_NET_CLIENT(T, C...) \
   class T { \
   private: \
-    int s; \
+    ::hobbes::net::NetREPLSocket s; \
   public: \
-    T(int fd) : s(::hobbes::net::initSession(fd, makeRPCDefs())) PRIV_HPPF_MAP(PRIV_HNET_CLIENT_INIT_RPCFUNC, C) { } \
-    T(int fd, const ::hobbes::net::NetREPLClientAuthenticator& auth) : s(::hobbes::net::initSession(fd, makeRPCDefs(), auth)) PRIV_HPPF_MAP(PRIV_HNET_CLIENT_INIT_RPCFUNC, C) { } \
+    T(int fd) : s(::hobbes::net::initClientSocket(fd, makeRPCDefs())) PRIV_HPPF_MAP(PRIV_HNET_CLIENT_INIT_RPCFUNC, C) { } \
+    T(int fd, const ::hobbes::net::NetREPLClientAuthenticator& auth) : s(::hobbes::net::initClientSocket(fd, makeRPCDefs(), &auth)) PRIV_HPPF_MAP(PRIV_HNET_CLIENT_INIT_RPCFUNC, C) { } \
     T(const std::string& host, size_t port) : T(::hobbes::net::makeConnection(host, port)) { } \
     T(const std::string& host, size_t port, const ::hobbes::net::NetREPLClientAuthenticator& auth) : T(::hobbes::net::makeConnection(host, port), auth) { } \
     T(const std::string& host, const std::string& port) : T(::hobbes::net::makeConnection(host, port)) { } \
@@ -1006,9 +1140,9 @@ template <typename ... Args>
     T(const std::string& hostport) : T(::hobbes::net::makeConnection(hostport)) { } \
     T(const std::string& hostport, const ::hobbes::net::NetREPLClientAuthenticator& auth) : T(::hobbes::net::makeConnection(hostport), auth) { } \
     virtual ~T() { closeC(); } \
-    int fd() const { return this->s; } \
-    void reconnect(int fd) { closeC(); this->s = ::hobbes::net::initSession(fd, makeRPCDefs()); } \
-    void reconnect(int fd, const ::hobbes::net::NetREPLClientAuthenticator& auth) { closeC(); this->s = ::hobbes::net::initSession(fd, makeRPCDefs(), auth); } \
+    int fd() const { return this->s.fd; } \
+    void reconnect(int fd) { closeC(); this->s = ::hobbes::net::initClientSocket(fd, makeRPCDefs()); } \
+    void reconnect(int fd, const ::hobbes::net::NetREPLClientAuthenticator& auth) { closeC(); this->s = ::hobbes::net::initClientSocket(fd, makeRPCDefs(), &auth); } \
     void reconnect(const std::string& host, size_t port) { reconnect(::hobbes::net::makeConnection(host, port)); } \
     void reconnect(const std::string& host, size_t port, const ::hobbes::net::NetREPLClientAuthenticator& auth) { reconnect(::hobbes::net::makeConnection(host, port), auth); } \
     void reconnect(const std::string& host, const std::string& port) { reconnect(::hobbes::net::makeConnection(host, port)); } \
@@ -1032,12 +1166,16 @@ template <typename ... Args>
       return result; \
     } \
     void closeC() { \
-      ::close(this->s); \
+      if (this->s.fd != -1) ::close(this->s.fd); \
+      this->s = ::hobbes::net::NetREPLSocket(-1); \
     } \
   };
 
 // asynchronous request/reply
-struct AsyncReader    { virtual bool readAndFinish() = 0; };
+struct AsyncReader {
+  virtual bool readAndFinish() = 0;
+  virtual void reset() {}
+};
 struct AsyncScheduler { virtual void enqueue(AsyncReader*) = 0; };
 
 template <typename F>
@@ -1047,29 +1185,32 @@ template <typename R, typename ... Args>
   struct AsyncRPCFunc<R(Args...)> : public AsyncReader {
     using K = std::function<void (const R &)>;
 
-    AsyncRPCFunc(AsyncScheduler* sched, int* socket, uint32_t exprid) :
+    AsyncRPCFunc(AsyncScheduler* sched, RPCSocketRef socket, uint32_t exprid) :
       sched(sched), socket(socket), exprid(exprid)
     {
       io<R>::prepare(&this->pr);
     }
 
     void operator()(const Args&... args, const K& k) {
-      int s = *this->socket;
+      NetREPLSocket plain(-1);
+      const auto& s = this->socket.get(plain);
 
-      // block to write input
-      setBlockingBit(s, true);
-      io<uint8_t>::write(s, HNET_CMD_INVOKE);
-      io<uint32_t>::write(s, this->exprid);
-      oSeq<Args...>::write(s, args...);
-
-      // don't block to read output
-      setBlockingBit(s, false);
+      sendAsyncInvocation(s, this->exprid, args...);
       this->ks.push(k);
       this->sched->enqueue(this);
     }
 
     bool readAndFinish() override {
-      if (io<R>::accum(*this->socket, &this->pr, &this->r)) {
+      NetREPLSocket plain(-1);
+      const auto& s = this->socket.get(plain);
+      bool complete;
+      try {
+        complete = io<R>::accum(s, &this->pr, &this->r);
+      } catch (...) {
+        failProtectedSocket(s);
+        throw;
+      }
+      if (complete) {
         this->ks.front()(this->r);
         this->ks.pop();
         this->r = R();
@@ -1080,9 +1221,15 @@ template <typename R, typename ... Args>
         return false;
       }
     }
+    void reset() override {
+      this->ks = KS();
+      this->r = R();
+      this->pr = async_read_state();
+      io<R>::prepare(&this->pr);
+    }
   private:
     AsyncScheduler* sched;
-    int*            socket;
+    RPCSocketRef    socket;
     uint32_t        exprid;
 
     using async_read_state = typename io<R>::async_read_state;
@@ -1094,23 +1241,17 @@ template <typename R, typename ... Args>
   };
 template <typename ... Args>
   struct AsyncRPCFunc<void(Args...)> {
-    AsyncRPCFunc(AsyncScheduler*, int* socket, uint32_t exprid) : socket(socket), exprid(exprid) { }
+    AsyncRPCFunc(AsyncScheduler*, RPCSocketRef socket, uint32_t exprid) : socket(socket), exprid(exprid) { }
 
     void operator()(const Args&... args) {
-      int s = *this->socket;
+      NetREPLSocket plain(-1);
+      const auto& s = this->socket.get(plain);
 
-      // block to write input
-      setBlockingBit(s, true);
-      io<uint8_t>::write(s, HNET_CMD_INVOKE);
-      io<uint32_t>::write(s, this->exprid);
-      oSeq<Args...>::write(s, args...);
-
-      // don't block to read output
-      setBlockingBit(s, false);
+      sendAsyncInvocation(s, this->exprid, args...);
     }
   private:
-    int*     socket;
-    uint32_t exprid;
+    RPCSocketRef socket;
+    uint32_t     exprid;
   };
 
 #define PRIV_HNET_CLIENT_INIT_ASYNC_RPCFUNC(n, t, _) , n(this, &this->s, static_cast<uint32_t>(exprID_##n))
@@ -1119,10 +1260,10 @@ template <typename ... Args>
 #define DEFINE_ASYNC_NET_CLIENT(T, C...) \
   class T : public ::hobbes::net::AsyncScheduler { \
   private: \
-    int s; \
+    ::hobbes::net::NetREPLSocket s; \
   public: \
-    T(int fd) : s(::hobbes::net::initSession(fd, makeRPCDefs())) PRIV_HPPF_MAP(PRIV_HNET_CLIENT_INIT_ASYNC_RPCFUNC, C) { } \
-    T(int fd, const ::hobbes::net::NetREPLClientAuthenticator& auth) : s(::hobbes::net::initSession(fd, makeRPCDefs(), auth)) PRIV_HPPF_MAP(PRIV_HNET_CLIENT_INIT_ASYNC_RPCFUNC, C) { } \
+    T(int fd) : s(::hobbes::net::initClientSocket(fd, makeRPCDefs())) PRIV_HPPF_MAP(PRIV_HNET_CLIENT_INIT_ASYNC_RPCFUNC, C) { } \
+    T(int fd, const ::hobbes::net::NetREPLClientAuthenticator& auth) : s(::hobbes::net::initClientSocket(fd, makeRPCDefs(), &auth)) PRIV_HPPF_MAP(PRIV_HNET_CLIENT_INIT_ASYNC_RPCFUNC, C) { } \
     T(const std::string& host, size_t port) : T(::hobbes::net::makeConnection(host, port)) { } \
     T(const std::string& host, size_t port, const ::hobbes::net::NetREPLClientAuthenticator& auth) : T(::hobbes::net::makeConnection(host, port), auth) { } \
     T(const std::string& host, const std::string& port) : T(::hobbes::net::makeConnection(host, port)) { } \
@@ -1134,9 +1275,9 @@ template <typename ... Args>
     T(const std::string& hostport) : T(::hobbes::net::makeConnection(hostport)) { } \
     T(const std::string& hostport, const ::hobbes::net::NetREPLClientAuthenticator& auth) : T(::hobbes::net::makeConnection(hostport), auth) { } \
     virtual ~T() { closeC(); } \
-    int fd() const { return this->s; } \
-    void reconnect(int fd) { closeC(); this->s = ::hobbes::net::initSession(fd, makeRPCDefs()); } \
-    void reconnect(int fd, const ::hobbes::net::NetREPLClientAuthenticator& auth) { closeC(); this->s = ::hobbes::net::initSession(fd, makeRPCDefs(), auth); } \
+    int fd() const { return this->s.fd; } \
+    void reconnect(int fd) { resetReaders(); closeC(); this->s = ::hobbes::net::initClientSocket(fd, makeRPCDefs()); } \
+    void reconnect(int fd, const ::hobbes::net::NetREPLClientAuthenticator& auth) { resetReaders(); closeC(); this->s = ::hobbes::net::initClientSocket(fd, makeRPCDefs(), &auth); } \
     void reconnect(const std::string& host, size_t port) { reconnect(::hobbes::net::makeConnection(host, port)); } \
     void reconnect(const std::string& host, size_t port, const ::hobbes::net::NetREPLClientAuthenticator& auth) { reconnect(::hobbes::net::makeConnection(host, port), auth); } \
     void reconnect(const std::string& host, const std::string& port) { reconnect(::hobbes::net::makeConnection(host, port)); } \
@@ -1147,7 +1288,10 @@ template <typename ... Args>
     void reconnect(const std::string& localAddr, const std::string& host, const std::string& port, const ::hobbes::net::NetREPLClientAuthenticator& auth) { reconnect(::hobbes::net::makeConnection(localAddr, host, port), auth); } \
     void reconnect(const std::string& hostport) { reconnect(::hobbes::net::makeConnection(hostport)); } \
     void reconnect(const std::string& hostport, const ::hobbes::net::NetREPLClientAuthenticator& auth) { reconnect(::hobbes::net::makeConnection(hostport), auth); } \
-    void step() { while (this->asyncReaders.size() > 0 && this->asyncReaders.front()->readAndFinish()) { this->asyncReaders.pop(); } } \
+    void step() { while (!this->asyncReaders.empty()) { \
+      if (this->asyncReaders.front()->readAndFinish()) this->asyncReaders.pop(); \
+      else if (!this->s.records || !this->s.records->hasPlaintext()) break; \
+    } } \
     size_t pendingRequests() const { return this->asyncReaders.size(); } \
     \
     PRIV_HPPF_MAP(PRIV_HNET_CLIENT_MAKE_ASYNC_RPCFUNC, C) \
@@ -1163,9 +1307,15 @@ template <typename ... Args>
     } \
     std::queue<::hobbes::net::AsyncReader*> asyncReaders; \
     void enqueue(::hobbes::net::AsyncReader* r) { this->asyncReaders.push(r); } \
+    void resetReaders() { \
+      while (!this->asyncReaders.empty()) { \
+        this->asyncReaders.front()->reset(); \
+        this->asyncReaders.pop(); \
+      } \
+    } \
     void closeC() { \
-      ::close(this->s); \
-      this->asyncReaders = std::queue<::hobbes::net::AsyncReader*>(); \
+      if (this->s.fd != -1) ::close(this->s.fd); \
+      this->s = ::hobbes::net::NetREPLSocket(-1); \
     } \
   };
 

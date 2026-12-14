@@ -14,6 +14,8 @@
 
 namespace hobbes {
 
+namespace net { struct NetREPLSocket; }
+
 // get the port number associated with a named port
 int lookupPort(const std::string&);
 
@@ -102,6 +104,9 @@ struct NetREPLAuthSession {
   // Server::authenticated. Decide here in step() whether that peer is allowed
   // at all: a Reject is reported to the client as a refused handshake.
   virtual std::string peerIdentity() const { return std::string(); }
+
+  // Called once before acknowledging acceptance when protectsRecords() is true.
+  virtual std::unique_ptr<net::NetREPLRecordProtector> releaseRecordProtector() { return nullptr; }
 };
 
 // How a listener authenticates its peers. One of these serves every connection
@@ -114,6 +119,9 @@ struct NetREPLAuthenticator {
   // empty, and at most net::maxNetREPLMechanismNameBytes.
   virtual std::string mechanism() const = 0;
 
+  // Require protected records after the handshake. Use with a cc* listener.
+  virtual bool protectsRecords() const { return false; }
+
   // The largest client token to buffer, at most
   // net::maxNetREPLAuthTokenBytesLimit. A peer that announces a larger one is
   // dropped before any of it is read. Read once, when the listener is installed.
@@ -125,15 +133,14 @@ struct NetREPLAuthenticator {
   virtual std::unique_ptr<NetREPLAuthSession> newSession(int conn) = 0;
 };
 
-// Authenticated variants require the client to complete the authenticator's
-// handshake before Server::connect or any expression decoding occurs. This is
-// authentication of the peer, not encryption of the session: for remote
-// clients, terminate TLS in a same-host proxy and keep the Hobbes listener on
-// loopback. See doc/en/netrepl-custom-authentication.md.
+// Authenticated variants complete the handshake before any expression
+// decoding. A provider can also require protected records on a cc* listener.
+// The Server* overloads accept authentication-only providers because a
+// custom Server can perform raw descriptor I/O.
 //
 // The port-only overloads listen on 127.0.0.1. The host overloads listen on
-// the IPv4 address given, loopback or not ("" is every interface). The
-// unix-socket overloads leave the socket file's mode to the umask.
+// the given IPv4 address ("" binds every interface). The Unix-socket overloads
+// leave the socket file's mode to the umask.
 int installNetREPL(int port, Server*, const std::shared_ptr<NetREPLAuthenticator>&);
 int installNetREPL(const std::string& host, int port, Server*, const std::shared_ptr<NetREPLAuthenticator>&);
 int installNetREPL(const std::string& /*filepath*/, Server*, const std::shared_ptr<NetREPLAuthenticator>&);
@@ -181,6 +188,8 @@ public:
   Client(const std::string& hostport, const std::string& sharedSecret);
   // authenticate with any mechanism; the authenticator is used only during construction
   Client(const std::string& hostport, const net::NetREPLClientAuthenticator&);
+  Client(const Client&) = delete;
+  Client& operator=(const Client&) = delete;
   ~Client();
   const std::string& remoteHost() const;
 
@@ -193,6 +202,7 @@ public:
   inline int fd() const { return this->c; }
 private:
   int         c;
+  std::shared_ptr<net::NetREPLSocket> protectedSocket;
   std::string hostport;
   exprid      eid;
 
