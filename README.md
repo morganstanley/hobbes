@@ -578,6 +578,13 @@ Then we use `DEFINE_HSTORE_STRUCT` to define a simple `Sensor` structure.
 
 Finally we run a simple loop, generating and recording mock sensor data.  The `HSTORE` macro, which we use to record data, takes the name of our storage group, an arbitrary name to identify this data, and then any subsequent arguments as data to store.  If our storage group is used in "unreliable" mode (as in the above example), then the `HSTORE` macro will return `false` if the data was dropped due to a consumer falling behind.  Many common types can be stored automatically with `HSTORE` (primitives, `std::string`, `std::vector`, ...) and as with binding to C++ symbols, it is possible to define storage for custom types by specializing the `hobbes::storage::store<T>` type (here the definitions in `hobbes/storage.H` can be instructive).
 
+Local producers and `hog` run under the same effective UID by default.
+Upgrade both together. They use a private `hobbes-<uid>` subdirectory of the
+socket base directory (`HOBBES_STORE_DIR` on the producer, or `hog -m` on the
+collector). For cross-account collection, set `HOBBES_STORE_SHM_ACCESS=group`
+on both ends and configure a trusted group directory as described in
+[the security documentation](doc/en/security.rst#structured-data-files-assume-a-trusted-writer).
+
 Now, at the same time that this program runs, we will also want to run another program to consume this data.  The `hog` program is distributed with hobbes for this purpose -- its source code may be instructive if you'd like to understand the storage consumer API or customize its logic in some way.  To get an overview of our recording options with this program, we can run it without arguments:
 
 ```
