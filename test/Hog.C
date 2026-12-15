@@ -2,6 +2,7 @@
 
 #include "../bin/hog/config.H"
 #include "../bin/hog/batchrecv.H"
+#include "../bin/hog/hstore_bridge.H"
 #include "../bin/hog/netconnection.H"
 #include "../bin/hog/session.H"
 #include "../bin/hog/typecost.H"
@@ -462,6 +463,297 @@ TEST(Hog, ARefusedSessionLetsGoOfItsTypes) {
 
     EXPECT_EQ(logFilesIn(tmpDir.str()), size_t{0});
   }
+}
+
+TEST(Hog, AnArrayOfElementsWithNoDataIsRefused) {
+  // what limits an array's length is the bytes that have to be there for its
+  // elements, and these take none
+  using namespace hobbes;
+  const MonoTypePtr unit = primty("unit"), i = primty("int");
+  const MonoTypePtr units = tuplety(list(unit, unit)), alias = primty("u", unit);
+  auto sa = [](const MonoTypePtr& t, long n) { return MonoTypePtr(FixedArray::make(t, MonoTypePtr(TLong::make(n)))); };
+  auto accepted = [](const MonoTypePtr& t) {
+    try {
+      hog::checkWireType("s", t);
+      return true;
+    } catch (const std::runtime_error& ex) {
+      EXPECT_TRUE(std::string(ex.what()).find("elements that have no data") != std::string::npos);
+      return false;
+    }
+  };
+
+  for (const auto& nothing : {unit, units, alias, primty("v", units), sa(unit, 3), sa(i, 0), tuplety(list(alias, sa(i, 0)))}) {
+    EXPECT_TRUE(!accepted(arrayty(nothing)));
+    EXPECT_TRUE(!accepted(arrayty(arrayty(nothing))));
+    EXPECT_TRUE(!accepted(sa(nothing, 1L << 62)));
+    EXPECT_TRUE(!accepted(tuplety(list(i, sa(sa(nothing, 2), 2)))));
+    EXPECT_TRUE(!accepted(primty("w", arrayty(nothing))));
+    EXPECT_TRUE(!accepted(tapp(primty("carray", tabs(str::strings("t"), tuplety(list(primty("long"), arrayty(tvar("t")))))), list(nothing))));
+  }
+  for (const auto& some : {i, tuplety(list(i, unit)), arrayty(i), enumOf(2), sa(i, 3), primty("n", i)}) {
+    EXPECT_TRUE(accepted(some));
+    EXPECT_TRUE(accepted(arrayty(some)));
+    EXPECT_TRUE(accepted(sa(some, 3)));
+    EXPECT_TRUE(accepted(tuplety(list(unit, units, sa(some, 0)))));
+  }
+
+  // (not from a producer on this host, whose reader would end hog for it)
+  TempDir tmpDir("/tmp/hobbes-hog-nothing-XXXXXX");
+  auto sessions = newSessionGroup(false);
+  const storage::statements stmts = {statementOf("S", 0, arrayty(arrayty(unit)))};
+  EXPECT_EQ(acksFor(sessions, tmpDir.str(), stmts), size_t{0});
+  EXPECT_EQ(logFilesIn(tmpDir.str()), size_t{0});
+  openSession(sessions, tmpDir.str() + "/", stmts);
+  EXPECT_EQ(logFilesIn(tmpDir.str()), size_t{1});
+}
+
+TEST(Hog, TypesOfNoSizeCanBeStored) {
+  // (these compiled to LLVM code that wasn't valid, which could end hog)
+  using namespace hobbes;
+  const MonoTypePtr unit = primty("unit"), units = tuplety(list(unit, unit));
+  const MonoTypePtr none = FixedArray::make(primty("int"), MonoTypePtr(TLong::make(0)));
+  TempDir tmpDir("/tmp/hobbes-hog-nosize-XXXXXX");
+  auto sessions = newSessionGroup(false);
+
+  Variant::Members ms;
+  ms.push_back(Variant::Member("a", arrayty(primty("char")), 0));
+  ms.push_back(Variant::Member("b", units, 1));
+  size_t n = 0;
+  for (const auto& t : {primty("int"), units, none, MonoTypePtr(FixedArray::make(arrayty(primty("char")), MonoTypePtr(TLong::make(0)))), MonoTypePtr(Variant::make(ms))}) {
+    EXPECT_EQ(acksFor(sessions, tmpDir.str(), {statementOf("s" + str::from(n++), 0, t)}), size_t{2});
+  }
+}
+
+TEST(Hog, WhatIsMadeForAValueIsCheckedFirst) {
+  const std::vector<uint8_t> data(1000);
+  hobbes::storage::Transaction txn(data.data(), data.size());
+  const long past = static_cast<long>(hog::maxMemoryPastWire), most = std::numeric_limits<long>::max();
+
+  // nothing is limited for a producer on this host
+  EXPECT_TRUE(hog::hstoreCanMake(txn, 1, 1L << 30));
+  EXPECT_FALSE(hog::hstoreCanMake(txn, 1, -1));
+  hog::DecodeLimit anySize(1UL << 62);
+
+  // the bytes it must have are there (or it's small enough not to say)
+  EXPECT_TRUE(hog::hstoreCanMake(txn, 0, past));
+  EXPECT_TRUE(hog::hstoreCanMake(txn, 1, 0));
+  EXPECT_TRUE(hog::hstoreCanMake(txn, 1000, past));
+  EXPECT_TRUE(hog::hstoreCanMake(txn, 1, past + 16 * 1000));
+  EXPECT_FALSE(hog::hstoreCanMake(txn, 1, past + 16 * 1001));
+  EXPECT_TRUE(hog::hstoreCanMake(txn, 10, past + 16 * 100));
+  EXPECT_FALSE(hog::hstoreCanMake(txn, 10, past + 16 * 101));
+  for (long n : {-1L, most, most / 2, (1L << 61) + 1}) {
+    EXPECT_FALSE(hog::hstoreCanMake(txn, n, past + 160));
+    EXPECT_FALSE(hog::hstoreCanMake(txn, 1, n));
+  }
+
+  // and it's within the limit, with what there is already
+  hobbes::resetMemoryPool();
+  {
+    hog::DecodeLimit limit(1024 * 1024);
+    EXPECT_TRUE(hog::hstoreCanMake(txn, 16, past));
+    EXPECT_FALSE(hog::hstoreCanMake(txn, 17, past));
+    hobbes::memalloc(past, 8);
+    EXPECT_TRUE(hog::hstoreCanMake(txn, 15, past));
+    EXPECT_FALSE(hog::hstoreCanMake(txn, 16, past));
+    hobbes::resetMemoryPool();
+    EXPECT_TRUE(hog::hstoreCanMake(txn, 16, past));
+  }
+  EXPECT_TRUE(hog::hstoreCanMake(txn, 17, past));
+}
+
+TEST(Hog, TypesOfValuesFarLargerThanTheirDataAreRefused) {
+  using namespace hobbes;
+  auto bytes = [](long n) { return MonoTypePtr(FixedArray::make(primty("byte"), MonoTypePtr(TLong::make(n)))); };
+  auto either = [](const MonoTypePtr& a, const MonoTypePtr& b) {
+    return MonoTypePtr(Variant::make({Variant::Member("a", a, 0), Variant::Member("b", b, 1)}));
+  };
+  auto accepted = [](const MonoTypePtr& t) {
+    try {
+      hog::checkWireType("s", t);
+      return true;
+    } catch (const std::runtime_error& ex) {
+      EXPECT_TRUE(std::string(ex.what()).find("far more memory") != std::string::npos);
+      return false;
+    }
+  };
+  const long large = 1024 * 1024;
+  const MonoTypePtr unit = primty("unit"), i = primty("int");
+  const MonoTypePtr padded = Record::make({Record::Member("x", primty("byte")), Record::Member("y", primty("long"))});
+
+  for (const auto& t : {either(unit, bytes(large)), either(bytes(100), either(unit, bytes(large)))}) {
+    EXPECT_FALSE(accepted(t));
+    EXPECT_FALSE(accepted(arrayty(t)));
+    EXPECT_FALSE(accepted(primty("named", arrayty(tuplety(list(i, t))))));
+    EXPECT_FALSE(accepted(either(i, arrayty(t))));
+  }
+  for (const auto& t : {bytes(large), either(bytes(large), bytes(large + 1)), either(unit, bytes(60000)), tuplety(list(i, bytes(large))),
+                        MonoTypePtr(FixedArray::make(padded, MonoTypePtr(TLong::make(large)))), MonoTypePtr(FixedArray::make(either(unit, primty("long")), MonoTypePtr(TLong::make(large))))}) {
+    EXPECT_TRUE(accepted(t));
+    EXPECT_TRUE(accepted(arrayty(t)));
+  }
+}
+
+namespace {
+// how many entries 'log' has
+size_t logEntriesIn(const std::string& dir) {
+  for (const auto& e : std::filesystem::recursive_directory_iterator(dir)) {
+    if (e.path().extension() == ".log") {
+      hobbes::cc c;
+      c.define("f", "inputFile :: (LoadFile \"" + e.path().string() + "\" w) => w");
+      return static_cast<size_t>(c.compileFn<long()>("size(f.log[:0])")());
+    }
+  }
+  return 0;
+}
+
+// the sizes of the [|a:(), b:[:byte|60000:]|] stored as 'S', and how many entries 'log' has
+std::pair<std::string, size_t> storedArrays(const std::string& dir) {
+  for (const auto& e : std::filesystem::recursive_directory_iterator(dir)) {
+    if (e.path().extension() == ".log") {
+      hobbes::cc c;
+      c.define("f", "inputFile :: (LoadFile \"" + e.path().string() + "\" w) => w");
+      return std::make_pair(
+        hobbes::makeStdString(c.compileFn<const hobbes::array<char>*()>("show([size(x)|x<-f.S][:0])")()),
+        static_cast<size_t>(c.compileFn<long()>("size(f.log[:0])")())
+      );
+    }
+  }
+  return std::make_pair(std::string("no file"), size_t{0});
+}
+}
+
+TEST(Hog, AValueThatCantBeReadEndsItsTransactionOnly) {
+  // an element of this array is 4 bytes on the wire, and 60KB in memory
+  using namespace hobbes;
+  const MonoTypePtr t = Variant::make({Variant::Member("a", primty("unit"), 0), Variant::Member("b", FixedArray::make(primty("byte"), MonoTypePtr(TLong::make(60000))), 1)});
+  const storage::statements stmts = {statementOf("S", 0, arrayty(t))};
+
+  auto statementWith = [](size_t claimed, size_t sent) {
+    std::vector<uint8_t> r;
+    appendValue(&r, uint32_t{0});
+    appendValue(&r, uint64_t{claimed});
+    r.resize(r.size() + 4 * sent);
+    return r;
+  };
+  auto join = [](std::vector<uint8_t> a, const std::vector<uint8_t>& b) { a.insert(a.end(), b.begin(), b.end()); return a; };
+
+  EXPECT_EQ(hog::maxDecodedBytes(1024 * 1024), uint64_t{256 * 1024 * 1024});
+  EXPECT_EQ(hog::maxDecodedBytes(hog::defaultMaxSegmentBytes), hog::defaultMaxSegmentBytes);
+
+  std::vector<uint8_t> many;
+  for (size_t i = 0; i < 100; ++i) { many = join(many, statementWith(1, 1)); }
+  const std::vector<std::vector<uint8_t>> txns = {
+    statementWith(3, 3),
+    join(statementWith(5000, 5000), statementWith(6, 6)),  // too large
+    join(statementWith(2, 2), statementWith(9, 1)),        // cut short
+    statementWith(4, 4)
+  };
+
+  TempDir tmpDir("/tmp/hobbes-hog-decoded-XXXXXX");
+  for (bool consolidate : {false, true}) {
+    auto sessions = newSessionGroup(consolidate);
+    size_t acks = 0;
+    const std::string dir = tmpDir.str() + (consolidate ? "/c" : "/s");
+    hog::runRecvConnection(sessions.get(), std::make_unique<AckCountingConnection>(producerStream(stmts, txns), &acks), dir + "/$GROUP/", 1024 * 1024);
+    EXPECT_EQ(acks, size_t{2});
+    const auto stored = storedArrays(dir);
+    EXPECT_EQ(stored.first, "[3, 2, 4]");
+    EXPECT_EQ(stored.second, size_t{3});
+  }
+
+  // reading the elements of an array takes memory too, also where its length is fixed
+  {
+    const MonoTypePtr elem = Variant::make({Variant::Member("a", primty("unit"), 0), Variant::Member("b", primty("long"), 1)});
+    const storage::statements fixed = {statementOf("S", 0, MonoTypePtr(FixedArray::make(elem, MonoTypePtr(TLong::make(5000)))))};
+    std::vector<uint8_t> one(4 + 5000 * 4);
+    for (bool fits : {false, true}) {
+      auto sessions = newSessionGroup(false);
+      const std::string dir = tmpDir.str() + (fits ? "/f1" : "/f0");
+      auto store = openSession(sessions, dir + "/", fixed);
+      // (it takes 80KB, and reading it several times that)
+      hog::DecodeLimit limit(fits ? 1024 * 1024 : 180 * 1024);
+      storage::Transaction txn(one.data(), one.size());
+      store(txn);
+      EXPECT_EQ(logEntriesIn(dir), size_t{fits ? 1u : 0u});
+    }
+  }
+
+  // the limit is for each statement, not for all that a transaction has
+  {
+    auto sessions = newSessionGroup(false);
+    auto store = openSession(sessions, tmpDir.str() + "/m/", stmts);
+    hog::DecodeLimit limit(1024 * 1024);
+    storage::Transaction txn(many.data(), many.size());
+    store(txn);
+  }
+  EXPECT_EQ(storedArrays(tmpDir.str() + "/m").second, size_t{100});
+}
+
+TEST(Hog, OnlyWhatWasSentIsStored) {
+  // a variant takes the size of its largest constructor, and is stored whole
+  using namespace hobbes;
+  const MonoTypePtr bytes = FixedArray::make(primty("byte"), MonoTypePtr(TLong::make(64)));
+  const MonoTypePtr padded = Record::make({Record::Member("x", primty("byte")), Record::Member("y", primty("long"))});
+  auto either = [](const MonoTypePtr& a, const MonoTypePtr& b) {
+    Variant::Members ms;
+    ms.push_back(Variant::Member("a", a, 0));
+    ms.push_back(Variant::Member("b", b, 1));
+    return MonoTypePtr(Variant::make(ms));
+  };
+  // (one with a variant is read field by field, and one with an array is stored that way too)
+  const MonoTypePtr withVariant = Record::make({Record::Member("x", primty("byte")), Record::Member("y", primty("long")), Record::Member("z", either(primty("long"), primty("unit")))});
+  const MonoTypePtr withArray = Record::make({Record::Member("x", primty("byte")), Record::Member("y", primty("long")), Record::Member("z", arrayty(primty("char")))});
+  const storage::statements stmts = {
+    statementOf("S0", 0, either(primty("unit"), bytes)),
+    statementOf("S1", 1, either(padded, primty("unit"))),
+    statementOf("S2", 2, either(withVariant, primty("unit"))),
+    statementOf("S3", 3, either(withArray, primty("unit")))
+  };
+
+  std::vector<std::vector<uint8_t>> txns(4);
+  for (uint32_t i = 0; i < 4; ++i) {
+    appendValue(&txns[i], i); // the statement
+    appendValue(&txns[i], uint32_t{0}); // constructor 'a'
+  }
+  for (auto* t : {&txns[1], &txns[2], &txns[3]}) {
+    t->push_back(1);
+    appendValue(t, uint64_t{2});
+  }
+  appendValue(&txns[2], uint32_t{0}); // (z's constructor, and its value)
+  appendValue(&txns[2], uint64_t{0});
+  appendValue(&txns[3], uint64_t{0}); // (z's length)
+
+  // (and the second constructor, where it's the small one)
+  for (uint32_t i = 1; i < 4; ++i) {
+    std::vector<uint8_t> t;
+    appendValue(&t, i);
+    appendValue(&t, uint32_t{1});
+    txns.push_back(t);
+  }
+
+  TempDir tmpDir("/tmp/hobbes-hog-stale-XXXXXX");
+  auto sessions = newSessionGroup(false);
+  for (auto cm : {storage::AutoCommit, storage::ManualCommit}) {
+    auto store = openSession(sessions, tmpDir.str() + "/", stmts, cm);
+    for (const auto& txn : txns) {
+      // leave something to find in the memory that values are read into
+      resetMemoryPool();
+      memset(memalloc(16384, 8), 0xa5, 16384);
+      resetMemoryPool();
+      hobbes::storage::Transaction t(txn.data(), txn.size());
+      store(t);
+    }
+  }
+
+  size_t found = 0;
+  for (const auto& e : std::filesystem::directory_iterator(tmpDir.str())) {
+    std::ifstream f(e.path(), std::ios::binary);
+    const std::string content((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    EXPECT_TRUE(!content.empty());
+    for (size_t p = 0; (p = content.find("\xa5\xa5\xa5", p)) != std::string::npos; p += 3) { ++found; }
+  }
+  EXPECT_EQ(found, size_t{0});
 }
 
 TEST(Hog, ASessionThatWouldTakeTooLongToPrepareIsRefused) {

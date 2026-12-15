@@ -982,6 +982,22 @@ standard applies to the other listeners Hobbes ships:
   and the code compiled for a session that was accepted, stays for the life of
   the process. Sessions on the same host (``hog -g``) are not limited in this
   way.
+
+  A value can be much larger in memory than it is as it is sent: a variant
+  takes the size of its largest constructor, whichever one it has. So the
+  memory that the values of one statement are read into is limited as well, to
+  ``--max-segment-size`` (or 256MB, if that is more). What reading them uses on
+  the way counts too: commonly 3 to 7 times what was sent, and up to 25 or so for
+  large arrays of optional values that are mostly absent. Like the limit
+  on a segment, this is for each connection, and it isn't applied to ``hog -g``.
+  A statement that would go past it isn't stored, and neither is one whose value
+  is cut short; ``hog`` says so and ignores the rest of that transaction, as it
+  can't tell where the next statement starts. Two kinds of type are refused when
+  a session is opened over the network: one with an array of elements that have no data (``[()]``,
+  or ``[:()|n:]``), since nothing that is sent limits how many there are, and one
+  with values that can take more than 16 times what they have to be as sent and
+  64KB besides, such as a variant with one very large constructor. Within that a
+  peer can still have files grow by much more than it sends.
 * ``hi -w`` parses HTTP requests and serves files before evaluating
   anything. Request parsing, and mapping a request path to a file under the
   server's document roots, are on the near side of the boundary; the

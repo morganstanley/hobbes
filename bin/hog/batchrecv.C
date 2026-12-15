@@ -16,6 +16,7 @@
 #include "network.H"
 #include "limits.H"
 #include "session.H"
+#include "hstore_bridge.H"
 #include "stat.H"
 #include "path.H"
 #include "typecost.H"
@@ -190,12 +191,11 @@ void read(gzbuffer* in, storage::statements* stmts) {
   }
 }
 
-// The types are untrusted as well. They are decoded with a decoder that
-// accepts an embedded expression tree, which nothing legitimate needs, and
-// other things that are not plain data (see session.H). That and the names are
-// re-checked in initStorageSession (local sessions reach it another way);
-// rejecting them here too keeps the wire gate and the compile-sink gate
-// enforcing the same invariant.
+// The types are untrusted as well: see checkStatementType in session.H, which
+// is asked again in initStorageSession (local sessions reach it another way).
+// Refusing them here too keeps the wire gate and the compile-sink gate
+// enforcing the same invariant. What checkWireType refuses, and what would cost
+// too much, is refused only here.
 static void checkStatementTypes(const storage::statements& stmts, uint64_t maxSessionCost) {
   // every type decoded below is entered in the process-wide type memo, whether
   // or not it is accepted, and only its description is kept: let go of them
@@ -210,13 +210,8 @@ static void checkStatementTypes(const storage::statements& stmts, uint64_t maxSe
     // connection must not be compacting meanwhile)
     hlock _;
     const MonoTypePtr sty = decode(s.type);
-    if (embedsExpression(sty)) {
-      throw std::runtime_error("rejected log session: statement '" + s.name + "' has a type carrying an embedded expression");
-    }
-    const std::string notData = whyNotPlainData(sty);
-    if (!notData.empty()) {
-      throw std::runtime_error("rejected log session: statement '" + s.name + "' has a type with " + notData);
-    }
+    checkStatementType(s.name, sty);
+    checkWireType(s.name, sty);
 
     // preparing for these types holds up every other producer that wants to
     // start a session, so bound what one message can ask for. This is the only
@@ -298,6 +293,9 @@ void runRecvConnection(SessionGroup* sg, std::unique_ptr<NetConnection> connecti
     // buffers already held here.
     ProcessTxnF txnF;
     std::vector<size_t> txnLens;
+
+    DecodeLimit decodedLimit(maxDecodedBytes(maxSegmentBytes));
+
     while (true) {
       receiveIntoBuffer(*connection, &inb, maxSegmentBytes);
       gzbuffer zb(inb, &outb, maxSegmentBytes);

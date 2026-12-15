@@ -105,8 +105,9 @@ instance (StoreAs w p q) => StoreInto w [:p|n:] [:q|n:] where
   storeInto f p q = storeIntoAsSA(f, p, 0L, q)
 
 // we can store-as if we can store-into
+// (in cleared memory: the result may be copied into a file whole, with the padding between its fields)
 instance (StoreInto w p q) => StoreAs w p q where
-  storeAs f p = do { q = (newPrim()::q); storeInto(f, p, q); return q }
+  storeAs f p = do { q = (newPrimZ()::q); storeInto(f, p, q); return q }
 
 // store into variable-length arrays
 storeIntoA :: (StoreInto w p q) => ((file 1 w), [p], long, [q]) -> ()
