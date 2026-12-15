@@ -153,7 +153,13 @@ void registerEventHandler(int fd, const std::function<void(int)>& fn, bool) {
 
   struct epoll_event evt;
   memset(&evt, 0, sizeof(evt));
-  evt.events   = EPOLLIN | EPOLLPRI | EPOLLERR;
+  // Readable, and not EPOLLPRI: no handler registered here reads urgent
+  // data, so a socket with urgent data and nothing else to read was reported
+  // on every wait, to a handler with nothing to read -- a peer could leave a
+  // connection in that state with one segment, and the loop then span for as
+  // long as the connection stayed open. (The kqueue loop asks for EVFILT_READ
+  // alone, too.)
+  evt.events   = EPOLLIN | EPOLLERR;
   evt.data.fd  = fd;
   evt.data.ptr = reinterpret_cast<void*>(c);
 
@@ -187,7 +193,7 @@ static void setEventInterest(int fd, const bool* wantReadable, const bool* wantW
   memset(&evt, 0, sizeof(evt));
   evt.events = EPOLLERR;
   if (!readPaused) {
-    evt.events |= EPOLLIN | EPOLLPRI;
+    evt.events |= EPOLLIN; // (not EPOLLPRI: see registerEventHandler)
   }
   if (writable) {
     evt.events |= EPOLLOUT;
@@ -248,7 +254,13 @@ bool stepEventLoop(int timeoutMS, const std::function<bool()>& stopFn) {
           f->second->fn(-1);
         }
       }
-    } else if (!timers.empty()) {
+    }
+
+    // Timers that are due run on every step, and not only on one whose wait
+    // timed out with nothing ready: a descriptor that is ready within each
+    // wait (a peer sending a byte at a time is enough) otherwise holds every
+    // timer of this thread off for as long as it goes on.
+    if (status && !timers.empty()) {
       std::vector<timer> newTimers;
 
       auto now = std::chrono::high_resolution_clock::now();
