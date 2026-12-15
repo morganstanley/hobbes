@@ -96,7 +96,8 @@ int TestCoord::runTestGroups(const Args& args) {
     }
   }
 
-  return static_cast<int>(failures.size());
+  // (not how many: an exit status is that modulo 256, so 256 failures would pass)
+  return failures.empty() ? EXIT_SUCCESS : EXIT_FAILURE;
 }
 
 std::string TestCoord::toJSON() {
