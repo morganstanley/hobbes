@@ -88,7 +88,7 @@ add_dependencies(fuzz-hog-session bootdata)
 # and until now nothing in a normal build ran them: the harnesses are only
 # built when BUILD_FUZZERS is on, and the seeds reached a fuzzer only through
 # the zips oss-fuzz-build.sh hands to OSS-Fuzz and ClusterFuzzLite. Replaying
-# them here costs seconds -- the whole parse-expr corpus is about fifteen --
+# them here costs a few minutes under sanitizers, nearly all of it typecheck-expr,
 # and turns them into a regression test that runs under whatever sanitizers
 # the build was configured with, on every compiler in the matrix.
 function(add_corpus_replay_test harness corpus)
