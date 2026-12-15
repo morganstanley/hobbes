@@ -754,6 +754,18 @@ that really sends gigabytes is read to the end, there is no deadline on a
 reply, and an array of values that take no bytes on the wire (``unit``) is as
 long as the server says, up to what a container can hold.
 
+Listeners share the event loop of the thread that installed them with that
+thread's timers (``addTimer``, ``runEvery``). Timers that are due run on every
+step of the loop (``stepEventLoop``, and ``runEventLoop`` without a duration),
+so a peer that keeps a descriptor ready -- by sending a byte at a time, say --
+delays a timer by the handlers that run before it, and does not hold it off.
+(On Linux, ``runEventLoop`` with a duration runs no timers at all, and never
+has.) On Linux the loop asks to be told when a descriptor is readable and not
+when it has urgent data, which no handler reads, so that a TCP peer cannot
+keep a handler running with nothing to read; urgent data on a Unix socket has
+not been looked at. A descriptor whose only event is a priority event is no
+longer reported to its handler.
+
 An embedding application can replace the shared secret with its own
 handshake: ``installNetREPL`` accepts a ``NetREPLAuthenticator``, and the
 clients (``DEFINE_NET_CLIENT``, ``hobbes::Client``,
@@ -1043,6 +1055,18 @@ untrusted wherever it came from: a file, a ``hog`` producer or an RPC peer.
   stored or sent type with an expression anywhere in it. They can only do
   that once the description is decoded, and a decoded type stays known to the
   process until nothing holds it and the type memo is next compacted.
+* Apart from the case at the end of this paragraph, what a description costs
+  to keep and to forget does not depend on how it is written beyond its
+  size. The type memo finds a type by comparing what
+  it is made of rather than by a hash a sender could aim at, so no choice of
+  numbers or names makes a lookup go through every type; compacting it lets
+  go of an unreferenced type and everything only that type was keeping in one
+  pass, however deeply it nests; and the order of types that class instances are looked up
+  by takes a number of steps proportional to the size of the two types. One
+  case still takes more than one pass: a type that has come to refer to a
+  newer one, as a type remembers what it reduces to, is let go of a pass
+  before that newer type is, so a description that chains such reductions
+  costs about a pass over the memo for each link.
 * An expression in a type is identified by what it is made of: its nodes,
   names and constants (a floating point constant by its bits), and the types
   that it ascribes (``e :: T``). How it prints does not identify it. A

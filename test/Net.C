@@ -2015,6 +2015,99 @@ TEST(Net, eventLoopShutdownWithStopF) {
       [](auto millisecs) { return millisecs < 1'000; });
 }
 
+// Timers that are due run on every step of the event loop. On Linux they ran
+// only on a step whose wait timed out with nothing ready, so one descriptor
+// that was ready within every wait -- a peer sending a byte at a time -- held
+// every timer of that thread off for as long as it went on.
+TEST(Net, timersRunWhileADescriptorStaysReady) {
+  int p[2] = {-1, -1};
+  EXPECT_EQ(nbpipe(p), 0);
+
+  // a descriptor that is always ready: its handler reads a byte and writes
+  // another
+  std::atomic<size_t> handled{0};
+  registerEventHandler(p[0], [&](int fd) {
+    char b = 0;
+    if (::read(fd, &b, 1) == 1) {
+      ++handled;
+      if (::write(p[1], "x", 1) != 1) { /* (then it is no longer ready, and the timer runs anyway) */ }
+    }
+  });
+  const ssize_t primed = ::write(p[1], "x", 1);
+
+  // (static: where a timer cannot be taken back it may fire again, after
+  // this test has returned)
+  static std::atomic<bool> fired{false};
+  fired = false;
+  addTimer([] { fired = true; return false; }, 20);
+
+  const auto giveUp = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  runEventLoop([&] { return fired.load() || std::chrono::steady_clock::now() > giveUp; });
+
+  unregisterEventHandler(p[0]);
+  close(p[0]);
+  close(p[1]);
+
+  EXPECT_EQ(primed, ssize_t(1));
+  EXPECT_TRUE(fired.load());
+  EXPECT_TRUE(handled.load() > 0);
+}
+
+#if defined(__linux__)
+// Urgent data alone does not run a handler: none reads it, so a socket with
+// urgent data pending and nothing else to read was reported on every wait and
+// its handler called each time with nothing to read.
+TEST(Net, urgentDataAloneDoesNotRunAHandler) {
+  int listener = ::socket(AF_INET, SOCK_STREAM, 0);
+  EXPECT_TRUE(listener >= 0);
+  sockaddr_in addr;
+  memset(&addr, 0, sizeof(addr));
+  addr.sin_family      = AF_INET;
+  addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  addr.sin_port        = 0;
+  EXPECT_EQ(::bind(listener, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)), 0);
+  EXPECT_EQ(::listen(listener, 1), 0);
+  socklen_t len = sizeof(addr);
+  EXPECT_EQ(::getsockname(listener, reinterpret_cast<sockaddr*>(&addr), &len), 0);
+
+  int peer = ::socket(AF_INET, SOCK_STREAM, 0);
+  EXPECT_TRUE(peer >= 0);
+  EXPECT_EQ(::connect(peer, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)), 0);
+  int conn = ::accept(listener, nullptr, nullptr);
+  EXPECT_TRUE(conn >= 0);
+  ::close(listener);
+  EXPECT_EQ(::fcntl(conn, F_SETFL, ::fcntl(conn, F_GETFL) | O_NONBLOCK), 0);
+
+  std::atomic<size_t> calls{0};
+  std::string got;
+  registerEventHandler(conn, [&](int fd) {
+    ++calls;
+    char b = 0;
+    if (::recv(fd, &b, 1, 0) == 1) { got += b; }
+  });
+
+  // (what happened is noted, and judged once the handler is gone: a failed
+  // expectation leaves this function, and the handler refers to its locals)
+  const ssize_t sentUrgent = ::send(peer, "!", 1, MSG_OOB);
+  runEventLoop(200 * 1000);
+  const size_t callsForUrgentData = calls.load();
+
+  const ssize_t sentOrdinary = ::send(peer, "x", 1, 0);
+  for (size_t i = 0; i < 30 && calls == callsForUrgentData; ++i) {
+    runEventLoop(100 * 1000);
+  }
+  unregisterEventHandler(conn);
+  ::close(conn);
+  ::close(peer);
+
+  EXPECT_EQ(sentUrgent, ssize_t(1));
+  EXPECT_EQ(callsForUrgentData, static_cast<size_t>(0));
+  EXPECT_EQ(sentOrdinary, ssize_t(1));
+  EXPECT_EQ(calls.load(), static_cast<size_t>(1));
+  EXPECT_EQ(got, "x");
+}
+#endif
+
 TEST(Net, clientReadBridgesAreNotUserNameable) {
   // the raw-pointer Client bridges are for generated code only, so their
   // plain names must not resolve in a user expression

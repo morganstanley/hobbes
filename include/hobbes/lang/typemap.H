@@ -13,6 +13,11 @@ struct MonoTypeLT {
   bool operator()(const MonoTypePtr&, const MonoTypePtr&) const;
 };
 
+// how many pairs of types (the two compared, and the parts of them that had
+// to be looked into) this thread has compared with MonoTypeLT so far: what a
+// comparison costs, for tests and for measuring
+size_t typeOrderSteps();
+
 struct MTyMap {
   template <typename V>
     struct map {
