@@ -285,6 +285,8 @@ private:
 //  * an array whose elements have no data: '()', or what is made of nothing
 //    else, as {a:()}, [:()|5:] and [:int|0:] are
 //  * a value that can take far more memory than that (see maxMemoryFor)
+//  * something that isn't the type of any value, as a type-level string, or a
+//    named type that stands for itself
 //
 // Named types and applied type functions are looked at as what they stand for.
 // What an application reduces to is a type that the description doesn't have in
@@ -294,6 +296,7 @@ class WireBytes {
 public:
   bool arrayOfNothing = false;
   bool tooLarge       = false;
+  bool noValues       = false;
 
   void check(const MonoTypePtr& t) { made(t); }
 private:
@@ -310,8 +313,13 @@ private:
   // value, an array's element, a record
   uint64_t made(const MonoTypePtr& t) {
     const uint64_t n = least(t);
-    this->tooLarge = this->tooLarge || sizeOf(t) > maxMemoryFor(n);
+    tooLargeFor(t, n);
     return n;
+  }
+
+  void tooLargeFor(const MonoTypePtr& t, uint64_t n) {
+    // (only a type that has values has a size)
+    this->tooLarge = this->tooLarge || (!this->noValues && sizeOf(t) > maxMemoryFor(n));
   }
 
   uint64_t element(const MonoTypePtr& t) {
@@ -336,20 +344,23 @@ private:
       r = sizeof(long); // (its length)
     } else if (const auto* fa = is<FixedArray>(rt)) {
       r = mul(element(fa->type()), static_cast<uint64_t>(fa->requireLength()));
-      this->tooLarge = this->tooLarge || sizeOf(rt) > maxMemoryFor(r);
+      tooLargeFor(rt, r);
     } else if (const auto* rec = is<Record>(rt)) {
       for (const auto& m : rec->members()) {
         r = add(r, least(m.type));
       }
-      this->tooLarge = this->tooLarge || sizeOf(rt) > maxMemoryFor(r);
+      tooLargeFor(rt, r);
     } else if (const auto* v = is<Variant>(rt)) {
       r = v->members().empty() ? 0 : most;
       for (const auto& m : v->members()) {
         r = std::min(r, least(m.type));
       }
       r = add(r, sizeof(int)); // (its tag)
-    } else {
+    } else if (is<Prim>(rt) != nullptr) {
       r = sizeOf(rt);
+    } else {
+      this->noValues = true;
+      r = most;
     }
 
     --this->depth;
@@ -402,6 +413,9 @@ void checkWireType(const std::string& name, const MonoTypePtr& t) {
   // array takes a step for each of them.
   WireBytes wire;
   wire.check(t);
+  if (wire.noValues) {
+    throw std::runtime_error(rejected + "with a part that isn't the type of a value");
+  }
   if (wire.arrayOfNothing) {
     throw std::runtime_error(rejected + "with an array of elements that have no data");
   }
@@ -651,6 +665,7 @@ public:
   virtual ~SessionGroup() = default;
   virtual ProcessTxnF appendStorageSession(const std::string& dirPfx, hobbes::storage::PipeQOS qos, hobbes::storage::CommitMethod cm, const hobbes::storage::statements& stmts) = 0;
   virtual bool hasSessionReadyFor(const hobbes::storage::statements& stmts) = 0;
+  virtual hobbes::StoredSeries::StorageMode storageMode() const = 0;
 };
 
 class ConsolidateGroup : public SessionGroup {
@@ -704,6 +719,8 @@ public:
     this->prepared.notify_all();
     return csfn(session);
   }
+
+  hobbes::StoredSeries::StorageMode storageMode() const override { return this->sm; }
 
   bool hasSessionReadyFor(const hobbes::storage::statements& stmts) override {
     std::lock_guard<std::mutex> slock(this->m);
@@ -794,6 +811,8 @@ public:
     return initStorageSession<AllocFreshFile>(s, dirPfx, qos, cm, stmts, this->sm);
   }
 
+  hobbes::StoredSeries::StorageMode storageMode() const override { return this->sm; }
+
   // (each connection has a session of its own)
   bool hasSessionReadyFor(const hobbes::storage::statements&) override { return false; }
 private:
@@ -814,6 +833,10 @@ void destroySessionGroup(SessionGroup* sg) {
 
 ProcessTxnF appendStorageSession(SessionGroup* sg, const std::string& dirPfx, hobbes::storage::PipeQOS qos, hobbes::storage::CommitMethod cm, const hobbes::storage::statements& stmts) {
   return sg->appendStorageSession(dirPfx, qos, cm, stmts);
+}
+
+bool storesCompressed(const SessionGroup* sg) {
+  return sg->storageMode() == hobbes::StoredSeries::Compressed;
 }
 
 bool hasSessionReadyFor(SessionGroup* sg, const hobbes::storage::statements& stmts) {

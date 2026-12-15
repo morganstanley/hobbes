@@ -196,12 +196,12 @@ void read(gzbuffer* in, storage::statements* stmts) {
 // Refusing them here too keeps the wire gate and the compile-sink gate
 // enforcing the same invariant. What checkWireType refuses, and what would cost
 // too much, is refused only here.
-static void checkStatementTypes(const storage::statements& stmts, uint64_t maxSessionCost) {
+static void checkStatementTypes(const storage::statements& stmts, uint64_t maxSessionCost, bool compressed) {
   // every type decoded below is entered in the process-wide type memo, whether
   // or not it is accepted, and only its description is kept: let go of them
   // all on every way out of here
   CompactMTypeMemoryAtExit compactAfter;
-  CompileCost              cost(maxSessionCost);
+  CompileCost              cost(maxSessionCost, compressed);
 
   for (const auto& s : stmts) {
     cost.addDescription(s.name, s.type.size());
@@ -274,7 +274,7 @@ void runRecvConnection(SessionGroup* sg, std::unique_ptr<NetConnection> connecti
     // they are compiled again, as they are where that session has failed, it
     // is for no more than was allowed)
     if (!hasSessionReadyFor(sg, stmts)) {
-      checkStatementTypes(stmts, maxSessionCost);
+      checkStatementTypes(stmts, maxSessionCost, storesCompressed(sg));
     }
 
     // Acknowledge the validated session description, but do not allocate a

@@ -14,7 +14,8 @@ constexpr uint64_t defaultMaxSegmentBytes = 1ull * 1024 * 1024 * 1024;
 
 // The most that the types declared by one network session may cost to prepare
 // for, in the units of typecost.H: very roughly a minute of compiling, and
-// some 1,500 statements storing records of eight fields.
+// some 1,500 statements storing records of eight fields (or 600 in a compressed
+// session, which has models of them as well).
 constexpr uint64_t defaultMaxSessionCost = 20000;
 
 // The most memory that the values of one statement may be read into, for a

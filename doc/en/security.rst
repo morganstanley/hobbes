@@ -973,7 +973,10 @@ standard applies to the other listeners Hobbes ships:
   that would take from the types (their width, their depth, the length of their
   names and how many different ones there are) and refuses a session above a limit before it acknowledges it; the limit
   is ``--max-session-cost``, and its default is meant to leave room for a
-  producer with a thousand or so ordinary statements. The limit is for each
+  producer with a thousand or so ordinary statements. With ``-z`` the estimate
+  also has the size of the models that each type is compressed with, which are
+  allocated when the session is, so there is room for fewer (some 600 with
+  eight numbers each). The limit is for each
   session: it keeps one small message from holding up every new session for
   minutes, and it does not stop a peer that keeps on sending different types
   within it. Sessions that are under way are not held up, nor, with ``-c``, is

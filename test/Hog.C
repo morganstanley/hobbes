@@ -404,8 +404,8 @@ hobbes::MonoTypePtr nestedArrays(size_t n, hobbes::MonoTypePtr t) {
   return t;
 }
 
-uint64_t costOf(const hobbes::MonoTypePtr& t) {
-  hog::CompileCost c(std::numeric_limits<uint64_t>::max());
+uint64_t costOf(const hobbes::MonoTypePtr& t, bool compressed = false) {
+  hog::CompileCost c(std::numeric_limits<uint64_t>::max(), compressed);
   c.addDescription("s", 0);
   c.addStatement("s", t);
   return c.units();
@@ -442,7 +442,7 @@ TEST(Hog, ARefusedSessionLetsGoOfItsTypes) {
     EXPECT_TRUE(held.expired());
 
     stmts = unstorable("S", 0);
-    EXPECT_EQ(acksFor(sessions, tmpDir.str(), stmts), size_t{1});
+    EXPECT_EQ(acksFor(sessions, tmpDir.str(), stmts), size_t{0});
     EXPECT_TRUE(held.expired());
 
     // before anything is prepared for it, and while it is
@@ -834,6 +834,75 @@ TEST(Hog, TheCostOfATypeIsThatOfItsDistinctParts) {
   // a description that's too long isn't decoded
   hog::CompileCost d;
   EXPECT_EXCEPTION_MSG(d.addDescription("s", 100 * 1024 * 1024), std::runtime_error, "too long to prepare");
+}
+
+TEST(Hog, ACompressedSessionIsAlsoChargedForItsModels) {
+  // twenty of the same thing at each of three levels: little to compile, but
+  // each of the 8,000 int128 at the bottom has models of its own
+  using namespace hobbes;
+  MonoTypePtr wide = primty("int128");
+  for (size_t i = 0; i < 3; ++i) {
+    wide = recordOf(20, "f", wide);
+  }
+  EXPECT_TRUE(costOf(wide) < 200);
+  EXPECT_EQ(costOf(wide, true) - costOf(wide), uint64_t{16 * 8000 / 4});
+
+  const MonoTypePtr ordinary = Record::make({Record::Member("id", primty("long")), Record::Member("text", arrayty(primty("char")))});
+  EXPECT_EQ(costOf(ordinary, true) - costOf(ordinary), uint64_t{(8 + 8 + 1) / 4});
+
+  // there's still room for a producer with many statements
+  hog::CompileCost many(hog::defaultMaxSessionCost, true);
+  for (size_t i = 0; i < 600; ++i) {
+    many.addDescription("s", 200);
+    many.addStatement("s", recordOf(8, "s" + str::from(i) + "_", primty("double")));
+  }
+
+  // (the description of this is small, but what it has written out is past any count)
+  MonoTypePtr huge = primty("int");
+  for (size_t i = 0; i < 100; ++i) {
+    huge = recordOf(2, "f", arrayty(huge));
+  }
+  hog::CompileCost c(std::numeric_limits<uint64_t>::max() / 8, true);
+  EXPECT_EXCEPTION_MSG(c.addStatement("s", huge), std::runtime_error, "too long to prepare");
+
+  for (auto sm : {StoredSeries::Raw, StoredSeries::Compressed}) {
+    TempDir tmpDir("/tmp/hobbes-hog-models-XXXXXX");
+    auto sessions = newSessionGroup(false, sm);
+    // (for the raw one, only whether the types are accepted is of interest)
+    const auto stmts = storage::statements{statementOf("S", 0, sm == StoredSeries::Compressed ? wide : ordinary)};
+    EXPECT_EQ(acksFor(sessions, tmpDir.str(), stmts), size_t{sm == StoredSeries::Compressed ? 0u : 2u});
+    EXPECT_EQ(logFilesIn(tmpDir.str()), size_t{sm == StoredSeries::Compressed ? 0u : 1u});
+  }
+}
+
+TEST(Hog, ACompressedSessionThatCantBeModelledEndsAlone) {
+  // these have no compression model, and looking for one didn't end
+  using namespace hobbes;
+  TempDir tmpDir("/tmp/hobbes-hog-nomodel-XXXXXX");
+  auto sessions = newSessionGroup(false, StoredSeries::Compressed);
+  const MonoTypePtr unit = primty("unit"), i = primty("int");
+
+  auto field = [](const MonoTypePtr& t) { return MonoTypePtr(Record::make({Record::Member("a", t)})); };
+  auto flips = [](const std::string& n, const std::string& x, const std::string& y) {
+    return primty(n.c_str(), tabs(list(x, y), tapp(tvar(y), list(tvar(y), tvar(x)))));
+  };
+  const MonoTypePtr circular = field(arrayty(tapp(flips("p", "a", "b"), list(flips("p", "a", "b"), flips("q", "c", "d"))))); // (in an array, as it has no layout)
+  EXPECT_EXCEPTION_MSG(openSession(sessions, tmpDir.str() + "/", {statementOf("s", 0, field(TString::make("x")))}), std::runtime_error, "Cannot determine compression model type");
+  EXPECT_EXCEPTION(openSession(sessions, tmpDir.str() + "/", {statementOf("s", 0, circular)}));
+
+  // a producer on the network is refused before one is looked for
+  for (const auto& t : {field(TString::make("x")), arrayty(field(field(TLong::make(1)))), circular}) {
+    EXPECT_EQ(acksFor(sessions, tmpDir.str(), {statementOf("s", 0, t)}), size_t{0});
+  }
+
+  // these do have one, and were taken for types like those
+  Variant::Members ms;
+  ms.push_back(Variant::Member("c0", i, 0));
+  ms.push_back(Variant::Member("c1", unit, 1));
+  size_t n = 0;
+  for (const auto& t : {Record::make({Record::Member("a", i), Record::Member("b", unit)}), Record::make({Record::Member("a", i), Record::Member("b", FixedArray::make(i, MonoTypePtr(TLong::make(0))))}), field(tuplety(list(i, unit))), field(Variant::make(ms))}) {
+    EXPECT_EQ(acksFor(sessions, tmpDir.str(), {statementOf("s" + str::from(n++), 0, MonoTypePtr(t))}), size_t{2});
+  }
 }
 
 TEST(Hog, SessionCostLimitCanBeSetAtRuntime) {

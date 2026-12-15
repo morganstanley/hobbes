@@ -46,6 +46,7 @@ void checkStatementType(const std::string& name, const hobbes::MonoTypePtr&);
 // Throws if a producer on the network can't be allowed to have this type, which
 // checkStatementType has accepted, because a few bytes could make a lot of work
 // or take a lot of memory. It is if it has
+//  * a part that isn't the type of any value,
 //  * an array of elements that have no data, whose length nothing limits, or
 //  * values that can take far more memory than they have data (maxMemoryFor).
 // (Producers on this host aren't held to this, nor to a limit on the memory
@@ -69,6 +70,9 @@ ProcessTxnF appendStorageSession(SessionGroup*, const std::string& dirPfx, hobbe
 // names, IDs and type descriptions, in this order), in any directory? If so
 // their types have been through the checks above.
 bool hasSessionReadyFor(SessionGroup*, const hobbes::storage::statements& stmts);
+
+// Does the group store what it's sent compressed?
+bool storesCompressed(const SessionGroup*);
 
 // common way to prepare output directories from dir prefix patterns
 std::string ensureDirExists(const std::string& dirPfx);
