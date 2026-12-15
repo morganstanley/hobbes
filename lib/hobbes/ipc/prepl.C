@@ -8,7 +8,9 @@
 #include <ctime>
 #include <hobbes/util/codec.H>
 #include <hobbes/util/os.H>
+#include <algorithm>
 #include <limits>
+#include <poll.h>
 #include <sstream>
 #include <string>
 #include <sys/mman.h>
@@ -21,6 +23,15 @@ namespace {
 bool doesDirExist(const std::string &name) {
   struct stat sb {};
   return stat(name.c_str(), &sb) == 0;
+}
+
+// a wait of some microseconds, as poll takes it: in milliseconds, rounded up
+// (so that a wait is never cut short, and a short one is not no wait at all),
+// and no longer than an int of them holds (callers that wait until a time of
+// their own go round again)
+static int pollTimeoutMS(uint64_t us) {
+  const uint64_t ms = us / 1000 + ((us % 1000) != 0 ? 1 : 0);
+  return static_cast<int>(std::min<uint64_t>(ms, static_cast<uint64_t>(std::numeric_limits<int>::max())));
 }
 
 // if "HOBBES_LOADING_TIMEOUT" is undefined or without a valid timeout value
@@ -162,20 +173,17 @@ void spawn(const std::string& cmd, proc* p, const FailToKillCallback& fn) {
       close(c2p[1]); c2p[1] = 0;
  
       // establish that this is a hobbes process
-      fd_set fds;
-      FD_ZERO(&fds);
-      FD_SET(c2p[0], &fds);
+      // (waits here are with poll, not select: a pipe numbered FD_SETSIZE or
+      // more does not fit an fd_set, and FD_SET of one writes outside it)
+      const time_t initSecs  = getLoadingTimeoutInSecs(1800);
+      const time_t initUntil = ::time(nullptr) + initSecs;
 
-      struct timeval tmout;
-      memset(&tmout, 0, sizeof(tmout));
-      tmout.tv_sec = getLoadingTimeoutInSecs(1800);
+      pollfd initfd = {c2p[0], POLLIN, 0};
+      const int initReady = poll(&initfd, 1, pollTimeoutMS(static_cast<uint64_t>(initSecs) * 1000 * 1000));
 
-      // (select may count the timeout down, so the time to stop waiting is worked out before it)
-      const time_t initUntil = ::time(nullptr) + tmout.tv_sec;
-
-      select(FD_SETSIZE, &fds, nullptr, nullptr, &tmout);
-
-      if (FD_ISSET(c2p[0], &fds)) {
+      // (on to the read unless the wait timed out: also when it was
+      // interrupted, where the read says what there is)
+      if (initReady != 0) {
         // the init signal is one whole int with the value 1, and nothing less will do:
         // a child that exits (or just closes its output) without sending it gives an end of file here,
         // and that is not a process that can be used
@@ -190,15 +198,8 @@ void spawn(const std::string& cmd, proc* p, const FailToKillCallback& fn) {
             if (now >= initUntil) {
               break;
             }
-            fd_set ifds;
-            FD_ZERO(&ifds);
-            FD_SET(c2p[0], &ifds);
-
-            struct timeval itmout;
-            memset(&itmout, 0, sizeof(itmout));
-            itmout.tv_sec = initUntil - now;
-
-            if (select(c2p[0] + 1, &ifds, nullptr, nullptr, &itmout) <= 0) {
+            pollfd ifd = {c2p[0], POLLIN, 0};
+            if (poll(&ifd, 1, pollTimeoutMS(static_cast<uint64_t>(initUntil - now) * 1000 * 1000)) <= 0) {
               continue;
             }
           }
@@ -225,15 +226,8 @@ void spawn(const std::string& cmd, proc* p, const FailToKillCallback& fn) {
           // long as it lives
           const time_t drainUntil = ::time(nullptr) + 5;
           while (got > 0 && ::time(nullptr) < drainUntil) {
-            fd_set dfds;
-            FD_ZERO(&dfds);
-            FD_SET(c2p[0], &dfds);
-
-            struct timeval dtmout;
-            memset(&dtmout, 0, sizeof(dtmout));
-            dtmout.tv_sec = 1;
-
-            if (select(c2p[0] + 1, &dfds, nullptr, nullptr, &dtmout) <= 0) {
+            pollfd dfd = {c2p[0], POLLIN, 0};
+            if (poll(&dfd, 1, 1000) <= 0) {
               continue;
             }
 
@@ -766,15 +760,10 @@ void procRead(proc* p, std::ostream* o, uint64_t waitUS) {
   }
 
   while (true) {
-    fd_set fds;
-    FD_ZERO(&fds);
-    FD_SET(p->read_fd, &fds);
+    // (poll, not select: see spawn)
+    pollfd fd = {p->read_fd, POLLIN, 0};
 
-    timeval tmout;
-    tmout.tv_sec  = waitUS / (1000*1000);
-    tmout.tv_usec = waitUS % (1000*1000);
-
-    int rv = select(p->read_fd + 1, &fds, nullptr, nullptr, (waitUS > 0) ? &tmout : nullptr);
+    int rv = poll(&fd, 1, (waitUS > 0) ? pollTimeoutMS(waitUS) : -1);
 
     if (rv < 0) {
       if (errno != EINTR) {

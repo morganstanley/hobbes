@@ -10,6 +10,9 @@
 #include <atomic>
 #include <cerrno>
 #include <chrono>
+#include <csignal>
+#include <cstring>
+#include <iostream>
 #include <condition_variable>
 #include <cstdlib>
 #include <functional>
@@ -24,6 +27,8 @@
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
+#include <sys/resource.h>
+#include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -2402,6 +2407,367 @@ TEST(Net, aClaimedLengthDoesNotSizeTheReadBuffer) {
   w.join();
   ::close(fds[0]);
   ::close(fds[1]);
+}
+
+// A Server that is not the compiler's has its replies written for it with
+// plain writes. A peer that asked and left had them raise SIGPIPE, which ends
+// a process that has not ignored it: one connection, and the application that
+// embeds the server is gone. The write now fails instead, and the connection
+// is dropped.
+namespace {
+#if defined(MSG_NOSIGNAL)
+const int probeSendFlags = MSG_NOSIGNAL;
+#else
+const int probeSendFlags = 0; // (accepted sockets have SO_NOSIGPIPE here)
+#endif
+
+class RejectingServer : public NullNetREPLServer {
+public:
+  std::atomic<int>  lastConnection{-1};
+  std::atomic<bool> awaitDeparture{false};
+  std::atomic<bool> sawPeerGone{false};
+  std::atomic<int>  rejected{0};
+  std::atomic<int>  disconnected{0};
+  std::atomic<bool> rejecting{true};
+
+  void connect(int c) override { this->lastConnection = c; }
+  void disconnect(int) override { ++this->disconnected; }
+
+  // every prepare is rejected -- and when the test says so, only once the
+  // peer is known to have gone, so that the reply that reports the rejection
+  // is certainly written to a broken connection
+  ExprPtr readExpr(const std::string&) override {
+    if (this->awaitDeparture) {
+      for (size_t i = 0; i < 500 && !this->sawPeerGone; ++i) {
+        if (::send(this->lastConnection, "x", 1, probeSendFlags) < 0 && (errno == EPIPE || errno == ECONNRESET)) {
+          this->sawPeerGone = true;
+        } else {
+          std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+      }
+    }
+    ++this->rejected;
+    if (this->rejecting) {
+      throw std::runtime_error("not here");
+    }
+    return ExprPtr();
+  }
+};
+
+// a listener for a RejectingServer, served by an event loop on a thread of
+// its own for as long as this lives (a listener is served by the loop of the
+// thread that installs it)
+struct RejectingListener {
+  RejectingServer   server;
+  std::atomic<int>  port{-1};
+  std::atomic<bool> ready{false};
+  std::atomic<bool> stop{false};
+  std::thread       loop;
+
+  RejectingListener() {
+    this->loop = std::thread([this]() {
+      int listener = -1;
+      for (int p = 11701; p < 11801 && listener < 0; ++p) {
+        try {
+          listener = installNetREPL(p, &this->server);
+          this->port = p;
+        } catch (std::exception&) {
+        }
+      }
+      this->ready = true;
+      if (listener >= 0) {
+        runEventLoop([this] { return this->stop.load(); });
+        unregisterEventHandler(listener);
+        ::close(listener);
+      }
+    });
+    while (!this->ready) { std::this_thread::sleep_for(std::chrono::milliseconds(1)); }
+  }
+  ~RejectingListener() {
+    this->stop = true;
+    this->loop.join();
+  }
+};
+
+// SIGPIPE counted, rather than left to its default action (which is to end
+// this process), for as long as this lives
+volatile sig_atomic_t sigpipesSeen = 0;
+void countSIGPIPE(int) { sigpipesSeen = sigpipesSeen + 1; }
+struct CountingSIGPIPE {
+  struct sigaction before;
+  CountingSIGPIPE() {
+    struct sigaction count;
+    memset(&count, 0, sizeof(count));
+    count.sa_handler = &countSIGPIPE;
+    sigemptyset(&count.sa_mask);
+    sigpipesSeen = 0;
+    sigaction(SIGPIPE, &count, &this->before);
+  }
+  ~CountingSIGPIPE() { sigaction(SIGPIPE, &this->before, nullptr); }
+};
+
+// the request to prepare an expression: int -> int
+std::string prepareRequest() {
+  std::vector<uint8_t> ity, oty;
+  encode(primty("int"), &ity);
+  encode(primty("int"), &oty);
+
+  const uint32_t version = 0x00010000;
+  const uint8_t  cmd     = 0;
+  const exprid   eid     = 1;
+  std::string r;
+  r.append(reinterpret_cast<const char*>(&version), sizeof(version));
+  r.append(reinterpret_cast<const char*>(&cmd), sizeof(cmd));
+  r.append(reinterpret_cast<const char*>(&eid), sizeof(eid));
+  r += sizedField("\\x.x");
+  r += sizedField(std::string(ity.begin(), ity.end()));
+  r += sizedField(std::string(oty.begin(), oty.end()));
+  return r;
+}
+
+}
+
+TEST(Net, aCustomServerAnsweringAPeerThatLeftIsNotSentSIGPIPE) {
+  RejectingListener listening;
+  const int port = listening.port;
+  EXPECT_TRUE(port > 0);
+  RejectingServer& server = listening.server;
+
+  CountingSIGPIPE counting;
+
+  // a peer that stays is told why its request was refused
+  {
+    int fd = connectForHandshake(port);
+    EXPECT_TRUE(sendRaw(fd, prepareRequest()));
+    EXPECT_EQ(recvStatus(fd), 0);
+    EXPECT_EQ(recvSizedField(fd), "not here");
+    ::close(fd);
+  }
+
+  // (the first peer's disconnect is counted before the next is looked for)
+  for (size_t i = 0; i < 2000 && server.disconnected < 1; ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  EXPECT_EQ(server.disconnected.load(), 1);
+
+  // a peer that asks and leaves
+  const int rejectedBefore     = server.rejected;
+  const int disconnectedBefore = server.disconnected;
+  server.sawPeerGone    = false;
+  server.awaitDeparture = true;
+  {
+    int fd = connectForHandshake(port);
+    EXPECT_TRUE(sendRaw(fd, prepareRequest()));
+    ::close(fd);
+  }
+  // ... was still answered (to nobody), and then dropped
+  for (size_t i = 0; i < 2000 && server.disconnected < disconnectedBefore + 1; ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  server.awaitDeparture = false;
+  EXPECT_EQ(server.rejected.load(), rejectedBefore + 1);
+  EXPECT_TRUE(server.sawPeerGone.load());
+  EXPECT_EQ(server.disconnected.load(), disconnectedBefore + 1);
+  EXPECT_EQ(static_cast<int>(sigpipesSeen), 0);
+
+  // and the server serves the next peer
+  {
+    int fd = connectForHandshake(port);
+    EXPECT_TRUE(sendRaw(fd, prepareRequest()));
+    EXPECT_EQ(recvStatus(fd), 0);
+    EXPECT_EQ(recvSizedField(fd), "not here");
+    ::close(fd);
+  }
+  {
+    SyncClient c("localhost", testServerPort());
+    EXPECT_EQ(c.add(20, 22), 42);
+  }
+}
+
+// The name of a peer is looked up with a reentrant call (getnameinfo, not
+// gethostbyaddr, which answers out of storage every thread shares and holds a
+// process-wide lock while it waits for the resolver).
+TEST(Net, peersAreNamedFromManyThreadsAtOnce) {
+  const int port = testServerPort();
+
+  int one = connectSocket("localhost", port);
+  const std::string name = remoteHostname(one);
+  EXPECT_FALSE(name.empty());
+  EXPECT_EQ(remotePort(one), port);
+  ::close(one);
+
+  std::atomic<int> same{0};
+  std::vector<std::thread> ts;
+  for (size_t t = 0; t < 8; ++t) {
+    ts.emplace_back([&]() {
+      try {
+        int fd = connectSocket("localhost", port);
+        bool ok = true;
+        for (size_t i = 0; i < 20; ++i) {
+          ok = ok && remoteHostname(fd) == name;
+        }
+        ::close(fd);
+        if (ok) { ++same; }
+      } catch (std::exception&) {
+      }
+    });
+  }
+  for (auto& t : ts) { t.join(); }
+  EXPECT_EQ(same.load(), 8);
+
+  // a descriptor that is not a connected socket is an error, not a name
+  int notASocket = ::open("/dev/null", O_RDONLY);
+  EXPECT_EXCEPTION(remoteHostname(notASocket));
+  ::close(notASocket);
+}
+
+// Waits for one descriptor are with poll. They were with select, whose
+// fd_set holds descriptors below FD_SETSIZE (1024): FD_SET of a larger one
+// writes outside the set, on the stack. A process gets descriptors that large
+// by having that many open, which whoever connects to it can arrange.
+namespace {
+// holds descriptors open so that the next one opened is numbered 'atLeast' or
+// more; 'ok' is false where the process may not have that many
+struct HighDescriptors {
+  std::vector<int> held;
+  struct rlimit    before;
+  bool             raised = false;
+  bool             ok     = false;
+
+  explicit HighDescriptors(int atLeast) {
+    if (::getrlimit(RLIMIT_NOFILE, &this->before) != 0) { return; }
+    const rlim_t need = static_cast<rlim_t>(atLeast) + 64;
+    if (this->before.rlim_cur != RLIM_INFINITY && this->before.rlim_cur < need) {
+      struct rlimit more = this->before;
+      more.rlim_cur = need;
+      if (this->before.rlim_max != RLIM_INFINITY && this->before.rlim_max < need) { return; }
+      if (::setrlimit(RLIMIT_NOFILE, &more) != 0) { return; }
+      this->raised = true;
+    }
+    for (;;) {
+      int fd = ::open("/dev/null", O_RDONLY | O_CLOEXEC);
+      if (fd < 0) { return; }
+      this->held.push_back(fd);
+      if (fd >= atLeast) { break; }
+    }
+    this->ok = true;
+  }
+  ~HighDescriptors() {
+    for (int fd : this->held) { ::close(fd); }
+    if (this->raised) { ::setrlimit(RLIMIT_NOFILE, &this->before); }
+  }
+};
+}
+
+TEST(Net, connectingWorksOnADescriptorPastFDSETSIZE) {
+  const int port = testServerPort();
+
+  HighDescriptors high(FD_SETSIZE + 8);
+  if (!high.ok) {
+    std::cout << "    (skipped: this process may not have " << (FD_SETSIZE + 8) << " descriptors)" << std::endl;
+    return;
+  }
+
+  int fd = connectSocket("localhost", port);
+  EXPECT_TRUE(fd > FD_SETSIZE);
+  SyncClient c(fd); // (takes the descriptor, and closes it)
+  EXPECT_EQ(c.add(40, 2), 42);
+}
+
+// The client of a compiler (hobbes::Client, behind 'connection' types) asks
+// the server for the result type of each remote expression, and takes the
+// server's word for it. The answer is checked before it is recorded: one that
+// does not decode used to leave an entry with no result type behind, which
+// printing the connection dereferenced; and one that embeds an expression (a
+// file reference names its file with one) had the client compile and run that
+// expression when it showed a result.
+namespace {
+// answers each type query on one connection with the next of 'replies', then
+// hangs up
+void answerTypeQueries(int listener, const std::vector<std::string>& replies) {
+  int c = ::accept(listener, nullptr, nullptr);
+  if (c < 0) { return; }
+  struct timeval tv;
+  tv.tv_sec  = 20;
+  tv.tv_usec = 0;
+  ::setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+
+  auto readN = [&](void* b, size_t n) { return ::recv(c, b, n, MSG_WAITALL) == static_cast<ssize_t>(n); };
+  auto readSized = [&]() {
+    size_t n = 0;
+    if (!readN(&n, sizeof(n)) || n > (1 << 20)) { return false; }
+    std::string x(n, '\0');
+    return n == 0 || readN(&x[0], n);
+  };
+
+  uint32_t version = 0;
+  bool ok = readN(&version, sizeof(version));
+  for (size_t i = 0; ok && i < replies.size(); ++i) {
+    uint8_t cmd = 0;
+    exprid  eid = 0;
+    ok = readN(&cmd, sizeof(cmd)) && cmd == 1 && readN(&eid, sizeof(eid)) && readSized() && readSized() &&
+         sendRaw(c, replies[i]);
+  }
+  ::close(c);
+}
+std::string typeReply(const MonoTypePtr& t) {
+  std::vector<uint8_t> d;
+  encode(t, &d);
+  return std::string(1, '\x01') + sizedField(std::string(d.begin(), d.end()));
+}
+std::string whyNot(const std::function<void()>& f) {
+  try { f(); } catch (std::exception& ex) { return ex.what(); }
+  return "";
+}
+}
+
+TEST(Net, aClientChecksTheResultTypeAServerSends) {
+  auto la = LexicalAnnotation::null();
+  SocketDir dir;
+  const std::string path = dir.file("types.sock");
+  int listener = allocateFileSocketServer(path);
+
+  const MonoTypePtr embedding =
+    Record::make(Record::Members{Record::Member("a", primty("long")), Record::Member("q", texpr(ExprPtr(new Int(42, la))))});
+
+  // (joined, and the listener closed, however this test is left: the client
+  // below is gone by then, so the server's read has ended)
+  struct Served {
+    std::thread t;
+    int         listener;
+    ~Served() {
+      ::shutdown(this->listener, SHUT_RDWR);
+      if (this->t.joinable()) { this->t.join(); }
+      ::close(this->listener);
+    }
+  } served{std::thread(), listener};
+  served.t = std::thread(&answerTypeQueries, listener, std::vector<std::string>({
+    std::string(1, '\x01') + sizedField(std::string("\xff\xff\xff\xff\xff", 5)),  // not a type
+    std::string(1, '\x01') + sizedField(""),                                      // nothing
+    typeReply(embedding),                                                         // a type with an expression in it
+    typeReply(arrayty(primty("int")))                                             // an honest answer
+  }));
+
+  {
+    hobbes::Client client(path);
+    const MonoTypePtr inty = tuplety(list(primty("int")));
+    auto query = [&](long i) { client.output(ExprPtr(new Long(i, la)), inty); };
+
+    EXPECT_FALSE(whyNot([&] { query(1); }).empty());
+    EXPECT_FALSE(whyNot([&] { query(2); }).empty());
+    EXPECT_TRUE(whyNot([&] { query(3); }).find("embeds an expression") != std::string::npos);
+
+    // nothing was recorded for the refused answers, the connection is still
+    // in step, and it can be printed
+    std::ostringstream before;
+    client.show(before);
+    EXPECT_TRUE(before.str().find("[int]") == std::string::npos);
+
+    EXPECT_EQ(whyNot([&] { query(4); }), "");
+    std::ostringstream after;
+    client.show(after);
+    EXPECT_TRUE(after.str().find("[int]") != std::string::npos);
+  }
 }
 
 TEST(Net, aPartialHandshakeDoesNotStallTheServer) {

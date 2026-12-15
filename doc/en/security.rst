@@ -740,6 +740,34 @@ local accounts cannot claim, or use a handshake in which the server proves
 itself too (below). A deadline for peers that connect and never finish the
 handshake is future work.
 
+A peer that asks and leaves before it is answered does not end the process
+that serves it. The compiler-backed listener sends its replies with
+``MSG_NOSIGNAL``; for a ``Server`` of the application's own, whose replies are
+plain writes, ``SIGPIPE`` is kept from the accepted socket (``SO_NOSIGPIPE``,
+macOS) or held back for the serving thread while one request is served
+(Linux), so the write fails and that connection is dropped. On Linux this
+means that for the length of such a request the application's own ``SIGPIPE``
+handler sees nothing from that thread, and a thread started or process forked
+inside it starts with the signal blocked. Writes the application makes to a
+peer outside a request -- a ``hobbes::Client``, or its own sockets -- are not
+covered: an embedding application should still ignore ``SIGPIPE``, as ``hi``
+and ``hog`` do.
+
+Waits on a single descriptor (connecting a socket, a producer's connection to
+``hog``, the pipe of a spawned process) use ``poll``, so a process with more
+than ``FD_SETSIZE`` (1024) descriptors open is served like any other. The
+name of a peer (``remoteHostname``, which ``hog -s`` logs for each session) is
+looked up with ``getnameinfo``: a slow reverse lookup delays the thread that
+asked, and no other; it is still not bounded in time, and a peer with no name
+is reported by its address.
+
+A ``hobbes::Client`` (the connection behind ``connection`` types) asks the
+server for the result type of each remote expression. It refuses an answer
+that is not a type, and one that embeds an expression (a file reference names
+its file with one, and showing such a value would compile and run it): a
+server does not choose code for its client to run by way of the type of its
+reply.
+
 An embedding application can replace the shared secret with its own
 handshake: ``installNetREPL`` accepts a ``NetREPLAuthenticator``, and the
 clients (``DEFINE_NET_CLIENT``, ``hobbes::Client``,

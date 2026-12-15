@@ -37,11 +37,13 @@
 
 #include <cerrno>
 #include <csetjmp>
+#include <csignal>
 #include <cstring>
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
@@ -293,12 +295,14 @@ int connectSocket(int r, sockaddr *saddr, size_t len) {
     throw std::runtime_error(ss.str());
   }
 
-  // wait for writeability
-  fd_set wd;
-  FD_ZERO(&wd);
-  FD_SET(r, &wd);
+  // wait for writeability -- with poll, which takes any descriptor. select
+  // takes a set of FD_SETSIZE (1024) bits, and FD_SET of a descriptor
+  // numbered past that writes outside the set: on the stack here, at a bit
+  // chosen by how many descriptors the process had open, which a peer that
+  // holds connections open can choose (hog keeps every producer's).
+  pollfd wd = {r, POLLOUT, 0};
 
-  if (select(r + 1, nullptr, &wd, nullptr, nullptr) == -1) {
+  if (poll(&wd, 1, -1) == -1) {
     std::ostringstream ss;
     ss << "Failed to connect socket while waiting for writeability: "
        << strerror(errno) << std::flush;
@@ -385,19 +389,37 @@ int connectSocket(const std::string &hostport) {
 
 // get the name of the host on the other end of this socket
 std::string remoteHostname(int c) {
-  struct sockaddr_in sin;
-  socklen_t len = sizeof(sin);
-  if (getpeername(c, reinterpret_cast<struct sockaddr *>(&sin), &len) < 0) {
+  // room for an address of any family: getpeername reports the whole length
+  // of the peer's address, and that length is handed on to getnameinfo
+  struct sockaddr_storage peer;
+  memset(&peer, 0, sizeof(peer));
+  socklen_t len = sizeof(peer);
+  auto *addr = reinterpret_cast<struct sockaddr *>(&peer);
+  if (getpeername(c, addr, &len) < 0) {
     throw std::runtime_error("Couldn't get peer name for socket");
-  } else {
-    if (struct hostent *host =
-            gethostbyaddr(reinterpret_cast<char *>(&sin.sin_addr),
-                          sizeof(sin.sin_addr), AF_INET)) {
-      return std::string(host->h_name);
-    } else {
-      throw std::runtime_error("Couldn't get host name for socket");
-    }
   }
+  if (len > sizeof(peer)) {
+    len = sizeof(peer);
+  }
+
+  // resolve with getnameinfo, which is reentrant. gethostbyaddr answers out
+  // of storage shared by every thread, and glibc holds a process-wide lock
+  // for the whole lookup: one peer whose reverse lookup was slow held up
+  // every other thread asking about a peer of its own (each 'hog -s' session
+  // does, before it reads its first batch). A slow lookup still takes as long
+  // as it takes, for the thread that asked.
+  char host[NI_MAXHOST];
+  int rc = getnameinfo(addr, len, host, sizeof(host), nullptr, 0, 0);
+  if (rc != 0) {
+    // the lookup could not be completed (the resolver gave no answer in time,
+    // say): name the peer by its address, which is what getnameinfo itself
+    // answers when the lookup completes and finds no name
+    rc = getnameinfo(addr, len, host, sizeof(host), nullptr, 0, NI_NUMERICHOST);
+  }
+  if (rc != 0) {
+    throw std::runtime_error("Couldn't get host name for socket: " + std::string(gai_strerror(rc)));
+  }
+  return std::string(host);
 }
 
 // get the port on the other end of this socket
@@ -1923,6 +1945,70 @@ void serveBufferedConnection(int c, Server* s, BufferedInvoker* bi) {
   }
 }
 
+// A Server that is not the compiler's answers a request with writes of its
+// own -- the prepare replies fdwrite sends for it, and whatever its evaluate()
+// writes -- and those are plain write() calls. To a peer that has gone, a
+// write raises SIGPIPE before it fails, and a process that has not ignored
+// SIGPIPE ends there: one peer that asks and leaves, and the embedding
+// application is gone. (hi and hog ignore the signal; the library cannot
+// decide that for an application.)
+//
+// Where sockets have SO_NOSIGPIPE it is set on each accepted connection
+// (registerNetREPL). Elsewhere (Linux) the signal is held back for the thread
+// while such a request is served, so that the write fails with EPIPE, the
+// failure is reported as any other, and that one connection is dropped. A
+// SIGPIPE raised meanwhile is discarded on the way out rather than delivered
+// late. What to know about it: for the length of the request an application's
+// own SIGPIPE handler does not see a broken pipe on this thread, and a thread
+// started or a process forked from inside the request starts with the signal
+// blocked.
+#if defined(SO_NOSIGPIPE)
+struct ScopedSIGPIPEBlock {
+  ScopedSIGPIPEBlock() { }
+  ~ScopedSIGPIPEBlock() { }
+};
+#else
+class ScopedSIGPIPEBlock {
+public:
+  ScopedSIGPIPEBlock() : blocked(false) {
+    sigemptyset(&this->pipe);
+    sigaddset(&this->pipe, SIGPIPE);
+
+    // (a thread that had it blocked already is left exactly as it was; and
+    // one that had not has none pending, so any that is pending on the way
+    // out was raised in between)
+    this->blocked = pthread_sigmask(SIG_BLOCK, &this->pipe, &this->before) == 0 &&
+                    sigismember(&this->before, SIGPIPE) == 0;
+  }
+  ~ScopedSIGPIPEBlock() {
+    if (!this->blocked) {
+      return;
+    }
+    sigset_t pending;
+    sigemptyset(&pending);
+    if (sigpending(&pending) == 0 && sigismember(&pending, SIGPIPE) == 1) {
+      // take it, without waiting if something else took it first
+#if defined(__linux__)
+      struct timespec none;
+      none.tv_sec  = 0;
+      none.tv_nsec = 0;
+      sigtimedwait(&this->pipe, nullptr, &none);
+#else
+      int sig = 0;
+      sigwait(&this->pipe, &sig);
+#endif
+    }
+    pthread_sigmask(SIG_SETMASK, &this->before, nullptr);
+  }
+  ScopedSIGPIPEBlock(const ScopedSIGPIPEBlock&) = delete;
+  ScopedSIGPIPEBlock& operator=(const ScopedSIGPIPEBlock&) = delete;
+private:
+  sigset_t pipe;
+  sigset_t before;
+  bool     blocked;
+};
+#endif
+
 // serve a connection whose handshake is done. Read the next request's header a
 // field at a time without ever blocking, and only when a whole header has
 // arrived hand it to processNetREPLRequest.
@@ -1987,7 +2073,12 @@ void readNetREPLRequests(int c, void *d) {
     }
 
     if (sc == FrameScan::Complete) {
-      if (!processNetREPLRequest(s, c, buf.data(), frameLen)) {
+      bool served = false;
+      {
+        ScopedSIGPIPEBlock noSIGPIPE;
+        served = processNetREPLRequest(s, c, buf.data(), frameLen);
+      }
+      if (!served) {
         dropConnection(c);
         s->disconnect(c);
         return;
@@ -2703,10 +2794,36 @@ exprid Client::remoteExpr(const ExprPtr &expr, const MonoTypePtr &inty) {
       throw failed("Truncated answer to a compile-time type query", ex);
     }
 
+    // The result type is the server's word, so read it before anything is
+    // recorded for this expression. An entry used to be made first, and a
+    // description that did not decode left it behind with no result type,
+    // for show() to dereference later.
+    //
+    // And a type that is well formed can still carry an expression: a file
+    // reference 'T@f' names its file with one, and showing or loading such a
+    // value compiles and runs it. A server does not get to hand this process
+    // an expression to run by way of the type of its answer (hog refuses the
+    // same from its producers).
+    //
+    // Either way the whole reply has been read, so the connection is still
+    // in step and is not retired.
+    MonoTypePtr outty;
+    try {
+      outty = decode(outtyd);
+    } catch (std::exception& ex) {
+      throw std::runtime_error("'" + this->hostport + "' sent a malformed result type for a compile-time type query (" + ex.what() + ")");
+    }
+    if (!outty) {
+      throw std::runtime_error("'" + this->hostport + "' sent no result type for a compile-time type query");
+    }
+    if (embedsExpression(outty)) {
+      throw std::runtime_error("'" + this->hostport + "' sent a result type that embeds an expression, which is not accepted from a remote process");
+    }
+
     ExprDef &ed = this->exprDefs[rid];
     ed.expr = expr;
     ed.inty = inty;
-    ed.outty = decode(outtyd);
+    ed.outty = outty;
 
     this->exprTyToID[exprty] = rid;
 
