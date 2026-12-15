@@ -925,6 +925,21 @@ standard applies to the other listeners Hobbes ships:
   ``HStoreRead`` instances in ``bin/hog/boot/read.hob``. Nothing
   authenticates a producer, so every length, count and statement id it sends
   is untrusted input.
+
+  A producer also declares the types of what it will send, and ``hog``
+  compiles code for them, one session at a time. So the receiver estimates what
+  that would take from the types (their width, their depth, the length of their
+  names and how many different ones there are) and refuses a session above a limit before it acknowledges it; the limit
+  is ``--max-session-cost``, and its default is meant to leave room for a
+  producer with a thousand or so ordinary statements. The limit is for each
+  session: it keeps one small message from holding up every new session for
+  minutes, and it does not stop a peer that keeps on sending different types
+  within it. Sessions that are under way are not held up, nor, with ``-c``, is
+  joining a session that is ready. The types of a session that is refused are
+  released, except those that ``hog`` had already generated code to store; that,
+  and the code compiled for a session that was accepted, stays for the life of
+  the process. Sessions on the same host (``hog -g``) are not limited in this
+  way.
 * ``hi -w`` parses HTTP requests and serves files before evaluating
   anything. Request parsing, and mapping a request path to a file under the
   server's document roots, are on the near side of the boundary; the

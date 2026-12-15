@@ -375,6 +375,13 @@ void TClass::refreshResolutions() const {
   }
 }
 
+void TClass::releaseResolutions() const {
+  if (resolutionsInProgress == 0) {
+    this->testedInstances.clear();
+    this->satfInstances.clear();
+  }
+}
+
 TCInstances TClass::matches(const TEnvPtr& tenv, const ConstraintPtr& c, MonoTypeUnifier* u, Definitions* ds) const {
   return matches(tenv, c->arguments(), u, ds);
 }

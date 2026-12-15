@@ -639,6 +639,15 @@ const TEnvPtr& cc::typeEnv() const {
   return this->tenv;
 }
 
+void cc::forgetResolutions() {
+  hlock _;
+  for (const auto& uq : this->tenv->root()->unqualifiers()) {
+    if (const auto* tc = dynamic_cast<const TClass*>(uq.second.get())) {
+      tc->releaseResolutions();
+    }
+  }
+}
+
 void cc::dumpModule() {
 #if LLVM_VERSION_MAJOR < 11
   hlock _;

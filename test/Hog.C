@@ -4,6 +4,9 @@
 #include "../bin/hog/batchrecv.H"
 #include "../bin/hog/netconnection.H"
 #include "../bin/hog/session.H"
+#include "../bin/hog/typecost.H"
+
+#include <hobbes/eval/hlock.H>
 
 #include <chrono>
 #include <cerrno>
@@ -11,8 +14,10 @@
 #include <filesystem>
 #include <fstream>
 #include <future>
+#include <limits>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <fcntl.h>
@@ -300,4 +305,311 @@ TEST(Hog, AppendingLeavesAFileThatAnotherWriterHasAsItIs) {
     if (e.path().extension() == ".log") { ++logs; }
   }
   EXPECT_EQ(logs, size_t{2});
+}
+
+namespace {
+
+using SessionGroupPtr = std::unique_ptr<hog::SessionGroup, void (*)(hog::SessionGroup*)>;
+
+SessionGroupPtr newSessionGroup(bool consolidate, hobbes::StoredSeries::StorageMode sm = hobbes::StoredSeries::Raw) {
+  return SessionGroupPtr(hog::makeSessionGroup(consolidate, sm), &hog::destroySessionGroup);
+}
+
+hobbes::storage::statement statementOf(const std::string& name, uint32_t id, const hobbes::MonoTypePtr& type) {
+  hobbes::storage::statement s;
+  s.name  = name;
+  s.flags = 0;
+  s.line  = 0;
+  s.id    = id;
+  hobbes::encode(type, &s.type);
+  return s;
+}
+
+hog::ProcessTxnF openSession(const SessionGroupPtr& sg, const std::string& dir, const hobbes::storage::statements& stmts, hobbes::storage::CommitMethod cm = hobbes::storage::AutoCommit) {
+  return hog::appendStorageSession(sg.get(), dir, hobbes::storage::Reliable, cm, stmts);
+}
+
+// what a producer sends to open a session in group 'g' and store 'txns' in it
+std::vector<uint8_t> producerStream(const hobbes::storage::statements& stmts, const std::vector<std::vector<uint8_t>>& txns = {{}}) {
+  std::vector<uint8_t> r;
+  appendFrame(&r, std::vector<uint8_t>{'g'});
+
+  std::vector<uint8_t> init;
+  appendValue(&init, static_cast<uint32_t>(hobbes::storage::Reliable));
+  appendValue(&init, static_cast<uint32_t>(hobbes::storage::AutoCommit));
+  appendValue(&init, stmts.size());
+  for (const auto& s : stmts) {
+    appendSized(&init, s.name);
+    appendValue(&init, s.flags);
+    appendSized(&init, s.fmtstr);
+    appendSized(&init, s.file);
+    appendValue(&init, s.line);
+    appendValue(&init, s.id);
+    appendSized(&init, s.type);
+  }
+  appendFrame(&r, zlibCompress(init));
+
+  std::vector<uint8_t> data;
+  for (const auto& t : txns) {
+    appendSized(&data, t);
+  }
+  appendFrame(&r, zlibCompress(data));
+  return r;
+}
+
+// the same, counting the acknowledgements that hog sends back
+class AckCountingConnection : public BufferConnection {
+public:
+  AckCountingConnection(std::vector<uint8_t> data, size_t* acks) : BufferConnection(std::move(data)), acks(acks) {}
+  bool send(const void*, size_t) override { ++*this->acks; return true; }
+private:
+  size_t* acks;
+};
+
+size_t acksFor(const SessionGroupPtr& sg, const std::string& dir, const hobbes::storage::statements& stmts, uint64_t maxSessionCost = hog::defaultMaxSessionCost) {
+  size_t acks = 0;
+  hog::runRecvConnection(sg.get(), std::make_unique<AckCountingConnection>(producerStream(stmts), &acks), dir + "/$GROUP/", hog::defaultMaxSegmentBytes, maxSessionCost);
+  return acks;
+}
+
+size_t logFilesIn(const std::string& dir) {
+  size_t n = 0;
+  for (const auto& e : std::filesystem::recursive_directory_iterator(dir)) {
+    if (e.path().extension() == ".log") { ++n; }
+  }
+  return n;
+}
+
+hobbes::MonoTypePtr recordOf(size_t n, const std::string& field, const hobbes::MonoTypePtr& t) {
+  hobbes::Record::Members ms;
+  for (size_t i = 0; i < n; ++i) {
+    ms.push_back(hobbes::Record::Member(field + hobbes::str::from(i), t));
+  }
+  return hobbes::MonoTypePtr(hobbes::Record::make(ms));
+}
+
+hobbes::MonoTypePtr enumOf(size_t n) {
+  hobbes::Variant::Members ms;
+  for (size_t i = 0; i < n; ++i) {
+    ms.push_back(hobbes::Variant::Member("c" + hobbes::str::from(i), hobbes::primty("unit"), static_cast<unsigned int>(i)));
+  }
+  return hobbes::MonoTypePtr(hobbes::Variant::make(ms));
+}
+
+hobbes::MonoTypePtr nestedArrays(size_t n, hobbes::MonoTypePtr t) {
+  for (size_t i = 0; i < n; ++i) {
+    t = hobbes::arrayty(t);
+  }
+  return t;
+}
+
+uint64_t costOf(const hobbes::MonoTypePtr& t) {
+  hog::CompileCost c(std::numeric_limits<uint64_t>::max());
+  c.addDescription("s", 0);
+  c.addStatement("s", t);
+  return c.units();
+}
+
+}
+
+TEST(Hog, ARefusedSessionLetsGoOfItsTypes) {
+  // Types are entered in a process-wide memo, which holds on to them until it
+  // is compacted, and hog's compiler remembers what it has been asked about
+  // types as well. A collector outlives any number of sessions it refuses.
+  //
+  // Nothing can be stored as a type-level string, which is found out when a
+  // storage type is looked for.
+  size_t made = 0;
+  std::weak_ptr<hobbes::MonoType> held;
+  auto unstorable = [&](const std::string& name, uint32_t id) {
+    const hobbes::MonoTypePtr t(hobbes::TString::make("a type in refused session " + hobbes::str::from(++made)));
+    held = t;
+    return hobbes::storage::statements{statementOf(name, id, hobbes::MonoTypePtr(hobbes::Record::make({
+      hobbes::Record::Member("a", hobbes::primty("int")),
+      hobbes::Record::Member("b", t)
+    })))};
+  };
+
+  for (bool consolidate : {false, true}) {
+    TempDir tmpDir("/tmp/hobbes-hog-refused-XXXXXX");
+    auto sessions = newSessionGroup(consolidate);
+
+    // as it is read off the wire, refused there or not (it is read again later)
+    auto stmts = unstorable("S", 0);
+    EXPECT_TRUE(!held.expired()); // (the memo has it)
+    EXPECT_EQ(acksFor(sessions, tmpDir.str(), stmts, 1), size_t{0});
+    EXPECT_TRUE(held.expired());
+
+    stmts = unstorable("S", 0);
+    EXPECT_EQ(acksFor(sessions, tmpDir.str(), stmts), size_t{1});
+    EXPECT_TRUE(held.expired());
+
+    // before anything is prepared for it, and while it is
+    stmts = unstorable("S", 7);
+    EXPECT_EXCEPTION_MSG(openSession(sessions, tmpDir.str() + "/", stmts), std::runtime_error, "out of range");
+    EXPECT_TRUE(held.expired());
+
+    stmts = unstorable("S", 0);
+    EXPECT_EXCEPTION_MSG(openSession(sessions, tmpDir.str() + "/", stmts), std::runtime_error, "Cannot determine storage type");
+    EXPECT_TRUE(held.expired());
+
+    // and with a statement before it that can be stored (what is generated to
+    // store that one stays, as it does for a session that is accepted)
+    stmts = unstorable("T", 1);
+    stmts.insert(stmts.begin(), statementOf("S", 0, hobbes::primty("int")));
+    EXPECT_EXCEPTION_MSG(openSession(sessions, tmpDir.str() + "/", stmts), std::runtime_error, "Cannot determine storage type");
+    EXPECT_TRUE(held.expired());
+
+    EXPECT_EQ(logFilesIn(tmpDir.str()), size_t{0});
+  }
+}
+
+TEST(Hog, ASessionThatWouldTakeTooLongToPrepareIsRefused) {
+  TempDir tmpDir("/tmp/hobbes-hog-cost-XXXXXX");
+  auto sessions = newSessionGroup(false);
+  const auto intT = hobbes::primty("int");
+
+  // refused before it is acknowledged, whatever makes it expensive
+  EXPECT_EQ(acksFor(sessions, tmpDir.str(), {statementOf("S", 0, nestedArrays(1000, intT))}), size_t{0});
+  EXPECT_EQ(acksFor(sessions, tmpDir.str(), {statementOf("S", 0, recordOf(5000, "f", intT))}), size_t{0});
+  EXPECT_EQ(acksFor(sessions, tmpDir.str(), {statementOf("S", 0, enumOf(5000))}), size_t{0});
+
+  hobbes::storage::statements many;
+  for (uint32_t i = 0; i < 10000; ++i) {
+    many.push_back(statementOf("s" + hobbes::str::from(i), i, intT));
+  }
+  EXPECT_EQ(acksFor(sessions, tmpDir.str(), many), size_t{0});
+  EXPECT_EQ(logFilesIn(tmpDir.str()), size_t{0});
+
+  // the limit is the collector's to set (once for the session, once for the data)
+  const hobbes::storage::statements small = {statementOf("S", 0, recordOf(8, "f", intT))};
+  EXPECT_EQ(acksFor(sessions, tmpDir.str(), small, 5), size_t{0});
+  EXPECT_EQ(acksFor(sessions, tmpDir.str(), small, 50), size_t{2});
+  EXPECT_EQ(logFilesIn(tmpDir.str()), size_t{1});
+}
+
+TEST(Hog, TheCostOfATypeIsThatOfItsDistinctParts) {
+  const auto doubleT = hobbes::primty("double");
+  const auto r30     = recordOf(30, "f", doubleT);
+
+  // a struct logged nine times over is compiled once
+  EXPECT_TRUE(costOf(recordOf(9, "a", r30)) < costOf(r30) + 20);
+  EXPECT_TRUE(costOf(recordOf(9, "a", r30)) < 100);
+
+  // width and depth count for more than in proportion, an enum for less
+  EXPECT_TRUE(costOf(recordOf(1000, "f", doubleT)) > 10 * costOf(recordOf(125, "f", doubleT)));
+  EXPECT_TRUE(costOf(nestedArrays(800, doubleT)) > 10 * costOf(nestedArrays(100, doubleT)));
+  EXPECT_TRUE(costOf(enumOf(500)) < costOf(recordOf(500, "f", doubleT)));
+
+  // a type function makes a type of its own for each thing it is applied to,
+  // and is written down once
+  const hobbes::MonoTypePtr x = hobbes::tvar("x");
+  hobbes::Record::Members ms;
+  for (size_t i = 0; i < 100; ++i) {
+    ms.push_back(hobbes::Record::Member("f" + hobbes::str::from(i), x));
+  }
+  const auto f = hobbes::primty("wide", hobbes::tabs(hobbes::str::strings("x"), hobbes::MonoTypePtr(hobbes::Record::make(ms))));
+  const uint64_t one = costOf(hobbes::tapp(f, hobbes::list(doubleT)));
+  EXPECT_TRUE(one > 100);
+
+  hobbes::Record::Members as;
+  for (long i = 0; i < 10; ++i) {
+    as.push_back(hobbes::Record::Member("a" + hobbes::str::from(i), hobbes::tapp(f, hobbes::list(hobbes::carrayty(doubleT, hobbes::tlong(i + 1))))));
+  }
+  EXPECT_TRUE(costOf(hobbes::MonoTypePtr(hobbes::Record::make(as))) > 9 * one);
+
+  // a thousand statements of ordinary size are within the default limit
+  hog::CompileCost c;
+  for (size_t i = 0; i < 1000; ++i) {
+    c.addDescription("s", 300);
+    c.addStatement("s", recordOf(8, "s" + hobbes::str::from(i) + "_", doubleT));
+  }
+  EXPECT_TRUE(c.units() < hog::defaultMaxSessionCost);
+
+  // and those that all store one struct cost little more than it does
+  hog::CompileCost same;
+  for (size_t i = 0; i < 1000; ++i) {
+    same.addDescription("s", 1000);
+    same.addStatement("s", r30);
+  }
+  EXPECT_TRUE(same.units() < costOf(r30) + 2000);
+
+  // each step through the members copies the names of the rest
+  EXPECT_TRUE(costOf(recordOf(100, std::string(4000, 'n'), doubleT)) > 10 * costOf(recordOf(100, "n", doubleT)));
+  EXPECT_TRUE(costOf(recordOf(400, std::string(4000, 'n'), doubleT)) > hog::defaultMaxSessionCost);
+  EXPECT_TRUE(costOf(recordOf(100, std::string(20, 'n'), doubleT)) < costOf(recordOf(100, "n", doubleT)) + 20);
+
+  // a description that's too long isn't decoded
+  hog::CompileCost d;
+  EXPECT_EXCEPTION_MSG(d.addDescription("s", 100 * 1024 * 1024), std::runtime_error, "too long to prepare");
+}
+
+TEST(Hog, SessionCostLimitCanBeSetAtRuntime) {
+  const char* unset[] = {"hog", "-s", "1234"};
+  EXPECT_EQ(hog::config(3, unset).maxSessionCost, hog::defaultMaxSessionCost);
+  const char* set[] = {"hog", "-s", "1234", "--max-session-cost", "123456"};
+  EXPECT_EQ(hog::config(5, set).maxSessionCost, uint64_t{123456});
+  const char* zero[] = {"hog", "-s", "1234", "--max-session-cost", "0"};
+  EXPECT_EXCEPTION_MSG(hog::config(5, zero), std::runtime_error, "must be greater than zero");
+  for (const char* x : {"1e6", "20k", "-1", "", "99999999999999999999999"}) {
+    const char* odd[] = {"hog", "-s", "1234", "--max-session-cost", x};
+    EXPECT_EXCEPTION_MSG(hog::config(5, odd), std::runtime_error, "isn't a number in range");
+  }
+  const char* local[] = {"hog", "--max-session-cost", "5"};
+  EXPECT_EXCEPTION_MSG(hog::config(3, local), std::runtime_error, "only valid in receive mode");
+}
+
+TEST(Hog, AConsolidatedSessionCanBeJoinedWhileAnotherIsPrepared) {
+  TempDir tmpDir("/tmp/hobbes-hog-join-XXXXXX");
+  const std::string dir = tmpDir.str() + "/";
+  auto sessions = newSessionGroup(true);
+  const hobbes::storage::statements ready = {statementOf("ready", 0, hobbes::primty("int"))};
+  const hobbes::storage::statements slow  = {statementOf("slow",  0, hobbes::primty("long"))};
+  EXPECT_EQ(acksFor(sessions, tmpDir.str(), ready), size_t{2});
+
+  std::future<void> preparing, joining;
+  bool joined = false;
+  size_t acks = 0;
+  {
+    // nothing can be prepared while this thread has the compiler
+    hobbes::hlock compiler;
+    preparing = std::async(std::launch::async, [&] { openSession(sessions, dir, slow); });
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    joining = std::async(std::launch::async, [&] { acks = acksFor(sessions, tmpDir.str(), ready); }); // (over the network)
+    joined  = joining.wait_for(std::chrono::seconds(10)) == std::future_status::ready;
+  }
+  preparing.get();
+  joining.get();
+  EXPECT_TRUE(joined);
+  EXPECT_EQ(acks, size_t{2});
+  EXPECT_EQ(logFilesIn(tmpDir.str()), size_t{2});
+}
+
+TEST(Hog, ConnectionsOpeningOneConsolidatedSessionShareIt) {
+  TempDir tmpDir("/tmp/hobbes-hog-share-XXXXXX");
+  const std::string dir = tmpDir.str() + "/";
+  auto sessions = newSessionGroup(true);
+
+  auto openAtOnce = [&](const hobbes::storage::statements& stmts) {
+    std::vector<std::future<void>> fs;
+    {
+      hobbes::hlock compiler; // (so that they all arrive before the first is done)
+      for (size_t i = 0; i < 4; ++i) {
+        fs.push_back(std::async(std::launch::async, [&] { openSession(sessions, dir, stmts); }));
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    }
+    size_t failures = 0;
+    for (auto& f : fs) {
+      try { f.get(); } catch (const std::exception&) { ++failures; }
+    }
+    return failures;
+  };
+
+  EXPECT_EQ(openAtOnce({statementOf("s", 0, hobbes::primty("int"))}), size_t{0});
+  EXPECT_EQ(logFilesIn(tmpDir.str()), size_t{1});
+
+  // one that can't be prepared fails for each of them, and leaves none waiting
+  EXPECT_EQ(openAtOnce({statementOf("s", 0, hobbes::MonoTypePtr(hobbes::TString::make("not storable")))}), size_t{4});
+  EXPECT_EQ(logFilesIn(tmpDir.str()), size_t{1});
 }
