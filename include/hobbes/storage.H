@@ -41,6 +41,7 @@
 #include <netinet/in.h>
 #include <netdb.h>
 #include <fcntl.h>
+#include <poll.h>
 
 // types with static reflection info (for reflective structs, variants, etc)
 #include "reflect.H"
@@ -618,15 +619,11 @@ inline void registerSHMAlloc(int* mqserver, const char* groupName, const WaitPol
 inline void reconnectSHM(int* mqserver, const char* groupName, const WaitPolicy wp, const std::vector<ProcThread>& pts) {
   // has the other side disconnected?
   if (*mqserver >= 0) {
-    fd_set rd;
-    FD_ZERO(&rd);
-    FD_SET(*mqserver, &rd);
+    // (poll, not select: a descriptor numbered FD_SETSIZE or more does not fit
+    // an fd_set, and FD_SET of one writes outside it; and without waiting)
+    pollfd rd = {*mqserver, POLLIN, 0};
 
-    timeval tmout;
-    tmout.tv_sec = 0;
-    tmout.tv_usec = 1;
-
-    auto sr = select(*mqserver+1, &rd, nullptr, nullptr, &tmout);
+    auto sr = poll(&rd, 1, 0);
     if (sr == 1) {
       char b=0;
       if (recv(*mqserver, &b, 1, MSG_PEEK) == 0) {
