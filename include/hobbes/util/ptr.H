@@ -3,7 +3,9 @@
 #define HOBBES_UTIL_PTR_HPP_INCLUDED
 
 #include <hobbes/util/hash.H>
+#include <functional>
 #include <memory>
+#include <tuple>
 #include <vector>
 #include <unordered_map>
 #include <map>
@@ -13,16 +15,101 @@
 
 namespace hobbes {
 
+// the entries of a set of unique_refc_maps in the order they were made, which
+// is the order to let go of them in (newest first)
+//
+// An entry is made after the entries its value refers to: those are its
+// constructor arguments, or were interned while it was being constructed. And
+// an entry stays referenced for as long as one made out of it is there. So
+// going from the newest entry to the oldest, an unreferenced entry is erased
+// and then, later in the same pass, so is everything only it was keeping,
+// however deeply that nests. The maps' own order promises nothing of the
+// kind: whether a constituent comes up after the entry that holds it is
+// chance there, a pass erases a level or two, and a value nested n deep takes
+// on the order of n passes over everything -- and whoever writes the value
+// (source text, an encoded type description) chooses n.
+class unique_refc_order {
+public:
+  // a map with entries in this order
+  class entries {
+  public:
+    virtual ~entries() = default;
+
+    // erase an entry of this map if nothing but this map refers to its value
+    virtual bool release(void* entry) = 0;
+  };
+
+  // an entry was just made in a map (its address has to stay what it is until
+  // that map's release() erases it)
+  void add(entries* m, void* entry) {
+    std::lock_guard<std::mutex> lock(this->mutex);
+    this->order.push_back(Entry(m, entry));
+  }
+
+  // one pass, newest entry first: how many entries were erased
+  size_t compact() {
+    // one compaction at a time: two would each take some of the entries out
+    // and put them back in an order that is no longer the order they were
+    // made in. (The same thread may come back in, if letting go of a value
+    // runs something that compacts: it finds only what was made since this
+    // pass began, and this pass then puts the rest back in front of it.)
+    std::lock_guard<std::recursive_mutex> one(this->compacting);
+
+    // a map adds to this order with its own lock held, and release() takes a
+    // map's lock: so take the entries out and go through them without this
+    // order's lock, rather than hold it while asking for a map's
+    Order es;
+    {
+      std::lock_guard<std::mutex> lock(this->mutex);
+      es.swap(this->order);
+    }
+
+    size_t c = 0;
+    auto kept = es.end();
+    for (auto e = es.end(); e != es.begin();) {
+      --e;
+      if (e->first->release(e->second)) {
+        ++c;
+      } else {
+        *--kept = *e;
+      }
+    }
+    es.erase(es.begin(), kept);
+
+    // whatever was made in the meantime is newer than all of these
+    {
+      std::lock_guard<std::mutex> lock(this->mutex);
+      es.insert(es.end(), this->order.begin(), this->order.end());
+      es.swap(this->order);
+    }
+    return c;
+  }
+private:
+  using Entry = std::pair<entries*, void*>;
+  using Order = std::vector<Entry>;
+
+  std::recursive_mutex compacting;
+  std::mutex mutex;
+  Order order;
+};
+
 template <typename T, typename ... Args>
-  class unique_refc_map {
+  class unique_refc_map : public unique_refc_order::entries {
   public:
     using object_type = T;
 
-    // returned by value rather than by reference into the map: compact() can
+    // entries are erased by compacting the order they are made in (an entry
+    // made before the map was given one is kept for good)
+    void orderBy(unique_refc_order* o) {
+      std::lock_guard<std::recursive_mutex> lock(mutex);
+      this->order = o;
+    }
+
+    // returned by value rather than by reference into the map: release() can
     // erase an entry from another thread as soon as the lock is released, and
     // a reference handed out here would then be to storage that is gone. A
     // copy is a reference of its own, which also keeps the entry from being
-    // the one compact() erases while the caller still holds it.
+    // the one release() erases while the caller still holds it.
     std::shared_ptr<T> get(const std::function<T*(Args...)>& mk, const Args&... args) {
       std::lock_guard<std::recursive_mutex> lock(mutex);
       auto k = std::tuple<Args...>(args...);
@@ -32,46 +119,63 @@ template <typename T, typename ... Args>
         return found->second;
       }
 
-      // no reference into the map is held across mk(): constructing a type can
+      // no iterator into the map is held across mk(): constructing a type can
       // intern the types it is made of, re-entering this map (the mutex is
-      // recursive for that reason), and an insertion there can rehash it. So
-      // construct first, then look the key up again, and keep whichever entry
-      // is there -- mk() may have interned this very key on the way.
+      // recursive for that reason). So construct first, then look the key up
+      // again, and keep whichever entry is there -- mk() may have interned
+      // this very key on the way.
       std::shared_ptr<T> made(mk(args...));
-      std::shared_ptr<T>& slot = this->values[k];
-      if (!slot) {
-        slot = made;
-      }
-      return slot;
-    }
-
-    size_t compact() {
-      size_t c = 0;
-      std::lock_guard<std::recursive_mutex> lock(mutex);
-      for (auto v = this->values.begin(); v != this->values.end();) {
-        if (v->second.use_count() == 1) {
-          v = this->values.erase(v);
-          ++c;
-        } else {
-          ++v;
+      auto slot = this->values.emplace(k, std::shared_ptr<T>());
+      if (slot.second && this->order != nullptr) {
+        // (an entry of a std::map keeps its address until it is erased)
+        try {
+          this->order->add(this, &*slot.first);
+        } catch (...) {
+          // an entry that is not in the order would never be let go of
+          this->values.erase(slot.first);
+          throw;
         }
       }
-      return c;
+      if (!slot.first->second) {
+        slot.first->second = made;
+      }
+      return slot.first->second;
+    }
+
+    bool release(void* entry) override {
+      std::lock_guard<std::recursive_mutex> lock(mutex);
+      auto* e = static_cast<Entry*>(entry);
+      if (e->second.use_count() != 1) {
+        return false;
+      }
+      this->values.erase(this->values.find(e->first));
+      return true;
     }
   private:
     std::recursive_mutex mutex;
-    using Values = std::unordered_map<std::tuple<Args...>, std::shared_ptr<T>, genHash<std::tuple<Args...>>>;
+
+    // an ordered map, not a hash table. The keys are the constructor arguments
+    // of types, and they can come straight from a peer or a file: type-level
+    // numbers, names, the fields of a record in an encoded type description.
+    // genHash is predictable (std::hash is the identity on integers in
+    // libstdc++, and has a fixed seed on strings), so whoever chose the keys
+    // could put them all in one bucket and have every lookup walk every entry.
+    // A lookup here takes a logarithmic number of comparisons whatever the
+    // keys are.
+    using Values = std::map<std::tuple<Args...>, std::shared_ptr<T>>;
+    using Entry  = typename Values::value_type;
     Values values;
+    unique_refc_order* order = nullptr;
   };
 
 template <size_t i, typename ... UniqueRefcMaps>
-  inline typename std::enable_if<i == sizeof...(UniqueRefcMaps), size_t>::type compactAll(std::tuple<UniqueRefcMaps...>&) {
-    return 0;
+  inline typename std::enable_if<i == sizeof...(UniqueRefcMaps)>::type orderAll(std::tuple<UniqueRefcMaps...>&, unique_refc_order*) {
   }
 
 template <size_t i, typename ... UniqueRefcMaps>
-  inline typename std::enable_if<i < sizeof...(UniqueRefcMaps), size_t>::type compactAll(std::tuple<UniqueRefcMaps...>& ms) {
-    return std::get<i>(ms).compact() + compactAll<i+1, UniqueRefcMaps...>(ms);
+  inline typename std::enable_if<i < sizeof...(UniqueRefcMaps)>::type orderAll(std::tuple<UniqueRefcMaps...>& ms, unique_refc_order* o) {
+    std::get<i>(ms).orderBy(o);
+    orderAll<i+1, UniqueRefcMaps...>(ms, o);
   }
 
 template <size_t i, typename T, typename ... Ts>
@@ -94,19 +198,35 @@ template <typename ... UniqueRefcMaps>
   private:
     using RefcMaps = std::tuple<UniqueRefcMaps...>;
     RefcMaps refcMaps;
+    unique_refc_order order;
   public:
+    unique_refc_maps() {
+      orderAll<0>(this->refcMaps, &this->order);
+    }
+    unique_refc_maps(const unique_refc_maps&) = delete;
+    unique_refc_maps& operator=(const unique_refc_maps&) = delete;
+
     template <typename T>
       typename std::tuple_element<TypeIndex<0, T, UniqueRefcMaps...>::value, RefcMaps>::type& at() {
         return std::get<TypeIndex<0, T, UniqueRefcMaps...>::value>(this->refcMaps);
       }
 
-    size_t compact() {
+    // erase every entry that nothing else refers to, and say how many that
+    // was. A pass erases an unreferenced value together with what it was made
+    // of, so a further pass finds something only where a value had come to
+    // refer to one made after it (a result cached in it, say). 'passes', if
+    // given, is set to the number of passes this took, the last of which
+    // found nothing.
+    size_t compact(size_t* passes = nullptr) {
       size_t tc = 0;
+      size_t n  = 0;
       while (true) {
-        size_t c = compactAll<0>(this->refcMaps);
+        size_t c = this->order.compact();
+        ++n;
         tc += c;
         if (c == 0) break;
       }
+      if (passes != nullptr) { *passes = n; }
       return tc;
     }
   };

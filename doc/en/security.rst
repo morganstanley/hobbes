@@ -1029,6 +1029,18 @@ untrusted wherever it came from: a file, a ``hog`` producer or an RPC peer.
   stored or sent type with an expression anywhere in it. They can only do
   that once the description is decoded, and a decoded type stays known to the
   process until nothing holds it and the type memo is next compacted.
+* Apart from the case at the end of this paragraph, what a description costs
+  to keep and to forget does not depend on how it is written beyond its
+  size. The type memo finds a type by comparing what
+  it is made of rather than by a hash a sender could aim at, so no choice of
+  numbers or names makes a lookup go through every type; compacting it lets
+  go of an unreferenced type and everything only that type was keeping in one
+  pass, however deeply it nests; and the order of types that class instances are looked up
+  by takes a number of steps proportional to the size of the two types. One
+  case still takes more than one pass: a type that has come to refer to a
+  newer one, as a type remembers what it reduces to, is let go of a pass
+  before that newer type is, so a description that chains such reductions
+  costs about a pass over the memo for each link.
 * An expression in a type is identified by what it is made of: its nodes,
   names and constants (a floating point constant by its bits), and the types
   that it ascribes (``e :: T``). How it prints does not identify it. A
