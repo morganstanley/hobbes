@@ -30,6 +30,8 @@ namespace hog {
 struct RegInfo {
   std::atomic<bool> connected{false};
   std::vector<std::thread> readers;
+  uid_t peerUid = 0;
+  hobbes::storage::SharedMemAccess access = hobbes::storage::SharedMemAccess::Owner;
 
   // The version word (4 bytes) and each registration message (17 bytes) used to
   // be read with blocking fdreads inside the single-threaded event loop, so a
@@ -68,7 +70,8 @@ void registerGroupHostQueue(SessionGroup* sg, const size_t sessionHash, const st
 
   const hobbes::storage::ProcThread writerId {pid, tid};
 
-  auto qc = hobbes::storage::consumeGroup(groupName, writerId);
+  auto qc = hobbes::storage::consumeQueue(hobbes::storage::sharedMemName(groupName, writerId),
+                                          reg.peerUid, reg.access);
   auto d = instantiateDir(groupName, m.dir);
 
   switch (m.t) {
@@ -203,14 +206,15 @@ void evalGroupHostConnection(SessionGroup* sg, const size_t sessionHash, const s
 
 void runGroupHost(const size_t sessionHash, const std::string& groupName, const RunMode& m, std::map<int, RegInfo>& reg) {
   SessionGroup* sg = makeSessionGroup(m.consolidate, m.storageMode);
+  const auto access = hobbes::storage::sharedMemAccess();
 
   // sessionHash is captured by value: it is a parameter of this function, which
   // returns before runEventLoop runs the handlers, so a reference to it would
   // dangle. groupName/m/reg outlive the loop (m and reg name objects owned by
   // run()), so those stay captured by reference.
   hobbes::registerEventHandler(
-    hobbes::storage::makeGroupHost(groupName, m.groupServerDir),
-    [sg,groupName,sessionHash,&m,&reg](int s) {
+    hobbes::storage::makeGroupHost(groupName, m.groupServerDir, access),
+    [sg,groupName,sessionHash,access,&m,&reg](int s) {
       out() << "new connection for '" << groupName << "'" << std::endl;
 
       int c = accept(s, nullptr, nullptr);
@@ -221,12 +225,18 @@ void runGroupHost(const size_t sessionHash, const std::string& groupName, const 
         // Seed a fresh reg entry (version still outstanding, read buffer empty)
         // and let the event loop say when there is something to read.
         try {
+          const uid_t peerUid = hobbes::storage::localPeerUid(c);
+          if (access == hobbes::storage::SharedMemAccess::Owner && peerUid != geteuid()) {
+            throw std::runtime_error("Hstore registration requires the collector's UID");
+          }
           out() << "registering client connection for '" << groupName << "' from fd " << c << std::endl;
           // reg[c] does not exist yet: teardownGroupHostConn erases the entry on
           // every disconnect and is the only other place that touches this map,
-          // so operator[] default-constructs a fresh RegInfo here (no readers,
-          // version outstanding, empty buffer). Only 'connected' needs setting.
-          reg[c].connected = true;
+          // so operator[] default-constructs a fresh RegInfo here.
+          auto& state = reg[c];
+          state.peerUid = peerUid;
+          state.access = access;
+          state.connected = true;
           hobbes::registerEventHandler(c, [sg, groupName, sessionHash, &m, &reg](int c) {
             evalGroupHostConnection(sg, sessionHash, groupName, m, c, reg);
           });

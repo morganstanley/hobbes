@@ -17,6 +17,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <filesystem>
 #include <fstream>
 #include <functional>
 #include <future>
@@ -5231,6 +5232,91 @@ static void withUmask(mode_t m, F f) {
     throw;
   }
   umask(was);
+}
+
+namespace {
+struct HStoreSocketDir {
+  std::string path;
+
+  HStoreSocketDir() {
+    char name[] = "/tmp/hobbes-hstore-XXXXXX";
+    if (mkdtemp(name) == nullptr) {
+      throw std::runtime_error("Failed to create hstore test directory");
+    }
+    path = name;
+  }
+
+  ~HStoreSocketDir() {
+    std::error_code ignored;
+    std::filesystem::remove_all(path, ignored);
+  }
+};
+}
+
+TEST(Storage, HStoreOwnerRegistrationUsesPrivateDirectoryAndSocket) {
+  HStoreSocketDir base;
+  const auto access = storage::SharedMemAccess::Owner;
+  const auto dir = base.path + "/hobbes-" + std::to_string(geteuid());
+  const auto path = dir + "/hstore.test.sk";
+
+  for (mode_t mask : {0777, 0}) {
+    withUmask(mask, [&] {
+      FdCloser listener(storage::makeGroupHost("test", base.path, access));
+      struct stat sb;
+      EXPECT_EQ(lstat(dir.c_str(), &sb), 0);
+      EXPECT_EQ(sb.st_uid, geteuid());
+      EXPECT_EQ(sb.st_mode & 07777, static_cast<mode_t>(0700));
+      EXPECT_EQ(lstat(path.c_str(), &sb), 0);
+      EXPECT_TRUE(S_ISSOCK(sb.st_mode));
+      EXPECT_EQ(sb.st_mode & 07777, static_cast<mode_t>(0600));
+
+      FdCloser producer(storage::connectGroupHost("test", base.path, access));
+      FdCloser collector(accept(listener.fd, nullptr, nullptr));
+      EXPECT_TRUE(collector.fd >= 0);
+      EXPECT_EQ(storage::localPeerUid(collector.fd), geteuid());
+      uint32_t version = 0;
+      storage::mqread(collector.fd, reinterpret_cast<uint8_t*>(&version), sizeof(version));
+      EXPECT_EQ(version, HSTORE_VERSION);
+
+      const uid_t wrongUid = geteuid() == 0 ? 1 : 0;
+      EXPECT_EXCEPTION_MSG(storage::mqconnect(path, wrongUid), std::runtime_error, "peer does not own its directory");
+    });
+  }
+  EXPECT_EQ(chmod(dir.c_str(), 0777), 0);
+  EXPECT_EXCEPTION(storage::makeGroupHost("test", base.path, access));
+  EXPECT_EXCEPTION(storage::connectGroupHost("test", base.path, access));
+}
+
+TEST(Storage, HStoreGroupRequiresRestrictedDirectory) {
+  HStoreSocketDir base;
+  const auto access = storage::SharedMemAccess::Group;
+  EXPECT_EQ(chown(base.path.c_str(), static_cast<uid_t>(-1), getegid()), 0);
+  EXPECT_EQ(chmod(base.path.c_str(), 0770), 0);
+  EXPECT_EXCEPTION_MSG(storage::makeGroupHost("test", base.path, access), std::runtime_error, "group-traversable");
+
+  EXPECT_EQ(chmod(base.path.c_str(), 0750), 0);
+  FdCloser listener(storage::makeGroupHost("test", base.path, access));
+  struct stat sb;
+  EXPECT_EQ(lstat((base.path + "/hstore.test.sk").c_str(), &sb), 0);
+  EXPECT_EQ(sb.st_mode & 07777, static_cast<mode_t>(0660));
+  EXPECT_EQ(sb.st_gid, getegid());
+  FdCloser producer(storage::connectGroupHost("test", base.path, access));
+  FdCloser collector(accept(listener.fd, nullptr, nullptr));
+  EXPECT_TRUE(collector.fd >= 0);
+  EXPECT_EQ(storage::localPeerUid(collector.fd), geteuid());
+}
+
+TEST(Storage, HStoreRegistrationRequiresQueueOwnershipAndMode) {
+  const auto access = storage::SharedMemAccess::Owner;
+  const std::string name = "/hstore-auth." + std::to_string(getpid());
+  storage::writer writer(storage::bytes(), name, 64, 4, storage::WaitPolicy::Spin, access);
+  const uid_t wrongUid = geteuid() == 0 ? 1 : 0;
+  EXPECT_EXCEPTION_MSG(storage::consumeQueue(name, wrongUid, access), std::runtime_error, "registering peer");
+  EXPECT_EXCEPTION_MSG(storage::consumeQueue(name, geteuid(), storage::SharedMemAccess::Group),
+                       std::runtime_error, "access mode");
+  auto queue = storage::consumeQueue(name, geteuid(), access);
+  munmap(queue.data, queue.datasz);
+  close(queue.shfd);
 }
 
 TEST(Storage, AQueueSegmentIsOpenToItsOwnerOnly) {

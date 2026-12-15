@@ -14,6 +14,7 @@
 #include <array>
 #include <atomic>
 #include <cassert>
+#include <cerrno>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -21,6 +22,7 @@
 #include <iostream>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -39,6 +41,7 @@
 #include <netinet/in.h>
 #include <netdb.h>
 #include <fcntl.h>
+#include <poll.h>
 
 // types with static reflection info (for reflective structs, variants, etc)
 #include "reflect.H"
@@ -374,75 +377,95 @@ inline void mqread(int fd, uint8_t* x, size_t len) {
   }
 }
 
-inline int mqconnect(const std::string& fileName) {
+inline uid_t localPeerUid(int fd) {
+#if defined(__linux__)
+  struct ucred cred{};
+  socklen_t size = sizeof(cred);
+  if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &size) != 0 || size != sizeof(cred)) {
+    throw std::runtime_error("Unable to get hstore peer credentials");
+  }
+  return cred.uid;
+#elif defined(__APPLE__)
+  uid_t uid;
+  gid_t gid;
+  if (getpeereid(fd, &uid, &gid) != 0) {
+    throw std::runtime_error("Unable to get hstore peer credentials");
+  }
+  return uid;
+#else
+  throw std::runtime_error("Hstore peer credentials are unavailable on this platform");
+#endif
+}
+
+inline sockaddr_un groupSocketAddress(const std::string& fileName) {
+  sockaddr_un addr{};
+  if (fileName.size() >= sizeof(addr.sun_path)) {
+    throw std::runtime_error("Domain socket pathname too long: " + fileName);
+  }
+  addr.sun_family = AF_UNIX;
+  memcpy(addr.sun_path, fileName.c_str(), fileName.size() + 1);
+  return addr;
+}
+
+inline int mqconnect(const std::string& fileName, std::optional<uid_t> expectedUid = std::nullopt) {
+  auto addr = groupSocketAddress(fileName);
   int r = socket(AF_UNIX, SOCK_STREAM, 0);
   if (r == -1) {
     throw std::runtime_error("Unable to allocate socket: " + std::string(strerror(errno)));
   }
-  
-  sockaddr_un addr;
-  memset(&addr, 0, sizeof(addr));
-  addr.sun_family = AF_UNIX;
-  snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", fileName.c_str());
- 
-  auto* saddr = reinterpret_cast<sockaddr*>(&addr);
-  size_t    len   = sizeof(addr);
-  if (connect(r, saddr, len) == -1) {
-    std::string emsg = "Unable to connect socket: " + std::string(strerror(errno));
-    close(r);
-    throw std::runtime_error(emsg);
-  }
 
-  fd_set wd;
-  FD_ZERO(&wd);
-  FD_SET(r, &wd);
-  if (select(r + 1, nullptr, &wd, nullptr, nullptr) == -1) {
-    std::string emsg = "Failed to connect socket while waiting for writeability: " + std::string(strerror(errno));
+  try {
+    if (connect(r, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == -1) {
+      throw std::runtime_error("Unable to connect socket: " + std::string(strerror(errno)));
+    }
+    if (expectedUid && localPeerUid(r) != *expectedUid) {
+      throw std::runtime_error("Hstore socket peer does not own its directory");
+    }
+    auto version = HSTORE_VERSION;
+    mqwrite(r, reinterpret_cast<const uint8_t*>(&version), sizeof(version));
+    return r;
+  } catch (...) {
     close(r);
-    throw std::runtime_error(emsg);
+    throw;
   }
-
-  auto version = HSTORE_VERSION;
-  mqwrite(r, reinterpret_cast<const uint8_t*>(&version), sizeof(version));
-  return r;
 }
 
-inline int mqlisten(const std::string& fileName) {
+inline int mqlisten(const std::string& fileName, mode_t mode = 0600, std::optional<gid_t> group = std::nullopt) {
+  auto addr = groupSocketAddress(fileName);
+  struct stat oldSocket;
+  if (lstat(fileName.c_str(), &oldSocket) == 0) {
+    if (!S_ISSOCK(oldSocket.st_mode) || oldSocket.st_uid != geteuid() || unlink(fileName.c_str()) != 0) {
+      throw std::runtime_error("Unable to replace hstore socket: " + fileName);
+    }
+  } else if (errno != ENOENT) {
+    throw std::runtime_error("Unable to inspect hstore socket: " + fileName + " (" + strerror(errno) + ")");
+  }
+
   int s = socket(AF_UNIX, SOCK_STREAM, 0);
   if (s == -1) {
     throw std::runtime_error("Unable to allocate socket: " + std::string(strerror(errno)));
   }
 
-  sockaddr_un addr;
-  if (fileName.size() > sizeof(addr.sun_path) - 1) {
-    throw std::runtime_error("Domain socket pathname too long: " + fileName);
-  }
-
-  memset(&addr, 0, sizeof(addr));
-  addr.sun_family = AF_UNIX;
-  unlink(fileName.c_str());
-  snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", fileName.c_str());
-
   if (bind(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == -1) {
-    std::string emsg = "Unable to bind socket to file: " + fileName + " (" + std::string(strerror(errno)) + ")";
+    std::string emsg = "Unable to bind domain socket: " + fileName + " (" + strerror(errno) + ")";
     close(s);
     throw std::runtime_error(emsg);
   }
 
-  // and then start to listen
-  if (listen(s, SOMAXCONN) == -1) {
-    std::string emsg = "Unable to listen socket on file: " + fileName + " (" + std::string(strerror(errno)) + ")";
+  if ((group && chown(fileName.c_str(), static_cast<uid_t>(-1), *group) != 0) ||
+      chmod(fileName.c_str(), mode) != 0 || listen(s, SOMAXCONN) != 0) {
+    std::string emsg = "Unable to set up domain socket: " + fileName + " (" + strerror(errno) + ")";
     close(s);
+    unlink(fileName.c_str());
     throw std::runtime_error(emsg);
   }
-
   return s;
 }
 
 inline std::string defaultStoreDir() {
   const char* td = nullptr;
   if ((td = ::getenv("HOBBES_STORE_DIR")) != nullptr) {
-    if (::strlen(td) > 0 && ::access(td, W_OK) == 0) {
+    if (*td != '\0') {
       return std::string(td);
     }
   }
@@ -462,21 +485,96 @@ inline std::string defaultStoreDir() {
   return "/tmp";
 }
 
-inline int connectGroupHost(const std::string& groupName, const std::string& sdir = defaultStoreDir()) {
-  auto sp = sdir + "/hstore." + groupName + ".sk";
+// Select how the producer and hog share the socket and its queue. Group
+// access is explicit; the environment selects both ends of the registration.
+enum class SharedMemAccess { Owner, Group };
+
+inline SharedMemAccess sharedMemAccess() {
+  const char* v = ::getenv("HOBBES_STORE_SHM_ACCESS");
+  if (v == nullptr || *v == '\0' || ::strcmp(v, "owner") == 0) {
+    return SharedMemAccess::Owner;
+  }
+  if (::strcmp(v, "group") == 0) {
+    return SharedMemAccess::Group;
+  }
+  // a value we do not know is not a reason to guess at a wider mode
+  throw std::runtime_error("HOBBES_STORE_SHM_ACCESS must be 'owner' or 'group', not '" + std::string(v) + "'");
+}
+
+inline mode_t sharedMemMode(SharedMemAccess a) {
+  const mode_t owner = S_IRUSR | S_IWUSR;
+  return a == SharedMemAccess::Group ? (owner | S_IRGRP | S_IWGRP) : owner;
+}
+
+// In owner mode both ends use the same UID-specific directory. In group
+// mode the operator supplies a directory owned by hog and traversable by the
+// producer group, including on platforms that ignore socket inode modes.
+inline std::string groupHostPath(const std::string& groupName, const std::string& base,
+                                 SharedMemAccess access, bool listening, struct stat& dirInfo) {
+  if (groupName.find('/') != std::string::npos) {
+    throw std::runtime_error("Hstore group name cannot contain '/'");
+  }
+
+  const bool ownerOnly = access == SharedMemAccess::Owner;
+  if (ownerOnly) {
+    struct stat baseInfo;
+    if (stat(base.c_str(), &baseInfo) != 0 || !S_ISDIR(baseInfo.st_mode) ||
+        (baseInfo.st_uid != 0 && baseInfo.st_uid != geteuid()) ||
+        ((baseInfo.st_mode & (S_IWGRP | S_IWOTH)) != 0 && (baseInfo.st_mode & S_ISVTX) == 0)) {
+      throw std::runtime_error("Hstore socket base must be owned by the service or root, with sticky bit if shared: " + base);
+    }
+  }
+  const std::string dir = ownerOnly ? base + "/hobbes-" + std::to_string(geteuid()) : base;
+  bool created = false;
+  if (ownerOnly && listening) {
+    created = mkdir(dir.c_str(), 0700) == 0;
+    if (!created && errno != EEXIST) {
+      throw std::runtime_error("Unable to create hstore directory: " + dir + " (" + strerror(errno) + ")");
+    }
+  }
+  if (lstat(dir.c_str(), &dirInfo) != 0 || !S_ISDIR(dirInfo.st_mode)) {
+    throw std::runtime_error("Hstore socket directory is unavailable: " + dir);
+  }
+  if ((ownerOnly || listening) && dirInfo.st_uid != geteuid()) {
+    throw std::runtime_error("Hstore socket directory belongs to another account: " + dir);
+  }
+  if (created && (dirInfo.st_mode & 07777) != 0700) {
+    if (chmod(dir.c_str(), 0700) != 0) {
+      const std::string message = "Unable to set hstore directory permissions: " + dir + " (" + strerror(errno) + ")";
+      rmdir(dir.c_str());
+      throw std::runtime_error(message);
+    }
+    dirInfo.st_mode = (dirInfo.st_mode & ~07777) | 0700;
+  }
+  const bool validMode = ownerOnly ? (dirInfo.st_mode & 07777) == 0700 :
+    (dirInfo.st_mode & (S_IXGRP | S_IWGRP | S_IRWXO)) == S_IXGRP;
+  if (!validMode) {
+    throw std::runtime_error("Hstore socket directory must be 0700 in owner mode or group-traversable "
+                             "without group write or other access in group mode: " + dir);
+  }
+  return dir + "/hstore." + groupName + ".sk";
+}
+
+inline int connectGroupHost(const std::string& groupName, const std::string& sdir = defaultStoreDir(),
+                            SharedMemAccess access = sharedMemAccess()) {
   try {
-    return mqconnect(sp);
-  } catch (std::exception& e) {
-    throw std::runtime_error("Failed to connect to log consumer for group '" + groupName + "' on socket '" + sp + "' (" + std::string(e.what()) + ")");
+    struct stat dirInfo;
+    auto path = groupHostPath(groupName, sdir, access, false, dirInfo);
+    return mqconnect(path, dirInfo.st_uid);
+  } catch (const std::exception& e) {
+    throw std::runtime_error("Failed to connect to log consumer for group '" + groupName + "': " + e.what());
   }
 }
 
-inline int makeGroupHost(const std::string& groupName, const std::string& sdir = defaultStoreDir()) {
-  auto sp = sdir + "/hstore." + groupName + ".sk";
+inline int makeGroupHost(const std::string& groupName, const std::string& sdir = defaultStoreDir(),
+                         SharedMemAccess access = sharedMemAccess()) {
   try {
-    return mqlisten(sp);
-  } catch (std::exception& e) {
-    throw std::runtime_error("Failed to listen for log connections for group '" + groupName + "' on socket '" + sp + "' (" + std::string(e.what()) + ")");
+    struct stat dirInfo;
+    auto path = groupHostPath(groupName, sdir, access, true, dirInfo);
+    const auto group = access == SharedMemAccess::Group ? std::optional<gid_t>(dirInfo.st_gid) : std::nullopt;
+    return mqlisten(path, sharedMemMode(access), group);
+  } catch (const std::exception& e) {
+    throw std::runtime_error("Failed to listen for log connections for group '" + groupName + "': " + e.what());
   }
 }
 
@@ -521,15 +619,11 @@ inline void registerSHMAlloc(int* mqserver, const char* groupName, const WaitPol
 inline void reconnectSHM(int* mqserver, const char* groupName, const WaitPolicy wp, const std::vector<ProcThread>& pts) {
   // has the other side disconnected?
   if (*mqserver >= 0) {
-    fd_set rd;
-    FD_ZERO(&rd);
-    FD_SET(*mqserver, &rd);
+    // (poll, not select: a descriptor numbered FD_SETSIZE or more does not fit
+    // an fd_set, and FD_SET of one writes outside it; and without waiting)
+    pollfd rd = {*mqserver, POLLIN, 0};
 
-    timeval tmout;
-    tmout.tv_sec = 0;
-    tmout.tv_usec = 1;
-
-    auto sr = select(*mqserver+1, &rd, nullptr, nullptr, &tmout);
+    auto sr = poll(&rd, 1, 0);
     if (sr == 1) {
       char b=0;
       if (recv(*mqserver, &b, 1, MSG_PEEK) == 0) {
@@ -575,47 +669,6 @@ struct pqueue_config {
   volatile uint32_t* writerIndex; // where is the writer in the data sequence?
   uint8_t*           data;        // the actual queue data
 };
-
-// which accounts may open the shared memory segment of a queue?
-//
-// A queue's segment holds everything its producer logs before hog has stored
-// it, and whoever can open it read-write shares the queue's indices and wait
-// state with the producer. Segment names are predictable and live in one
-// namespace for the whole host, with no directory whose mode could keep other
-// accounts out, so the segment's own mode is the only control there is.
-//
-//   Owner : mode 0600. Only the producer's own account (and root) can open
-//           the segment, so hog has to run as that account or as root.
-//   Group : mode 0660. For a hog that runs as another account in the
-//           producer's group (the group the producer runs as, which becomes
-//           the segment's; not one of its supplementary groups).
-//
-// The mode is exactly that, whatever the umask: Linux applies the umask to a
-// new segment and macOS does not, so the segment is given its mode again once
-// it exists.
-//
-// A producer chooses with the environment variable HOBBES_STORE_SHM_ACCESS
-// ("owner" or "group"; unset or empty means "owner"), or by giving the
-// writer's constructor one of these. There is no way to ask for access by
-// every account.
-enum class SharedMemAccess { Owner, Group };
-
-inline SharedMemAccess sharedMemAccess() {
-  const char* v = ::getenv("HOBBES_STORE_SHM_ACCESS");
-  if (v == nullptr || *v == '\0' || ::strcmp(v, "owner") == 0) {
-    return SharedMemAccess::Owner;
-  }
-  if (::strcmp(v, "group") == 0) {
-    return SharedMemAccess::Group;
-  }
-  // a value we do not know is not a reason to guess at a wider mode
-  throw std::runtime_error("HOBBES_STORE_SHM_ACCESS must be 'owner' or 'group', not '" + std::string(v) + "'");
-}
-
-inline mode_t sharedMemMode(SharedMemAccess a) {
-  const mode_t owner = S_IRUSR | S_IWUSR;
-  return a == SharedMemAccess::Group ? (owner | S_IRGRP | S_IWGRP) : owner;
-}
 
 // make a shared memory segment that did not exist, for the accounts that
 // 'access' names and nobody else, or throw.
@@ -964,7 +1017,8 @@ struct QueueConnection {
   std::string shmname;
 };
 
-inline QueueConnection consumeQueue(const std::string& shmname) {
+inline QueueConnection consumeQueue(const std::string& shmname, std::optional<uid_t> peerUid = std::nullopt,
+                                    SharedMemAccess access = SharedMemAccess::Owner) {
   // sections of shared memory are aligned to page boundaries
   long pagesz = sysconf(_SC_PAGESIZE);
   if (pagesz == -1) {
@@ -984,7 +1038,12 @@ inline QueueConnection consumeQueue(const std::string& shmname) {
     close(shfd);
     throw std::runtime_error("Failed to stat shared memory for '" + shmname + "': " + strerror(errno));
   }
-  if (msb.st_size <= 0) {
+  if (peerUid && (msb.st_uid != *peerUid ||
+                  (msb.st_mode & 07777) != sharedMemMode(access))) {
+    close(shfd);
+    throw std::runtime_error("Shared memory for '" + shmname + "' must belong to the registering peer and match its access mode");
+  }
+  if (msb.st_size < static_cast<off_t>(sizeof(ShQueueHeader))) {
     close(shfd);
     throw std::runtime_error("Shared memory for '" + shmname + "' is not ready");
   }

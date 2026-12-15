@@ -754,6 +754,34 @@ that really sends gigabytes is read to the end, there is no deadline on a
 reply, and an array of values that take no bytes on the wire (``unit``) is as
 long as the server says, up to what a container can hold.
 
+A peer that asks and leaves before it is answered does not end the process
+that serves it. The compiler-backed listener sends its replies with
+``MSG_NOSIGNAL``; for a ``Server`` of the application's own, whose replies are
+plain writes, ``SIGPIPE`` is kept from the accepted socket (``SO_NOSIGPIPE``,
+macOS) or held back for the serving thread while one request is served
+(Linux), so the write fails and that connection is dropped. On Linux this
+means that for the length of such a request the application's own ``SIGPIPE``
+handler sees nothing from that thread, and a thread started or process forked
+inside it starts with the signal blocked. Writes the application makes to a
+peer outside a request -- a ``hobbes::Client``, or its own sockets -- are not
+covered: an embedding application should still ignore ``SIGPIPE``, as ``hi``
+and ``hog`` do.
+
+Waits on a single descriptor (connecting a socket, a producer's connection to
+``hog``, the pipe of a spawned process) use ``poll``, so a process with more
+than ``FD_SETSIZE`` (1024) descriptors open is served like any other. The
+name of a peer (``remoteHostname``, which ``hog -s`` logs for each session) is
+looked up with ``getnameinfo``: a slow reverse lookup delays the thread that
+asked, and no other; it is still not bounded in time, and a peer with no name
+is reported by its address.
+
+A ``hobbes::Client`` (the connection behind ``connection`` types) asks the
+server for the result type of each remote expression. It refuses an answer
+that is not a type, and one that embeds an expression (a file reference names
+its file with one, and showing such a value would compile and run it): a
+server does not choose code for its client to run by way of the type of its
+reply.
+
 Listeners share the event loop of the thread that installed them with that
 thread's timers (``addTimer``, ``runEvery``). Timers that are due run on every
 step of the loop (``stepEventLoop``, and ``runEventLoop`` without a duration),
@@ -1003,41 +1031,33 @@ interchange format for data from arbitrary sources.
   use filesystem permissions to control who can write them: a writer shares a
   memory mapping with every reader. The same holds for who may connect to a
   ``hog`` group's local socket.
-* A producer creates its queue segment for its own account alone (mode
-  ``0600``), whatever its umask, and fails rather than use a segment that is
-  already there under its name and that it could not remove. Segment names
-  are predictable and every account on the host shares their namespace, with
-  no directory whose mode could restrict it, so the segment's mode is what
-  decides who can read what the producer logs and who can write the queue's
-  indices. ``hog`` therefore has to run as the producer's account or as root.
-  Where it runs as another account, start the producer with
-  ``HOBBES_STORE_SHM_ACCESS=group`` in its environment: the segment is then
-  created ``0660``, again whatever the umask, and ``hog`` has to be a member
-  of the group the producer runs as (its effective group, which becomes the
-  segment's). That is the segment only: the producer also has to be able to
-  connect to the group's socket, which ``hog`` creates under its own umask,
-  so give ``hog`` a umask (``002``, say) that leaves the socket writable by
-  the producer's account. There is no setting that opens a segment to every account, and
-  a value other than ``owner`` or ``group`` makes the producer's first log
-  statement throw. An account that creates a segment under a name a producer
-  is going to use can still make that producer fail to start logging; it
-  cannot make it log into that segment.
-
-  **This is a breaking change** wherever ``hog`` runs as an account that is
-  neither the producer's nor root. Until now that worked on Linux when the
-  producer's umask left the group or everyone write access (``002``, a
-  common default, or ``000``), and on macOS always, since macOS does not
-  apply the umask to shared memory. Such a ``hog`` now reports that it failed
-  to open the shared memory (permission denied) and closes the producer's
-  connection, until the producer is given the setting and ``hog`` is in its
-  group. The producer is not told: nothing reads its queue, so once the
-  queue is full a ``Reliable`` group blocks in its log statements and an
-  ``Unreliable`` one drops them.
-* The mode covers the segment only. A group's socket, the files ``hog``
-  writes and its ``.txn`` files are created with ``0666`` less ``hog``'s
-  umask, and the directories ``hog`` makes for its files with ``0777`` less
-  the umask, as before: give ``hog`` a umask and directories that suit the
-  data.
+* By default, run the producer and ``hog`` under the same effective UID.
+  They use a ``0700`` directory named ``hobbes-<uid>`` under the socket base and
+  a ``0600`` socket. Each side checks the socket peer's UID. The socket base
+  must be owned by the service UID or root, and must have the sticky bit if
+  group- or world-writable. Use a base whose ancestors you trust. Configure
+  it with ``HOBBES_STORE_DIR`` on the producer and ``hog -m`` or
+  ``HOBBES_STORE_DIR`` on the collector. Upgrade both ends together because the
+  default socket path changes.
+* For cross-account collection, set ``HOBBES_STORE_SHM_ACCESS=group`` on both
+  ends. Use a dedicated socket directory owned by the collector with mode
+  ``0750`` and a group shared by the collector and producers. The socket is
+  ``0660`` and belongs to that group. The producer checks that the collector owns the
+  directory. The collector uses the peer's UID to verify queue ownership.
+  The collector must have access to the producer's effective group, which
+  owns its shared-memory queue. Give access only to accounts you trust to
+  share queue memory. A privileged collector serving a different UID also
+  uses this group configuration.
+* Producers create queue segments with exact mode ``0600`` in owner mode or
+  ``0660`` in group mode, regardless of umask. The collector verifies that the
+  segment belongs to the registering UID and has the configured mode.
+  Segment names are predictable and every account on the host shares their
+  namespace. An account that creates a segment under a name a producer is
+  going to use can still make the producer fail to start logging, but cannot
+  make it log into that segment.
+* Access settings cover the socket and its shared-memory segment. The files
+  ``hog`` writes and its ``.txn`` files use mode ``0666`` less ``hog``'s umask,
+  and the directories ``hog`` makes for its files use ``0777`` less the umask.
 * Even so, the reader's structural validation must be safe on arbitrary
   bytes. That covers everything a reader takes from the file or segment to
   decide where to read next: file headers, page metadata, environment
