@@ -12,6 +12,7 @@
 #ifndef HOBBES_HNET_H_INCLUDED
 #define HOBBES_HNET_H_INCLUDED
 
+#include <algorithm>
 #include <vector>
 #include <queue>
 #include <functional>
@@ -202,6 +203,62 @@ inline size_t recvDataPartial(const NetREPLSocket& socket, uint8_t* d, size_t sz
     }
   }
   return static_cast<size_t>(di);
+}
+
+// The length of a string or vector arrives before the data behind it, and a
+// peer can claim a length it will never send. So a claimed length is an upper
+// bound, not a size to allocate: what is read into grows as the data arrives,
+// by at most this many bytes at a time.
+constexpr size_t maxClaimedLengthStepBytes = maxNetREPLRecordPlaintextBytes;
+
+// how many values of a type may be asked of a container at all (and no count
+// past this can have its bytes counted without wrapping)
+template <typename Container>
+inline void checkClaimedCount(const Container& x, size_t n) {
+  if (n > x.max_size()) {
+    throw std::length_error("Remote process sent an impossible length");
+  }
+}
+
+// how many more elements to make room for, of 'n' claimed, in a container
+// that has 'have' of them: at least one, and no more than a step's worth
+template <typename T>
+inline size_t claimedLengthStep(size_t have, size_t n) {
+  return std::min(n - have, std::max<size_t>(1, maxClaimedLengthStepBytes / sizeof(T)));
+}
+
+// read 'n' values of a mem-copyable type into a string or vector
+template <typename Container>
+inline void recvSized(const NetREPLSocket& socket, size_t n, Container* x) {
+  using T = typename Container::value_type;
+  checkClaimedCount(*x, n);
+  x->clear();
+  while (x->size() < n) {
+    const size_t have = x->size();
+    const size_t step = claimedLengthStep<T>(have, n);
+    x->resize(have + step);
+    recvData(socket, reinterpret_cast<uint8_t*>(&(*x)[have]), sizeof(T) * step);
+  }
+}
+
+// the same for a socket that is not waited on: read what there is of 'n'
+// values, of which 'bytesRead' bytes have been read into 'x' so far, and say
+// whether that is all of them
+template <typename Container>
+inline bool recvSizedPartial(const NetREPLSocket& socket, size_t n, size_t* bytesRead, Container* x) {
+  using T = typename Container::value_type;
+  const size_t byteLen = sizeof(T) * n;
+  if (*bytesRead >= byteLen) {
+    return true;
+  }
+  if (*bytesRead == sizeof(T) * x->size()) {
+    // everything there is room for has arrived, so the peer has backed its
+    // claim that far: make room for some more
+    x->resize(x->size() + claimedLengthStep<T>(x->size(), n));
+  }
+  auto* buf = reinterpret_cast<uint8_t*>(&(*x)[0]);
+  *bytesRead += recvDataPartial(socket, buf + *bytesRead, sizeof(T) * x->size() - *bytesRead);
+  return *bytesRead == byteLen;
 }
 
 // socket connection and session initiation
@@ -631,9 +688,11 @@ template <typename T, size_t N>
 
     static bool accum(const NetREPLSocket& s, async_read_state* o, T (*x)[N]) {
       const auto len = sizeof(T) * N;
-      auto* buf = reinterpret_cast<uint8_t*>(&((*x)[0]));
-      o->bytesRead += recvDataPartial(s, buf + o->bytesRead, len - o->bytesRead);
-      return o->bytesRead == len;
+      if (o->bytesRead < len) {
+        auto* buf = reinterpret_cast<uint8_t*>(&((*x)[0]));
+        o->bytesRead += recvDataPartial(s, buf + o->bytesRead, len - o->bytesRead);
+      }
+      return o->bytesRead >= len;
     }
   };
 
@@ -666,11 +725,12 @@ template <typename T, size_t N>
     }
 
     static bool accum(const NetREPLSocket& s, async_read_state* o, T (*x)[N]) {
-      if (io<T>::accum(s, &o->elemS, &(*x)[o->idx])) {
+      // (a state that has read all N is complete, and is never read into again)
+      if (o->idx < N && io<T>::accum(s, &o->elemS, &(*x)[o->idx])) {
         ++o->idx;
         io<T>::prepare(&o->elemS);
       }
-      return o->idx == N;
+      return o->idx >= N;
     }
   };
 
@@ -686,7 +746,7 @@ template <typename T>
     static const bool can_memcpy = false;
     static ty::desc type() { return ty::array(io<T>::type()); }
     static void write(const NetREPLSocket& s, const std::vector<T>& x) { size_t n = x.size(); io<size_t>::write(s, n); if (n > 0) sendData(s, reinterpret_cast<const uint8_t*>(&x[0]), sizeof(T) * n); }
-    static void read(const NetREPLSocket& s, std::vector<T>* x) { size_t n = 0; io<size_t>::read(s, &n); x->resize(n); if (n > 0) recvData(s, reinterpret_cast<uint8_t*>(&(*x)[0]), sizeof(T) * n); }
+    static void read(const NetREPLSocket& s, std::vector<T>* x) { size_t n = 0; io<size_t>::read(s, &n); recvSized(s, n, x); }
 
     // async reading of mem-copyable vectors
     struct async_read_state {
@@ -695,27 +755,28 @@ template <typename T>
       bool   readLen;
       LenS   lenS;
       size_t bytesRead;
-      size_t byteLen;
+      size_t len;       // how many values the peer said will come
     };
 
     static void prepare(async_read_state* o) {
       o->readLen = true;
+      o->bytesRead = 0;
+      o->len = 0;
       io<size_t>::prepare(&o->lenS);
     }
 
     static bool accum(const NetREPLSocket& s, async_read_state* o, std::vector<T>* x) {
       if (o->readLen) {
-        if (io<size_t>::accum(s, &o->lenS, &o->byteLen)) {
-          x->resize(o->byteLen);
+        if (io<size_t>::accum(s, &o->lenS, &o->len)) {
+          checkClaimedCount(*x, o->len);
+          x->clear();
           o->bytesRead = 0;
-          o->byteLen   = sizeof(T) * o->byteLen;
           o->readLen   = false;
         }
+        return !o->readLen && o->len == 0;
       } else {
-        auto* buf = reinterpret_cast<uint8_t*>(&(*x)[0]);
-        o->bytesRead += recvDataPartial(s, buf + o->bytesRead, o->byteLen - o->bytesRead);
+        return recvSizedPartial(s, o->len, &o->bytesRead, x);
       }
-      return !o->readLen && o->bytesRead == o->byteLen;
     }
   };
 
@@ -733,9 +794,12 @@ template <typename T>
     static void read(const NetREPLSocket& s, std::vector<T>* x) {
       size_t n = 0;
       io<size_t>::read(s, &n);
-      x->resize(n);
+      checkClaimedCount(*x, n);
+      // an element at a time, as each arrives (not n of them on the peer's word)
+      x->clear();
       for (size_t i = 0; i < n; ++i) {
-        io<T>::read(s, &(*x)[i]);
+        x->emplace_back();
+        io<T>::read(s, &x->back());
       }
     }
 
@@ -746,30 +810,40 @@ template <typename T>
 
       bool   readLen;
       LenS   lenS;
-      size_t idx;
+      size_t len;       // how many elements the peer said will come
+      size_t idx;       // how many of them have been read
       ElemS  elemS;
     };
 
     static void prepare(async_read_state* o) {
       o->readLen = true;
+      o->len = 0;
+      o->idx = 0;
       io<size_t>::prepare(&o->lenS);
     }
 
     static bool accum(const NetREPLSocket& s, async_read_state* o, std::vector<T>* x) {
       if (o->readLen) {
-        if (io<size_t>::accum(s, &o->lenS, &o->idx)) {
-          x->resize(o->idx);
+        if (io<size_t>::accum(s, &o->lenS, &o->len)) {
+          checkClaimedCount(*x, o->len);
+          x->clear();
           o->idx     = 0;
           o->readLen = false;
           io<T>::prepare(&o->elemS);
         }
-      } else {
+      } else if (o->idx < o->len) {
+        // an element at a time, as each arrives (not 'len' of them on the
+        // peer's word); and a state that has read them all is complete, and
+        // is never read into again
+        if (x->size() == o->idx) {
+          x->emplace_back();
+        }
         if (io<T>::accum(s, &o->elemS, &(*x)[o->idx])) {
           ++o->idx;
           io<T>::prepare(&o->elemS);
         }
       }
-      return !o->readLen && o->idx == x->size();
+      return !o->readLen && o->idx >= o->len;
     }
   };
 
@@ -817,6 +891,10 @@ template <typename K, typename T>
       io<size_t>::prepare(&o->lenS);
     }
     static bool accum(const NetREPLSocket& s, async_read_state* o, std::map<K,T>* x) {
+      // (a state that has read every pair is complete, and reads no more)
+      if (o->readS != ReadS::LenS && o->len == 0) {
+        return true;
+      }
       switch (o->readS) {
       case ReadS::LenS:
         if (io<size_t>::accum(s, &o->lenS, &o->len)) {
@@ -869,21 +947,23 @@ template <>
 
     static void prepare(async_read_state* o) {
       o->readLen = true;
+      o->bytesRead = 0;
+      o->byteLen = 0;
       io<size_t>::prepare(&o->lenS);
     }
 
     static bool accum(const NetREPLSocket& s, async_read_state* o, std::string* x) {
       if (o->readLen) {
         if (io<size_t>::accum(s, &o->lenS, &o->byteLen)) {
-          x->resize(o->byteLen);
+          checkClaimedCount(*x, o->byteLen);
+          x->clear();
           o->bytesRead = 0;
           o->readLen = false;
         }
+        return !o->readLen && o->byteLen == 0;
       } else {
-        auto* buf = reinterpret_cast<uint8_t*>(&(*x)[0]);
-        o->bytesRead += recvDataPartial(s, buf + o->bytesRead, o->byteLen - o->bytesRead);
+        return recvSizedPartial(s, o->byteLen, &o->bytesRead, x);
       }
-      return !o->readLen && o->bytesRead == o->byteLen;
     }
   };
 
@@ -1175,8 +1255,24 @@ template <typename ... Args>
 struct AsyncReader {
   virtual bool readAndFinish() = 0;
   virtual void reset() {}
+  virtual ~AsyncReader() = default;
 };
-struct AsyncScheduler { virtual void enqueue(AsyncReader*) = 0; };
+struct AsyncScheduler {
+  virtual void enqueue(AsyncReader*) = 0;
+
+  // the reader at the front of the queue has read its reply and is about to
+  // run its continuation: take it off the queue.
+  //
+  // A scheduler that keeps a queue must do that here, and must not also take
+  // the reader off when readAndFinish() returns true: by then the
+  // continuation has run, and may have stepped the scheduler itself. (Only a
+  // scheduler with no queue of its own has nothing to do. One written before
+  // there was a dequeue(), which still pops on true, works as it did as long
+  // as no continuation throws or steps it.)
+  virtual void dequeue() { }
+
+  virtual ~AsyncScheduler() = default;
+};
 
 template <typename F>
   struct AsyncRPCFunc {
@@ -1201,6 +1297,14 @@ template <typename R, typename ... Args>
     }
 
     bool readAndFinish() override {
+      if (this->ks.empty()) {
+        // nothing here awaits a reply, so there is none to read: whoever
+        // queued this reader has had its replies (a scheduler that left the
+        // reader queued after a continuation threw gets here), and it is done
+        this->sched->dequeue();
+        return true;
+      }
+
       NetREPLSocket plain(-1);
       const auto& s = this->socket.get(plain);
       bool complete;
@@ -1211,11 +1315,21 @@ template <typename R, typename ... Args>
         throw;
       }
       if (complete) {
-        this->ks.front()(this->r);
+        // This reply is complete: retire it, and be ready to read the next
+        // one, _before_ its continuation runs. The continuation may throw, or
+        // call the client's step() itself, and either way this reader must
+        // not still be at the front of the queue with a read state that has
+        // finished: handed back to accum, a finished state went on reading the
+        // _next_ reply into the result it had already filled, past its end.
+        K k = std::move(this->ks.front());
         this->ks.pop();
-        this->r = R();
         this->pr = async_read_state();
         io<R>::prepare(&this->pr);
+        this->sched->dequeue();
+
+        R result = std::move(this->r);
+        this->r = R();
+        k(result);
         return true;
       } else {
         return false;
@@ -1289,7 +1403,7 @@ template <typename ... Args>
     void reconnect(const std::string& hostport) { reconnect(::hobbes::net::makeConnection(hostport)); } \
     void reconnect(const std::string& hostport, const ::hobbes::net::NetREPLClientAuthenticator& auth) { reconnect(::hobbes::net::makeConnection(hostport), auth); } \
     void step() { while (!this->asyncReaders.empty()) { \
-      if (this->asyncReaders.front()->readAndFinish()) this->asyncReaders.pop(); \
+      if (this->asyncReaders.front()->readAndFinish()) { /* (it took itself off the queue: dequeue) */ } \
       else if (!this->s.records || !this->s.records->hasPlaintext()) break; \
     } } \
     size_t pendingRequests() const { return this->asyncReaders.size(); } \
@@ -1306,7 +1420,8 @@ template <typename ... Args>
       return result; \
     } \
     std::queue<::hobbes::net::AsyncReader*> asyncReaders; \
-    void enqueue(::hobbes::net::AsyncReader* r) { this->asyncReaders.push(r); } \
+    void enqueue(::hobbes::net::AsyncReader* r) override { this->asyncReaders.push(r); } \
+    void dequeue() override { if (!this->asyncReaders.empty()) this->asyncReaders.pop(); } \
     void resetReaders() { \
       while (!this->asyncReaders.empty()) { \
         this->asyncReaders.front()->reset(); \

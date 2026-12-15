@@ -740,6 +740,20 @@ local accounts cannot claim, or use a handshake in which the server proves
 itself too (below). A deadline for peers that connect and never finish the
 handshake is future work.
 
+A client is in the same position toward whoever answers it. The header-only
+clients (``DEFINE_NET_CLIENT`` and ``DEFINE_ASYNC_NET_CLIENT`` in
+``hobbes/net.H``) read a reply of the type they asked for, and treat the
+lengths in it as claims: a string or array grows as its bytes arrive, in steps
+of at most 64KiB, so a length with nothing behind it takes memory in
+proportion to what the server really sends, plus one step, and a count that
+no container could hold is refused. A client made with
+``DEFINE_ASYNC_NET_CLIENT`` retires a reply before it runs the continuation
+for it, so a continuation may throw, or call the client's ``step()`` itself,
+and the next reply still goes to the next continuation. What is not bounded: a server
+that really sends gigabytes is read to the end, there is no deadline on a
+reply, and an array of values that take no bytes on the wire (``unit``) is as
+long as the server says, up to what a container can hold.
+
 An embedding application can replace the shared secret with its own
 handshake: ``installNetREPL`` accepts a ``NetREPLAuthenticator``, and the
 clients (``DEFINE_NET_CLIENT``, ``hobbes::Client``,

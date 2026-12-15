@@ -13,6 +13,7 @@
 #include <condition_variable>
 #include <cstdlib>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -2400,6 +2401,299 @@ TEST(Net, aClaimedLengthDoesNotSizeTheReadBuffer) {
   EXPECT_TRUE(got.empty());
 
   w.join();
+  ::close(fds[0]);
+  ::close(fds[1]);
+}
+
+// The header-only client (hobbes/net.H) reads the results of its calls with
+// readers of its own. Each takes a length from the server before the data
+// behind it, and sized what it read into from that length alone: eight bytes
+// from whoever answered named any amount of memory. They now grow what they
+// read into as the data arrives.
+namespace {
+template <typename T>
+size_t capacityAfterAnUnbackedClaim(size_t claim, bool async) {
+  int fds[2] = {-1, -1};
+  if (::socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0) { throw std::runtime_error("socketpair"); }
+  fdwrite(fds[1], claim);
+  ::close(fds[1]);
+
+  net::NetREPLSocket sock(fds[0]);
+  T x;
+  bool threw = false;
+  try {
+    if (async) {
+      typename net::io<T>::async_read_state st;
+      net::io<T>::prepare(&st);
+      for (size_t i = 0; i < 1000 && !net::io<T>::accum(sock, &st, &x); ++i) { }
+    } else {
+      net::io<T>::read(sock, &x);
+    }
+  } catch (std::exception&) {
+    threw = true;
+  }
+  ::close(fds[0]);
+  if (!threw) { throw std::runtime_error("a length with nothing behind it was read as a value"); }
+  return x.capacity();
+}
+
+template <typename T>
+T sentAndReadBack(const T& sent, bool async) {
+  int fds[2] = {-1, -1};
+  if (::socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0) { throw std::runtime_error("socketpair"); }
+  // (the writer runs on its own thread: more than the socket holds is in flight)
+  std::thread w([&]() {
+    try {
+      net::NetREPLSocket out(fds[1]);
+      net::io<T>::write(out, sent);
+    } catch (std::exception&) {
+      // (the reader gave up, and says why)
+    }
+  });
+
+  net::NetREPLSocket in(fds[0]);
+  T got;
+  try {
+    if (async) {
+      typename net::io<T>::async_read_state st;
+      net::io<T>::prepare(&st);
+      while (!net::io<T>::accum(in, &st, &got)) { }
+    } else {
+      net::io<T>::read(in, &got);
+    }
+  } catch (...) {
+    // (so that a writer waiting for room is not waited for)
+    ::shutdown(fds[0], SHUT_RDWR);
+    ::shutdown(fds[1], SHUT_RDWR);
+    w.join();
+    ::close(fds[0]);
+    ::close(fds[1]);
+    throw;
+  }
+  w.join();
+  ::close(fds[0]);
+  ::close(fds[1]);
+  return got;
+}
+}
+
+TEST(Net, aClaimedLengthDoesNotSizeAClientRead) {
+  using Ints    = std::vector<int>;
+  using Strings = std::vector<std::string>;
+  const size_t aMiB = static_cast<size_t>(1) << 20;
+
+  for (bool async : {false, true}) {
+    // 1GiB of each, claimed and not sent
+    const size_t claim = static_cast<size_t>(1) << 30;
+    EXPECT_TRUE(capacityAfterAnUnbackedClaim<std::string>(claim, async) < aMiB);
+    EXPECT_TRUE(capacityAfterAnUnbackedClaim<Ints>(claim, async) * sizeof(int) < aMiB);
+    EXPECT_TRUE(capacityAfterAnUnbackedClaim<Strings>(claim, async) * sizeof(std::string) < aMiB);
+
+    // and a count that no container could hold
+    const size_t most = std::numeric_limits<size_t>::max();
+    EXPECT_TRUE(capacityAfterAnUnbackedClaim<std::string>(most, async) < aMiB);
+    EXPECT_EQ(capacityAfterAnUnbackedClaim<Ints>(most, async), static_cast<size_t>(0));
+    EXPECT_EQ(capacityAfterAnUnbackedClaim<Strings>(most, async), static_cast<size_t>(0));
+
+    // what is really sent still arrives, when it is larger than one step of
+    // the read, exactly one step, one element, or nothing
+    Ints ints(100000);
+    for (size_t i = 0; i < ints.size(); ++i) { ints[i] = static_cast<int>(i * 7); }
+    EXPECT_TRUE(sentAndReadBack(ints, async) == ints);
+    EXPECT_TRUE(sentAndReadBack(Ints(net::maxClaimedLengthStepBytes / sizeof(int), 3), async) == Ints(net::maxClaimedLengthStepBytes / sizeof(int), 3));
+    EXPECT_TRUE(sentAndReadBack(Ints(1, 42), async) == Ints(1, 42));
+    EXPECT_TRUE(sentAndReadBack(Ints(), async).empty());
+
+    const std::string text(3 * net::maxClaimedLengthStepBytes + 17, 'x');
+    EXPECT_TRUE(sentAndReadBack(text, async) == text);
+    EXPECT_TRUE(sentAndReadBack(std::string(net::maxClaimedLengthStepBytes, 'y'), async) == std::string(net::maxClaimedLengthStepBytes, 'y'));
+    EXPECT_TRUE(sentAndReadBack(std::string("z"), async) == "z");
+    EXPECT_TRUE(sentAndReadBack(std::string(), async).empty());
+
+    Strings strs;
+    for (size_t i = 0; i < 5000; ++i) { strs.push_back(std::string(i % 40, static_cast<char>('a' + (i % 26)))); }
+    strs.push_back(text);
+    EXPECT_TRUE(sentAndReadBack(strs, async) == strs);
+    EXPECT_TRUE(sentAndReadBack(Strings(), async).empty());
+  }
+}
+
+// A reply is retired -- its continuation taken, its read state renewed, its
+// reader off the queue -- before its continuation runs. The continuation ran
+// first, so one that threw (or that called step() itself) left a read state
+// that had finished at the front of the queue; the next step() handed it back
+// to its reader, which read the _next_ reply into the vector it had already
+// filled and went on past its end for as long as the server sent.
+namespace {
+struct QueueScheduler : net::AsyncScheduler {
+  std::queue<net::AsyncReader*> q;
+  void enqueue(net::AsyncReader* r) override { this->q.push(r); }
+  void dequeue() override { this->q.pop(); }
+  void step() { while (!this->q.empty() && this->q.front()->readAndFinish()) { } }
+};
+void sendStrings(int fd, const std::vector<std::string>& xs) {
+  net::NetREPLSocket out(fd);
+  net::io<std::vector<std::string>>::write(out, xs);
+}
+}
+
+TEST(Net, anAsyncReplyIsRetiredBeforeItsCallbackRuns) {
+  using Strings = std::vector<std::string>;
+  int fds[2] = {-1, -1};
+  EXPECT_TRUE(::socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
+  {
+    QueueScheduler sched;
+    int s = fds[0];
+    net::AsyncRPCFunc<Strings()> f(&sched, &s, 0);
+
+    // a continuation that throws has still consumed its reply, and the next
+    // reply goes to the next continuation
+    Strings second;
+    bool reject = true;
+    f([&](const Strings&) { if (reject) { throw std::runtime_error("rejected"); } });
+    f([&](const Strings& r) { second = r; });
+    EXPECT_EQ(sched.q.size(), static_cast<size_t>(2));
+    sendStrings(fds[1], Strings({"a"}));
+    sendStrings(fds[1], Strings({"x", "y", "z"}));
+
+    size_t threw = 0;
+    for (size_t i = 0; i < 100 && !sched.q.empty(); ++i) {
+      try {
+        sched.step();
+      } catch (std::exception& ex) {
+        EXPECT_EQ(std::string(ex.what()), std::string("rejected"));
+        ++threw;
+      }
+    }
+    EXPECT_EQ(threw, static_cast<size_t>(1));
+    EXPECT_TRUE(sched.q.empty());
+    EXPECT_TRUE(second == Strings({"x", "y", "z"}));
+
+    // a continuation that steps the client itself has the next reply read by
+    // the next continuation, in order, from inside it
+    std::vector<Strings> seen;
+    f([&](const Strings& r) {
+      seen.push_back(r);
+      // (a step reads what there is to read, so it can take a few to finish a reply)
+      for (size_t i = 0; i < 100 && !sched.q.empty(); ++i) { sched.step(); }
+      seen.push_back(Strings({"outer done"}));
+    });
+    f([&](const Strings& r) { seen.push_back(r); });
+    sendStrings(fds[1], Strings({"first", "reply"}));
+    sendStrings(fds[1], Strings({"second"}));
+    for (size_t i = 0; i < 100 && !sched.q.empty(); ++i) { sched.step(); }
+    EXPECT_TRUE(sched.q.empty());
+    EXPECT_EQ(seen.size(), static_cast<size_t>(3));
+    if (seen.size() == 3) {
+      EXPECT_TRUE(seen[0] == Strings({"first", "reply"}));
+      EXPECT_TRUE(seen[1] == Strings({"second"}));
+      EXPECT_TRUE(seen[2] == Strings({"outer done"}));
+    }
+  }
+  ::close(fds[0]);
+  ::close(fds[1]);
+}
+
+// the same through a client made with DEFINE_ASYNC_NET_CLIENT, whose step()
+// and queue these are
+TEST(Net, anAsyncClientSurvivesAContinuationThatThrowsOrSteps) {
+  AsyncClient c("127.0.0.1", "127.0.0.1", testServerPort());
+  auto drain = [&](size_t* threw) {
+    for (size_t i = 0; i < 100000 && c.pendingRequests() > 0; ++i) {
+      try {
+        c.step();
+      } catch (std::exception&) {
+        ++*threw;
+      }
+      if (c.pendingRequests() > 0) { std::this_thread::sleep_for(std::chrono::microseconds(100)); }
+    }
+  };
+
+  // a continuation that throws has consumed its reply; the replies after it
+  // go to the continuations after it, whole
+  NameCounts counts;
+  std::string text;
+  int sum = 0;
+  bool reject = true;
+  c.misc("a", 3, [&](const NameCounts&) { if (reject) { throw std::runtime_error("rejected"); } });
+  c.misc("b", 40, [&](const NameCounts& r) { counts = r; });
+  c.doit([&](const std::string& r) { text = r; });
+  c.add(19, 23, [&](int r) { sum = r; });
+  EXPECT_EQ(c.pendingRequests(), static_cast<size_t>(4));
+
+  size_t threw = 0;
+  drain(&threw);
+  EXPECT_EQ(threw, static_cast<size_t>(1));
+  EXPECT_EQ(c.pendingRequests(), static_cast<size_t>(0));
+  EXPECT_EQ(counts.size(), static_cast<size_t>(41));
+  EXPECT_EQ(counts["b_40"], static_cast<size_t>(40));
+  EXPECT_EQ(text, "missiles launched");
+  EXPECT_EQ(sum, 42);
+
+  // a continuation that steps the client itself
+  std::vector<std::string> order;
+  c.misc("c", 5, [&](const NameCounts& r) {
+    order.push_back("first:" + str::from(r.size()));
+    size_t inner = 0;
+    drain(&inner);
+    order.push_back("first done");
+  });
+  c.misc("d", 7, [&](const NameCounts& r) { order.push_back("second:" + str::from(r.size())); });
+  c.add(1, 2, [&](int r) { order.push_back("third:" + str::from(r)); });
+
+  threw = 0;
+  drain(&threw);
+  EXPECT_EQ(threw, static_cast<size_t>(0));
+  EXPECT_EQ(c.pendingRequests(), static_cast<size_t>(0));
+  EXPECT_TRUE(order == std::vector<std::string>({"first:6", "second:8", "third:3", "first done"}));
+}
+
+// a reader with nothing awaiting a reply reads nothing
+TEST(Net, anAsyncReaderWithNothingPendingReadsNothing) {
+  int fds[2] = {-1, -1};
+  EXPECT_TRUE(::socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
+  {
+    QueueScheduler sched;
+    int s = fds[0];
+    net::AsyncRPCFunc<std::vector<std::string>()> f(&sched, &s, 0);
+
+    // a reply that nobody asked for
+    sendStrings(fds[1], std::vector<std::string>({"unasked"}));
+    sched.q.push(&f); // (as a scheduler that kept a finished reader queued has it)
+    EXPECT_TRUE(f.readAndFinish());
+    EXPECT_TRUE(sched.q.empty());
+  }
+  ::close(fds[0]);
+  ::close(fds[1]);
+}
+
+// and a read state that has finished reads no more, whoever hands it back
+TEST(Net, aFinishedAsyncReadStateReadsNoMore) {
+  using Strings = std::vector<std::string>;
+  int fds[2] = {-1, -1};
+  EXPECT_TRUE(::socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
+  net::setBlockingBit(fds[0], false);
+  net::NetREPLSocket in(fds[0]);
+
+  sendStrings(fds[1], Strings({"a", "b"}));
+  sendStrings(fds[1], Strings({"these", "belong", "to", "the", "next", "read"}));
+
+  Strings got;
+  net::io<Strings>::async_read_state st;
+  net::io<Strings>::prepare(&st);
+  for (size_t i = 0; i < 100 && !net::io<Strings>::accum(in, &st, &got); ++i) { }
+  EXPECT_TRUE(got == Strings({"a", "b"}));
+  for (size_t i = 0; i < 10; ++i) {
+    EXPECT_TRUE(net::io<Strings>::accum(in, &st, &got));
+  }
+  EXPECT_TRUE(got == Strings({"a", "b"}));
+
+  // the next reply is still there, whole, for a read of its own
+  Strings next;
+  net::io<Strings>::prepare(&st);
+  for (size_t i = 0; i < 100 && !net::io<Strings>::accum(in, &st, &next); ++i) { }
+  EXPECT_EQ(next.size(), static_cast<size_t>(6));
+
   ::close(fds[0]);
   ::close(fds[1]);
 }
