@@ -9,7 +9,8 @@ namespace hog {
 std::string StatFile::directory = hobbes::storage::defaultStoreDir();
 
 StatFile& StatFile::instance() {
-  static StatFile statFile;
+  // (never destroyed: threads that log to it are not all joined, and may still be running as the process exits)
+  static StatFile& statFile = *new StatFile();
   return statFile;
 }
 

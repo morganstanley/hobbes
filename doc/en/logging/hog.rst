@@ -60,6 +60,26 @@ This output tells us a couple of things:
   #. When the driver application starts we get some state information about the LogGroup, and the message types;
   #. Hog has been able to determine the message names and, crucially, their types.
 
+When hog can't store what a producer logs
+-----------------------------------------
+
+Hog reads each producer thread's queue in a session of its own. If a session ends with an error (hog refuses the type of a statement, say, or can't write to its log file), only that session ends, whether hog is storing to local disk or sending to another host with ``-p``. Every other producer and group carries on. The error is logged with the name of the group:
+
+::
+
+  error in log session for group 'SimpleLogger', this session has ended (queue '/SimpleLogger.3817.3817'): rejected log session: ...
+  discarding what is logged for group 'SimpleLogger' to queue '/SimpleLogger.3817.3817' until its producer disconnects
+
+From then on, hog **discards** whatever is logged to that queue, so that a producer with a ``Reliable`` storage group isn't blocked by a queue that nobody reads. The producer isn't told, so watch hog's output for these messages. What was stored before the error stays in the log file, and with ``-p`` what was read before the error is still sent.
+
+With ``-c``, producers of equally-typed data share one log file. If storing one producer's transaction fails, that producer's session ends, and the file is finished, since it may have been left with part of that transaction. The other producers carry on in a new file. A cause that they all share, such as a full disk, ends each of their sessions as it reaches them.
+
+With ``-p``, a session also ends if its data can't be written to disk to be sent (hog used to lose such data without saying so, or exit). If the last of what was read can't be put where it would be sent from, hog logs the name of the directory that still has it, and tries to recover the session the next time it starts.
+
+Hog doesn't retry a session that has failed. Once the cause is fixed, restart the producer (or hog, to which the producer then connects again): each new registration gets a new session.
+
+The one case where a producer can still block is a queue whose shared memory is itself corrupt, because hog can't tell what to take out of it. Hog logs that it can't discard from the queue.
+
 Reading logs from remote processes with hog
 -------------------------------------------
 

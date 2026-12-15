@@ -1,5 +1,6 @@
 
 #include <hobbes/db/cbindings.H>
+#include <hobbes/db/storeerrors.H>
 #include <hobbes/db/file.H>
 
 #include <limits>
@@ -470,14 +471,21 @@ void UCWriter::write(DynDModel0* dm, uint8_t c) {
   dm->add(c);
 }
 
+// write a symbol, for compiled code
+static void writeUCSymbol(UCWriter* w, DynDModel0* dm, uint8_t c) {
+  keepingStoreErrors([&]() { w->write(dm, c); });
+}
+
 // write an enumeration tag as a symbol of its model
 // (checked at its full width, so that narrowing it to a symbol can't turn an
 // invalid tag like 256 into the valid tag 0)
 static void writeUCEnumTag(UCWriter* w, DynDModel0* dm, int tag) {
-  if (tag < 0 || tag > static_cast<int>(dm->maxSymbol)) {
-    throw std::runtime_error("Compressed enumeration tag " + str::from(tag) + " is outside a model of " + str::from(dm->symbolCount()) + " symbols");
-  }
-  w->write(dm, static_cast<uint8_t>(tag));
+  keepingStoreErrors([&]() {
+    if (tag < 0 || tag > static_cast<int>(dm->maxSymbol)) {
+      throw std::runtime_error("Compressed enumeration tag " + str::from(tag) + " is outside a model of " + str::from(dm->symbolCount()) + " symbols");
+    }
+    w->write(dm, static_cast<uint8_t>(tag));
+  });
 }
 
 bool UCWriter::step() {
@@ -543,7 +551,7 @@ void initCStorageFileDefs(FieldVerifier*, cc& c) {
   c.bind("ucWriterStep",      memberfn(&UCWriter::step));
   c.bind("ucWriterModel",     memberfn(&UCWriter::currentInitModel));
   c.bind("ucWriterModelData", memberfn(&UCWriter::currentInitModelData));
-  c.bind("ucWriterWrite",     memberfn(&UCWriter::write));
+  c.bind("ucWriterWrite",     &writeUCSymbol);
   c.bind("ucWriterWriteTag",  &writeUCEnumTag);
   c.bind("ucWriterDestroy",   &destroyUCWriter);
 }

@@ -12,6 +12,8 @@
 #include <hobbes/fregion.H>
 #include <hobbes/util/time.H>
 
+#include "out.H"
+
 namespace hog {
 
 DEFINE_ENUM(SessionType,
@@ -78,6 +80,17 @@ public:
   void log(T&& value) {
     std::lock_guard<decltype(mutex)> _{mutex};
     statFile.series<T>(T::_hmeta_struct_type_name())(std::forward<T>(value));
+  }
+
+  // as 'log', for a record that isn't worth ending a session for: what is
+  // lost with it is the means to recover the session, not what it logs
+  template <typename T>
+  void tryLog(T&& value) {
+    try {
+      log(std::forward<T>(value));
+    } catch (const std::exception& ex) {
+      out() << "failed to write to hog stat file '" << filename() << "': " << ex.what() << std::endl;
+    }
   }
 
   template <typename T>

@@ -1,6 +1,7 @@
 
 #include <atomic>
 #include <hobbes/db/series.H>
+#include <hobbes/db/storeerrors.H>
 #include <memory>
 
 namespace hobbes {
@@ -329,7 +330,11 @@ void RawStoredSeries::record(const void* v, bool signal) {
   // store this data at the stream head
   //  (there is always room for it: this writer counts what it has put in the batch for itself,
   //   and never leaves a full batch at the stream head)
-  this->storeFn(this->outputFile, v, this->batchHead);
+  {
+    StoreErrors errors;
+    this->storeFn(this->outputFile, v, this->batchHead);
+    errors.rethrow();
+  }
 
   // if this value fills the batch, allocate a new batch cell before the value is counted
   //  (allocation can fail, and a full batch left at the stream head has no room for the next value,
@@ -363,12 +368,13 @@ void RawStoredSeries::record(const void* v, bool signal) {
   }
 }
 
+// (compiled code calls these)
 static void unsafeWriteToSeries(long ss, char* rec) {
-  reinterpret_cast<RawStoredSeries*>(ss)->record(reinterpret_cast<const void*>(rec), false);
+  keepingStoreErrors([&]() { reinterpret_cast<RawStoredSeries*>(ss)->record(reinterpret_cast<const void*>(rec), false); });
 }
 
 static void unsafeWriteUnitToSeries(long ss) {
-  reinterpret_cast<RawStoredSeries*>(ss)->record(nullptr, false);
+  keepingStoreErrors([&]() { reinterpret_cast<RawStoredSeries*>(ss)->record(nullptr, false); });
 }
 
 void RawStoredSeries::bindAs(cc* c, const std::string& vname) {
@@ -759,7 +765,11 @@ const MonoTypePtr& CompressedStoredSeries::storageType() const {
 // record a value in this series
 // (assumes that all such values are passed by reference)
 void CompressedStoredSeries::record(const void* x, bool signal) {
-  this->writeFn(&this->w, this->dynModel, x);
+  {
+    StoreErrors errors;
+    this->writeFn(&this->w, this->dynModel, x);
+    errors.rethrow();
+  }
 
   // fence data storage and count increment
   std::atomic_thread_fence(std::memory_order_release);
@@ -775,11 +785,11 @@ void CompressedStoredSeries::record(const void* x, bool signal) {
 // bind a function to record data into this series
 // (assumes that this series will live at least as long as the bound function is usable)
 static void unsafeWriteToCSeries(long css, char* rec) {
-  reinterpret_cast<CompressedStoredSeries*>(css)->record(reinterpret_cast<const void*>(rec), false);
+  keepingStoreErrors([&]() { reinterpret_cast<CompressedStoredSeries*>(css)->record(reinterpret_cast<const void*>(rec), false); });
 }
 
 static void unsafeWriteUnitToCSeries(long css) {
-  reinterpret_cast<CompressedStoredSeries*>(css)->record(nullptr, false);
+  keepingStoreErrors([&]() { reinterpret_cast<CompressedStoredSeries*>(css)->record(nullptr, false); });
 }
 
 void CompressedStoredSeries::bindAs(cc* c, const std::string& vname) {
