@@ -740,6 +740,18 @@ local accounts cannot claim, or use a handshake in which the server proves
 itself too (below). A deadline for peers that connect and never finish the
 handshake is future work.
 
+Listeners share the event loop of the thread that installed them with that
+thread's timers (``addTimer``, ``runEvery``). Timers that are due run on every
+step of the loop (``stepEventLoop``, and ``runEventLoop`` without a duration),
+so a peer that keeps a descriptor ready -- by sending a byte at a time, say --
+delays a timer by the handlers that run before it, and does not hold it off.
+(On Linux, ``runEventLoop`` with a duration runs no timers at all, and never
+has.) On Linux the loop asks to be told when a descriptor is readable and not
+when it has urgent data, which no handler reads, so that a TCP peer cannot
+keep a handler running with nothing to read; urgent data on a Unix socket has
+not been looked at. A descriptor whose only event is a priority event is no
+longer reported to its handler.
+
 An embedding application can replace the shared secret with its own
 handshake: ``installNetREPL`` accepts a ``NetREPLAuthenticator``, and the
 clients (``DEFINE_NET_CLIENT``, ``hobbes::Client``,
