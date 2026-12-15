@@ -109,8 +109,8 @@ ctest --test-dir build-fuzz -R corpus
 This needs no fuzzing engine and says nothing about coverage -- it is a
 regression check. Each of those inputs is a reproducer for something that
 once crashed hobbes, so replaying them under whatever sanitizers the build
-enables is worth the seconds it costs (the parse-expr corpus, the largest, is
-about fifteen). The corpus is read when the test runs rather than when cmake
+enables is worth the few minutes it costs (nearly all of it the typecheck-expr
+corpus). The corpus is read when the test runs rather than when cmake
 configured, so a reproducer committed alongside a fix is picked up by the next
 `ctest` with nothing to reconfigure.
 
