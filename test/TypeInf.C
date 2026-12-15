@@ -4266,3 +4266,300 @@ TEST(TypeInf, BatchedFieldAndConstructorConstraintsUnqualifyAsTheyDoOneAtATime) 
   EXPECT_EQ(c.compileFn<int()>("match (maybeFromCtor(|b=3.0|) :: (|\"a\"/int| :: |a:int,b:double|) => (()+int)) with | |1=x| -> x | _ -> -1")(), -1);
   EXPECT_EQ(c.compileFn<int()>("(\\v.match v with | |a=x| -> x | |b=y| -> y.p + y.q | |c=z| -> z.r)(|b={p=1,q=2}| :: |a:int,b:{p:int,q:int},c:{r:int}|)")(), 3);
 }
+
+// The type memo lets go of what nothing refers to by going through its entries
+// newest first, so that a value and everything it alone was keeping go in one
+// pass. In the maps' own order a value nested n deep took about n/2 passes
+// over the whole memo, and source text or a type description chooses n.
+// Shown here on a memo of two maps of its own (each kind of type has its own
+// map, so the order has to hold across maps), by the number of passes.
+namespace {
+std::atomic<long> liveMemoLinks{0}; // how many links exist, in a memo or out of it
+struct MemoLinkA { std::shared_ptr<const void> inner; mutable std::shared_ptr<const void> cached; explicit MemoLinkA(const std::shared_ptr<const void>& i) : inner(i) { ++liveMemoLinks; } ~MemoLinkA() { --liveMemoLinks; } };
+struct MemoLinkB { std::shared_ptr<const void> inner; explicit MemoLinkB(const std::shared_ptr<const void>& i) : inner(i) { ++liveMemoLinks; } ~MemoLinkB() { --liveMemoLinks; } };
+using MemoLinkAs = unique_refc_map<const MemoLinkA, std::shared_ptr<const void>>;
+using MemoLinkBs = unique_refc_map<const MemoLinkB, std::shared_ptr<const void>>;
+using MemoLinks  = unique_refc_maps<MemoLinkAs, MemoLinkBs>;
+
+std::shared_ptr<const MemoLinkA> memoLinkA(MemoLinks& m, const std::shared_ptr<const void>& inner) {
+  return m.at<MemoLinkAs>().get([](const std::shared_ptr<const void>& i) { return new MemoLinkA(i); }, inner);
+}
+std::shared_ptr<const void> memoLinkB(MemoLinks& m, const std::shared_ptr<const void>& inner) {
+  return m.at<MemoLinkBs>().get([](const std::shared_ptr<const void>& i) { return new MemoLinkB(i); }, inner);
+}
+// a chain of n values, each made of the one before, alternating between the maps
+std::shared_ptr<const void> memoChain(MemoLinks& m, size_t n) {
+  std::shared_ptr<const void> v;
+  for (size_t i = 0; i < n; ++i) {
+    v = (i % 2 == 0) ? std::shared_ptr<const void>(memoLinkA(m, v)) : memoLinkB(m, v);
+  }
+  return v;
+}
+}
+
+TEST(TypeInf, typeMemoCompactionTakesOnePassHoweverDeepAValueNests) {
+  for (size_t depth : {static_cast<size_t>(1), static_cast<size_t>(2), static_cast<size_t>(10), static_cast<size_t>(1000)}) {
+    MemoLinks m;
+    std::shared_ptr<const void> top = memoChain(m, depth);
+
+    // nothing goes while the outermost value is held
+    size_t passes = 0;
+    EXPECT_EQ(m.compact(&passes), static_cast<size_t>(0));
+    EXPECT_EQ(passes, static_cast<size_t>(1));
+
+    // and all of it goes in one pass when it is not (the second finds nothing)
+    top.reset();
+    EXPECT_EQ(m.compact(&passes), depth);
+    EXPECT_EQ(passes, static_cast<size_t>(2));
+
+    // the memo is empty again: the same chain is made anew, and held from the
+    // middle it keeps exactly its inner half
+    std::shared_ptr<const void> half = memoChain(m, depth / 2);
+    top = memoChain(m, depth);
+    top.reset();
+    EXPECT_EQ(m.compact(&passes), depth - depth / 2);
+    EXPECT_EQ(passes, static_cast<size_t>(2));
+    half.reset();
+    EXPECT_EQ(m.compact(), depth / 2);
+  }
+}
+
+// a value can come to refer to one made after it (a type caches results that
+// are types, as its representation). That is not the order the entries were
+// made in, so it takes a further pass -- and it is still all let go of.
+TEST(TypeInf, typeMemoCompactionLetsGoOfValuesThatReferToNewerOnes) {
+  MemoLinks m;
+  // (made of something that is not in the memo, so that it is no part of
+  // the chain it will refer to)
+  std::shared_ptr<const MemoLinkA> older = memoLinkA(m, std::make_shared<int>(0));
+  std::shared_ptr<const void>      newer = memoChain(m, 100);
+  older->cached = newer;
+
+  size_t passes = 0;
+  EXPECT_EQ(m.compact(&passes), static_cast<size_t>(0));
+
+  // the first pass comes to the chain while the older value still holds it,
+  // and lets go of the older value; the second lets go of the chain; the
+  // third finds nothing
+  newer.reset();
+  older.reset();
+  EXPECT_EQ(m.compact(&passes), static_cast<size_t>(101));
+  EXPECT_EQ(passes, static_cast<size_t>(3));
+  EXPECT_EQ(m.compact(), static_cast<size_t>(0));
+}
+
+// values made while the memo is being compacted are not lost to it: they are
+// let go of by the next compaction. A value that had dropped out of the order
+// would stay in its map for good, and still exist when everything else is gone.
+TEST(TypeInf, typeMemoCompactionKeepsWhatIsMadeMeanwhile) {
+  const long before = liveMemoLinks;
+  {
+    MemoLinks m;
+    std::atomic<bool>   stop{false};
+    std::atomic<size_t> compactions{0};
+    std::thread compactor([&] {
+      while (!stop) { m.compact(); ++compactions; }
+    });
+
+    // make chains, each unreferenced as soon as it is made, until many
+    // compactions have run while they were being made
+    for (size_t i = 0; i < 200 || compactions < 200; ++i) {
+      memoChain(m, 50);
+    }
+    stop = true;
+    compactor.join();
+
+    m.compact();
+    EXPECT_EQ(static_cast<long>(liveMemoLinks), before);
+    EXPECT_EQ(m.compact(), static_cast<size_t>(0));
+  }
+  EXPECT_EQ(static_cast<long>(liveMemoLinks), before);
+}
+
+// The memo finds a value by its constructor arguments, and those can be chosen
+// by whoever sends a type description: numbers, names, field lists. It keeps
+// them in order rather than in a hash table whose hash is known, so that no
+// choice of keys makes a lookup go through every entry. Shown by the number of
+// comparisons that looking up n keys takes.
+namespace {
+struct CountedKey {
+  long value;
+  static size_t& comparisons() { static size_t n = 0; return n; }
+  bool operator<(const CountedKey& rhs) const { ++comparisons(); return this->value < rhs.value; }
+};
+struct CountedValue { long value; explicit CountedValue(const CountedKey& k) : value(k.value) { } };
+}
+
+TEST(TypeInf, typeMemoLookupsTakeLogarithmicallyManyComparisons) {
+  using Memo = unique_refc_map<const CountedValue, CountedKey>;
+  auto mk = [](const CountedKey& k) { return new CountedValue(k); };
+
+  for (size_t n : {static_cast<size_t>(1024), static_cast<size_t>(4096)}) {
+    Memo m;
+    std::vector<std::shared_ptr<const CountedValue>> vs;
+
+    // numbers that all fall in one bucket of a table of 1024 or of 4096
+    // buckets under an identity hash
+    CountedKey::comparisons() = 0;
+    for (size_t i = 0; i < n; ++i) {
+      vs.push_back(m.get(mk, CountedKey{static_cast<long>(i) * 4096L}));
+    }
+    const size_t inserting = CountedKey::comparisons();
+
+    CountedKey::comparisons() = 0;
+    for (size_t i = 0; i < n; ++i) {
+      EXPECT_TRUE(m.get(mk, CountedKey{static_cast<long>(i) * 4096L}).get() == vs[i].get());
+    }
+    const size_t finding = CountedKey::comparisons();
+
+    // a balanced tree of n keys is at most 2*log2(n+1) deep; a lookup goes
+    // down it once and then tells "found" from "next", and the key is a tuple,
+    // which compares its parts both ways: at most 4*log2(n)+4 comparisons, 52
+    // at n=4096 (an insertion looks the key up twice). Going through every
+    // entry would be n/2 = 2048 per lookup.
+    size_t log2n = 0;
+    while ((static_cast<size_t>(1) << log2n) < n) { ++log2n; }
+    EXPECT_TRUE(finding   <= n * (4 * log2n + 4));
+    EXPECT_TRUE(inserting <= 2 * n * (4 * log2n + 4));
+  }
+}
+
+// and types are still told apart by every argument they are made with
+TEST(TypeInf, typeMemoStillInternsByEveryArgument) {
+  // multiples of libstdc++'s successive bucket counts: one bucket, there,
+  // under std::hash<long>
+  const long step = 20753L * 42043L * 85229L;
+  std::vector<MonoTypePtr> ns;
+  for (long i = 0; i < 2000; ++i) {
+    ns.push_back(tlong(i * step));
+  }
+  for (long i = 0; i < 2000; ++i) {
+    EXPECT_TRUE(tlong(i * step).get() == ns[static_cast<size_t>(i)].get());
+    EXPECT_EQ(is<TLong>(ns[static_cast<size_t>(i)])->value(), i * step);
+    if (i > 0) { EXPECT_TRUE(ns[static_cast<size_t>(i)].get() != ns[static_cast<size_t>(i - 1)].get()); }
+  }
+
+  const MonoTypePtr tint = primty("int"), tdbl = primty("double");
+  // (a member whose type has no known size can be put at any offset)
+  const MonoTypePtr tv = tvar("a");
+  EXPECT_TRUE(Record::make(list(Record::Member("x", tint, 0))).get() == Record::make(list(Record::Member("x", tint, 0))).get());
+  EXPECT_TRUE(Record::make(list(Record::Member("x", tint, 0))).get() != Record::make(list(Record::Member("y", tint, 0))).get());
+  EXPECT_TRUE(Record::make(list(Record::Member("x", tint, 0))).get() != Record::make(list(Record::Member("x", tdbl, 0))).get());
+  EXPECT_TRUE(Record::make(list(Record::Member("x", tv, 0))).get() != Record::make(list(Record::Member("x", tv, 8))).get());
+  EXPECT_TRUE(Variant::make(list(Variant::Member("x", tint, 0))).get() == Variant::make(list(Variant::Member("x", tint, 0))).get());
+  EXPECT_TRUE(Variant::make(list(Variant::Member("x", tint, 0))).get() != Variant::make(list(Variant::Member("x", tint, 1))).get());
+  EXPECT_TRUE(Prim::make("memoNamed", tint).get() == Prim::make("memoNamed", tint).get());
+  EXPECT_TRUE(Prim::make("memoNamed", tint).get() != Prim::make("memoNamed", tdbl).get());
+  EXPECT_TRUE(tstring("a").get() != tstring("b").get());
+  EXPECT_TRUE(functy(tint, tdbl).get() != functy(tdbl, tint).get());
+  EXPECT_TRUE(tapp(primty("memoF"), list(tint, tdbl)).get() != tapp(primty("memoF"), list(tdbl, tint)).get());
+}
+
+// The order of types (MonoTypeLT, which keys class instances and the like)
+// looks into each pair of parts once. Asking "less?" one way and then the
+// other of every pair of parts made a comparison of two types nested n deep
+// take about n*n/2 steps, with n chosen by whoever described the types.
+namespace {
+// what the order has to be: one of less / greater / neither, and the opposite
+// the other way around
+int typeOrder(const MonoTypePtr& a, const MonoTypePtr& b) {
+  const bool lt = MonoTypeLT()(a, b);
+  const bool gt = MonoTypeLT()(b, a);
+  if (lt && gt) { throw std::runtime_error("each of two types is less than the other"); }
+  return lt ? -1 : (gt ? 1 : 0);
+}
+
+using TypeWrap = std::function<MonoTypePtr(const MonoTypePtr&)>;
+std::vector<TypeWrap> typeWraps() {
+  const MonoTypePtr tint = primty("int");
+  return {
+    [=](const MonoTypePtr& t) { return MonoTypePtr(Record::make(list(Record::Member("a", tint), Record::Member("b", t)))); },
+    [=](const MonoTypePtr& t) { return MonoTypePtr(Variant::make(list(Variant::Member("a", tint, 0), Variant::Member("b", t, 1)))); },
+    [=](const MonoTypePtr& t) { return functy(tint, t); },
+    [=](const MonoTypePtr& t) { return functy(t, tint); },
+    [=](const MonoTypePtr& t) { return tapp(primty("orderF"), list(tint, t)); },
+    [=](const MonoTypePtr& t) { return tapp(t, list(tint)); },
+    [=](const MonoTypePtr& t) { return arrayty(t); },
+    [=](const MonoTypePtr& t) { return MonoTypePtr(FixedArray::make(t, tlong(2))); },
+    [=](const MonoTypePtr& t) { return MonoTypePtr(Exists::make("e", t)); },
+    [=](const MonoTypePtr& t) { return MonoTypePtr(Recursive::make("r", t)); },
+    [=](const MonoTypePtr& t) { return tabs(str::strings("p"), t); },
+    [=](const MonoTypePtr& t) { return MonoTypePtr(Prim::make("orderNamed", t)); },
+  };
+}
+}
+
+TEST(TypeInf, theOrderOfTypesIsAnOrder) {
+  // a few types that differ in one place, of every kind, and what they make
+  std::vector<MonoTypePtr> ts = {
+    primty("int"), primty("long"), tvar("a"), tvar("b"), tlong(1), tlong(2), tstring("a"), tstring("b"), tgen(0), tgen(1),
+    Prim::make("orderNamed", primty("int")), Prim::make("orderNamed", primty("short")),
+    MonoTypePtr(OpaquePtr::make("orderO", 4, true)), MonoTypePtr(OpaquePtr::make("orderO", 8, true)), MonoTypePtr(OpaquePtr::make("orderO", 0, false)),
+    MonoTypePtr(Record::make(list(Record::Member("a", tvar("a"), 0)))),
+    MonoTypePtr(Record::make(list(Record::Member("a", tvar("a"), 8)))),
+    MonoTypePtr(Record::make(list(Record::Member("b", tvar("a"), 0)))),
+    MonoTypePtr(Record::make(list(Record::Member("a", primty("int"), 0), Record::Member("b", primty("int"), 4)))),
+    MonoTypePtr(Variant::make(list(Variant::Member("a", primty("int"), 0)))),
+    MonoTypePtr(Variant::make(list(Variant::Member("a", primty("int"), 1)))),
+    tabs(str::strings("p"), tvar("p")), tabs(str::strings("p", "q"), tvar("p")),
+    tapp(primty("orderF"), list(primty("int"))), tapp(primty("orderF"), list(primty("int"), primty("int"))),
+  };
+  const size_t leaves = ts.size();
+  for (const auto& w : typeWraps()) {
+    for (size_t i = 0; i < leaves; i += 3) {
+      // (not every type can be made of every other: a record of something
+      // that has no layout, say)
+      try {
+        ts.push_back(w(ts[i]));
+        ts.push_back(w(w(ts[i])));
+      } catch (std::exception&) {
+      }
+    }
+  }
+
+  // different types are ordered one way or the other, the same type neither
+  for (size_t i = 0; i < ts.size(); ++i) {
+    for (size_t j = 0; j < ts.size(); ++j) {
+      const int o = typeOrder(ts[i], ts[j]);
+      EXPECT_TRUE((o == 0) == (ts[i].get() == ts[j].get()));
+    }
+  }
+  // and it is transitive: sorted by it, each type is less than all after it
+  std::vector<MonoTypePtr> sorted = ts;
+  std::sort(sorted.begin(), sorted.end(), MonoTypeLT());
+  sorted.erase(std::unique(sorted.begin(), sorted.end()), sorted.end());
+  for (size_t i = 0; i < sorted.size(); ++i) {
+    for (size_t j = i + 1; j < sorted.size(); ++j) {
+      EXPECT_EQ(typeOrder(sorted[i], sorted[j]), -1);
+    }
+  }
+}
+
+TEST(TypeInf, comparingNestedTypesDoesNotLookIntoThemTwice) {
+  // types of each kind nested around two leaves, compared both ways, by the
+  // number of pairs of types looked at: one for each level, and a few more
+  // for a level's other parts. Looking into each part both ways it was about
+  // depth*depth/2 one of the two ways: 125,000 at 500 deep.
+  for (const auto& w : typeWraps()) {
+    for (size_t depth : {static_cast<size_t>(10), static_cast<size_t>(100), static_cast<size_t>(500)}) {
+      // (two leaves of one size, so that what is made of them is laid out
+      // alike and differs only at the leaf)
+      MonoTypePtr a = primty("int"), b = primty("float");
+      for (size_t i = 0; i < depth; ++i) {
+        a = w(a);
+        b = w(b);
+      }
+
+      const size_t s0 = typeOrderSteps();
+      const bool lt = MonoTypeLT()(a, b);
+      const size_t s1 = typeOrderSteps();
+      const bool gt = MonoTypeLT()(b, a);
+      const size_t s2 = typeOrderSteps();
+
+      EXPECT_TRUE(lt != gt);
+      EXPECT_TRUE(s1 - s0 >= depth);
+      EXPECT_TRUE(s1 - s0 <= 3 * depth + 3);
+      EXPECT_EQ(s2 - s1, s1 - s0);
+    }
+  }
+}
