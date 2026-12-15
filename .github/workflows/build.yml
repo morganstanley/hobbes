@@ -312,15 +312,7 @@ jobs:
         run: |
           cmake --build build -j$(sysctl -n hw.ncpu)
       - name: Test
-        run: |
-          # Run test binary directly; the process may exit non-zero due to
-          # detached thread cleanup (libc++abi: terminating) even when all
-          # tests pass, so check output for failures instead of exit code.
-          ./build/hobbes-test 2>&1 | tee test-output.txt; true
-          if grep -q 'FAILURE' test-output.txt; then
-            echo "::error::Test failures detected"
-            exit 1
-          fi
+        run: ./build/hobbes-test
   oss-scanner-image:
     # Build the image Anthropic's OSS Scanner builds (.oss-scanner/Dockerfile),
     # so a change that breaks it fails here rather than in the scanner's
