@@ -6,6 +6,7 @@
 #include <hobbes/util/os.H>
 #include <hobbes/eval/cmodule.H>
 
+#include <cmath>
 #include <csetjmp>
 #include <csignal>
 #include <cstdlib>

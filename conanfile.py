@@ -45,7 +45,7 @@ class HobbesConan(ConanFile):
     }
 
     # the LLVM major versions hobbes builds with (include/hobbes/util/llvm.H)
-    _llvm_majors = (8, 9, 10, 11, 12, 16, 18, 19, 20, 21, 22)
+    _llvm_majors = (8, 9, 10, 11, 12, 16, 18, 19, 20, 21, 22, 23)
 
     exports_sources = (
         "CMakeLists.txt",
@@ -76,7 +76,7 @@ class HobbesConan(ConanFile):
             # lockfile ("[replace_requires] llvm-core/*: llvm-core/16.0.6").
             #
             # hobbes's headers include LLVM's (hobbes/util/llvm.H), so its users compile against them too
-            self.requires("llvm-core/[>=8 <23]", transitive_headers=True)
+            self.requires("llvm-core/[>=8 <24]", transitive_headers=True)
         self.requires("zlib/[>=1.2.11 <2]")
         # For hi's prompt only (and with it, the ncurses that readline draws
         # the terminal with). It is linked into hi and not into the library,

@@ -23,7 +23,8 @@
     LLVM_VERSION_MAJOR != 19 && \
     LLVM_VERSION_MAJOR != 20 && \
     LLVM_VERSION_MAJOR != 21 && \
-    LLVM_VERSION_MAJOR != 22
+    LLVM_VERSION_MAJOR != 22 && \
+    LLVM_VERSION_MAJOR != 23
 #error "I don't know how to use this version of LLVM"
 #endif
 

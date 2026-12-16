@@ -10,6 +10,8 @@
 #include <hobbes/slmap.H>
 #include "test.H"
 
+#include <cmath>
+
 #include <atomic>
 #include <chrono>
 #include <csignal>
