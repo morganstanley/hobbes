@@ -343,6 +343,20 @@ TEST(Matching, Regex) {
   EXPECT_EQ(makeStdString(c().compileFn<const array<char> *()>(
                 "either('f(?<os>o*)bar'(\"foobaz\"),\"\",.os)")()),
             "");
+
+  // a capture group named like the field accessor 'fieldValue' binds a local variable that hides
+  // the accessor, and the field access rewrite has to leave it alone (OSS-Fuzz 597426287)
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char> *()>(
+                "either('f(?<fieldValue>o*)bar'(\"foobar\"),\"\",.fieldValue)")()),
+            "oo");
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char> *()>(
+                "match \"foobar\" with | 'f(?<fieldValue>o*)bar' -> fieldValue | _ -> \"???\"")()),
+            "oo");
+  EXPECT_EQ(c().compileFn<long()>(
+                "either('(?<fieldValue>a+)b'(\"aab\"),0L,\\r.length(r.fieldValue))")(),
+            2L);
+  // ... and field access elsewhere in the same expression is still rewritten
+  EXPECT_EQ(c().compileFn<int()>("(\\fieldValue.fieldValue)(3) + {x=4}.x")(), 7);
 }
 
 TEST(Matching, Support) {
