@@ -114,18 +114,30 @@ template <typename T, typename ... Args>
       std::lock_guard<std::recursive_mutex> lock(mutex);
       auto k = std::tuple<Args...>(args...);
 
-      auto found = this->values.find(k);
-      if (found != this->values.end() && found->second) {
-        return found->second;
+      // where the key is or would go: a lookup and, when the key is new, the
+      // place to put it, so that an insertion goes down the tree once
+      auto at = this->values.lower_bound(k);
+      if (at != this->values.end() && !(k < at->first) && at->second) {
+        return at->second;
       }
 
-      // no iterator into the map is held across mk(): constructing a type can
-      // intern the types it is made of, re-entering this map (the mutex is
-      // recursive for that reason). So construct first, then look the key up
-      // again, and keep whichever entry is there -- mk() may have interned
-      // this very key on the way.
+      // constructing a type can intern the types it is made of, re-entering
+      // this map (the mutex is recursive for that reason), and may intern this
+      // very key on the way: so construct first, then put the key in and keep
+      // whichever entry is there. An insertion keeps every iterator into a
+      // std::map valid, and emplace_hint is right with any hint (a wrong one
+      // only costs it a search), so the place found above is kept across mk()
+      // -- unless mk() erased an entry, which could be the one it names.
+      const size_t erasedBefore = this->erased;
       std::shared_ptr<T> made(mk(args...));
-      auto slot = this->values.emplace(k, std::shared_ptr<T>());
+      const size_t sizeBefore = this->values.size();
+      std::pair<typename Values::iterator, bool> slot;
+      if (this->erased == erasedBefore) {
+        auto it = this->values.emplace_hint(at, k, std::shared_ptr<T>());
+        slot = std::make_pair(it, this->values.size() != sizeBefore);
+      } else {
+        slot = this->values.emplace(k, std::shared_ptr<T>());
+      }
       if (slot.second && this->order != nullptr) {
         // (an entry of a std::map keeps its address until it is erased)
         try {
@@ -133,6 +145,7 @@ template <typename T, typename ... Args>
         } catch (...) {
           // an entry that is not in the order would never be let go of
           this->values.erase(slot.first);
+          ++this->erased;
           throw;
         }
       }
@@ -149,6 +162,7 @@ template <typename T, typename ... Args>
         return false;
       }
       this->values.erase(this->values.find(e->first));
+      ++this->erased;
       return true;
     }
   private:
@@ -166,6 +180,10 @@ template <typename T, typename ... Args>
     using Entry  = typename Values::value_type;
     Values values;
     unique_refc_order* order = nullptr;
+
+    // how many entries have been erased, which get() checks to tell whether
+    // an iterator it holds across constructing a value may have gone
+    size_t erased = 0;
   };
 
 template <size_t i, typename ... UniqueRefcMaps>

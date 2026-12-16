@@ -4415,13 +4415,51 @@ TEST(TypeInf, typeMemoLookupsTakeLogarithmicallyManyComparisons) {
     // a balanced tree of n keys is at most 2*log2(n+1) deep; a lookup goes
     // down it once and then tells "found" from "next", and the key is a tuple,
     // which compares its parts both ways: at most 4*log2(n)+4 comparisons, 52
-    // at n=4096 (an insertion looks the key up twice). Going through every
+    // at n=4096 (an insertion looks the key up once and then puts it in at
+    // the place found, which takes a few more). Going through every
     // entry would be n/2 = 2048 per lookup.
     size_t log2n = 0;
     while ((static_cast<size_t>(1) << log2n) < n) { ++log2n; }
     EXPECT_TRUE(finding   <= n * (4 * log2n + 4));
     EXPECT_TRUE(inserting <= 2 * n * (4 * log2n + 4));
   }
+}
+
+// An insertion keeps the place it found for a key across constructing the
+// value, and constructing it can erase entries (letting go of a value can run
+// something that compacts): the place it kept may be one of those.
+namespace {
+struct ErasedValue { long value; explicit ErasedValue(long v) : value(v) { } };
+}
+
+TEST(TypeInf, typeMemoInsertsAfterConstructionErasesEntries) {
+  using Memo = unique_refc_map<const ErasedValue, long>;
+  unique_refc_order order;
+  Memo m;
+  m.orderBy(&order);
+
+  size_t made = 0;
+  auto mk = [&](long v) { ++made; return new ErasedValue(v); };
+
+  // entries nothing else refers to, which a compaction erases
+  for (long k : {0L, 10L, 20L}) {
+    EXPECT_EQ(m.get(mk, k)->value, k);
+  }
+  EXPECT_EQ(made, static_cast<size_t>(3));
+
+  // 15 goes in just before 20, which is erased while 15 is being made
+  auto compactingMk = [&](long v) { order.compact(); ++made; return new ErasedValue(v); };
+  auto v15 = m.get(compactingMk, 15L);
+  EXPECT_EQ(v15->value, 15L);
+  EXPECT_EQ(made, static_cast<size_t>(4));
+
+  // 15 is there, and the others were erased and are made again
+  EXPECT_TRUE(m.get(mk, 15L).get() == v15.get());
+  EXPECT_EQ(made, static_cast<size_t>(4));
+  for (long k : {0L, 10L, 20L}) {
+    EXPECT_EQ(m.get(mk, k)->value, k);
+  }
+  EXPECT_EQ(made, static_cast<size_t>(7));
 }
 
 // and types are still told apart by every argument they are made with
