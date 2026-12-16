@@ -25,6 +25,29 @@ NOTE: Recovery will not work if the following conditions aren't present
  * Shared memory regions must still be available (not persistent across system restarts).
  * Hog statistics log (e.g. hogstat.db) must be accessible in the specified directory.
 
+A session that can't be recovered (because its shared memory region is gone,
+for example) is logged with the name of its group and skipped. Hog starts
+anyway, and tries that session again the next time it starts.
+
+Without the shared memory region, hog does **not** send what the session had
+already written to disk. Those segment files stay in the directory that the
+message names (`<dir>/<host:port>/segment-*.gz`, after the `init.gz` that
+describes them) until they are sent or removed by other means.
+
+Hog may have been killed while it was writing a segment file. When it recovers
+the session, the complete transactions in that file are sent as a segment of
+their own. If the file has none, it is kept in the same directory as
+`.current.hstore.transactions.unreadable` (then `.unreadable.2`, and so on).
+
+Segments are sent in the order of their numbers. One that is being given to
+several destinations is called `.pending.segment-*.gz` in each directory until
+all of them have it. If hog is killed before that, recovery finishes the job.
+
+Each session's directory is named after the process and thread that read it.
+These IDs can be reused, so a new session whose directory already exists gets
+another one (`tmp_<pid>-<tid>.2`, for example), and the files left in the first
+stay with the session that they belong to.
+
 ### Abstract Recovery Process
 
 The process works as follows:

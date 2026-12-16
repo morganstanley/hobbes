@@ -9,6 +9,7 @@
 #include <thread>
 #include <glob.h>
 
+#include <hobbes/db/storeerrors.H>
 #include <hobbes/eval/hlock.H>
 #include <hobbes/util/codec.H>
 #include <hobbes/util/perf.H>
@@ -487,9 +488,14 @@ static void checkStatements(const storage::statements& stmts) {
 //
 // Where there is no value to be read, what follows isn't the next statement: its
 // place can't be told, so the caller ignores the rest of the transaction.
+//
+// (the compiled function that does it can't have an exception pass through it,
+//  so an error is kept until it has returned: see StoreErrors)
 static bool storeStatement(Session::WriteFn f, storage::Transaction* txn, uint32_t id) {
+  StoreErrors errors;
   const bool stored = f(txn);
   resetMemoryPool();
+  errors.rethrow();
   if (!stored) {
     out << "couldn't read a value for log id #" << id << " (it's incomplete, or would take too much memory), ignoring the rest of its transaction" << std::endl;
   }
@@ -674,50 +680,7 @@ public:
   }
 
   ProcessTxnF appendStorageSession(const std::string& dirPfx, hobbes::storage::PipeQOS qos, hobbes::storage::CommitMethod cm, const hobbes::storage::statements& stmts) override {
-    CSession* session = nullptr;
-    {
-      std::unique_lock<std::mutex> slock(this->m);
-      while (CSession* cs = find(dirPfx, cm, stmts)) {
-        if (cs->ready) {
-          return csfn(cs);
-        }
-        // another connection is preparing this session: wait for that, then
-        // look again, since it may have failed and be gone
-        this->prepared.wait(slock);
-      }
-
-      // preparing a session compiles code for its types, which can take a
-      // while. The group isn't locked for that, so that a connection can join
-      // a session that is ready; the session is entered first, so that a
-      // connection that needs the same one doesn't start a second
-      auto cs = std::make_unique<CSession>();
-      cs->dirPfx = dirPfx;
-      cs->cm     = cm;
-      cs->stmts  = stmts;
-      session    = cs.get();
-      this->sessions.push_back(std::move(cs));
-    }
-
-    // (after the failed session and what it holds are gone, if it fails)
-    CompactMTypeMemoryAtExit compactAfter;
-    try {
-      auto s     = std::make_shared<Session>();
-      auto sproc = initStorageSession<AppendFirstMatchingFile>(s, dirPfx, qos, cm, stmts, this->sm);
-
-      std::lock_guard<std::mutex> slock(this->m);
-      session->s     = std::move(s);
-      session->sproc = std::move(sproc);
-      session->ready = true;
-    } catch (...) {
-      {
-        std::lock_guard<std::mutex> slock(this->m);
-        this->sessions.erase(std::find_if(this->sessions.begin(), this->sessions.end(), [session](const std::unique_ptr<CSession>& cs) { return cs.get() == session; }));
-      }
-      this->prepared.notify_all();
-      throw;
-    }
-    this->prepared.notify_all();
-    return csfn(session);
+    return csfn(session(dirPfx, qos, cm, stmts));
   }
 
   hobbes::StoredSeries::StorageMode storageMode() const override { return this->sm; }
@@ -729,6 +692,7 @@ public:
 private:
   struct CSession {
     std::string                   dirPfx;
+    hobbes::storage::PipeQOS      qos;
     hobbes::storage::CommitMethod cm;
     hobbes::storage::statements   stmts;
     std::shared_ptr<Session>      s;
@@ -755,6 +719,56 @@ private:
 
   hobbes::StoredSeries::StorageMode sm;
 
+  // find the session for a connection, or prepare one (with 'm' not held: this
+  // can wait for another connection to prepare it, and locks 'm' itself)
+  CSession* session(const std::string& dirPfx, hobbes::storage::PipeQOS qos, hobbes::storage::CommitMethod cm, const hobbes::storage::statements& stmts) {
+    CSession* session = nullptr;
+    {
+      std::unique_lock<std::mutex> slock(this->m);
+      while (CSession* cs = find(dirPfx, cm, stmts)) {
+        if (cs->ready) {
+          return cs;
+        }
+        // another connection is preparing this session: wait for that, then
+        // look again, since it may have failed and be gone
+        this->prepared.wait(slock);
+      }
+
+      // preparing a session compiles code for its types, which can take a
+      // while. The group isn't locked for that, so that a connection can join
+      // a session that is ready; the session is entered first, so that a
+      // connection that needs the same one doesn't start a second
+      auto cs = std::make_unique<CSession>();
+      cs->dirPfx = dirPfx;
+      cs->qos    = qos;
+      cs->cm     = cm;
+      cs->stmts  = stmts;
+      session    = cs.get();
+      this->sessions.push_back(std::move(cs));
+    }
+
+    // (after the failed session and what it holds are gone, if it fails)
+    CompactMTypeMemoryAtExit compactAfter;
+    try {
+      auto s     = std::make_shared<Session>();
+      auto sproc = initStorageSession<AppendFirstMatchingFile>(s, dirPfx, qos, cm, stmts, this->sm);
+
+      std::lock_guard<std::mutex> slock(this->m);
+      session->s     = std::move(s);
+      session->sproc = std::move(sproc);
+      session->ready = true;
+    } catch (...) {
+      {
+        std::lock_guard<std::mutex> slock(this->m);
+        this->sessions.erase(std::find_if(this->sessions.begin(), this->sessions.end(), [session](const std::unique_ptr<CSession>& cs) { return cs.get() == session; }));
+      }
+      this->prepared.notify_all();
+      throw;
+    }
+    this->prepared.notify_all();
+    return session;
+  }
+
   // A connection joins a session when it would be given that session's file,
   // so sessions are told apart by what files are (variantSpaceMatches above):
   // each statement's position, name, ID and type. Whatever else an init
@@ -774,21 +788,28 @@ private:
     return true;
   }
 
-  static ProcessTxnF csfn(CSession* cs) {
+  ProcessTxnF csfn(CSession* joined) {
     return 
-      [cs](storage::Transaction& txn) {
-        std::lock_guard<std::mutex> slock(cs->sm);
+      [this, cs = joined](storage::Transaction& txn) mutable {
+        std::unique_lock<std::mutex> slock(cs->sm);
 
         // An error while storing a transaction ends the connection that sent
         // it, but this session is shared and would carry on: with whatever
         // the interrupted transaction left half-written, and after an error
         // that says its file can't be relied on (it could not grow, or what
         // is stored in it could not be loaded). So the first error ends the
-        // session for every connection that has it, and it is not given to
-        // another one. It keeps its file open and locked, so the session
-        // that replaces it starts a fresh file.
-        if (cs->failed) {
-          throw std::runtime_error("this log session was stopped by an earlier error");
+        // session, and it is not given to another connection. It keeps its
+        // file open and locked, so the session that replaces it starts a
+        // fresh file.
+        //
+        // The other connections that had it did nothing wrong, so they move
+        // to the session that replaces it: the first to get here starts it,
+        // and the rest find it. (Each time around, another connection has
+        // ended the session that this one had just been given.)
+        while (cs->failed) {
+          slock.unlock();
+          cs = session(cs->dirPfx, cs->qos, cs->cm, cs->stmts);
+          slock = std::unique_lock<std::mutex>(cs->sm);
         }
         try {
           cs->sproc(txn);

@@ -715,7 +715,7 @@ struct ShQueueData {
   uint32_t wstate;
   uint32_t ri;
   uint32_t wi;
-  uint32_t unused;
+  uint32_t midtxn; // set by the reader: is the next value to read the continuation of a transaction that it has started to read?
 };
 
 // write data into shared memory
@@ -1160,6 +1160,23 @@ private:
     return this->cfg.data + (i*this->cfg.valuesz);
   }
   inline uint32_t           nextIndex(volatile uint32_t* i) const { return (*i + 1) % this->cfg.count; }
+
+  // A reader can stop part way through a transaction that takes several pages
+  // (on an error, or when its producer disconnects). The pages it has read are
+  // gone from the queue, and to the next reader of that queue the rest of them
+  // would look like the start of a transaction. So where the reader is, with
+  // respect to transactions, is kept in the queue with its read index. It is
+  // loaded once: after that this reader is the only one to change it, and
+  // only stores to it when it does.
+  volatile uint32_t* midtxnp;
+  bool               midtxn;
+
+  inline void setMidTransaction(bool b) {
+    if (PRIV_HSTORE_UNLIKELY(this->midtxn != b)) {
+      this->midtxn   = b;
+      *this->midtxnp = b ? 1 : 0;
+    }
+  }
 public:
   reader(const QueueConnection& qc, const WaitPolicy wp) : shfd(qc.shfd), waitFn(hobbes::storage::waitFn(wp)), wakeFn(hobbes::storage::wakeFn(wp)) {
     // prepare to read the queue description
@@ -1176,6 +1193,8 @@ public:
     this->cfg.readerIndex = &sqd->ri;
     this->cfg.writerIndex = &sqd->wi;
     this->cfg.data        = qc.data + metaLen + sizeof(ShQueueData);
+    this->midtxnp         = &sqd->midtxn;
+    this->midtxn          = *this->midtxnp != 0;
   }
 
   ~reader() {
@@ -1246,6 +1265,43 @@ public:
       (*wakeFn)(waitState(), 1);
     }
   }
+
+  // will the next page in the queue continue a transaction that has already been read in part?
+  bool midTransaction() const { return this->midtxn; }
+
+  // remove the next value from the queue, as 'pop', where it is a page in the given (final) state
+  //
+  // (the note that a transaction continues is made before the page that says
+  //  so is removed, and withdrawn after the page that ends it is, so that a
+  //  reader that is killed in between leaves the next one to skip too much
+  //  rather than to read payload as the start of a transaction)
+  void popPage(uint8_t state) {
+    const bool continues = state == PRIV_HSTORE_PAGE_STATE_CONT;
+    if (continues) {
+      setMidTransaction(true);
+    }
+    pop();
+    if (!continues) {
+      setMidTransaction(false);
+    }
+  }
+
+  // wait for the next page in the queue and remove it without reading it
+  void discardPage(size_t timeoutNS, const std::function<void()>& timeoutF) {
+    if (this->cfg.valuesz <= sizeof(uint32_t)) {
+      throw std::runtime_error("queue page size too small for use as shared memory pipe");
+    }
+    uint8_t* page = next(timeoutNS, timeoutF);
+
+    // (an unreliable producer publishes a page before it has decided what state the page is in)
+    const volatile uint32_t* pend = reinterpret_cast<const uint32_t*>(page + this->cfg.valuesz - sizeof(uint32_t));
+    uint32_t end = *pend;
+    while ((end >> 24) == PRIV_HSTORE_PAGE_STATE_TENTATIVE) {
+      internal::spin::waitForUpdate(const_cast<volatile uint32_t*>(pend), static_cast<int>(end), timeoutNS, timeoutF);
+      end = *pend;
+    }
+    popPage(static_cast<uint8_t>(end >> 24));
+  }
 };
 
 // rpipe : a "read pipe" on top of readers
@@ -1255,8 +1311,9 @@ private:
   const uint8_t* page;
   size_t         pagesz;
   uint32_t       offset;
+  bool           skip; // is there the rest of a transaction to skip, before the first one that can be read?
 public:
-  rpipe(reader* rq) : rq(rq), page(nullptr), pagesz(rq->config().valuesz - sizeof(uint32_t)), offset(0) {
+  rpipe(reader* rq) : rq(rq), page(nullptr), pagesz(rq->config().valuesz - sizeof(uint32_t)), offset(0), skip(rq->midTransaction()) {
     if (rq->config().valuesz <= sizeof(uint32_t)) {
       throw std::runtime_error("queue page size too small for use as shared memory pipe");
     }
@@ -1265,6 +1322,13 @@ public:
   // read a range of bytes out of the 'pipe' into a user-supplied buffer
   size_t read(uint8_t* dst, size_t sz, uint8_t* state, size_t timeoutNS, const std::function<void()>& timeoutF) {
     if (this->page == nullptr) {
+      if (PRIV_HSTORE_UNLIKELY(this->skip)) {
+        // an earlier reader of this queue stopped in the middle of a transaction, whose start is lost
+        while (this->rq->midTransaction()) {
+          this->rq->discardPage(timeoutNS, timeoutF);
+        }
+        this->skip = false;
+      }
       this->page = this->rq->next(timeoutNS, timeoutF);
     }
   
@@ -1304,7 +1368,7 @@ public:
 
         // if this page is just a continuation, continue reading
         // else we've terminated a transaction
-        this->rq->pop();
+        this->rq->popPage(ps);
         this->page   = (ps == PRIV_HSTORE_PAGE_STATE_CONT) ? this->rq->pollNext() : nullptr;
         this->offset = 0;
       }

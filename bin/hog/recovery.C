@@ -271,10 +271,17 @@ static void performGroupRecovery(const std::vector<RecoveryTaskGroup>& recoveryT
         const auto& recoveredSessionHash = recoveryTaskGroup.sessionHash;
         const auto& runMode = recoveryTaskGroup.runMode;
         // the copy-captures in the below lambda are important as sender outlives this scope
-        restartReaderSender(recoveryTask, runMode, currentSessionHash, [recoveryTask, startTime, recoveredSessionHash]() {
-          // log that this session was recovered so later recovery session don't repeat
-          StatFile::instance().log(SessionRecovered{hobbes::now(), recoveredSessionHash, recoveryTask.senderId, recoveryTask.readerId, startTime});
-        });
+        try {
+          restartReaderSender(recoveryTask, runMode, currentSessionHash, [recoveryTask, startTime, recoveredSessionHash]() {
+            // log that this session was recovered so later recovery session don't repeat
+            StatFile::instance().log(SessionRecovered{hobbes::now(), recoveredSessionHash, recoveryTask.senderId, recoveryTask.readerId, startTime});
+          });
+        } catch (const std::exception& ex) {
+          // this is the whole of a thread, so an exception that left it would
+          // terminate hog. The session's shared memory may just be gone (its
+          // host has restarted, say), which must not keep hog from starting.
+          out() << "failed to recover log session for group '" << recoveryTask.groupName << "' (queue '" << recoveryTask.shmName << "'), anything it had still to send remains in '" << recoveryTask.processDateDirectory << "': " << ex.what() << std::endl;
+        }
       });
     }
 

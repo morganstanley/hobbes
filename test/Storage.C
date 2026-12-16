@@ -4656,6 +4656,55 @@ TEST(Storage, RawSeriesFailedBatchStep) {
   }
 }
 
+DEFINE_STRUCT(NestedArrayTest,
+  (int,                                             x),
+  (const hobbes::array<hobbes::array<long>*>*,      xss)
+);
+
+TEST(Storage, SeriesErrorsInCompiledCodeAreThrownWhenItReturns) {
+  // Compiled code stores a value, and calls back to allocate room for its
+  // arrays. What those calls threw had to get out through the compiled code,
+  // which ended the process on macOS.
+  for (const auto sm : {StoredSeries::Raw, StoredSeries::Compressed}) {
+    std::string fname = mkFName();
+    try {
+      {
+        writer f(fname);
+        series<NestedArrayTest> ss(&c(), &f, "s", 10000, sm);
+
+        auto nested = [](int x, size_t n) {
+          auto* xss = makeArray<hobbes::array<long>*>(3);
+          for (size_t i = 0; i < xss->size; ++i) {
+            xss->data[i] = makeArray<long>(n);
+            for (size_t j = 0; j < n; ++j) { xss->data[i]->data[j] = static_cast<long>((j + 1) * 0x9E3779B97F4A7C15UL); }
+          }
+          NestedArrayTest v;
+          v.x   = x;
+          v.xss = xss;
+          return v;
+        };
+
+        ss(nested(0, 2));
+        {
+          NoFileGrowth full(fname);
+          EXPECT_EXCEPTION(ss(nested(1, 1024 * 1024)));
+        }
+        if (sm == StoredSeries::Raw) {
+          // (a compressed series can't go on after part of a value)
+          ss(nested(2, 2));
+        }
+      }
+      cc rc;
+      rc.define("f", "inputFile :: (LoadFile \"" + fname + "\" w) => w");
+      EXPECT_TRUE(rc.compileFn<bool()>(sm == StoredSeries::Raw ? "[v.x|v<-f.s][:0] == [0, 2]" : "[v.x|v<-f.s][:0] == [0]")());
+      unlink(fname.c_str());
+    } catch (...) {
+      unlink(fname.c_str());
+      throw;
+    }
+  }
+}
+
 TEST(Storage, RawSeriesResumesFromItsStoredCount) {
   // a writer that resumes a series takes its place in the head batch from the
   // count stored there, so that count can't be taken as it comes
