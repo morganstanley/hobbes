@@ -355,8 +355,11 @@ TEST(Matching, Regex) {
   EXPECT_EQ(c().compileFn<long()>(
                 "either('(?<fieldValue>a+)b'(\"aab\"),0L,\\r.length(r.fieldValue))")(),
             2L);
-  // ... and field access elsewhere in the same expression is still rewritten
-  EXPECT_EQ(c().compileFn<int()>("(\\fieldValue.fieldValue)(3) + {x=4}.x")(), 7);
+  // ... and the accessor itself is still rewritten beside such a local, in the same expression
+  EXPECT_EQ(c().compileFn<long()>(
+                "(match \"foobar\" with | 'f(?<fieldValue>o*)bar' -> length(fieldValue) | _ -> 0L) + "
+                "(fieldValue :: ({x:long}/\"x\"::long) => {x:long}->long)({x=4L})")(),
+            6L);
 }
 
 TEST(Matching, Support) {
