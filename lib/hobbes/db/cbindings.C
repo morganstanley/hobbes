@@ -1,4 +1,4 @@
-
+#include <atomic>
 #include <hobbes/db/cbindings.H>
 #include <hobbes/db/file.H>
 
@@ -310,7 +310,7 @@ private:
     while (root != 0) {
       ensureLinksEndInFile(this->readState.file, ++steps, 3*sizeof(uint64_t), "compressed series node");
       auto* d = reinterpret_cast<uint64_t*>(mapFileDataInFile(this->readState.file, root, 3*sizeof(uint64_t), "compressed series node"));
-      if (d[0] == 0) {
+      if (!isCSeqNode(d)) {
         root = 0;
       } else {
         this->batches.push(d[1]);
@@ -328,11 +328,11 @@ private:
     }
 
     if (this->batches.empty()) {
-      this->readState.buffer = nullptr;
+      this->readState.finish();
       return false;
     } else {
       // load this compressed data segment (the caller will then need to init from `this->readState.buffer->initModel`)
-      this->readState.reset(reinterpret_cast<const cbatch*>(mapFileDataInFile(this->readState.file, this->batches.front(), sizeof(cbatch), "compressed series batch")));
+      this->readState.reset(mapCBatch(this->readState.file, this->batches.front()));
       this->batches.pop();
       return true;
     }
@@ -412,15 +412,15 @@ long checkedUCSeqLength(long fileRef, long root) {
   while (node != 0) {
     ensureLinksEndInFile(f, ++steps, 3*sizeof(uint64_t), "compressed series node");
     auto* d = reinterpret_cast<uint64_t*>(mapFileDataInFile(f, node, 3*sizeof(uint64_t), "compressed series node"));
+    bool     last     = !isCSeqNode(d);
     uint64_t batchRef = d[1];
-    bool     last     = d[0] == 0;
     node = d[2];
     unmapFileData(f, d, 3*sizeof(uint64_t));
     if (last) {
       break;
     }
 
-    auto* b = reinterpret_cast<const cbatch*>(mapFileDataInFile(f, batchRef, sizeof(cbatch), "compressed series batch"));
+    auto* b = mapCBatch(f, batchRef);
     uint64_t count = b->count;
     unmapFileData(f, b, sizeof(cbatch));
 
@@ -481,6 +481,8 @@ static void writeUCEnumTag(UCWriter* w, DynDModel0* dm, int tag) {
 }
 
 bool UCWriter::step() {
+  // fence data storage and count increment
+  std::atomic_thread_fence(std::memory_order_release);
   ++this->out.buffer->count;
 
   if (this->out.buffer->count < this->batchSize) {
