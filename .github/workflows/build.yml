@@ -329,6 +329,8 @@ jobs:
       - name: Run Python tests
         run: ./build/hobbes-test --tests Python
   macos-build:
+    # built the way hobbes is developed on a Mac: with Homebrew's LLVM and
+    # that LLVM's own clang (and so its libc++ headers), not AppleClang
     runs-on: macos-latest
     strategy:
       fail-fast: false
@@ -345,9 +347,12 @@ jobs:
           brew install llvm@${{ matrix.llvm }} readline zstd
       - name: Configure
         run: |
-          export LLVM_DIR="$(brew --prefix llvm@${{ matrix.llvm }})/lib/cmake/llvm"
-          export PATH="$(brew --prefix llvm@${{ matrix.llvm }})/bin:$PATH"
-          cmake -B build -DCMAKE_BUILD_TYPE=Release -DLLVM_DIR="$LLVM_DIR"
+          LLVM="$(brew --prefix llvm@${{ matrix.llvm }})"
+          export PATH="$LLVM/bin:$PATH"
+          cmake -B build -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER="$LLVM/bin/clang" \
+            -DCMAKE_CXX_COMPILER="$LLVM/bin/clang++" \
+            -DLLVM_DIR="$LLVM/lib/cmake/llvm"
       - name: Build
         run: |
           cmake --build build -j$(sysctl -n hw.ncpu)
