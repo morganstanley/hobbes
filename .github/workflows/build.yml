@@ -349,7 +349,12 @@ jobs:
         run: |
           LLVM="$(brew --prefix llvm@${{ matrix.llvm }})"
           export PATH="$LLVM/bin:$PATH"
+          # Homebrew's clang compiles against the Command Line Tools' SDK,
+          # and CMake would find zlib and curses in Xcode's: name one SDK for
+          # both, or the include directory CMake found is not one the compiler
+          # knows as its own, and goes in ahead of libc++'s headers
           cmake -B build -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_SYSROOT="$(xcrun --show-sdk-path)" \
             -DCMAKE_C_COMPILER="$LLVM/bin/clang" \
             -DCMAKE_CXX_COMPILER="$LLVM/bin/clang++" \
             -DLLVM_DIR="$LLVM/lib/cmake/llvm"
