@@ -353,8 +353,13 @@ jobs:
           # and CMake would find zlib and curses in Xcode's: name one SDK for
           # both, or the include directory CMake found is not one the compiler
           # knows as its own, and goes in ahead of libc++'s headers
+          SDK="$(xcrun --show-sdk-path)"
+          # and target this macOS, which Homebrew's libraries are built for;
+          # an older clang would pick an older one and warn at every link
+          MACOS="$(sw_vers -productVersion | cut -d. -f1)"
           cmake -B build -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_OSX_SYSROOT="$(xcrun --show-sdk-path)" \
+            -DCMAKE_OSX_SYSROOT="$SDK" \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOS" \
             -DCMAKE_C_COMPILER="$LLVM/bin/clang" \
             -DCMAKE_CXX_COMPILER="$LLVM/bin/clang++" \
             -DLLVM_DIR="$LLVM/lib/cmake/llvm"
