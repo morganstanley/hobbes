@@ -1,6 +1,8 @@
 #include "typecost.H"
 
 #include <algorithm>
+#include <limits>
+#include <map>
 #include <stdexcept>
 #include <unordered_map>
 
@@ -129,11 +131,58 @@ private:
   }
 };
 
+// how many bytes of a value the model for compressing it describes (the UCModel
+// instances in boot/zstorage.hob)
+//
+// The count for a type is worked out once, however often the type appears, and
+// never goes past 'most' (a type can have more parts, written out, than any
+// number counts). It recurs on the depth of the type, which checkStatementType
+// (session.H) has bounded by the time that this is asked.
+class ModelledBytes {
+public:
+  uint64_t in(const MonoTypePtr& t) {
+    const auto s = this->seen.find(t);
+    if (s != this->seen.end()) {
+      return s->second;
+    }
+    const MonoTypePtr rt = repType(t);
+
+    uint64_t n = 0;
+    if (const auto* a = is<Array>(rt)) {
+      n = add(sizeof(long), in(a->type()));
+    } else if (const auto* fa = is<FixedArray>(rt)) {
+      n = add(sizeof(long), in(fa->type()));
+    } else if (const auto* r = is<Record>(rt)) {
+      for (const auto& m : r->members()) {
+        n = add(n, in(m.type));
+      }
+    } else if (const auto* v = is<Variant>(rt)) {
+      // (a symbol for each constructor, of the 256 that the model of a byte has)
+      n = 1 + v->members().size() / 256;
+      for (const auto& m : v->members()) {
+        n = add(n, in(m.type));
+      }
+    } else if (is<Prim>(rt) != nullptr) {
+      n = sizeOf(rt);
+    }
+    this->seen[t] = n;
+    return n;
+  }
+private:
+  static constexpr uint64_t most = std::numeric_limits<uint64_t>::max() / 2; // (adding two of these doesn't wrap)
+
+  TypeReductionWork               work;
+  std::map<MonoTypePtr, uint64_t> seen;
+
+  static uint64_t add(uint64_t x, uint64_t y) { return (x + y > most) ? most : x + y; }
+};
+
 }
 
 void CompileCost::refuse(const std::string& name) const {
   throw std::runtime_error(
-    "rejected log session: the first " + std::to_string(this->statements) + " statements (up to '" + name + "') have types that would take too long to prepare for "
+    "rejected log session: the first " + std::to_string(this->statements) + " statements (up to '" + name + "') have types that would take too long to prepare for " +
+    (this->compressed ? "and to make compression models of " : "") +
     "(an estimated cost of more than " + std::to_string(this->limit) + ", see hog --max-session-cost)"
   );
 }
@@ -150,6 +199,15 @@ void CompileCost::addDescription(const std::string& name, size_t n) {
 void CompileCost::addStatement(const std::string& name, const MonoTypePtr& t) {
   try {
     chargeType(&this->total, this->limit, &this->depths).charge(t);
+
+    // (a series has its own models, whatever others store)
+    if (this->compressed) {
+      const uint64_t models = ModelledBytes().in(t) / 4;
+      if (models > this->limit - this->total) {
+        throw cost_limit_error();
+      }
+      this->total += models;
+    }
   } catch (const cost_limit_error&) {
     refuse(name);
   }

@@ -97,12 +97,7 @@ void findProperties(cc& c, SearchEntries* es, const MonoTypePtr& t) {
       ConstraintPtr tcst(HasField::newConstraint(HasField::Read, t, TString::make(lbl), sty));
 
       // refine this constraint to a fixed point
-      Definitions ds;
-      while (refine(c.typeEnv(), tcst, &u, &ds)) {
-        c.drainUnqualifyDefs(ds);
-        ds.clear();
-      }
-      c.drainUnqualifyDefs(ds);
+      c.refineFully(list(tcst), &u);
 
       // make sure that the output type exists and is realizable
       MonoTypePtr result = u.substitute(sty);

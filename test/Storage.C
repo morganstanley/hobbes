@@ -2618,6 +2618,206 @@ TEST(Storage, CSeriesRejectsEnumTagsOutsideModel) {
   }
 }
 
+// compressed variants are stored as the ID of a constructor and then its payload,
+// which is put back where the variant has it. The IDs can be in any order
+struct CVariantsTest {
+  // |a:char, b:short|
+  int32_t  narrowTag;
+  union { char a; int16_t b; } narrow;
+  int32_t  pad0;
+
+  // |a:long, b:[char]|, with the IDs 1 and 0
+  int32_t  pad1;
+  int32_t  idsTag;
+  union { int64_t a; const array<char>* b; } ids;
+
+  // long+[char], with the IDs 1 and 0
+  int32_t  sumTag;
+  int32_t  pad2;
+  union { int64_t a; const array<char>* b; } sum;
+
+  // |a:(long*[char]), b:int, c:()|, with the IDs 2, 0 and 1
+  int32_t  mixedTag;
+  int32_t  pad3;
+  union { struct { int64_t x; const array<char>* y; } a; int32_t b; } mixed;
+
+  // |a, b, c|, with the IDs 1, 0 and 2
+  int32_t  unitsTag;
+
+  // |a:long, b:long|, with the IDs 1 and 0
+  int32_t  pad4;
+  int32_t  sameTag;
+  int32_t  pad5;
+  int64_t  same;
+};
+
+TEST(Storage, CSeriesVariantsAreReadAsWritten) {
+  std::string fname = mkFName();
+  try {
+    const MonoTypePtr charT = primty("char"), longT = primty("long"), textT = arrayty(primty("char"));
+
+    Variant::Members narrow, ids, sum, mixed, units, same;
+    narrow.push_back(Variant::Member("a", charT, 0));
+    narrow.push_back(Variant::Member("b", primty("short"), 1));
+    ids.push_back(Variant::Member("a", longT, 1));
+    ids.push_back(Variant::Member("b", textT, 0));
+    sum.push_back(Variant::Member(".f0", longT, 1));
+    sum.push_back(Variant::Member(".f1", textT, 0));
+    mixed.push_back(Variant::Member("a", tuplety(list(longT, textT)), 2));
+    mixed.push_back(Variant::Member("b", primty("int"), 0));
+    mixed.push_back(Variant::Member("c", primty("unit"), 1));
+    units.push_back(Variant::Member("a", primty("unit"), 1));
+    units.push_back(Variant::Member("b", primty("unit"), 0));
+    units.push_back(Variant::Member("c", primty("unit"), 2));
+    same.push_back(Variant::Member("a", longT, 1));
+    same.push_back(Variant::Member("b", longT, 0));
+
+    Record::Members rms;
+    rms.push_back(Record::Member("narrow", Variant::make(narrow)));
+    rms.push_back(Record::Member("pad0", primty("int")));
+    rms.push_back(Record::Member("ids", Variant::make(ids)));
+    rms.push_back(Record::Member("sum", Variant::make(sum)));
+    rms.push_back(Record::Member("mixed", Variant::make(mixed)));
+    rms.push_back(Record::Member("units", Variant::make(units)));
+    rms.push_back(Record::Member("same", Variant::make(same)));
+    const MonoTypePtr rty(Record::make(rms));
+    EXPECT_EQ(sizeOf(rty), sizeof(CVariantsTest));
+    // (a record is laid out with its padding as members, so a member's offset is what's before it)
+    size_t idsOffset = 0;
+    for (const auto& m : is<Record>(rty)->alignedMembers()) {
+      if (m.field == "ids") {
+        break;
+      }
+      idsOffset += sizeOf(m.type);
+    }
+    EXPECT_EQ(idsOffset, offsetof(CVariantsTest, idsTag));
+
+    writer f(fname);
+    // (12 values are three full batches: the last few bits of a batch are only written when it's full)
+    StoredSeries ss(&c(), &f, "vs", rty, 4, StoredSeries::Compressed);
+    for (long i = 0; i < 12; ++i) {
+      const array<char>* text = makeString("t" + str::from(i));
+
+      CVariantsTest t;
+      memset(&t, 0, sizeof(t));
+      if (i % 2 == 0) {
+        t.narrowTag = 0; t.narrow.a = static_cast<char>('a' + i);
+        t.idsTag    = 1; t.ids.a    = i;
+        t.sumTag    = 1; t.sum.a    = i;
+      } else {
+        t.narrowTag = 1; t.narrow.b = static_cast<int16_t>(1000 + i);
+        t.idsTag    = 0; t.ids.b    = text;
+        t.sumTag    = 0; t.sum.b    = text;
+      }
+      switch (i % 3) {
+      case 0:  t.mixedTag = 2; t.mixed.a.x = i; t.mixed.a.y = text; break;
+      case 1:  t.mixedTag = 0; t.mixed.b = static_cast<int32_t>(i); break;
+      default: t.mixedTag = 1; break;
+      }
+      t.unitsTag = (i % 3 == 0) ? 1 : (i % 3 == 1) ? 0 : 2;
+      t.sameTag  = (i % 2 == 0) ? 1 : 0;
+      t.same     = i;
+      ss.record(&t);
+    }
+
+    hobbes::cc rc;
+    rc.define("cf", "inputFile :: (LoadFile \"" + fname + "\" w) => w");
+    const auto shown = [&rc](const char* field) {
+      return makeStdString(rc.compileFn<const array<char>*()>("concat([show(r." + std::string(field) + ")++\" \"|r<-cf.vs][:0])")());
+    };
+    // (the newest first)
+    EXPECT_EQ(shown("narrow"), "|b=1011S| |a='k'| |b=1009S| |a='i'| |b=1007S| |a='g'| |b=1005S| |a='e'| |b=1003S| |a='c'| |b=1001S| |a='a'| ");
+    EXPECT_EQ(shown("ids"), "|b=\"t11\"| |a=10| |b=\"t9\"| |a=8| |b=\"t7\"| |a=6| |b=\"t5\"| |a=4| |b=\"t3\"| |a=2| |b=\"t1\"| |a=0| ");
+    EXPECT_EQ(shown("sum"), "|1=\"t11\"| |0=10| |1=\"t9\"| |0=8| |1=\"t7\"| |0=6| |1=\"t5\"| |0=4| |1=\"t3\"| |0=2| |1=\"t1\"| |0=0| ");
+    EXPECT_EQ(shown("mixed"), "|c| |b=10| |a=(9, \"t9\")| |c| |b=7| |a=(6, \"t6\")| |c| |b=4| |a=(3, \"t3\")| |c| |b=1| |a=(0, \"t0\")| ");
+    EXPECT_EQ(shown("units"), "|c| |b| |a| |c| |b| |a| |c| |b| |a| |c| |b| |a| ");
+    EXPECT_EQ(shown("same"), "|b=11| |a=10| |b=9| |a=8| |b=7| |a=6| |b=5| |a=4| |b=3| |a=2| |b=1| |a=0| ");
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
+}
+
+TEST(Storage, CSeriesVariantsThatCantBeWrittenAreRefused) {
+  // the model of a constructor's ID has a symbol for each of 0 to n-1, and no more than a byte does
+  std::string fname = mkFName();
+  try {
+    writer f(fname);
+    const MonoTypePtr unit = primty("unit"), longT = primty("long");
+    const auto refused = [&](const std::string& name, const Variant::Members& ms, const std::string& why) {
+      const MonoTypePtr t(Record::make(list(Record::Member("x", arrayty(primty("named", MonoTypePtr(Variant::make(ms))))))));
+      EXPECT_EXCEPTION_MSG(StoredSeries(&c(), &f, name, t, 100, StoredSeries::Compressed), std::exception, why);
+    };
+    refused("gap",  {Variant::Member("a", longT, 0), Variant::Member("b", primty("int"), 2)}, "('b') has the ID 2");
+    refused("gapu", {Variant::Member("a", unit, 7), Variant::Member("b", unit, 0)}, "('a') has the ID 7");
+
+    Variant::Members many;
+    for (unsigned int i = 0; i < 257; ++i) {
+      many.push_back(Variant::Member("c" + str::from(i), unit, i));
+    }
+    refused("many", many, "more than 256 constructors");
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
+}
+
+TEST(Storage, CSeriesWithoutAModelLeavesOthersUsable) {
+  std::string fname = mkFName();
+  try {
+    writer f(fname);
+    hobbes::cc lc;
+
+    // a model is found for [char], and then the record is refused for its size
+    Record::Members fs;
+    for (size_t i = 0; i < 4400; ++i) {
+      fs.push_back(Record::Member("f" + str::from(i), primty("byte")));
+    }
+    const MonoTypePtr textT = arrayty(primty("char"));
+    const MonoTypePtr bad(Record::make(list(Record::Member("s", textT), Record::Member("bad", primty("big", MonoTypePtr(Record::make(fs)))))));
+    EXPECT_EXCEPTION_MSG(StoredSeries(&lc, &f, "bad", bad, 100, StoredSeries::Compressed), std::exception, "instance resolution for UCModel");
+
+    // the functions for [char] are there for the next type that has one
+    StoredSeries ss(&lc, &f, "good", MonoTypePtr(Record::make(list(Record::Member("msg", textT), Record::Member("n", primty("int"))))), 100, StoredSeries::Compressed);
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
+}
+
+TEST(Storage, CSeriesFindsThereIsNoModelSoon) {
+  // (each of these levels and fields multiplied the time by 2 to 30, so this is in effect a test that it ends)
+  std::string fname = mkFName();
+  try {
+    writer f(fname);
+    const MonoTypePtr none = TString::make("x"), intT = primty("int");
+    MonoTypePtr records = none, variants = none, names = none, arrays = none;
+    Record::Members wide;
+    for (unsigned int i = 0; i < 8; ++i) {
+      const std::string n = str::from(i);
+      records  = MonoTypePtr(Record::make({Record::Member("a", records), Record::Member("b", intT)}));
+      variants = MonoTypePtr(Variant::make({Variant::Member("a", intT, 0), Variant::Member("b", variants, 1)}));
+      names    = primty(("named" + n).c_str(), names);
+      arrays   = arrayty(arrays);
+      wide.push_back(Record::Member("f" + n, intT));
+    }
+    wide.push_back(Record::Member("bad", none));
+
+    size_t n = 0;
+    for (const auto& t : {records, variants, names, arrays, MonoTypePtr(Record::make(wide))}) {
+      const MonoTypePtr r(Record::make({Record::Member("x", t)}));
+      EXPECT_EXCEPTION_MSG(StoredSeries(&c(), &f, "s" + str::from(n++), r, 100, StoredSeries::Compressed), std::exception, "Cannot determine compression model type");
+    }
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
+}
+
 // disable inotify tests due to travis-ci/docker bug that breaks it
 // this code does actually work on Linux outside of travis-ci
 #ifndef BUILD_LINUX

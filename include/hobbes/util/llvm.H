@@ -674,6 +674,15 @@ inline llvm::Value* memCopy(llvm::IRBuilder<>* b, llvm::Value* dst, uint32_t dst
   return memCopy(b, dst, dstAlign, src, srcAlign, civalue(sz));
 }
 
+inline void memZero(llvm::IRBuilder<>* b, llvm::Value* dst, uint32_t dstAlign, unsigned int sz) {
+  llvm::Value* zero = llvm::Constant::getNullValue(byteType());
+#if LLVM_VERSION_MAJOR <= 9
+  b->CreateMemSet(dst, zero, civalue(sz), dstAlign);
+#else
+  b->CreateMemSet(dst, zero, civalue(sz), llvm::MaybeAlign(dstAlign));
+#endif
+}
+
 inline Constants mergePadding(const Constants& cs, const Record::Members& ms) {
   Constants r;
   size_t i = 0;

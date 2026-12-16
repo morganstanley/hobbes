@@ -48,6 +48,7 @@ const std::vector<ReadFn> &readers() {
   static const std::vector<ReadFn> fns = [] {
     static cc c; // cc's own constructor already loads the core prelude
     c.bind("hstoreCanRead", &hog::hstoreCanRead);
+    c.bind("hstoreCanMake", &hog::hstoreCanMake);
     c.bind("hstoreUnsafeRead", &hog::hstoreUnsafeRead);
     c.bind("hstoreUnsafeReadFixedArray", &hog::hstoreUnsafeReadFixedArray);
     hog::compileBootCode(c);
