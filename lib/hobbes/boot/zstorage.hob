@@ -306,26 +306,24 @@ instance (UCDivideVariant t e p, UCModel e esm edm, UCModel p psm pdm) => UCMode
   ucPrepModel    sm dm   = do { (ucPrepModel::(UCModel e _ _)=>(_,_)->_)(sm.0,dm.0); (ucPrepModel::(UCModel p _ _)=>(_,_)->_)(sm.1,dm.1); }
   ucDeallocModel dm      = do { (ucDeallocModel::(UCModel e _ _)=>_->_)(dm.0); (ucDeallocModel::(UCModel p _ _)=>_->_)(dm.1); }
 
-class UCPadVar v p | v -> p where
-  ucPadVar :: p
-instance (SizeOf v 4) => UCPadVar v () where
-  ucPadVar = ()
-instance (SizeOf v 8) => UCPadVar v () where
-  ucPadVar = ()
-instance UCPadVar _ int where
-  ucPadVar = 0
-
-class UCInitVarAppRF v p f m where
-  ucInitVarAppRF :: (int, <hobbes.UCReader>, f, m) -> ()
-instance UCInitVarAppRF _ () _ _ where
-  ucInitVarAppRF _ _ _ _ = ()
-instance (p=(h*pt), f={_*ft}, m=(hm*mt), UCInitVarAppRF v pt ft mt) => UCInitVarAppRF v p f m where
-  ucInitVarAppRF i r f dm = do { padV=ucPadVar::(UCPadVar v x)=>x; recordHeadValue(f) <- (\().unsafeCast((i,padV,(ucRead::(UCRead h _ _)=>(_,_)->_)(r, dm.0)::h))::v); (ucInitVarAppRF::(UCInitVarAppRF v pt lft lmt)=>(_,_,_,_)->_)(i+1, r, recordTail(f)::lft, tupleTail(dm)::lmt); }
-instance (p=(h*pt), f=(_*ft), m=(hm*mt), UCInitVarAppRF v pt ft mt) => UCInitVarAppRF v p f m where
-  ucInitVarAppRF i r f dm = do { padV=ucPadVar::(UCPadVar v x)=>x; f.0 <- (\().unsafeCast((i,padV,(ucRead::(UCRead h _ _)=>(_,_)->_)(r, dm.0)::h))::v); (ucInitVarAppRF::(UCInitVarAppRF v pt lft lmt)=>(_,_,_,_)->_)(i+1, r, tupleTail(f)::lft, tupleTail(dm)::lmt); } // a little annoying that we duplicate this logic for variants as "naked sums"
+// a variant is stored as the ID of its constructor and then its payload
+// (the IDs of n constructors have to be 0 to n-1, in any order: see decideModelType in db/series.C)
+//
+// The reader for a payload is picked as the payload is when it's written, by applying a variant with that ID.
+//
+// 't' is what's left of 'v' to make a reader for. Its hidden members are the constructors already done, so it's laid
+// out as 'v' is, with the same IDs, and a value made as a 't' is a whole 'v'
+class UCInitVarAppRF v t f m where
+  ucInitVarAppRF :: (<hobbes.UCReader>, f, m) -> ()
+instance UCInitVarAppRF _ void _ _ where
+  ucInitVarAppRF _ _ _ = ()
+instance (t=|h+tt|, f={_*ft}, m=(hm*mt), UCInitVarAppRF v tt ft mt) => UCInitVarAppRF v t f m where
+  ucInitVarAppRF r f dm = do { recordHeadValue(f) <- (\_.unsafeCast(variantInjectHead((ucRead::(UCRead h _ _)=>(_,_)->_)(r, dm.0)::h)::t)::v); (ucInitVarAppRF::(UCInitVarAppRF v tt lft lmt)=>(_,_,_)->_)(r, recordTail(f)::lft, tupleTail(dm)::lmt); }
+instance (t=|h+tt|, f=(_*ft), m=(hm*mt), UCInitVarAppRF v tt ft mt) => UCInitVarAppRF v t f m where
+  ucInitVarAppRF r f dm = do { f.0 <- (\_.unsafeCast(variantInjectHead((ucRead::(UCRead h _ _)=>(_,_)->_)(r, dm.0)::h)::t)::v); (ucInitVarAppRF::(UCInitVarAppRF v tt lft lmt)=>(_,_,_)->_)(r, tupleTail(f)::lft, tupleTail(dm)::lmt); } // a little annoying that we duplicate this logic for variants as "naked sums"
 
 instance (UCDivideVariant v e p, UCModel e esm edm, UCModel p psm pdm) => UCRead v (esm*psm) (edm*pdm) where
-  ucRead r dm = do { f=newPrimZ(); (ucInitVarAppRF::(UCInitVarAppRF v p _ _)=>(_,_,_,_)->_)(0, r, f, dm.1); return variantApp((ucRead::(UCRead e _ _)=>(_,_)->_)(r,dm.0), f) }
+  ucRead r dm = do { f=newPrimZ(); (ucInitVarAppRF::(UCInitVarAppRF v v _ _)=>(_,_,_)->_)(r, f, dm.1); c=newPrimZ()::v; (unsafeCast(c)::{t:int}).t <- (unsafeCast((ucRead::(UCRead e _ _)=>(_,_)->_)(r,dm.0))::{t:int}).t; return variantApp(c, f) }
 
 class UCInitVarAppWF v p f m where
   ucInitVarAppWF :: (<hobbes.UCWriter>, f, m) -> ()

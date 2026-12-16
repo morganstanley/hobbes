@@ -351,3 +351,24 @@ TEST(Arrays, Int128ElementsFollowTheLength) {
   }
   EXPECT_TRUE(c().compileFn<bool(const array<int128_t>*)>("ys", "ys == [1H, 2H, 3H]")(ys));
 }
+
+// an array of no size is a unit, and has no address to index from or copy to.
+// Code for arrays of any length is compiled for this one too, and the LLVM code
+// made for it was invalid (LLVM crashed on some of it).
+TEST(Arrays, FixedArraysOfNoSize) {
+  cc vc;
+  for (const char* e : {"\\x.(saelem(x::[:int|0:], 0L)::int)",
+                        "\\x.do{saelem(x::[:int|0:], 0L) <- 1; return ()}",
+                        "\\x.(saelem(x::[:{a:int,b:long}|0:], 0L).b)",
+                        "\\x.do{saelem(x::[:{a:int,b:long}|0:], 0L) <- {a=1,b=2L}; return ()}",
+                        "\\x.(saelem(x::[:[char]|0:], 0L))",
+                        "\\x.(saelem(saelem(x::[:[:int|0:]|2:], 1L), 0L))",
+                        "\\x f.do{saelem(x::[:(int->int)|0:], 0L) <- f; return saelem(x, 0L)(1)}",
+                        "saacopy(newPrim()::[:int|0:],[1],0L)",
+                        "saacopy(newPrim()::[:()|3:],[(),(),()],3L)"}) {
+    EXPECT_EQ(vc.verifyCodeForExpr(vc.readExpr(e)), std::string());
+  }
+  EXPECT_EQ(vc.compileFn<long()>("size(newPrim()::[:int|0:])")(), 0L);
+  EXPECT_EQ(makeStdString(vc.compileFn<const array<char>*()>("show(newPrim()::[:int|0:])")()), "[]");
+  vc.compileFn<void()>("copyToSA(newPrim()::[:int|0:], [1,2,3], 0L)")();
+}

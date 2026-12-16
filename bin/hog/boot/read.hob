@@ -79,9 +79,14 @@ hstoreReadFixedArray txn =
       // overflowing, then the second check confirms the whole span is present --
       // hstoreUnsafeReadFixedArray copies n * tn bytes, so checking only n let a
       // client over-read up to n * (tn - 1) bytes past the transaction buffer.
+      // (tn is never 0 here: elements that take no bytes would leave those that
+      // n was checked against for the next array to claim again, so
+      // checkWireType in session.C refuses a type with such an array)
       if (not(hstoreCanRead(txn, n))) then
         nothing
       else if (not(hstoreCanRead(txn, n * tn))) then
+        nothing
+      else if (not(hstoreCanMake(txn, n, tn))) then
         nothing
       else
         just(unsafeCast(hstoreUnsafeReadFixedArray(txn, n * tn, n))))
@@ -103,8 +108,9 @@ instance (p=(h*t), FixedWidth h, HStoreDefReadInto t) => HStoreDefReadInto p whe
 instance (p=(h*t), HStoreDefReadInto h, HStoreDefReadInto t) => HStoreDefReadInto p where
   hstoreDefReadInto txn p = do { hstoreDefReadInto(txn, p.0); hstoreDefReadInto(txn, tupleTail(p)); }
 
+// (records are read into cleared memory: one inside of a variant is stored whole, with the padding between its fields)
 instance (PackedWidth t, HStoreDefReadInto t) => HStoreRead t where
-  hstoreRead txn = let n = (packedWidth :: (PackedWidth t) => long) in (if (hstoreCanRead(txn, n)) then do{r=newPrim()::t; hstoreDefReadInto(txn,r); return just(r)} else nothing)
+  hstoreRead txn = let n = (packedWidth :: (PackedWidth t) => long) in (if (hstoreCanRead(txn, n)) then do{r=newPrimZ()::t; hstoreDefReadInto(txn,r); return just(r)} else nothing)
 
 // field-by-field reading (slightly less efficient than previous cases so a reasonable last resort)
 class HStoreReadInto t where
@@ -122,20 +128,23 @@ instance (r={h*t}, HStoreReadInto h, HStoreReadInto t) => HStoreReadInto r where
 instance (r={h*t}, HStoreRead h, HStoreReadInto t) => HStoreReadInto r where
   hstoreReadInto txn r = match (hstoreRead(txn) :: (()+h)) with | |1=hv| -> do { recordHeadValue(r) <- hv; return hstoreReadInto(txn, recordTail(r)) } | _ -> false
 
-instance (HStoreReadInto t) => HStoreRead t where
-  hstoreRead txn = do { r = newPrim(); return (if hstoreReadInto(txn, r) then just(r) else nothing) }
+instance (HStoreReadInto t, SizeOf t n) => HStoreRead t where
+  hstoreRead txn = if (not(hstoreCanMake(txn, 1L, sizeOf::(SizeOf t _)=>_))) then nothing else do { r = newPrimZ(); return (if hstoreReadInto(txn, r) then just(r) else nothing) }
 
 // not the most efficient way to read arrays, but a usable last resort
+// (reading an element can take memory besides its place in the array, so there is a check for each)
 hstoreReadArr :: (HStoreRead t) => (<hobbes.storage.Transaction>, [t], long) -> bool
 hstoreReadArr txn r i =
   if (i == size(r)) then
     true
+  else if (not(hstoreCanMake(txn, 1L, 0L))) then
+    false
   else
    (match hstoreRead(txn) with
     | |1=e| -> do { r[i] <- e; return hstoreReadArr(txn, r, i+1L) }
     | _     -> false)
 
-instance (HStoreRead t) => HStoreRead [t] where
+instance (HStoreRead t, SizeOf t m) => HStoreRead [t] where
   // n is an untrusted element count with no per-element byte width to check
   // it against (t's own width is unknown/variable here, unlike the
   // FixedWidth array case above): a negative n wraps newArray's allocation
@@ -147,27 +156,44 @@ instance (HStoreRead t) => HStoreRead [t] where
   // are stored as pointers, so newArray(n) computes sizeof(long)+8*n, which
   // wraps for n around 2^61 while n itself still becomes the array's
   // logical size. hstoreCanRead(txn, n) closes both: it already rejects
-  // negative n (bin/hog/hstore_bridge.C), and since every type reaching
-  // this instance is, by construction, not FixedWidth, no such type can
-  // encode an element in zero bytes -- so n can never legitimately exceed
-  // the bytes actually remaining in the transaction, which bounds it far
-  // below the point where the allocation math could overflow.
-  hstoreRead txn = match (hstoreRead(txn)::(()+long)) with | |1=n| -> if (not(hstoreCanRead(txn, n))) then nothing else do { r = newArray(n); return (if hstoreReadArr(txn, r, 0L) then just(r) else nothing) } | _ -> nothing
+  // negative n (bin/hog/hstore_bridge.C), and since checkWireType in
+  // session.C refuses a type with an array of elements that take no bytes,
+  // n can never legitimately exceed the bytes actually remaining in the
+  // transaction, which bounds it far below the point where the allocation
+  // math could overflow.
+  //
+  // That doesn't bound what the elements take in memory: a variant is stored
+  // in place, at the size of its largest constructor, however little was sent
+  // for it. So hstoreCanMake is asked, which limits the memory that one
+  // statement's values are read into as well.
+  hstoreRead txn = match (hstoreRead(txn)::(()+long)) with | |1=n| -> if (not(hstoreCanRead(txn, n)) or not(hstoreCanMake(txn, n, sizeOf::(SizeOf t _)=>_))) then nothing else do { r = newArray(n); return (if hstoreReadArr(txn, r, 0L) then just(r) else nothing) } | _ -> nothing
 
 // not the most efficient way to read fixed-length arrays, but a usable last resort
 hstoreReadFixedArr :: (HStoreRead t) => (<hobbes.storage.Transaction>, [:t|n:], long) -> (()+[:t|n:])
 hstoreReadFixedArr txn r i =
   if (i == size(r)) then
     just(r)
+  else if (not(hstoreCanMake(txn, 1L, 0L))) then
+    nothing
   else
    (match hstoreRead(txn) with
     | |1=e| -> do { saelem(r,i) <- e; return hstoreReadFixedArr(txn, r, i+1L) }
     | _     -> nothing)
 
-instance (HStoreRead t) => HStoreRead [:t|n:] where
-  hstoreRead txn = hstoreReadFixedArr(txn, newPrim(), 0L)
+instance (HStoreRead t, SizeOf [:t|n:] m) => HStoreRead [:t|n:] where
+  hstoreRead txn = if (not(hstoreCanMake(txn, 1L, sizeOf::(SizeOf [:t|n:] _)=>_))) then nothing else hstoreReadFixedArr(txn, newPrim(), 0L)
 
 // rudely peer into opaque type aliases to read them
 instance (Data d t, HStoreRead t) => HStoreRead d where
   hstoreRead txn = unsafeCast(hstoreRead(txn)::(()+t))
 
+// read a statement's value and store it with 'f', or answer false if there isn't one
+// (asked first whether there can be: even 'nothing' has the size that a value would)
+hstoreStore :: (HStoreRead t, SizeOf t n) => (<hobbes.storage.Transaction>, t -> ()) -> bool
+hstoreStore txn f =
+  if (not(hstoreCanMake(txn, 1L, sizeOf::(SizeOf t _)=>_))) then
+    false
+  else
+   (match (hstoreRead(txn)::(()+t)) with
+    | |1=x| -> do { f(x); return true }
+    | _     -> false)

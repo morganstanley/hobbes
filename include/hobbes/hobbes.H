@@ -136,6 +136,9 @@ public:
 // shows a description of all active memory regions
 std::string showMemoryPool();
 
+// the region that this thread allocates from now
+region& threadRegion();
+
 // control the set of regions used for dynamic allocation
 size_t addThreadRegion(const std::string &, region *);
 size_t findThreadRegion(const std::string &);

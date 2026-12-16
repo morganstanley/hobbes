@@ -146,7 +146,6 @@ doc/                  Documentation
 
 - Page size is 16KB (vs 4KB on x86-64). The fregion format supports this.
 - MC module tests (`test/MC.C`) are guarded with `#if defined(__x86_64__)` since the encoder emits x86 opcodes. The `BlockLivenessEqualsBasicLiveness` test is architecture-independent and runs on all platforms.
-- Net tests pass but the process may terminate with `libc++abi: terminating` during cleanup due to detached thread lifecycle — this is cosmetic, not a test failure.
 
 ## Conventions
 

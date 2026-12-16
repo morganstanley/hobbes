@@ -332,6 +332,22 @@ void cc::drainUnqualifyDefs(const Definitions& ds) {
   }
 }
 
+void cc::refineFully(const Constraints& cs, MonoTypeUnifier* u) {
+  hlock _;
+  Definitions ds;
+  try {
+    refine(this->tenv, cs, u, &ds); // (to a fixed point)
+  } catch (...) {
+    // (a failure of the drain must not replace the one being reported, as in unsweetenExpression)
+    try {
+      drainUnqualifyDefs(ds);
+    } catch (...) {
+    }
+    throw;
+  }
+  drainUnqualifyDefs(ds);
+}
+
 // forward declare the polymorphic functions, batch letrec compile the monomorphic functions
 void cc::unsweetenDefs(const Definitions& ds) {
   for (const auto &d : ds) {
@@ -637,6 +653,15 @@ std::string cc::showTypeEnv(std::function<std::string const&(std::string const&)
 
 const TEnvPtr& cc::typeEnv() const {
   return this->tenv;
+}
+
+void cc::forgetResolutions() {
+  hlock _;
+  for (const auto& uq : this->tenv->root()->unqualifiers()) {
+    if (const auto* tc = dynamic_cast<const TClass*>(uq.second.get())) {
+      tc->releaseResolutions();
+    }
+  }
 }
 
 void cc::dumpModule() {
