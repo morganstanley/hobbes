@@ -63,6 +63,11 @@ void destroySessionGroup(SessionGroup*);
 using ProcessTxnF = std::function<void (hobbes::storage::Transaction &)>;
 ProcessTxnF appendStorageSession(SessionGroup*, const std::string& dirPfx, hobbes::storage::PipeQOS qos, hobbes::storage::CommitMethod cm, const hobbes::storage::statements& stmts);
 
+// Does the group have a session that stores exactly these statements (the same
+// names, IDs and type descriptions, in this order), in any directory? If so
+// their types have been through the checks above.
+bool hasSessionReadyFor(SessionGroup*, const hobbes::storage::statements& stmts);
+
 // common way to prepare output directories from dir prefix patterns
 std::string ensureDirExists(const std::string& dirPfx);
 

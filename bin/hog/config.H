@@ -38,6 +38,7 @@ struct RunMode {
   // batchrecv
   std::string localport;
   uint64_t maxSegmentBytes;
+  uint64_t maxSessionCost;
 };
 
 template <typename T>

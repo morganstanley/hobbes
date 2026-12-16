@@ -18,10 +18,10 @@ namespace hog {
 class NetConnection;
 class SessionGroup;
 
-void runRecvConnection(SessionGroup*, std::unique_ptr<NetConnection>, const std::string& dir, uint64_t maxSegmentBytes = defaultMaxSegmentBytes);
-void startRecvConnection(SessionGroup*, std::unique_ptr<NetConnection>, const std::string& dir, uint64_t maxSegmentBytes = defaultMaxSegmentBytes);
-std::thread pullRemoteDataT(const std::string& dir, const std::string& listenport, bool consolidate, hobbes::StoredSeries::StorageMode sm, uint64_t maxSegmentBytes = defaultMaxSegmentBytes);
-bool pullRemoteData(const std::string& dir, const std::string& listenport, bool consolidate, hobbes::StoredSeries::StorageMode sm, uint64_t maxSegmentBytes = defaultMaxSegmentBytes);
+void runRecvConnection(SessionGroup*, std::unique_ptr<NetConnection>, const std::string& dir, uint64_t maxSegmentBytes = defaultMaxSegmentBytes, uint64_t maxSessionCost = defaultMaxSessionCost);
+void startRecvConnection(SessionGroup*, std::unique_ptr<NetConnection>, const std::string& dir, uint64_t maxSegmentBytes = defaultMaxSegmentBytes, uint64_t maxSessionCost = defaultMaxSessionCost);
+std::thread pullRemoteDataT(const std::string& dir, const std::string& listenport, bool consolidate, hobbes::StoredSeries::StorageMode sm, uint64_t maxSegmentBytes = defaultMaxSegmentBytes, uint64_t maxSessionCost = defaultMaxSessionCost);
+bool pullRemoteData(const std::string& dir, const std::string& listenport, bool consolidate, hobbes::StoredSeries::StorageMode sm, uint64_t maxSegmentBytes = defaultMaxSegmentBytes, uint64_t maxSessionCost = defaultMaxSessionCost);
 
 }
 
