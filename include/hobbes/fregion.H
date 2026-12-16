@@ -2311,12 +2311,14 @@ template <typename ... Wss>
   class wsseq : public seriesi {
   public:
     wsseq(imagefile* f, const std::string& n, Wss& ... wss) : log(f, n, 10000, seqVar<Wss...>::storeType(f, wss...)) {
-      seqVar<Wss...>::setWriteCBs(0, [this](uint32_t id, uint64_t p){this->log(std::pair<uint32_t,uint64_t>(id,p));}, wss...);
+      seqVar<Wss...>::setWriteCBs(0, [this](uint32_t id, uint64_t p){this->log(std::pair<size_t,size_t>(id,p));}, wss...);
     }
     ~wsseq() = default;
     const ty::desc& typeDef()  const override { return this->log.typeDef(); }
   private:
-    wseries<std::pair<uint32_t,size_t>> log;
+    // (a variant with a 4 byte tag and a file reference, written as two words so that there's no
+    //  padding between them to write whatever was in memory)
+    wseries<std::pair<size_t,size_t>> log;
   };
 
 // a structured data file opened for output

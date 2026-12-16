@@ -11,8 +11,14 @@ std::string DataP::constraintName() {
 bool DataP::refine(const TEnvPtr&, const ConstraintPtr& c, MonoTypeUnifier* u, Definitions*) {
   if (c->name() == DataP::constraintName() && c->arguments().size() == 2) {
     if (!hasFreeVariables(c->arguments()[0]) && hasFreeVariables(c->arguments()[1])) {
+      // (a type that stands for nothing else has no representation to infer, see 'satisfied')
+      const MonoTypePtr rty = repTypeStep(c->arguments()[0]);
+      if (*rty == *c->arguments()[0]) {
+        return false;
+      }
+
       size_t z = u->size();
-      mgu(c->arguments()[1], repTypeStep(c->arguments()[0]), u);
+      mgu(c->arguments()[1], rty, u);
       return z != u->size();
     }
   }
@@ -32,7 +38,11 @@ bool DataP::satisfiable(const TEnvPtr& tenv, const ConstraintPtr& c, Definitions
   } else if (is<TVar>(c->arguments()[0]) != nullptr) {
     return true;
   } else {
-    return unifiable(tenv, repTypeStep(c->arguments()[0]), c->arguments()[1]);
+    const MonoTypePtr rty = repTypeStep(c->arguments()[0]);
+    if (!hasFreeVariables(c->arguments()[0]) && *rty == *c->arguments()[0]) {
+      return false;
+    }
+    return unifiable(tenv, rty, c->arguments()[1]);
   }
 }
 

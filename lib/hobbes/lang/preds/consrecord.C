@@ -136,19 +136,20 @@ bool RecordDeconstructor::refine(const TEnvPtr&, const ConstraintPtr& cst, MonoT
           mgu(stripHiddenFields(rty->tailType()), stripHiddenFields(cr.tailType), u);
         }
       }
+    } else if (const Record* rtail = is<Record>(cr.tailType)) {
+      // (asked before whether the tail is unit: a record of units is, but it has members)
+      if (cr.asTuple) {
+        mgu(cr.headFieldName, MonoTypePtr(TString::make(".f0")), u);
+        mgu(cr.recordType, MonoTypePtr(Record::make(cr.headType, rtail->members())), u);
+      } else if (const TString* lbl = is<TString>(cr.headFieldName)) {
+        mgu(cr.recordType, MonoTypePtr(Record::make(lbl->value(), cr.headType, rtail->members())), u);
+      }
     } else if (isUnit(cr.tailType)) {
       if (cr.asTuple) {
         mgu(cr.headFieldName, MonoTypePtr(TString::make(".f0")), u);
         mgu(cr.recordType, MonoTypePtr(Record::make(cr.headType, Record::Members())), u);
       } else if (const TString* lbl = is<TString>(cr.headFieldName)) {
         mgu(cr.recordType, MonoTypePtr(Record::make(lbl->value(), cr.headType, Record::Members())), u);
-      }
-    } else if (const Record* rtail = is<Record>(cr.tailType)) {
-      if (cr.asTuple) {
-        mgu(cr.headFieldName, MonoTypePtr(TString::make(".f0")), u);
-        mgu(cr.recordType, MonoTypePtr(Record::make(cr.headType, rtail->members())), u);
-      } else if (const TString* lbl = is<TString>(cr.headFieldName)) {
-        mgu(cr.recordType, MonoTypePtr(Record::make(lbl->value(), cr.headType, rtail->members())), u);
       }
     }
   }

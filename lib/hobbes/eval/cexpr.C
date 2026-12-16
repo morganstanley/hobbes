@@ -258,16 +258,34 @@ public:
 
       // store the variant value
       MonoTypePtr  valty = requireMonotype(v->value()->type());
+      auto byteOffset = [this](llvm::Value* base, unsigned int n) {
 #if LLVM_VERSION_MAJOR >= 18
-      llvm::Value* pp    = offset(builder(), charType(), p, vty->payloadOffset());
+        return offset(builder(), charType(), base, n);
 #else
-      llvm::Value* pp    = offset(builder(), p, vty->payloadOffset());
+        return offset(builder(), base, n);
 #endif
+      };
+      llvm::Value* pp = byteOffset(p, vty->payloadOffset());
 
-      if (isLargeType(valty)) {
-        memCopy(builder(), pp, 8, tv, 8, sizeOf(valty));
-      } else if (isUnit(valty)) {
+      // A variant is copied whole, as a value and into files, but has bytes that this constructor
+      // doesn't use: any padding between the tag and the payload, and whatever a larger payload of
+      // another constructor would take. The memory is recycled, so clear those bytes rather than have
+      // what was there before go along with the copies.
+      const unsigned int tagEnd     = sizeof(int);
+      const unsigned int payloadEnd = vty->payloadOffset() + sizeOf(valty);
+      if (vty->payloadOffset() > tagEnd) {
+        memZero(builder(), byteOffset(p, tagEnd), 4, vty->payloadOffset() - tagEnd);
+      }
+      if (sizeOf(mvty) > payloadEnd) {
+        memZero(builder(), byteOffset(p, payloadEnd), 1, sizeOf(mvty) - payloadEnd);
+      }
+
+      if (isUnit(valty)) {
         // don't store unit values
+        // (asked first: a record of units or an array of no length is 'large' by its type,
+        //  but it is a unit too, and there is no address to copy it from)
+      } else if (isLargeType(valty)) {
+        memCopy(builder(), pp, 8, tv, 8, sizeOf(valty));
       } else {
         // store data for this case inline in the variant
         // (functions should be stored as pointers)
@@ -773,6 +791,14 @@ private:
         if (f->value() == "saelem" && ap->args().size() == 2) {
           llvm::Value* ar = compile(ap->args()[0]);
           llvm::Value* i  = compile(ap->args()[1]);
+
+          // an array of no size is a unit: there is no address to index from (nor a valid index),
+          // but code that is written for arrays of any length still has to compile
+          if (isUnit(requireMonotype(ap->args()[0]->type()))) {
+            return withContext([&](auto&) -> llvm::Value* {
+              return llvm::Constant::getNullValue(ptrType(toLLVM(requireMonotype(ap->type()), true)));
+            });
+          }
 
 #if LLVM_VERSION_MAJOR >= 18
           {

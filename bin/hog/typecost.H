@@ -43,9 +43,16 @@ namespace hog {
 // for all of them.
 //
 // The body of a type function is charged for each distinct application of it.
+//
+// A compressed series also has a model of its values, which is allocated with
+// the session: about 2KB in memory and 4KB in the log file for each byte that the
+// type has as it is written out (an array counts as its length and one element).
+// What a type has many of counts each time here, since each gets a model. That is
+// charged at one unit for four of those bytes, so the default limit is also one
+// of some 80,000 modelled bytes, or 160MB of memory.
 class CompileCost {
 public:
-  explicit CompileCost(uint64_t limit = defaultMaxSessionCost) : total(0), statements(0), limit(limit) { }
+  explicit CompileCost(uint64_t limit = defaultMaxSessionCost, bool compressed = false) : total(0), statements(0), limit(limit), compressed(compressed) { }
 
   // start on a statement whose type has a description of 'n' bytes, or throw
   // std::runtime_error (asked before that is decoded, as it is work too)
@@ -59,6 +66,7 @@ private:
   uint64_t total;
   uint64_t statements;
   uint64_t limit;
+  bool     compressed;
 
   // what has been charged for, and how deep each part nests. This keeps the types
   // it has, so that another can't be made at the address of one that is gone

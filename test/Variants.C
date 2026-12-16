@@ -1,5 +1,7 @@
 
 #include <hobbes/hobbes.H>
+#include <algorithm>
+#include <cstring>
 #include "test.H"
 
 using namespace hobbes;
@@ -352,4 +354,44 @@ TEST(Variants, ResetReplacesThePayloadOrChangesNothing) {
   EXPECT_EQ(var.unsafeTag(), uint32_t(2));
   var.unsafeReset(1);
   EXPECT_TRUE(var.get<std::string>() != nullptr);
+}
+
+// a payload of no size is a unit, with no address to copy it from, though by its
+// type (a record, a fixed-length array) it looks like one that is copied
+TEST(Variants, PayloadsOfNoSize) {
+  cc vc;
+  for (const char* e : {"|1=newPrim()::(()*())|::(()+(()*()))",
+                        "\\f.(|1=f(0)|::(()+(()*())))",
+                        "|1=newPrim()::{x:(),y:()}|::(()+{x:(),y:()})",
+                        "|1=newPrim()::[:int|0:]|::(()+[:int|0:])",
+                        "|1=newPrim()::[:()|3:]|::(()+[:()|3:])"}) {
+    EXPECT_EQ(vc.verifyCodeForExpr(vc.readExpr(e)), std::string());
+  }
+  // the constructor is still recorded, and matched
+  EXPECT_EQ(vc.compileFn<int()>("case (|1=newPrim()::(()*())|::(()+(()*()))) of |0:_=0,1:_=1|")(), 1);
+  EXPECT_EQ(vc.compileFn<int()>("(\\f.case (|1=f(0)|::(()+{x:(),y:()})) of |0:_=0,1:_=1|)(\\_.newPrim())")(), 1);
+  EXPECT_EQ(vc.compileFn<long()>("case (|1=newPrim()::[:int|0:]|::(()+[:int|0:])) of |0:_=-1L,1:xs=salength(xs)|")(), 0L);
+}
+
+// variants are copied whole, into files as well, so the bytes that a constructor
+// doesn't use must not be whatever was in the recycled memory before
+TEST(Variants, BytesThatAConstructorDoesNotUseAreCleared) {
+  auto unusedBytes = [](const std::string& expr, size_t size, const std::vector<std::pair<size_t, size_t>>& used) {
+    auto f = c().compileFn<const array<char>*(int)>("x", "unsafeCast(" + expr + ")");
+    resetMemoryPool();
+    memset(memalloc(16384, 8), 0xff, 16384);
+    resetMemoryPool();
+    const auto* v = reinterpret_cast<const uint8_t*>(f(1));
+    size_t n = 0;
+    for (size_t i = 0; i < size; ++i) {
+      if (v[i] != 0 && std::none_of(used.begin(), used.end(), [i](const std::pair<size_t, size_t>& u) { return i >= u.first && i < u.second; })) {
+        ++n;
+      }
+    }
+    resetMemoryPool();
+    return n;
+  };
+  EXPECT_EQ(unusedBytes("(if (x == 0) then |1=newPrimZ()| else |0=()|)::(()+[:char|64:])", 68, {{0, 4}}), size_t{0});
+  EXPECT_EQ(unusedBytes("(if (x == 0) then |0=()| else |1=convert(x)|)::(()+long)",         16, {{0, 4}, {8, 16}}), size_t{0});
+  EXPECT_EQ(unusedBytes("(if (x == 0) then |0=1L| else |1=x|)::(long+int)",                 16, {{0, 4}, {8, 12}}), size_t{0});
 }

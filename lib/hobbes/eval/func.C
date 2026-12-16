@@ -472,6 +472,16 @@ class saelem : public op {
       return cvalue(true);
     }
 
+    // an array of no size is a unit: there is no address to index from (nor a valid index),
+    // but code that is written for arrays of any length still has to compile
+    if (isUnit(tys[0])) {
+      c->compile(es[0]);
+      c->compile(es[1]);
+      return withContext([&](auto&) -> llvm::Value* {
+        return llvm::Constant::getNullValue(toLLVM(rty, true));
+      });
+    }
+
     return withContext([&](auto&) -> llvm::Value* {
 #if LLVM_VERSION_MAJOR >= 18
       // For GEP element type, don't wrap in pointer (which becomes opaque 'ptr' = 8-byte stride).
@@ -516,6 +526,13 @@ class saacopy : public op {
     llvm::Value* farr = c->compile(es[0]);
 
     llvm::Value* varr = c->compile(es[1]);
+
+    // (an array of no size is a unit, with no address to copy to)
+    if (isUnit(tys[0])) {
+      c->compile(es[2]);
+      return cvalue(true);
+    }
+
     withContext([&](auto&) {
 #if LLVM_VERSION_MAJOR >= 18
       llvm::Value* vard = structOffset(c->builder(), varArrayType(boolType()), varr, 1); // get the var-length array's 'data' pointer
