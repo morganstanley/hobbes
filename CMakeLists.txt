@@ -249,6 +249,13 @@ if(BUILD_TESTING)
   add_executable(mock-proc test/mocks/proc.C)
   add_executable(hobbes-test ${test_files})
   target_link_libraries(hobbes-test PRIVATE hobbes hog-core)
+  # the tests use std::filesystem, which GCC 8 keeps in a library of its own
+  # (libstdc++fs). Without it they link to the std::filesystem of the newer
+  # libstdc++.so that the system has, whose layout of a path is not GCC 8's,
+  # and crash taking one apart.
+  if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 9.1)
+    target_link_libraries(hobbes-test PRIVATE stdc++fs)
+  endif()
   # One ctest test per test group, each in a process of its own, rather than one
   # test that runs every group in a single process.
   #
