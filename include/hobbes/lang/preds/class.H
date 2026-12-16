@@ -74,6 +74,12 @@ public:
 public:
   const TCInstances& instances() const;
   bool hasGroundInstanceAt(const MonoTypes&) const;
+
+  // let go of what this class remembers about the types it has been asked
+  // about (and so of those types): it derives any of it again when asked.
+  // Does nothing while a resolution is in progress on this thread.
+  // Call it with the compiler lock held (see cc::forgetResolutions).
+  void releaseResolutions() const;
   const TCInstanceFns& instanceFns() const;
 private:
   friend class TCInstanceFn;

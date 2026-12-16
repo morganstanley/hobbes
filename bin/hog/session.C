@@ -1,4 +1,6 @@
+#include <algorithm>
 #include <atomic>
+#include <condition_variable>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -8,6 +10,7 @@
 #include <glob.h>
 
 #include <hobbes/db/storeerrors.H>
+#include <hobbes/eval/hlock.H>
 #include <hobbes/util/perf.H>
 #include <hobbes/util/str.H>
 #include <hobbes/fregion.H>
@@ -374,9 +377,30 @@ ProcessTxnF initStorageSession(const std::shared_ptr<Session>& s, const std::str
   static std::mutex initMtx; // make sure that only one thread initializes at a time
   std::lock_guard<std::mutex> lk(initMtx);
 
+  // types are read through plain pointers here and in what this calls, outside
+  // of any compile, and another connection may be about to compact the type
+  // memo (see compactMTypeMemory)
+  hlock compiling;
+
   checkStatements(stmts);
 
   cc* c = loggerCompiler();
+
+  // this compiler serves every session and is never destroyed. If this one is
+  // refused, don't have the type classes hold on to the types it declared
+  struct ForgetUnlessReady {
+    cc*  c;
+    bool ready;
+    ~ForgetUnlessReady() { if (!this->ready) { this->c->forgetResolutions(); } }
+  } resolutions{c, false};
+
+  // a type that can't be stored is mostly found out here, for every statement
+  // before anything is bound or compiled for one of them, since all of that
+  // stays in this compiler. (What type classes generate to store a type they
+  // accept stays too, and keeps that type, if a later statement is refused.)
+  for (const auto& stmt : stmts) {
+    StoredSeries::seriesTypeDesc(sm, c, decode(stmt.type), 10000);
+  }
 
   FileAllocMethod sfileTxn(dirPfx, cm, stmts, sm);
   s->db = sfileTxn.file();
@@ -394,14 +418,14 @@ ProcessTxnF initStorageSession(const std::shared_ptr<Session>& s, const std::str
       s->writeFns.resize(stmt.id + 1);
     }
 
-    auto *ss = new StoredSeries(c, s->db, stmt.name, pty, 10000, sm);
+    auto ss = std::make_unique<StoredSeries>(c, s->db, stmt.name, pty, 10000, sm);
     std::string writefn = "write_" + str::from(hobbes::time()) + "_" + stmt.name;
     ss->bindAs(c, writefn);
 
-    s->streams[stmt.id]  = ss;
     s->writeFns[stmt.id] = c->compileFn<void(storage::Transaction*)>("txn", "either(hstoreRead(txn), (), " + writefn + ")");
 
     txnEntries.push_back(Variant::Member(stmt.name, fileRefTy(ss->storageType()), stmt.id));
+    s->streams[stmt.id] = ss.release();
   }
 
   if (sm != hobbes::StoredSeries::Compressed) {
@@ -437,6 +461,7 @@ ProcessTxnF initStorageSession(const std::shared_ptr<Session>& s, const std::str
   // now our file is fully prepared, make note of the final filename
   std::string fpath = sfileTxn.ready();
   s->ownsDB = true;
+  resolutions.ready = true;
   out << "finished preparing statements, writing data to '" << fpath << "'" << std::endl;
 
   // and now we can write transactions to this prepared state
@@ -507,6 +532,7 @@ class SessionGroup {
 public:
   virtual ~SessionGroup() = default;
   virtual ProcessTxnF appendStorageSession(const std::string& dirPfx, hobbes::storage::PipeQOS qos, hobbes::storage::CommitMethod cm, const hobbes::storage::statements& stmts) = 0;
+  virtual bool hasSessionReadyFor(const hobbes::storage::statements& stmts) = 0;
 };
 
 class ConsolidateGroup : public SessionGroup {
@@ -515,8 +541,12 @@ public:
   }
 
   ProcessTxnF appendStorageSession(const std::string& dirPfx, hobbes::storage::PipeQOS qos, hobbes::storage::CommitMethod cm, const hobbes::storage::statements& stmts) override {
-    std::lock_guard<std::mutex> slock(this->m);
     return csfn(session(dirPfx, qos, cm, stmts));
+  }
+
+  bool hasSessionReadyFor(const hobbes::storage::statements& stmts) override {
+    std::lock_guard<std::mutex> slock(this->m);
+    return std::any_of(this->sessions.begin(), this->sessions.end(), [&stmts](const std::unique_ptr<CSession>& cs) { return cs->ready && sameLogSpace(stmts, cs->stmts); });
   }
 private:
   struct CSession {
@@ -528,29 +558,74 @@ private:
     std::mutex                    sm;
     ProcessTxnF                   sproc;
     std::atomic<bool>             failed{false}; // has storing a transaction thrown?
+    bool                          ready = false; // are 's' and 'sproc' set? (guarded by the group's 'm')
   };
   std::vector<std::unique_ptr<CSession>> sessions;
-  std::mutex m;
-  hobbes::StoredSeries::StorageMode sm;
+  std::mutex                             m;
+  std::condition_variable                prepared; // a session became ready, or was dropped
 
-  // find the session for a connection, or start one (the caller holds 'm')
-  CSession* session(const std::string& dirPfx, hobbes::storage::PipeQOS qos, hobbes::storage::CommitMethod cm, const hobbes::storage::statements& stmts) {
+  // the session that a connection with this description should have, if there
+  // is one (with 'm' held)
+  CSession* find(const std::string& dirPfx, hobbes::storage::CommitMethod cm, const hobbes::storage::statements& stmts) const {
     for (const auto& cs : this->sessions) {
       // (a session that has failed is finished: this connection starts a new one, with a new file)
       if (!cs->failed && dirPfx == cs->dirPfx && cm == cs->cm && sameLogSpace(stmts, cs->stmts)) {
         return cs.get();
       }
     }
+    return nullptr;
+  }
 
-    auto cs = std::make_unique<CSession>();
-    cs->dirPfx = dirPfx;
-    cs->qos    = qos;
-    cs->cm     = cm;
-    cs->stmts  = stmts;
-    cs->s      = std::make_shared<Session>();
-    cs->sproc  = initStorageSession<AppendFirstMatchingFile>(cs->s, dirPfx, qos, cm, stmts, this->sm);
-    this->sessions.push_back(std::move(cs));
-    return this->sessions.back().get();
+  hobbes::StoredSeries::StorageMode sm;
+
+  // find the session for a connection, or prepare one (with 'm' not held: this
+  // can wait for another connection to prepare it, and locks 'm' itself)
+  CSession* session(const std::string& dirPfx, hobbes::storage::PipeQOS qos, hobbes::storage::CommitMethod cm, const hobbes::storage::statements& stmts) {
+    CSession* session = nullptr;
+    {
+      std::unique_lock<std::mutex> slock(this->m);
+      while (CSession* cs = find(dirPfx, cm, stmts)) {
+        if (cs->ready) {
+          return cs;
+        }
+        // another connection is preparing this session: wait for that, then
+        // look again, since it may have failed and be gone
+        this->prepared.wait(slock);
+      }
+
+      // preparing a session compiles code for its types, which can take a
+      // while. The group isn't locked for that, so that a connection can join
+      // a session that is ready; the session is entered first, so that a
+      // connection that needs the same one doesn't start a second
+      auto cs = std::make_unique<CSession>();
+      cs->dirPfx = dirPfx;
+      cs->qos    = qos;
+      cs->cm     = cm;
+      cs->stmts  = stmts;
+      session    = cs.get();
+      this->sessions.push_back(std::move(cs));
+    }
+
+    // (after the failed session and what it holds are gone, if it fails)
+    CompactMTypeMemoryAtExit compactAfter;
+    try {
+      auto s     = std::make_shared<Session>();
+      auto sproc = initStorageSession<AppendFirstMatchingFile>(s, dirPfx, qos, cm, stmts, this->sm);
+
+      std::lock_guard<std::mutex> slock(this->m);
+      session->s     = std::move(s);
+      session->sproc = std::move(sproc);
+      session->ready = true;
+    } catch (...) {
+      {
+        std::lock_guard<std::mutex> slock(this->m);
+        this->sessions.erase(std::find_if(this->sessions.begin(), this->sessions.end(), [session](const std::unique_ptr<CSession>& cs) { return cs.get() == session; }));
+      }
+      this->prepared.notify_all();
+      throw;
+    }
+    this->prepared.notify_all();
+    return session;
   }
 
   // A connection joins a session when it would be given that session's file,
@@ -592,10 +667,7 @@ private:
         // ended the session that this one had just been given.)
         while (cs->failed) {
           slock.unlock();
-          {
-            std::lock_guard<std::mutex> glock(this->m);
-            cs = session(cs->dirPfx, cs->qos, cs->cm, cs->stmts);
-          }
+          cs = session(cs->dirPfx, cs->qos, cs->cm, cs->stmts);
           slock = std::unique_lock<std::mutex>(cs->sm);
         }
         try {
@@ -614,9 +686,13 @@ public:
   }
 
   ProcessTxnF appendStorageSession(const std::string& dirPfx, hobbes::storage::PipeQOS qos, hobbes::storage::CommitMethod cm, const hobbes::storage::statements& stmts) override {
+    CompactMTypeMemoryAtExit compactAfter; // (after 's' is gone, if this fails)
     auto s = std::make_shared<Session>();
     return initStorageSession<AllocFreshFile>(s, dirPfx, qos, cm, stmts, this->sm);
   }
+
+  // (each connection has a session of its own)
+  bool hasSessionReadyFor(const hobbes::storage::statements&) override { return false; }
 private:
   hobbes::StoredSeries::StorageMode sm;
 };
@@ -635,6 +711,10 @@ void destroySessionGroup(SessionGroup* sg) {
 
 ProcessTxnF appendStorageSession(SessionGroup* sg, const std::string& dirPfx, hobbes::storage::PipeQOS qos, hobbes::storage::CommitMethod cm, const hobbes::storage::statements& stmts) {
   return sg->appendStorageSession(dirPfx, qos, cm, stmts);
+}
+
+bool hasSessionReadyFor(SessionGroup* sg, const hobbes::storage::statements& stmts) {
+  return sg->hasSessionReadyFor(stmts);
 }
 
 }
