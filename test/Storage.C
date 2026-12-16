@@ -2618,6 +2618,311 @@ TEST(Storage, CSeriesRejectsEnumTagsOutsideModel) {
   }
 }
 
+// three names don't fill a whole number of bits, so the encoder nearly always
+// owes something for the last few of them that it has not written yet
+DEFINE_ENUM(
+  TailColor,
+  (Red),
+  (Green),
+  (Blue)
+);
+DEFINE_STRUCT(
+  TailRow,
+  (TailColor, c)
+);
+DEFINE_STRUCT(
+  TailWideRow,
+  (TailColor, c),
+  (int,       x)
+);
+
+static uint32_t tailMix(uint32_t i) {
+  i = (i ^ (i >> 15)) * 0x2c1b3c6dU;
+  i = (i ^ (i >> 12)) * 0x297a2d39U;
+  return i ^ (i >> 15);
+}
+static void tailRow(uint32_t i, TailRow* r) {
+  r->c = static_cast<TailColor::Enum>(tailMix(i) % 3);
+}
+static void tailRow(uint32_t i, TailWideRow* r) {
+  r->c = static_cast<TailColor::Enum>(tailMix(i) % 3);
+  r->x = (tailMix(i) % 10 < 9) ? 7 : static_cast<int>(tailMix(i));
+}
+static bool operator==(const TailRow& a, const TailRow& b) { return a.c == b.c; }
+static bool operator==(const TailWideRow& a, const TailWideRow& b) { return a.c == b.c && a.x == b.x; }
+
+// record rows one at a time, and after each one check that everything recorded so far can be read
+// out of the file, by another cc and by fregion::creader, whatever the fill of the current batch
+//
+// 'withWriter' is called with a function to call with the 'record' function of an open writer:
+// the writer is closed and the series resumed by another one every 'resumeEvery' rows
+template <typename Row, typename WithWriter>
+  static void checkPartialBatches(const std::string& fname, uint32_t checkFrom, uint32_t rows, uint32_t resumeEvery, const WithWriter& withWriter) {
+    hobbes::cc rc;
+    const hobbes::array<Row>* (*readFrom)(long) = nullptr;
+
+    uint32_t i = 0;
+    while (i < rows) {
+      withWriter([&](const std::function<void(const Row&)>& record) {
+        for (uint32_t n = 0; i < rows && (i < checkFrom || n < resumeEvery); ++n) {
+          Row r;
+          tailRow(i++, &r);
+          record(r);
+          if (i <= checkFrom) {
+            continue;
+          }
+
+          if (readFrom == nullptr) {
+            rc.define("cf", "inputFile :: (LoadFile \"" + fname + "\" w) => w");
+            readFrom = rc.compileFn<const hobbes::array<Row>*(long)>("i", "cf.xs[i:]");
+          }
+          const auto* rs = readFrom(static_cast<long>(checkFrom));
+          EXPECT_EQ(rs->size, static_cast<size_t>(i - checkFrom));
+          for (uint32_t k = checkFrom; k < i; ++k) {
+            Row expected;
+            tailRow(k, &expected);
+            EXPECT_TRUE(rs->data[k - checkFrom] == expected);
+          }
+          hobbes::resetMemoryPool();
+
+          hobbes::fregion::creader cr(fname);
+          auto&    crs = cr.series<Row>("xs");
+          uint32_t k   = 0;
+          Row      actual;
+          while (crs.next(&actual)) {
+            Row expected;
+            tailRow(k++, &expected);
+            EXPECT_TRUE(actual == expected);
+          }
+          EXPECT_EQ(k, i);
+        }
+      });
+    }
+  }
+
+template <typename Row>
+  static void checkPartialBatchesByWriter(uint32_t batchSize, uint32_t checkFrom, uint32_t rows, uint32_t resumeEvery) {
+    using Record = std::function<void(const Row&)>;
+
+    std::string fname = mkFName();
+    try {
+      checkPartialBatches<Row>(fname, checkFrom, rows, resumeEvery, [&](const std::function<void(const Record&)>& use) {
+        writer f(fname);
+        series<Row> xs(&c(), &f, "xs", batchSize, StoredSeries::Compressed);
+        use([&](const Row& r) { xs(r); });
+      });
+      unlink(fname.c_str());
+
+      checkPartialBatches<Row>(fname, checkFrom, rows, resumeEvery, [&](const std::function<void(const Record&)>& use) {
+        hobbes::fregion::cwriter w(fname);
+        auto& xs = w.series<Row>("xs", batchSize);
+        use([&](const Row& r) { xs(r); });
+      });
+      unlink(fname.c_str());
+    } catch (...) {
+      unlink(fname.c_str());
+      throw;
+    }
+  }
+
+TEST(Storage, CompressedPartialBatchesAreReadInFull) {
+  // a few rows in a batch that never fills
+  checkPartialBatchesByWriter<TailRow>(100000, 0, 100, 100);
+  checkPartialBatchesByWriter<TailWideRow>(100000, 0, 50, 50);
+}
+
+TEST(Storage, CompressedPartialBatchesAreReadInFullAfterResuming) {
+  // the writer is closed and the series resumed, inside of a batch and at its edges
+  checkPartialBatchesByWriter<TailRow>(10, 0, 64, 1);
+  checkPartialBatchesByWriter<TailRow>(1000, 0, 100, 7);
+}
+
+TEST(Storage, CompressedPartialBatchesAreReadInFullOnceModelsAdapt) {
+  // a model starts to code common values in much less than a bit once it has counted enough symbols
+  // (the first batch is for it to do that in, and the second is the one left partly full)
+  checkPartialBatchesByWriter<TailWideRow>(16384, 16384, 16384 + 200, 50);
+}
+
+TEST(Storage, CompressedPendingBitsAreReadUpToALimit) {
+  using namespace hobbes::fregion;
+
+  std::string fname = mkFName();
+  try {
+    imagefile* f = openFile(fname, false);
+
+    // the middle half of the encoder's range leaves it undecided, so each of these adds a bit that the encoder owes
+    // the decoder can read them all from the stored encoder state, and knows that there is nothing after them
+    for (uint32_t undecided : {0U, 1U, 17U, 1000U, crbitstream::maxPendingBits}) {
+      cwbitstream w(f);
+      w.initFresh(0, 0);
+      w.write(3, 4, 4);
+      for (uint32_t i = 0; i < undecided; ++i) { w.write(1, 3, 4); }
+      EXPECT_EQ(w.buffer->roll, undecided);
+
+      crbitstream r(f);
+      r.reset(w.buffer);
+      EXPECT_FALSE(r.pastEnd());
+      EXPECT_EQ(r.svalue(4), arithn::code(3));
+      r.shift(3, 4, 4);
+
+      bool ok = true;
+      for (uint32_t i = 0; i < undecided; ++i) { auto s = r.svalue(4); ok = !r.pastEnd() && (s == 1 || s == 2) && ok; r.shift(1, 3, 4); }
+      EXPECT_TRUE(ok);
+      EXPECT_EQ(r.bitsLeft(), size_t(0));
+      r.getbit();
+      EXPECT_TRUE(r.pastEnd());
+    }
+
+    // a batch that claims to be owed more than that isn't believed
+    cwbitstream w(f);
+    w.initFresh(0, 0);
+    w.write(3, 4, 4);
+    w.buffer->roll = crbitstream::maxPendingBits + 1;
+
+    crbitstream r(f);
+    r.reset(w.buffer);
+    EXPECT_EQ(r.svalue(4), arithn::code(3));
+    r.shift(3, 4, 4);
+    EXPECT_EQ(r.bitsLeft(), size_t(0));
+
+    closeFile(f);
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
+}
+
+TEST(Storage, CompressedPartialBatchesAreReadInFullAcrossSegments) {
+  // three names take about 1.6 bits, so the first bit segment of a batch is full after about 20,600 rows
+  const uint32_t from = 20500, to = 20800;
+
+  std::string fname = mkFName();
+  try {
+    auto segments = [&]() {
+      uint64_t seg = readBatchField<uint64_t>(fname, static_cast<long>(firstCBatchRef(fname, "xs")), offsetof(hobbes::fregion::cbatch, headBitBuffer));
+      size_t   n   = 0;
+      for (; seg != 0; ++n) {
+        seg = readBatchField<uint64_t>(fname, static_cast<long>(seg), offsetof(hobbes::fregion::cbatchseg, nextRef));
+      }
+      return n;
+    };
+    hobbes::fregion::cwriter w(fname);
+    auto& xs = w.series<TailRow>("xs", 100000);
+    for (uint32_t i = 0; i < to; ++i) {
+      if (i == from) { EXPECT_EQ(segments(), size_t(1)); }
+      TailRow r;
+      tailRow(i, &r);
+      xs(r);
+    }
+    EXPECT_EQ(segments(), size_t(2));
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
+
+  checkPartialBatchesByWriter<TailRow>(100000, from, to, 100);
+}
+
+TEST(Storage, CompressedReadersFollowAWriterInTheirBatch) {
+  std::string fname = mkFName();
+  try {
+    // a reader takes bits ahead of the value that it's decoding, and so ahead of what the writer has put:
+    // when the writer goes on, the reader has to continue from the bits that were really put there
+    hobbes::fregion::cwriter w(fname);
+    auto& ws = w.series<TailRow>("xs", 100000);
+    uint32_t written = 0;
+    auto record = [&]() { TailRow r; tailRow(written++, &r); ws(r); };
+    record();
+
+    hobbes::fregion::creader r(fname);
+    auto& rs = r.series<TailRow>("xs");
+    for (uint32_t k = 0; k < 50000; ++k) { // (a few segments)
+      for (uint32_t n = 1 + (tailMix(k) % 3); n > 0 && written < k + 20; --n) {
+        record();
+      }
+      if (written < k + 2) {
+        record();
+      }
+
+      TailRow expected, actual;
+      tailRow(k, &expected);
+      EXPECT_TRUE(rs.next(&actual));
+      EXPECT_TRUE(actual == expected);
+    }
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
+}
+
+TEST(Storage, CompressedReadersKeepUpWithAConcurrentWriter) {
+  // a reader takes no lock, so it can look at a batch between any two stores of the writer
+  // (it can read every value that the writer has counted by then)
+  const uint32_t values = 100000;
+  auto value = [](uint32_t i) { return static_cast<uint8_t>(tailMix(i)); };
+
+  for (int trial = 0; trial < 6; ++trial) {
+    std::string fname = mkFName();
+    std::atomic<bool>     stop{false};
+    std::atomic<uint32_t> counted{0};
+    std::thread           writing;
+    try {
+      {
+        hobbes::fregion::cwriter w(fname);
+        w.series<uint8_t>("xs", 1000000)(value(0));
+      }
+      counted = 1;
+      writing = std::thread([&]() {
+        try {
+          hobbes::fregion::cwriter w(fname);
+          auto& xs = w.series<uint8_t>("xs", 1000000);
+          for (uint32_t i = 1; i < values && !stop; ++i) {
+            xs(value(i));
+            counted.store(i + 1, std::memory_order_release);
+
+            // (slow enough for the readers to be looking at the end of the batch most of the time)
+            for (volatile int pause = 0; pause < 100; pause = pause + 1) { }
+          }
+        } catch (std::exception&) {
+        }
+        stop = true;
+      });
+
+      // one reader stays with the writer, and others start while it's at work
+      hobbes::fregion::creader follower(fname);
+      auto& fs = follower.series<uint8_t>("xs");
+      uint32_t k = 0;
+      while (!stop || k < counted) {
+        uint8_t actual = 0;
+        for (uint32_t upto = counted.load(std::memory_order_acquire); k < upto; ++k) {
+          EXPECT_TRUE(fs.next(&actual));
+          EXPECT_EQ(actual, value(k));
+        }
+
+        uint32_t atLeast = counted.load(std::memory_order_acquire);
+        hobbes::fregion::creader r(fname);
+        auto&    xs = r.series<uint8_t>("xs");
+        uint32_t n  = 0;
+        for (; xs.next(&actual); ++n) {
+          EXPECT_EQ(actual, value(n));
+        }
+        EXPECT_TRUE(n >= atLeast);
+      }
+      writing.join();
+      EXPECT_EQ(k, values);
+      unlink(fname.c_str());
+    } catch (...) {
+      stop = true;
+      if (writing.joinable()) { writing.join(); }
+      unlink(fname.c_str());
+      throw;
+    }
+  }
+}
+
 // disable inotify tests due to travis-ci/docker bug that breaks it
 // this code does actually work on Linux outside of travis-ci
 #ifndef BUILD_LINUX
@@ -2963,13 +3268,171 @@ TEST(Storage, CFRegion_FailedWriteKeepsEncoderState) {
       EXPECT_EQ(w.buffer->low,  arithn::code(0));
       EXPECT_EQ(w.buffer->high, arithn::cmax);
       EXPECT_EQ(w.buffer->roll, uint32_t(0));
+
+      // with none of the bits of the symbol that failed put either
+      EXPECT_EQ(w.buffer->bitIndex, uint32_t(csegm::maxBits - 2));
     }
 
-    // with space again, encoding carries on in a new segment
+    // with space again, encoding carries on (to a new segment)
+    w.write(3, 4, 4);
+    EXPECT_EQ(w.buffer->bitIndex, uint32_t(0));
     w.write(3, 4, 4);
     EXPECT_EQ(w.buffer->bitIndex, uint32_t(2));
     EXPECT_EQ(w.buffer->low,  arithn::code(0));
     EXPECT_EQ(w.buffer->high, arithn::cmax);
+
+    closeFile(f);
+    unlink(fname.c_str());
+  } catch (...) {
+    if (f != nullptr) { closeFile(f); }
+    unlink(fname.c_str());
+    throw;
+  }
+}
+
+// a writer that runs out of space in the middle of a batch leaves a batch that
+// can be read up to the last value counted, and can go on from there later
+TEST(Storage, CFRegion_FailedWriteKeepsCountedValues) {
+  using namespace hobbes::fregion;
+  using C = compress<uint8_t>;
+
+  std::string fname = mkFName();
+  imagefile* f = nullptr;
+  try {
+    f = openFile(fname, false);
+
+    for (uint32_t trial = 0; trial < 40; ++trial) {
+      // (few enough values that the model has seen all of them by the time that it's used,
+      //  so that each is one symbol)
+      auto value = [&](uint32_t i) { return static_cast<uint8_t>(tailMix(i + trial*100000) % (3 + 2*trial)); };
+
+      C::PModel pm;
+      C::CModel cm;
+      memset(reinterpret_cast<void*>(&pm), 0, sizeof(pm));
+      C::init(pm, &cm);
+
+      cwbitstream w(f);
+      w.initFresh(0, 0);
+      uint32_t n = 0;
+      auto record = [&]() { C::write(&w, &pm, &cm, value(n)); ++w.buffer->count; ++n; };
+      while (n < 17000 || w.buffer->bitIndex + 200 >= csegm::maxBits) {
+        record();
+      }
+
+      bool failed = false;
+      {
+        NoSpaceLeftIn full(f);
+        try {
+          while (n < 200000) { record(); }
+        } catch (std::exception&) {
+          failed = true;
+        }
+      }
+      EXPECT_TRUE(failed);
+
+      auto readBack = [&]() {
+        C::PModel rpm;
+        C::CModel rcm;
+        memset(reinterpret_cast<void*>(&rpm), 0, sizeof(rpm));
+        C::init(rpm, &rcm);
+
+        crbitstream r(f);
+        r.reset(w.buffer);
+        bool ok = true;
+        for (uint32_t i = 0; i < n && ok; ++i) {
+          uint8_t x = 0;
+          ok = !r.pastEnd();
+          C::read(&r, &rpm, &rcm, &x);
+          ok = ok && x == value(i);
+        }
+        return ok;
+      };
+      EXPECT_TRUE(readBack());
+      for (int i = 0; i < 100; ++i) { record(); }
+      EXPECT_TRUE(readBack());
+    }
+
+    closeFile(f);
+    unlink(fname.c_str());
+  } catch (...) {
+    if (f != nullptr) { closeFile(f); }
+    unlink(fname.c_str());
+    throw;
+  }
+}
+
+// a batch can be left with its last segment marked as full, which is also what
+// a reader sees of a writer that is about to link the next one
+TEST(Storage, CFRegion_ReadersWaitOnceForANewSegment) {
+  using namespace hobbes::fregion;
+
+  std::string fname = mkFName();
+  imagefile* f = nullptr;
+  try {
+    f = openFile(fname, false);
+
+    cwbitstream w(f);
+    w.initFresh(0, 0);
+    while (w.buffer->bitIndex < csegm::maxBits - 2) { w.write(3, 4, 4); }
+    w.buffer->count    = 1;
+    w.buffer->bitIndex = csegm::maxBits;
+
+    crbitstream r(f);
+    r.reset(w.buffer);
+    const size_t once = crbitstream::maxWaits - crbitstream::maxYields;
+    EXPECT_EQ(r.sleepsLeft, crbitstream::maxSleeps - once);
+
+    // it waited for long enough, and doesn't wait for the same thing again
+    for (int i = 0; i < 100; ++i) { r.bitLimit(true); }
+    EXPECT_EQ(r.sleepsLeft, crbitstream::maxSleeps - once);
+
+    // unless the writer goes on
+    w.buffer->count = 2;
+    r.bitLimit(true);
+    EXPECT_EQ(r.sleepsLeft, crbitstream::maxSleeps - 2*once);
+
+    // and it doesn't wait for any number of such batches
+    for (int i = 0; i < 100; ++i) { r.reset(w.buffer); }
+    EXPECT_EQ(r.sleepsLeft, size_t(0));
+
+    // reading past the end of the last batch stays inside of its segment
+    r.finish();
+    for (size_t i = 0; i < 2*csegm::maxBits; ++i) { r.getbit(); }
+    EXPECT_FALSE(r.getbit());
+    EXPECT_EQ(r.bitIndex, uint32_t(csegm::maxBits));
+
+    closeFile(f);
+    unlink(fname.c_str());
+  } catch (...) {
+    if (f != nullptr) { closeFile(f); }
+    unlink(fname.c_str());
+    throw;
+  }
+}
+
+// bits are put before the position after them is stored, so a writer that was
+// stopped between the two leaves bits that the next writer must not add to
+TEST(Storage, CFRegion_ResumingDropsUnpublishedBits) {
+  using namespace hobbes::fregion;
+
+  std::string fname = mkFName();
+  imagefile* f = nullptr;
+  try {
+    f = openFile(fname, false);
+
+    cwbitstream w(f);
+    uint64_t root = w.initFresh(0, 0);
+    for (int i = 0; i < 5; ++i) { w.write(3, 4, 4); }
+    EXPECT_EQ(w.buffer->bitIndex, uint32_t(10));
+    EXPECT_EQ(w.seg->bits[1], uint8_t(0x03));
+    w.seg->bits[1] = 0xFF;
+    w.seg->bits[2] = 0xFF;
+
+    cwbitstream w2(f);
+    w2.initFromRoot(root, 0);
+    EXPECT_EQ(w2.seg->bits[0], uint8_t(0xFF));
+    EXPECT_EQ(w2.seg->bits[1], uint8_t(0x03));
+    EXPECT_EQ(w2.seg->bits[2], uint8_t(0x00));
 
     closeFile(f);
     unlink(fname.c_str());
@@ -4908,6 +5371,22 @@ TEST(Storage, CorruptCompressedSeriesOffsetsAreRejected) {
       EXPECT_TRUE(rejectsWith(fname, batch2 + headBitBuffer, bad, resume));
     }
 
+    // batches and segments are read with atomic loads, and those fault on some machines if they're not aligned,
+    // so an offset inside of the file has to be refused as well if it isn't
+    const size_t segNext = offsetof(fregion::cbatchseg, nextRef);
+    size_t seg1 = readWord(fname, batch1 + headBitBuffer);
+    size_t seg2 = readWord(fname, batch2 + headBitBuffer);
+    for (uint64_t by : {1, 2, 4, 7}) {
+      EXPECT_TRUE(rejectsWith(fname, node1 + nodeBatch,      batch1 + by, read));
+      EXPECT_TRUE(rejectsWith(fname, batch1 + headBitBuffer, seg1 + by,   read));
+      EXPECT_TRUE(rejectsWith(fname, seg1 + segNext,         seg1 + by,   read));
+
+      EXPECT_TRUE(rejectsWith(fname, node2 + nodeBatch,      batch2 + by, resume));
+      EXPECT_TRUE(rejectsWith(fname, batch2 + headBitBuffer, seg2 + by,   resume));
+      EXPECT_TRUE(rejectsWith(fname, seg2 + segNext,         seg2 + by,   resume));
+    }
+    EXPECT_TRUE(!rejectsWith(fname, b.boffset, b.offset, read));
+
 #if !defined(__APPLE__)
     // a script reads the same file through lib/hobbes/db, and the same bits
     // (not on macOS: the refusal is thrown by a runtime function that JIT-compiled
@@ -4951,6 +5430,7 @@ TEST(Storage, CorruptCompressedSeriesOffsetsAreRejected) {
       EXPECT_TRUE(rejectsWith(fname, b.boffset, bad, resume));
       EXPECT_TRUE(rejectsWith(fname, batch + offsetof(fregion::cbatch, scratchModel), bad, resume));
     }
+    EXPECT_TRUE(rejectsWith(fname, node + sizeof(uint64_t), batch + 4, resume));
 
     unlink(fname.c_str());
   } catch (...) {

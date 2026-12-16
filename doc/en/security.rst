@@ -1150,10 +1150,12 @@ that the file has instead of by an offset check:
    * - Taken from the file
      - Bound
    * - Bits decoded from one batch
-     - The bits in the batch's segments plus the decoder's 16 bits of
-       lookahead. The stored write position counts only up to the size of a
-       segment, and the stored count of pending ("roll") bits is not used.
-       Reading stops there, whatever value count the batch stores.
+     - The bits in the batch's segments, plus the bits its encoder still owes
+       (the stored "roll"), plus the decoder's 16 bits of lookahead. The
+       stored write position counts only up to the size of a segment. The
+       owed bits are not in the file, so a batch may claim at most 32,704 of
+       them (one segment); a claim past that is ignored. Reading stops there,
+       whatever value count the batch stores.
    * - A decoded array or string length
      - 49,152 elements for each bit left in the batch (the most symbols the
        coder can fit in one bit), and never less than 1,000,000, because
@@ -1162,6 +1164,34 @@ that the file has instead of by an offset check:
        elements than there are bits left.
    * - A batch's stored value count, and the sum of them (``size``)
      - 49,152 values for each bit in the file
+
+The encoder puts its last few bits in a batch only when the batch is full. A
+reader doesn't need them: it reads every counted value whether or not the
+batch is full, and while a writer is adding to it. There is no lock. The
+writer stores the bits of a symbol first, then one position that takes them
+all in, and counts a value once its symbols are stored. If it runs out of
+space, the values already counted can still be read.
+
+There is one gap. Going on to a new segment takes a few stores, about once
+every 32,704 bits, and a reader that looks between them waits for the writer,
+but only for about 10 ms (a file can be left that way for good). If the
+writer is suspended for longer or killed at just that point, the values
+counted last can be misread.
+
+A writer that is killed part-way through a value leaves some of that value's
+symbols in the batch. The values counted before it can be read, but if the
+series is then resumed, what is recorded after it in the same batch is likely
+to be unreadable.
+
+A batch or segment offset that is not a multiple of 8 is refused, as no
+writer stores one and an atomic load from it can fault.
+
+This depends on the writer. A program built with an earlier version of
+``hobbes/cfregion.H`` stores these in another order, and its last counted
+values can be misread if they are read while it is recording, or if it ran out
+of space. (What it recorded is otherwise read correctly, full batch or not.) A
+``creader`` that misreads a value is wrong for the rest of that batch, so the
+series has to be opened again once that writer has moved on.
 
 These hold for ``cseq`` values read in Hobbes code and for
 ``hobbes::fregion::creader`` (which has no ``size``). What they do not bound:
