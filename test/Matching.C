@@ -360,6 +360,25 @@ TEST(Matching, Regex) {
                 "(match \"foobar\" with | 'f(?<fieldValue>o*)bar' -> length(fieldValue) | _ -> 0L) + "
                 "(fieldValue :: ({x:long}/\"x\"::long) => {x:long}->long)({x=4L})")(),
             6L);
+
+  // a capture group named like an overloaded function binds a local variable that hides it, and
+  // overload resolution has to leave that local alone (the capture is bound with 'slice' itself)
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char> *()>(
+                "match \"foobar\" with | 'f(?<slice>o*)bar' -> slice | _ -> \"???\"")()),
+            "oo");
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char> *()>(
+                "either('f(?<slice>o*)bar'(\"foobar\"),\"\",.slice)")()),
+            "oo");
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char> *()>(
+                "match \"foobar\" with | 'f(?<size>o*)(?<slice>b)ar' -> size ++ slice | _ -> \"???\"")()),
+            "oob");
+  // ... and the overloaded function itself is still resolved beside such a local
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char> *()>(
+                "(match \"foobar\" with | 'f(?<slice>o*)bar' -> slice | _ -> \"???\") ++ slice(\"xyz\", 1L, 3L)")()),
+            "ooyz");
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char> *()>(
+                "(\\slice.slice)(\"ab\") ++ slice(\"xyz\", 0L, 1L)")()),
+            "abx");
 }
 
 TEST(Matching, Support) {

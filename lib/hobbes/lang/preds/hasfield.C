@@ -3,7 +3,6 @@
 #include <hobbes/lang/expr.H>
 #include <hobbes/lang/typeinf.H>
 #include <hobbes/util/array.H>
-#include <algorithm>
 #include <unordered_map>
 
 #include <hobbes/lang/preds/hasfield/record.H>
@@ -117,7 +116,8 @@ void FieldVerifier::explain(const TEnvPtr&, const ConstraintPtr&, const ExprPtr&
 
 // rewrite 'fieldValue' at the constraints it stands for to the projections that they describe
 // (for several constraints, the first of them that a use states decides it, as it would if each were rewritten in turn)
-struct RewriteFnAccess : public switchExprTyFn {
+struct RewriteFnAccess : public switchExprTyFnScoped {
+  using switchExprTyFnScoped::with;
   // constraint -> (its place in the sequence, its field's name)
   using Field  = std::pair<size_t, std::string>;
   using Fields = std::unordered_map<ConstraintPtr, Field, ConstraintHash, ConstraintEq>;
@@ -153,62 +153,11 @@ struct RewriteFnAccess : public switchExprTyFn {
     return r;
   }
 
-  // a local binding of the name 'fieldValue' (a regex capture group can make one) hides the global
-  // function in its scope, so a use of the name there is the local variable and is left alone
-  mutable size_t hidden = 0;
-
-  struct Hide {
-    const RewriteFnAccess* r;
-    bool h;
-    Hide(const RewriteFnAccess* r, bool h) : r(r), h(h) { if (h) ++r->hidden; }
-    ~Hide() { if (this->h) --this->r->hidden; }
-    Hide(const Hide&) = delete;
-    Hide& operator=(const Hide&) = delete;
-  };
-  static bool binds(const std::string& n) { return n == FIELD_VALUE_FN; }
-  static bool binds(const str::seq& ns) { return std::find(ns.begin(), ns.end(), FIELD_VALUE_FN) != ns.end(); }
-
-  ExprPtr under(bool h, const ExprPtr& e) const {
-    Hide hide(this, h);
-    return switchOf(e, *this);
-  }
-
-  ExprPtr with(const Let* v) const override {
-    return wrapWithTy(v->type(), new Let(v->var(), switchOf(v->varExpr(), *this), under(binds(v->var()), v->bodyExpr()), v->la()));
-  }
-
-  ExprPtr with(const LetRec* v) const override {
-    // every binding and the body are in the scope of all of the names bound
-    Hide hide(this, binds(v->varNames()));
-    LetRec::Bindings bs;
-    for (const auto& b : v->bindings()) {
-      bs.push_back(LetRec::Binding(b.first, switchOf(b.second, *this)));
-    }
-    return wrapWithTy(v->type(), new LetRec(bs, switchOf(v->bodyExpr(), *this), v->la()));
-  }
-
-  ExprPtr with(const Fn* v) const override {
-    return wrapWithTy(v->type(), new Fn(v->varNames(), under(binds(v->varNames()), v->body()), v->la()));
-  }
-
-  ExprPtr with(const Case* v) const override {
-    Case::Bindings bs;
-    for (const auto& b : v->bindings()) {
-      bs.push_back(Case::Binding(b.selector, b.vname, under(binds(b.vname), b.exp)));
-    }
-    ExprPtr de = v->defaultExpr();
-    if (de.get() != nullptr) { de = switchOf(de, *this); }
-    return wrapWithTy(v->type(), new Case(switchOf(v->variant(), *this), bs, de, v->la()));
-  }
-
-  ExprPtr with(const Unpack* v) const override {
-    return wrapWithTy(v->type(), new Unpack(v->varName(), switchOf(v->package(), *this), under(binds(v->varName()), v->expr()), v->la()));
-  }
-
   ExprPtr with(const App* ap) const override {
-    if (ap->args().size() == 1 && this->hidden == 0) {
+    if (ap->args().size() == 1) {
       if (const Var* f = is<Var>(stripAssumpHead(ap->fn()))) {
-        if (f->value() == FIELD_VALUE_FN) {
+        // (a local of this name, such as a regex capture group can bind, is not the accessor)
+        if (f->value() == FIELD_VALUE_FN && !bound(FIELD_VALUE_FN)) {
           if (const auto* fd = fieldFor(ap->type(), f->type())) {
             ExprPtr r(new Proj(switchOf(ap->args()[0], *this), fd->second.second, ap->la()));
             r->type(ap->type());
@@ -221,7 +170,7 @@ struct RewriteFnAccess : public switchExprTyFn {
   }
 
   ExprPtr with(const Var* v) const override {
-    if (v->value() == FIELD_VALUE_FN && this->hidden == 0) {
+    if (v->value() == FIELD_VALUE_FN && !bound(FIELD_VALUE_FN)) {
       if (const auto* fd = fieldFor(v->type(), v->type())) {
         const Func* fty = is<Func>(v->type()->monoType());
         if (fty == nullptr || fty->parameters().size() != 1) {

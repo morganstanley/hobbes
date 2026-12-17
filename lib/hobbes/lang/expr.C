@@ -1648,6 +1648,58 @@ ExprPtr switchExprTyFn::with(const Switch* v) const {
   return wrapWithTy(v->type(), new Switch(switchOf(v->expr(), *this), switchOf(v->bindings(), *this), de, v->la()));
 }
 
+switchExprTyFnScoped::Bind::Bind(const switchExprTyFnScoped* f, const str::seq& vns) : f(f), vns(vns) {
+  for (const auto& vn : vns) { ++f->locals[vn]; }
+}
+switchExprTyFnScoped::Bind::~Bind() {
+  for (const auto& vn : this->vns) {
+    auto l = this->f->locals.find(vn);
+    if (--l->second == 0) { this->f->locals.erase(l); }
+  }
+}
+
+bool switchExprTyFnScoped::bound(const std::string& vn) const {
+  return this->locals.find(vn) != this->locals.end();
+}
+
+ExprPtr switchExprTyFnScoped::under(const str::seq& vns, const ExprPtr& e) const {
+  Bind b(this, vns);
+  return switchOf(e, *this);
+}
+
+ExprPtr switchExprTyFnScoped::with(const Let* v) const {
+  return wrapWithTy(v->type(), new Let(v->var(), switchOf(v->varExpr(), *this), under(list(v->var()), v->bodyExpr()), v->la()));
+}
+
+ExprPtr switchExprTyFnScoped::with(const LetRec* v) const {
+  // every binding and the body are in the scope of all of the names bound
+  const str::seq vns = v->varNames();
+  Bind b(this, vns);
+  LetRec::Bindings bs;
+  for (const auto& vb : v->bindings()) {
+    bs.push_back(LetRec::Binding(vb.first, switchOf(vb.second, *this)));
+  }
+  return wrapWithTy(v->type(), new LetRec(bs, switchOf(v->bodyExpr(), *this), v->la()));
+}
+
+ExprPtr switchExprTyFnScoped::with(const Fn* v) const {
+  return wrapWithTy(v->type(), new Fn(v->varNames(), under(v->varNames(), v->body()), v->la()));
+}
+
+ExprPtr switchExprTyFnScoped::with(const Case* v) const {
+  Case::Bindings bs;
+  for (const auto& cb : v->bindings()) {
+    bs.push_back(Case::Binding(cb.selector, cb.vname, under(list(cb.vname), cb.exp)));
+  }
+  ExprPtr de = v->defaultExpr();
+  if (de.get() != nullptr) { de = switchOf(de, *this); }
+  return wrapWithTy(v->type(), new Case(switchOf(v->variant(), *this), bs, de, v->la()));
+}
+
+ExprPtr switchExprTyFnScoped::with(const Unpack* v) const {
+  return wrapWithTy(v->type(), new Unpack(v->varName(), switchOf(v->package(), *this), under(list(v->varName()), v->expr()), v->la()));
+}
+
 // mutable type-translation in terms
 UnitV switchOf(const Case::Bindings& bs, const switchExprTyFnM& f) {
   for (const auto &b : bs) {

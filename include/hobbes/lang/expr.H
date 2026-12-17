@@ -2,6 +2,7 @@
 #define HOBBES_LANG_EXPR_HPP_INCLUDED
 
 #include <hobbes/lang/type.H>
+#include <unordered_map>
 #include <hobbes/util/ptr.H>
 #include <hobbes/util/array.H>
 #include <hobbes/util/lannotation.H>
@@ -1426,6 +1427,34 @@ struct switchExprTyFn : public switchExprC<ExprPtr> {
   ExprPtr with     (const Assump* v)    const override;
   ExprPtr with     (const Pack* v)      const override;
   ExprPtr with     (const Unpack* v)    const override;
+};
+
+// a type-preserving rewrite that knows which local names are in scope where it is
+//
+// A rewrite that replaces uses of a global name (a class member, an accessor function) must
+// leave a local variable of that name alone, which a pattern can bind where the program
+// doesn't mention it (a regex capture group named like the global, for instance).
+struct switchExprTyFnScoped : public switchExprTyFn {
+  // is this name bound by an enclosing binder (lambda, let, letrec, case alternative, unpack)?
+  bool bound(const std::string& vn) const;
+
+  ExprPtr with(const Let* v)    const override;
+  ExprPtr with(const LetRec* v) const override;
+  ExprPtr with(const Fn* v)     const override;
+  ExprPtr with(const Case* v)   const override;
+  ExprPtr with(const Unpack* v) const override;
+private:
+  mutable std::unordered_map<std::string, size_t> locals;
+
+  struct Bind {
+    const switchExprTyFnScoped* f;
+    const str::seq& vns;
+    Bind(const switchExprTyFnScoped* f, const str::seq& vns);
+    ~Bind();
+    Bind(const Bind&) = delete;
+    Bind& operator=(const Bind&) = delete;
+  };
+  ExprPtr under(const str::seq& vns, const ExprPtr& e) const;
 };
 
 struct switchExprTyFnM : public switchExprM<UnitV> {

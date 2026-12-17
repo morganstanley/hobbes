@@ -730,7 +730,8 @@ bool TCInstance::matches(const TEnvPtr& tenv, const MonoTypes& ctys) const {
   return unifiable(tenv, this->itys, ctys);
 }
 
-struct TCUnqualify : public switchExprTyFn {
+struct TCUnqualify : public switchExprTyFnScoped {
+  using switchExprTyFnScoped::with;
   const TCInstance*    inst;
   Definitions*         ds;
   const TEnvPtr&       tenv;
@@ -745,7 +746,8 @@ struct TCUnqualify : public switchExprTyFn {
     // if we can resolve this symbol as an overload, replace it
     auto mm = inst->memberMapping().find(v->value());
 
-    if (mm != inst->memberMapping().end() && hasConstraint(this->constraint, v->type())) {
+    // (a local of the member's name, such as a regex capture group can bind, is not the member)
+    if (mm != inst->memberMapping().end() && !bound(v->value()) && hasConstraint(this->constraint, v->type())) {
       return mm->second;
     } else {
       return wrapWithTy(v->type(), v->clone());
@@ -767,7 +769,8 @@ ExprPtr TCInstance::unqualify(Definitions* ds, const TEnvPtr& tenv, const Constr
 // eliminate a batch of class constraints in a single traversal
 // (equivalent to sequentially applying TCUnqualify for each constraint, but
 //  avoids one full expression rewrite and teardown per eliminated constraint)
-struct TCUnqualifyBatch : public switchExprTyFn {
+struct TCUnqualifyBatch : public switchExprTyFnScoped {
+  using switchExprTyFnScoped::with;
   // member-name -> [(constraint, resolved member expr)] in batch order
   using MemberSubs = std::unordered_map<std::string, std::vector<std::pair<ConstraintPtr, ExprPtr>>>;
   EliminatedConstraints cs;
@@ -788,8 +791,9 @@ struct TCUnqualifyBatch : public switchExprTyFn {
 
   ExprPtr with(const Var* v) const override {
     // if we can resolve this symbol as an overload of any batched constraint, replace it
+    // (a local of the member's name, such as a regex capture group can bind, is not the member)
     auto s = this->subs.find(v->value());
-    if (s != this->subs.end()) {
+    if (s != this->subs.end() && !bound(v->value())) {
       for (const auto& ce : s->second) {
         if (hasConstraint(ce.first, v->type())) {
           return ce.second;
