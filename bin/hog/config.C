@@ -18,7 +18,7 @@ std::ostream& operator<<(std::ostream& o, const RunMode& m) {
     o << "|batchsend={ dir=\"" << m.dir << "\", serverDir=\"" << m.groupServerDir << "\", clevel=" << m.clevel << ", batchsendsize=" << m.batchsendsize << "B, batchsendtime=" << m.batchsendtime << "microsec, sendto=" << m.sendto << ", groups=" << m.groups << " }|";
     break;
   case RunMode::batchrecv:
-    o << "|batchrecv={ dir=\"" << m.dir << "\", localport=" << m.localport << ", maxsegmentbytes=" << m.maxSegmentBytes << "B }|";
+    o << "|batchrecv={ dir=\"" << m.dir << "\", localport=" << m.localport << ", maxsegmentbytes=" << m.maxSegmentBytes << "B, maxsessioncost=" << m.maxSessionCost << " }|";
     break;
   default:
     o << "|unknown={ }|";
@@ -38,12 +38,22 @@ size_t sizeInBytes(const std::string& s) {
   }
 }
 
+// a number written in digits and nothing else
+// (reading one the way sizeInBytes does takes 1e6 for 1, and -1 for the largest there is)
+uint64_t wholeNumber(const std::string& s, const std::string& what) {
+  uint64_t n = 0;
+  if (s.find_first_not_of("0123456789") != std::string::npos || !hobbes::str::to<uint64_t>(s, n)) {
+    throw std::runtime_error(what + " isn't a number in range: " + s);
+  }
+  return n;
+}
+
 void showUsage() {
   std::cout
   <<
     "hog : record structured data locally or to a remote process\n"
     "\n"
-    "  usage: hog [-d <dir>] [-g group+] [-p t s host:port+] [-s port] [--max-segment-size size] [-c] [-m <dir>] [-z]\n"
+    "  usage: hog [-d <dir>] [-g group+] [-p t s host:port+] [-s port] [--max-segment-size size] [--max-session-cost n] [-c] [-m <dir>] [-z]\n"
     "where\n"
     "  -d <dir>          : decides where structured data (or temporary data) is stored\n"
     "  -g group+         : decides which data to record from memory on this machine\n"
@@ -51,6 +61,8 @@ void showUsage() {
     "  -s port           : decides to receive data on the given port\n"
     "  --max-segment-size size\n"
     "                    : maximum compressed or inflated segment size accepted by a receiver (default: 1GB)\n"
+    "  --max-session-cost n\n"
+    "                    : maximum estimated cost of preparing for the types that one sender declares to a receiver (default: " << defaultMaxSessionCost << ")\n"
     "  -c                : decides to store equally-typed data across processes in a single file\n"
     "  -m <dir>          : decides where to place the domain socket for producer registration and hog stat file (default: " << hobbes::storage::defaultStoreDir() << ")\n"
     "  -z                : store data compressed\n"
@@ -73,8 +85,10 @@ RunMode config(int argc, const char** argv) {
   // batchrecv
   r.localport       = "";
   r.maxSegmentBytes = defaultMaxSegmentBytes;
+  r.maxSessionCost  = defaultMaxSessionCost;
 
   bool maxSegmentSizeSet = false;
+  bool maxSessionCostSet = false;
 
   if (argc == 1) {
     showUsage();
@@ -145,6 +159,16 @@ RunMode config(int argc, const char** argv) {
         throw std::runtime_error("maximum segment size must be greater than zero");
       }
       maxSegmentSizeSet = true;
+    } else if (arg == "--max-session-cost") {
+      ++i;
+      if (i >= argc) {
+        throw std::runtime_error("no maximum session cost specified");
+      }
+      r.maxSessionCost = wholeNumber(argv[i], "maximum session cost");
+      if (r.maxSessionCost == 0) {
+        throw std::runtime_error("maximum session cost must be greater than zero");
+      }
+      maxSessionCostSet = true;
     } else if (arg == "-c") {
       r.consolidate = true;
     } else if (arg == "-m") {
@@ -164,6 +188,10 @@ RunMode config(int argc, const char** argv) {
 
   if (maxSegmentSizeSet && r.t != RunMode::batchrecv) {
     throw std::runtime_error("--max-segment-size is only valid in receive mode (-s)");
+  }
+
+  if (maxSessionCostSet && r.t != RunMode::batchrecv) {
+    throw std::runtime_error("--max-session-cost is only valid in receive mode (-s)");
   }
 
   if (r.t == RunMode::local || r.t == RunMode::batchsend) {

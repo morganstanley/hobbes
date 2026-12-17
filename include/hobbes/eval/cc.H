@@ -203,6 +203,21 @@ public:
   str::seq drainTypeBindings; // names the current batch gave types to (undone if it fails)
   void drainUnqualifyDefs(const Definitions &ds);
 
+  // learn what there is to learn from some constraints (as 'refine' does, to a
+  // fixed point), defining the functions of the instances generated for it --
+  // also if this fails, since the type classes have those instances by then and
+  // answer with them from then on
+  void refineFully(const Constraints&, MonoTypeUnifier*);
+
+  // let go of what the type classes remember about the types they have been
+  // asked about, satisfied or not. They work out any of it again when asked,
+  // so this changes no answer and costs the next few compiles some time. It is
+  // for a compiler that lives long and has just been used on types it won't see
+  // again -- the types of a request that was then refused, say: what the
+  // classes remember holds those types in memory for the life of the compiler,
+  // whatever is done to the type memo (compactMTypeMemory)
+  void forgetResolutions();
+
   // For the thread that was compiling in this compiler when it left the
   // library by longjmp (see abandonThreadWork, in lang/threadwork.H). Call it
   // on that thread, with nothing of this compiler's running on it: it takes

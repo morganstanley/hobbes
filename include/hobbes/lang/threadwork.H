@@ -35,11 +35,12 @@ struct AbandonedThreadWork {
   size_t reflectDecodeNesting = 0;
 
   // instance resolution: generator steps on the stack, how many of them grew,
-  // and how many resolutions were counted in progress (a step, or a class
-  // holding a type "assumed satisfiable")
+  // how many resolutions were counted in progress (a step, or a class holding a
+  // type "assumed satisfiable"), and how many questions were being answered
   size_t instanceResolutionSteps       = 0;
   size_t instanceResolutionGrowthSteps = 0;
   size_t resolutionsInProgress         = 0;
+  size_t questionsInProgress           = 0;
 
   // directories that imports under way had put in front of the ones that
   // modules are looked for in

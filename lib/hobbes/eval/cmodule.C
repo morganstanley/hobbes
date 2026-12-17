@@ -483,21 +483,24 @@ void compile(const ModulePtr &, cc *e, const MImport *mimp) {
 MonoTypePtr forceMonotype(cc *e, const QualTypePtr &qt,
                           const LexicalAnnotation &la) {
   MonoTypeUnifier u(e->typeEnv());
-  Definitions ds;
-  while (refine(e->typeEnv(), qt->constraints(), &u, &ds)) {
-    e->drainUnqualifyDefs(ds);
-    ds.clear();
-  }
-  e->drainUnqualifyDefs(ds);
-  ds.clear();
+  e->refineFully(qt->constraints(), &u);
 
   // make sure that the output type exists and is realizable
-  if (hobbes::satisfied(e->typeEnv(), qt->constraints(), &ds)) {
-    e->drainUnqualifyDefs(ds);
-    return u.substitute(qt->monoType());
-  } else {
-    throw annotated_error(la, "Cannot resolve qualifications in type");
+  Definitions ds;
+  try {
+    if (!hobbes::satisfied(e->typeEnv(), qt->constraints(), &ds)) {
+      throw annotated_error(la, "Cannot resolve qualifications in type");
+    }
+  } catch (...) {
+    // (what was generated on the way is needed still: see cc::refineFully)
+    try {
+      e->drainUnqualifyDefs(ds);
+    } catch (...) {
+    }
+    throw;
   }
+  e->drainUnqualifyDefs(ds);
+  return u.substitute(qt->monoType());
 }
 
 void compile(const ModulePtr &, cc *e, const MTypeDef *mtd) {

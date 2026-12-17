@@ -249,6 +249,22 @@ if(BUILD_TESTING)
   add_executable(mock-proc test/mocks/proc.C)
   add_executable(hobbes-test ${test_files})
   target_link_libraries(hobbes-test PRIVATE hobbes hog-core)
+  # the tests use std::filesystem, which the libstdc++ of GCC 8 keeps in a
+  # library of its own (libstdc++fs), whichever compiler uses it. Where it is
+  # the only libstdc++, leaving that out fails to link; where a newer
+  # libstdc++.so is installed too, the tests link to its std::filesystem,
+  # whose layout of a path is not GCC 8's, and crash taking one apart. So ask
+  # the library which release it is rather than try to link.
+  include(CheckCXXSourceCompiles)
+  check_cxx_source_compiles("
+    #include <cstddef>
+    #if defined(_GLIBCXX_RELEASE) && _GLIBCXX_RELEASE < 9
+    #error libstdc++ before 9 keeps std::filesystem in libstdc++fs
+    #endif
+    int main() { return 0; }" HOBBES_FILESYSTEM_IN_LIBSTDCXX)
+  if(NOT HOBBES_FILESYSTEM_IN_LIBSTDCXX)
+    target_link_libraries(hobbes-test PRIVATE stdc++fs)
+  endif()
   # One ctest test per test group, each in a process of its own, rather than one
   # test that runs every group in a single process.
   #

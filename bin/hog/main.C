@@ -18,6 +18,7 @@
 #include "batchsend.H"
 #include "batchrecv.H"
 #include "recovery.H"
+#include "queuesession.H"
 #include "session.H"
 #include "stat.H"
 #include "path.H"
@@ -77,16 +78,19 @@ void registerGroupHostQueue(SessionGroup* sg, const size_t sessionHash, const st
   switch (m.t) {
   case RunMode::local:
     reg.readers.emplace_back([=, &reg]() {
-      StatFile::instance().log(ReaderRegistration{hobbes::now(), sessionHash, writerId, hobbes::storage::thisProcThread(), qc.shmname, groupName});
-      recordLocalData(sg, qc, d, wp, reg.connected);
+      runQueueSession(groupName, qc, wp, reg.connected, [&](const hobbes::storage::QueueConnection& sqc) {
+        StatFile::instance().tryLog(ReaderRegistration{hobbes::now(), sessionHash, writerId, hobbes::storage::thisProcThread(), sqc.shmname, groupName});
+        recordLocalData(sg, sqc, d, wp, reg.connected);
+      });
     });
     break;
   case RunMode::batchsend:
     reg.readers.emplace_back(([=, &reg]() {
-      const hobbes::storage::ProcThread pt = hobbes::storage::thisProcThread();
-      StatFile::instance().log(ReaderRegistration{hobbes::now(), sessionHash, writerId, pt, qc.shmname, groupName});
-      const std::string procIdDir = d + "/tmp_" + hobbes::str::from(pt.first) + "-" + hobbes::str::from(pt.second) + "/";
-      pushLocalData(qc, sessionHash, groupName, ensureDirExists(d), ensureDirExists(procIdDir), pt, wp, m, reg.connected);
+      runQueueSession(groupName, qc, wp, reg.connected, [&](const hobbes::storage::QueueConnection& sqc) {
+        const hobbes::storage::ProcThread pt = hobbes::storage::thisProcThread();
+        StatFile::instance().tryLog(ReaderRegistration{hobbes::now(), sessionHash, writerId, pt, sqc.shmname, groupName});
+        pushLocalData(sqc, sessionHash, groupName, ensureDirExists(d), makeSessionDir(d, pt), pt, wp, m, reg.connected);
+      });
     }));
     break;
   default:
@@ -257,7 +261,7 @@ void run(const RunMode& m, const std::vector<std::string>& args) {
     StatFile::directory = "./";
     out() << "hog stat file : " << StatFile::instance().filename() << std::endl;
     hog::StatFile::instance().log(hog::ProcessEnvironment{hobbes::now(), sessionHash, hobbes::string::from(m), args, hog::SessionType::Enum::Normal});
-    pullRemoteDataT(m.dir, m.localport, m.consolidate, m.storageMode, m.maxSegmentBytes).join();
+    pullRemoteDataT(m.dir, m.localport, m.consolidate, m.storageMode, m.maxSegmentBytes, m.maxSessionCost).join();
   } else if (!m.groups.empty()) {
     out() << "hog stat file : " << StatFile::instance().filename() << std::endl;
     hog::StatFile::instance().log(hog::ProcessEnvironment{hobbes::now(), sessionHash, hobbes::string::from(m), args, hog::SessionType::Enum::Normal});

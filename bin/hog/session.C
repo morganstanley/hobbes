@@ -1,4 +1,6 @@
+#include <algorithm>
 #include <atomic>
+#include <condition_variable>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -7,12 +9,16 @@
 #include <thread>
 #include <glob.h>
 
+#include <hobbes/db/storeerrors.H>
+#include <hobbes/eval/hlock.H>
+#include <hobbes/util/codec.H>
 #include <hobbes/util/perf.H>
 #include <hobbes/util/str.H>
 #include <hobbes/fregion.H>
 
 #include "session.H"
 #include "hstore_bridge.H"
+#include "limits.H"
 #include "boot/gen/boot.H"
 
 #define out std::cout << "[" << hobbes::showDateTime(hobbes::time() / 1000) << "]: "
@@ -26,6 +32,7 @@ cc* loggerCompiler() {
   if (c == nullptr) {
     c = new cc();
     c->bind("hstoreCanRead",              &hstoreCanRead);
+    c->bind("hstoreCanMake",              &hstoreCanMake);
     c->bind("hstoreUnsafeRead",           &hstoreUnsafeRead);
     c->bind("hstoreUnsafeReadFixedArray", &hstoreUnsafeReadFixedArray);
     compileBootCode(*c);
@@ -92,7 +99,8 @@ struct Session {
   StoredSeriess streams;
 
   // functions for actually writing stream data
-  using WriteFn = void (*)(hobbes::storage::Transaction *);
+  // (false if there was no value to read: what is left of the transaction then can't be told apart)
+  using WriteFn = bool (*)(hobbes::storage::Transaction *);
   using WriteFns = std::vector<WriteFn>;
 
   WriteFns writeFns;
@@ -273,6 +281,153 @@ private:
   }
 };
 
+// Works out how many bytes a value of a type has in a transaction at least, and
+// on the way looks for
+//  * an array whose elements have no data: '()', or what is made of nothing
+//    else, as {a:()}, [:()|5:] and [:int|0:] are
+//  * a value that can take far more memory than that (see maxMemoryFor)
+//  * something that isn't the type of any value, as a type-level string, or a
+//    named type that stands for itself
+//
+// Named types and applied type functions are looked at as what they stand for.
+// What an application reduces to is a type that the description doesn't have in
+// it, and it can hold further applications, so this counts its own depth and has
+// the reductions that it makes share one budget (TypeReductionWork).
+class WireBytes {
+public:
+  bool arrayOfNothing = false;
+  bool tooLarge       = false;
+  bool noValues       = false;
+
+  void check(const MonoTypePtr& t) { made(t); }
+private:
+  TypeReductionWork               work;
+  std::map<MonoTypePtr, uint64_t> seen; // (a type made by a reduction has to outlive its entry)
+  size_t                          depth = 0;
+
+  // (a sum or product past this is as good as any: no type is as large)
+  static constexpr uint64_t most = uint64_t{1} << 40;
+  static uint64_t add(uint64_t x, uint64_t y) { return std::min(x + y, most); }
+  static uint64_t mul(uint64_t x, uint64_t y) { uint64_t r = 0; return __builtin_mul_overflow(x, y, &r) ? most : std::min(r, most); }
+
+  // what a reader makes room for before it reads all of it: a statement's
+  // value, an array's element, a record
+  uint64_t made(const MonoTypePtr& t) {
+    const uint64_t n = least(t);
+    tooLargeFor(t, n);
+    return n;
+  }
+
+  void tooLargeFor(const MonoTypePtr& t, uint64_t n) {
+    // (only a type that has values has a size)
+    this->tooLarge = this->tooLarge || (!this->noValues && sizeOf(t) > maxMemoryFor(n));
+  }
+
+  uint64_t element(const MonoTypePtr& t) {
+    const uint64_t n = made(t);
+    this->arrayOfNothing = this->arrayOfNothing || n == 0;
+    return n;
+  }
+
+  uint64_t least(const MonoTypePtr& t) {
+    const auto s = this->seen.find(t);
+    if (s != this->seen.end()) {
+      return s->second;
+    }
+    if (++this->depth > maxDecodeNesting) {
+      throw std::runtime_error("rejected log session: a statement has a type nested too deeply");
+    }
+
+    const MonoTypePtr rt = repType(t);
+    uint64_t r = 0;
+    if (const auto* a = is<Array>(rt)) {
+      element(a->type());
+      r = sizeof(long); // (its length)
+    } else if (const auto* fa = is<FixedArray>(rt)) {
+      r = mul(element(fa->type()), static_cast<uint64_t>(fa->requireLength()));
+      tooLargeFor(rt, r);
+    } else if (const auto* rec = is<Record>(rt)) {
+      for (const auto& m : rec->members()) {
+        r = add(r, least(m.type));
+      }
+      tooLargeFor(rt, r);
+    } else if (const auto* v = is<Variant>(rt)) {
+      r = v->members().empty() ? 0 : most;
+      for (const auto& m : v->members()) {
+        r = std::min(r, least(m.type));
+      }
+      r = add(r, sizeof(int)); // (its tag)
+    } else if (is<Prim>(rt) != nullptr) {
+      r = sizeOf(rt);
+    } else {
+      this->noValues = true;
+      r = most;
+    }
+
+    --this->depth;
+    this->seen[t] = r;
+    return r;
+  }
+};
+
+void checkStatementType(const std::string& name, const MonoTypePtr& t) {
+  const std::string rejected = "rejected log session: statement '" + name + "' has a type ";
+
+  // The general decoder accepts a whole serialized expression tree inside a
+  // type; nothing a producer legitimately stores needs one, and accepting it
+  // hands the compiler an expression that came off the wire.
+  if (embedsExpression(t)) {
+    throw std::runtime_error(rejected + "carrying an embedded expression");
+  }
+
+  // It also takes whatever else a description says, and a statement's values
+  // are read out of a transaction by its type and then stored in a file that
+  // says they have that type, so the type has to describe plain data, which is
+  // all a producer emits (storage.H):
+  //  * a record field or a variant constructor can arrive with the ".p"
+  //    prefix that head/tail deconstruction gives a member it has hidden.
+  //    The memory layout counts such a member, but the readers compiled
+  //    from boot/read.hob walk the type by head and tail and never see it:
+  //    they check a transaction for the bytes of the members they found
+  //    and then load the whole value, reading past the transaction by the
+  //    size of whatever was hidden
+  //  * a file reference 'T@?' is read and stored as the number it is,
+  //    whatever T is, but whoever reads the log loads it as a T: a number
+  //    the producer chose becomes a closure to call or an array to follow
+  //  * functions, existential types, recursive types and opaque C++ types
+  //    have no values that could arrive in a transaction
+  const std::string notData = whyNotPlainData(t);
+  if (!notData.empty()) {
+    throw std::runtime_error(rejected + "with " + notData);
+  }
+
+}
+
+void checkWireType(const std::string& name, const MonoTypePtr& t) {
+  const std::string rejected = "rejected log session: statement '" + name + "' has a type ";
+
+  // The readers hold the length of an array to the bytes that are left in the
+  // transaction, and the length of a fixed-length array is held to its size.
+  // Elements that have no data take no bytes, so neither says anything about
+  // how many there are: the next array in the transaction can claim the same
+  // bytes again, and [:()|n:] has size 0 for any n. But reading or storing the
+  // array takes a step for each of them.
+  WireBytes wire;
+  wire.check(t);
+  if (wire.noValues) {
+    throw std::runtime_error(rejected + "with a part that isn't the type of a value");
+  }
+  if (wire.arrayOfNothing) {
+    throw std::runtime_error(rejected + "with an array of elements that have no data");
+  }
+
+  // Memory for a value is allocated and cleared before all of it has been read,
+  // and a variant is stored whole, so a few bytes could ask for a lot of either
+  if (wire.tooLarge) {
+    throw std::runtime_error(rejected + "with values that can take far more memory than they have data (a variant with one very large constructor does)");
+  }
+}
+
 // Validate every untrusted field of an init message up front, before any
 // storage file is created, so a rejected session leaves nothing behind.
 //
@@ -324,38 +479,28 @@ static void checkStatements(const storage::statements& stmts) {
       throw std::runtime_error("rejected log session: statement name '" + stmt.name + "' appears more than once");
     }
 
-    // The type is decoded with the general decoder, which accepts a whole
-    // serialized expression tree inside a type; nothing a producer
-    // legitimately stores needs one, and accepting it hands the compiler an
-    // expression that came off the wire.
-    const MonoTypePtr sty = decode(stmt.type);
-    if (hobbes::embedsExpression(sty)) {
-      throw std::runtime_error("rejected log session: statement '" + stmt.name + "' has a type carrying an embedded expression");
-    }
-
-    // The decoder also takes whatever else a description says, and a
-    // statement's values are read out of a transaction by its type and then
-    // stored in a file that says they have that type, so the type has to
-    // describe plain data, which is all a producer emits (storage.H):
-    //  * a record field or a variant constructor can arrive with the ".p"
-    //    prefix that head/tail deconstruction gives a member it has hidden.
-    //    The memory layout counts such a member, but the readers compiled
-    //    from boot/read.hob walk the type by head and tail and never see it:
-    //    they check a transaction for the bytes of the members they found
-    //    and then load the whole value, reading past the transaction by the
-    //    size of whatever was hidden
-    //  * a file reference 'T@?' is read and stored as the number it is,
-    //    whatever T is, but whoever reads the log loads it as a T: a number
-    //    the producer chose becomes a closure to call or an array to follow
-    //  * functions, existential types, recursive types and opaque C++ types
-    //    have no values that could arrive in a transaction
-    const std::string notData = hobbes::whyNotPlainData(sty);
-    if (!notData.empty()) {
-      throw std::runtime_error("rejected log session: statement '" + stmt.name + "' has a type with " + notData);
-    }
+    checkStatementType(stmt.name, decode(stmt.type));
   }
 }
 
+// read and store one statement's value, and release the memory that took (a
+// transaction can have any number of statements)
+//
+// Where there is no value to be read, what follows isn't the next statement: its
+// place can't be told, so the caller ignores the rest of the transaction.
+//
+// (the compiled function that does it can't have an exception pass through it,
+//  so an error is kept until it has returned: see StoreErrors)
+static bool storeStatement(Session::WriteFn f, storage::Transaction* txn, uint32_t id) {
+  StoreErrors errors;
+  const bool stored = f(txn);
+  resetMemoryPool();
+  errors.rethrow();
+  if (!stored) {
+    out << "couldn't read a value for log id #" << id << " (it's incomplete, or would take too much memory), ignoring the rest of its transaction" << std::endl;
+  }
+  return stored;
+}
 
 // initialize a storage session with a caller-defined file allocation method
 template <typename FileAllocMethod>
@@ -363,9 +508,30 @@ ProcessTxnF initStorageSession(const std::shared_ptr<Session>& s, const std::str
   static std::mutex initMtx; // make sure that only one thread initializes at a time
   std::lock_guard<std::mutex> lk(initMtx);
 
+  // types are read through plain pointers here and in what this calls, outside
+  // of any compile, and another connection may be about to compact the type
+  // memo (see compactMTypeMemory)
+  hlock compiling;
+
   checkStatements(stmts);
 
   cc* c = loggerCompiler();
+
+  // this compiler serves every session and is never destroyed. If this one is
+  // refused, don't have the type classes hold on to the types it declared
+  struct ForgetUnlessReady {
+    cc*  c;
+    bool ready;
+    ~ForgetUnlessReady() { if (!this->ready) { this->c->forgetResolutions(); } }
+  } resolutions{c, false};
+
+  // a type that can't be stored is mostly found out here, for every statement
+  // before anything is bound or compiled for one of them, since all of that
+  // stays in this compiler. (What type classes generate to store a type they
+  // accept stays too, and keeps that type, if a later statement is refused.)
+  for (const auto& stmt : stmts) {
+    StoredSeries::seriesTypeDesc(sm, c, decode(stmt.type), 10000);
+  }
 
   FileAllocMethod sfileTxn(dirPfx, cm, stmts, sm);
   s->db = sfileTxn.file();
@@ -383,14 +549,14 @@ ProcessTxnF initStorageSession(const std::shared_ptr<Session>& s, const std::str
       s->writeFns.resize(stmt.id + 1);
     }
 
-    auto *ss = new StoredSeries(c, s->db, stmt.name, pty, 10000, sm);
+    auto ss = std::make_unique<StoredSeries>(c, s->db, stmt.name, pty, 10000, sm);
     std::string writefn = "write_" + str::from(hobbes::time()) + "_" + stmt.name;
     ss->bindAs(c, writefn);
 
-    s->streams[stmt.id]  = ss;
-    s->writeFns[stmt.id] = c->compileFn<void(storage::Transaction*)>("txn", "either(hstoreRead(txn), (), " + writefn + ")");
+    s->writeFns[stmt.id] = c->compileFn<bool(storage::Transaction*)>("txn", "hstoreStore(txn, " + writefn + ")");
 
     txnEntries.push_back(Variant::Member(stmt.name, fileRefTy(ss->storageType()), stmt.id));
+    s->streams[stmt.id] = ss.release();
   }
 
   if (sm != hobbes::StoredSeries::Compressed) {
@@ -426,6 +592,7 @@ ProcessTxnF initStorageSession(const std::shared_ptr<Session>& s, const std::str
   // now our file is fully prepared, make note of the final filename
   std::string fpath = sfileTxn.ready();
   s->ownsDB = true;
+  resolutions.ready = true;
   out << "finished preparing statements, writing data to '" << fpath << "'" << std::endl;
 
   // and now we can write transactions to this prepared state
@@ -437,7 +604,9 @@ ProcessTxnF initStorageSession(const std::shared_ptr<Session>& s, const std::str
         while (txn.canRead(sizeof(uint32_t))) {
           uint32_t id = txn.read<uint32_t>();
           if (id < s->writeFns.size()) {
-            s->writeFns[id](&txn);
+            if (!storeStatement(s->writeFns[id], &txn, id)) {
+              break;
+            }
           } else {
             out << "got bad log id #" << id << std::endl;
           }
@@ -451,8 +620,11 @@ ProcessTxnF initStorageSession(const std::shared_ptr<Session>& s, const std::str
         while (txn.canRead(sizeof(uint32_t))) {
           uint32_t id = txn.read<uint32_t>();
           if (id < s->writeFns.size()) {
-            std::pair<uint32_t, long> log(id, s->streams[id]->writePosition());
-            s->writeFns[id](&txn);
+            // this is stored whole as a variant: a tag, padding and a file reference
+            struct { uint32_t tag, pad; long ref; } log = {id, 0, static_cast<long>(s->streams[id]->writePosition())};
+            if (!storeStatement(s->writeFns[id], &txn, id)) {
+              break;
+            }
             s->streams.back()->record(&log, false);
           } else {
             out << "got bad log id #" << id << std::endl;
@@ -472,10 +644,12 @@ ProcessTxnF initStorageSession(const std::shared_ptr<Session>& s, const std::str
         while (txn.canRead(sizeof(uint32_t))) {
           uint32_t id = txn.read<uint32_t>();
           if (id < s->writeFns.size()) {
+            const size_t ref = s->streams[id]->writePosition();
+            if (!storeStatement(s->writeFns[id], &txn, id)) {
+              break;
+            }
             s->txnScratch.push_back(id);
-            s->txnScratch.push_back(s->streams[id]->writePosition());
-
-            s->writeFns[id](&txn);
+            s->txnScratch.push_back(ref);
           } else {
             out << "got bad log id #" << id << std::endl;
           }
@@ -496,6 +670,8 @@ class SessionGroup {
 public:
   virtual ~SessionGroup() = default;
   virtual ProcessTxnF appendStorageSession(const std::string& dirPfx, hobbes::storage::PipeQOS qos, hobbes::storage::CommitMethod cm, const hobbes::storage::statements& stmts) = 0;
+  virtual bool hasSessionReadyFor(const hobbes::storage::statements& stmts) = 0;
+  virtual hobbes::StoredSeries::StorageMode storageMode() const = 0;
 };
 
 class ConsolidateGroup : public SessionGroup {
@@ -504,37 +680,94 @@ public:
   }
 
   ProcessTxnF appendStorageSession(const std::string& dirPfx, hobbes::storage::PipeQOS qos, hobbes::storage::CommitMethod cm, const hobbes::storage::statements& stmts) override {
-    std::lock_guard<std::mutex> slock(this->m);
-    for (const auto& cs : this->sessions) {
-      // (a session that has failed is finished: this connection starts a new one, with a new file)
-      if (!cs->failed && dirPfx == cs->dirPfx && cm == cs->cm && sameLogSpace(stmts, cs->stmts)) {
-        return csfn(cs.get());
-      }
-    }
+    return csfn(session(dirPfx, qos, cm, stmts));
+  }
 
-    auto cs = std::make_unique<CSession>();
-    cs->dirPfx = dirPfx;
-    cs->cm     = cm;
-    cs->stmts  = stmts;
-    cs->s      = std::make_shared<Session>();
-    cs->sproc  = initStorageSession<AppendFirstMatchingFile>(cs->s, dirPfx, qos, cm, stmts, this->sm);
-    CSession* session = cs.get();
-    this->sessions.push_back(std::move(cs));
-    return csfn(session);
+  hobbes::StoredSeries::StorageMode storageMode() const override { return this->sm; }
+
+  bool hasSessionReadyFor(const hobbes::storage::statements& stmts) override {
+    std::lock_guard<std::mutex> slock(this->m);
+    return std::any_of(this->sessions.begin(), this->sessions.end(), [&stmts](const std::unique_ptr<CSession>& cs) { return cs->ready && sameLogSpace(stmts, cs->stmts); });
   }
 private:
   struct CSession {
     std::string                   dirPfx;
+    hobbes::storage::PipeQOS      qos;
     hobbes::storage::CommitMethod cm;
     hobbes::storage::statements   stmts;
     std::shared_ptr<Session>      s;
     std::mutex                    sm;
     ProcessTxnF                   sproc;
     std::atomic<bool>             failed{false}; // has storing a transaction thrown?
+    bool                          ready = false; // are 's' and 'sproc' set? (guarded by the group's 'm')
   };
   std::vector<std::unique_ptr<CSession>> sessions;
-  std::mutex m;
+  std::mutex                             m;
+  std::condition_variable                prepared; // a session became ready, or was dropped
+
+  // the session that a connection with this description should have, if there
+  // is one (with 'm' held)
+  CSession* find(const std::string& dirPfx, hobbes::storage::CommitMethod cm, const hobbes::storage::statements& stmts) const {
+    for (const auto& cs : this->sessions) {
+      // (a session that has failed is finished: this connection starts a new one, with a new file)
+      if (!cs->failed && dirPfx == cs->dirPfx && cm == cs->cm && sameLogSpace(stmts, cs->stmts)) {
+        return cs.get();
+      }
+    }
+    return nullptr;
+  }
+
   hobbes::StoredSeries::StorageMode sm;
+
+  // find the session for a connection, or prepare one (with 'm' not held: this
+  // can wait for another connection to prepare it, and locks 'm' itself)
+  CSession* session(const std::string& dirPfx, hobbes::storage::PipeQOS qos, hobbes::storage::CommitMethod cm, const hobbes::storage::statements& stmts) {
+    CSession* session = nullptr;
+    {
+      std::unique_lock<std::mutex> slock(this->m);
+      while (CSession* cs = find(dirPfx, cm, stmts)) {
+        if (cs->ready) {
+          return cs;
+        }
+        // another connection is preparing this session: wait for that, then
+        // look again, since it may have failed and be gone
+        this->prepared.wait(slock);
+      }
+
+      // preparing a session compiles code for its types, which can take a
+      // while. The group isn't locked for that, so that a connection can join
+      // a session that is ready; the session is entered first, so that a
+      // connection that needs the same one doesn't start a second
+      auto cs = std::make_unique<CSession>();
+      cs->dirPfx = dirPfx;
+      cs->qos    = qos;
+      cs->cm     = cm;
+      cs->stmts  = stmts;
+      session    = cs.get();
+      this->sessions.push_back(std::move(cs));
+    }
+
+    // (after the failed session and what it holds are gone, if it fails)
+    CompactMTypeMemoryAtExit compactAfter;
+    try {
+      auto s     = std::make_shared<Session>();
+      auto sproc = initStorageSession<AppendFirstMatchingFile>(s, dirPfx, qos, cm, stmts, this->sm);
+
+      std::lock_guard<std::mutex> slock(this->m);
+      session->s     = std::move(s);
+      session->sproc = std::move(sproc);
+      session->ready = true;
+    } catch (...) {
+      {
+        std::lock_guard<std::mutex> slock(this->m);
+        this->sessions.erase(std::find_if(this->sessions.begin(), this->sessions.end(), [session](const std::unique_ptr<CSession>& cs) { return cs.get() == session; }));
+      }
+      this->prepared.notify_all();
+      throw;
+    }
+    this->prepared.notify_all();
+    return session;
+  }
 
   // A connection joins a session when it would be given that session's file,
   // so sessions are told apart by what files are (variantSpaceMatches above):
@@ -555,21 +788,28 @@ private:
     return true;
   }
 
-  static ProcessTxnF csfn(CSession* cs) {
+  ProcessTxnF csfn(CSession* joined) {
     return 
-      [cs](storage::Transaction& txn) {
-        std::lock_guard<std::mutex> slock(cs->sm);
+      [this, cs = joined](storage::Transaction& txn) mutable {
+        std::unique_lock<std::mutex> slock(cs->sm);
 
         // An error while storing a transaction ends the connection that sent
         // it, but this session is shared and would carry on: with whatever
         // the interrupted transaction left half-written, and after an error
         // that says its file can't be relied on (it could not grow, or what
         // is stored in it could not be loaded). So the first error ends the
-        // session for every connection that has it, and it is not given to
-        // another one. It keeps its file open and locked, so the session
-        // that replaces it starts a fresh file.
-        if (cs->failed) {
-          throw std::runtime_error("this log session was stopped by an earlier error");
+        // session, and it is not given to another connection. It keeps its
+        // file open and locked, so the session that replaces it starts a
+        // fresh file.
+        //
+        // The other connections that had it did nothing wrong, so they move
+        // to the session that replaces it: the first to get here starts it,
+        // and the rest find it. (Each time around, another connection has
+        // ended the session that this one had just been given.)
+        while (cs->failed) {
+          slock.unlock();
+          cs = session(cs->dirPfx, cs->qos, cs->cm, cs->stmts);
+          slock = std::unique_lock<std::mutex>(cs->sm);
         }
         try {
           cs->sproc(txn);
@@ -587,9 +827,15 @@ public:
   }
 
   ProcessTxnF appendStorageSession(const std::string& dirPfx, hobbes::storage::PipeQOS qos, hobbes::storage::CommitMethod cm, const hobbes::storage::statements& stmts) override {
+    CompactMTypeMemoryAtExit compactAfter; // (after 's' is gone, if this fails)
     auto s = std::make_shared<Session>();
     return initStorageSession<AllocFreshFile>(s, dirPfx, qos, cm, stmts, this->sm);
   }
+
+  hobbes::StoredSeries::StorageMode storageMode() const override { return this->sm; }
+
+  // (each connection has a session of its own)
+  bool hasSessionReadyFor(const hobbes::storage::statements&) override { return false; }
 private:
   hobbes::StoredSeries::StorageMode sm;
 };
@@ -608,6 +854,14 @@ void destroySessionGroup(SessionGroup* sg) {
 
 ProcessTxnF appendStorageSession(SessionGroup* sg, const std::string& dirPfx, hobbes::storage::PipeQOS qos, hobbes::storage::CommitMethod cm, const hobbes::storage::statements& stmts) {
   return sg->appendStorageSession(dirPfx, qos, cm, stmts);
+}
+
+bool storesCompressed(const SessionGroup* sg) {
+  return sg->storageMode() == hobbes::StoredSeries::Compressed;
+}
+
+bool hasSessionReadyFor(SessionGroup* sg, const hobbes::storage::statements& stmts) {
+  return sg->hasSessionReadyFor(stmts);
 }
 
 }

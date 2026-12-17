@@ -1,5 +1,12 @@
 name: "Build"
-on: [push, pull_request]
+on:
+  # (not on every branch: a pull request from a branch of this repository, as
+  # stacked ones are, would run all of this twice)
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+
 # Least privilege by default; jobs opt into more where needed
 permissions:
   contents: read
@@ -244,6 +251,38 @@ jobs:
         run: cmake --build build -j$(nproc)
       - name: Test
         run: cd build && ctest --output-on-failure
+  gcc8-llvm8-build:
+    # the oldest GCC and LLVM hobbes supports, which are still in use: Ubuntu
+    # 20.04 has both. Its CMake is older than hobbes needs, so CMake comes
+    # from PyPI
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    container:
+      image: ubuntu:20.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Install dependencies
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            gcc-8 g++-8 llvm-8-dev make python3 python3-pip \
+            zlib1g-dev libreadline-dev libncurses-dev libzstd-dev
+          pip3 install cmake==3.31.6
+      - name: Build hobbes
+        run: |
+          CC=gcc-8 CXX=g++-8 cmake -B build -DCMAKE_BUILD_TYPE=Release \
+            -DLLVM_DIR=/usr/lib/llvm-8/lib/cmake/llvm
+          cmake --build build -j$(nproc)
+      - name: Test hobbes
+        run: cd build && ctest --output-on-failure
+      - name: Upload build logs
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: gcc8-llvm8-build-logs
+          path: build/
   rhel10-build:
     runs-on: ubuntu-latest
     permissions:
@@ -328,6 +367,36 @@ jobs:
         run: cmake --build build -j$(nproc)
       - name: Run Python tests
         run: ./build/hobbes-test --tests Python
+  macos-nix-build:
+    # the flake on Apple Silicon (aarch64-darwin), which no other job builds:
+    # macos-build uses Homebrew's LLVM
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        clang: [18, 21]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+            # Nix Flakes doesn't work on shallow clones
+            fetch-depth: 0
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes ca-references
+      - name: nix build hobbesPackages/clang-${{ matrix.clang }}/hobbes
+        run: |
+          .github/scripts/nix-build-retry.sh .#hobbesPackages/clang-${{ matrix.clang }}/hobbes
+      - name: nix log hobbesPackages/clang-${{ matrix.clang }}/hobbes
+        if: ${{ always() }}
+        run: |
+          nix log .#hobbesPackages/clang-${{ matrix.clang }}/hobbes &> macos-nix-clang-${{ matrix.clang }}-hobbes.log
+      - name: upload log macos-nix-clang-${{ matrix.clang }}-hobbes.log
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: output-log-file-macos-nix-clang-${{ matrix.clang }}
+          path: macos-nix-clang-${{ matrix.clang }}-hobbes.log
   macos-build:
     # built the way hobbes is developed on a Mac: with Homebrew's LLVM and
     # that LLVM's own clang (and so its libc++ headers), not AppleClang

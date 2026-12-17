@@ -19,7 +19,11 @@
 
 #include <queue>
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <numeric>
+#include <thread>
+#include <vector>
 
 // the structured data file lib
 #include "fregion.H"
@@ -96,7 +100,35 @@ DEFINE_STRUCT(
   (uint64_t, nextRef)
 );
 
+// map a batch or a segment at an offset that comes out of the file
+//
+// their fields are loaded and stored atomically, and some machines (ARM) fault
+// if an atomic access isn't aligned. A writer always allocates both aligned,
+// so an offset that isn't was never one of theirs.
+inline char* mapAlignedInFile(imagefile* f, uint64_t ref, size_t sz, const char* what) {
+  if (ref % sizeof(size_t) != 0) {
+    throw std::runtime_error(std::string(what) + " at offset " + hobbes::string::from(ref) + " is not aligned, file is corrupt");
+  }
+  return mapFileDataInFile(f, ref, sz, what);
+}
+inline cbatch* mapCBatch(imagefile* f, uint64_t ref) {
+  return reinterpret_cast<cbatch*>(mapAlignedInFile(f, ref, sizeof(cbatch), "compressed series batch"));
+}
+inline cbatchseg* mapCSegment(imagefile* f, uint64_t ref) {
+  return reinterpret_cast<cbatchseg*>(mapAlignedInFile(f, ref, sizeof(cbatchseg), "compressed series segment"));
+}
+
+// does a series go on at this node? (if so, what the node refers to can be read after this)
+// (by a fence and not an atomic load, as nodes aren't only allocated here and nothing else needs them aligned)
+inline bool isCSeqNode(const uint64_t* node) {
+  bool r = *const_cast<const volatile uint64_t*>(node) != 0;
+  std::atomic_thread_fence(std::memory_order_acquire);
+  return r;
+}
+
 // an interface for user code to record batches of compressed data
+// (user code also has to add 1 to the batch's 'count' after all of the symbols of each value are
+//  written, with a release fence before it: readers look for more bits only when the count changes)
 struct cwbitstream {
   // the file to use for new buffer allocations as needed
   imagefile* file;
@@ -120,6 +152,23 @@ struct cwbitstream {
     return stepBuffer(initModel, scratchModel);
   }
 
+  // can a writer go on from the state stored with this batch?
+  void checkWriteState() const {
+    // every write assumes that the stored position is inside the current segment, or just at its end
+    // (where a writer that couldn't allocate the next segment leaves it, and where the next write tries again)
+    if (this->buffer->bitIndex > csegm::maxBits) {
+      throw std::runtime_error("Compressed series has an invalid write position, can't append to it");
+    }
+
+    // and that the stored encoder range is one that the encoder itself leaves behind
+    // (its top bits settled and shifted out, so that it's wider than any model's interval)
+    arithn::code low  = this->buffer->low;
+    arithn::code high = this->buffer->high;
+    if (high > arithn::cmax || high < arithn::chalf || low >= arithn::chalf || (low >= arithn::cfourth && high < arithn::c3fourth)) {
+      throw std::runtime_error("Compressed series has an invalid encoder state, can't append to it");
+    }
+  }
+
   // initialize from an already stored root node, return the final model reference found there
   uint64_t initFromRoot(uint64_t rootNode, size_t modelSize) {
     // the root, every link followed from it and the offsets in the batch
@@ -141,27 +190,14 @@ struct cwbitstream {
       }
       unmapFileData(this->file, nextNode, 3*sizeof(size_t));
 
-      this->buffer = reinterpret_cast<cbatch*>(mapFileDataInFile(this->file, this->batchNode[1], sizeof(cbatch), "compressed series batch"));
-
-      // every write assumes that the stored position is inside the current segment, or just at its end
-      // (where a writer that couldn't allocate the next segment leaves it, and where the next write tries again)
-      if (this->buffer->bitIndex > csegm::maxBits) {
-        throw std::runtime_error("Compressed series has an invalid write position, can't append to it");
-      }
-
-      // and that the stored encoder range is one that the encoder itself leaves behind
-      // (its top bits settled and shifted out, so that it's wider than any model's interval)
-      arithn::code low  = this->buffer->low;
-      arithn::code high = this->buffer->high;
-      if (high > arithn::cmax || high < arithn::chalf || low >= arithn::chalf || (low >= arithn::cfourth && high < arithn::c3fourth)) {
-        throw std::runtime_error("Compressed series has an invalid encoder state, can't append to it");
-      }
+      this->buffer = mapCBatch(this->file, this->batchNode[1]);
+      checkWriteState();
     } else {
-      this->batchNode[0] = 1;
-      this->batchNode[1] = findSpace(this->file, pagetype::data, sizeof(cbatch), sizeof(size_t));
-      this->batchNode[2] = findSpace(this->file, pagetype::data, 3*sizeof(size_t), sizeof(size_t));
+      // (the node is marked as used only once everything that it leads to is there)
+      uint64_t batchRef = findSpace(this->file, pagetype::data, sizeof(cbatch), sizeof(size_t));
+      uint64_t nextNode = findSpace(this->file, pagetype::data, 3*sizeof(size_t), sizeof(size_t));
 
-      this->buffer = reinterpret_cast<cbatch*>(mapFileData(this->file, this->batchNode[1], sizeof(cbatch)));
+      this->buffer = reinterpret_cast<cbatch*>(mapFileData(this->file, batchRef, sizeof(cbatch)));
       this->buffer->initModel     = findSpace(this->file, pagetype::data, modelSize, sizeof(size_t));
       this->buffer->scratchModel  = findSpace(this->file, pagetype::data, modelSize, sizeof(size_t));
       this->buffer->low           = 0;
@@ -170,34 +206,141 @@ struct cwbitstream {
       this->buffer->bitIndex      = 0;
       this->buffer->count         = 0;
       this->buffer->headBitBuffer = findSpace(this->file, pagetype::data, sizeof(cbatchseg), sizeof(size_t));
-      this->seg                   = reinterpret_cast<cbatchseg*>(mapFileData(this->file, this->buffer->headBitBuffer, sizeof(cbatchseg)));
+
+      this->batchNode[1] = batchRef;
+      this->batchNode[2] = nextNode;
+      std::atomic_thread_fence(std::memory_order_release);
+      this->batchNode[0] = 1;
     }
 
     // seek to the end of the bitstream
     // (the segments are a linked list in the file too, bounded the same way)
     size_t segSteps = 0;
 
-    this->seg = reinterpret_cast<cbatchseg*>(mapFileDataInFile(this->file, this->buffer->headBitBuffer, sizeof(cbatchseg), "compressed series segment"));
+    this->seg = mapCSegment(this->file, this->buffer->headBitBuffer);
     while (this->seg->nextRef != 0) {
       ensureLinksEndInFile(this->file, ++segSteps, sizeof(cbatchseg), "compressed series segment");
-      auto* nextSeg = reinterpret_cast<cbatchseg*>(mapFileDataInFile(this->file, this->seg->nextRef, sizeof(cbatchseg), "compressed series segment"));
+      auto* nextSeg = mapCSegment(this->file, this->seg->nextRef);
       unmapFileData(this->file, this->seg, sizeof(cbatchseg));
       this->seg = nextSeg;
     }
+
+    // a writer that was stopped in the middle of a symbol can leave bits past the stored position
+    // (bits are put by adding them to zeroes, so make sure that there are only zeroes there)
+    if (this->buffer->bitIndex < csegm::maxBits) {
+      uint32_t byi = this->buffer->bitIndex>>3;
+      uint32_t oc  = this->buffer->bitIndex&0x07;
+      auto*    bs  = this->seg->bits;
+
+      if ((bs[byi] >> oc) != 0) {
+        bs[byi] &= static_cast<uint8_t>((1<<oc)-1);
+      }
+      for (++byi; byi < csegm::bitsLen; ++byi) {
+        if (bs[byi] != 0) {
+          bs[byi] = 0;
+        }
+      }
+    }
+
+    // (in a corrupt file, what was just cleared can have been the batch itself)
+    checkWriteState();
 
     // let the caller initialize writing from the latest model state
     return this->buffer->scratchModel;
   }
 
-  // start a new segment within the current batch
+  /*
+   * how bits are put, and what a reader can see of it
+   *
+   * A reader may look at a batch at any time, with no lock, and has to be able
+   * to decode every value that has been counted. It depends on this:
+   *
+   *   if all of the bits that a symbol settles are put, then they can be
+   *   followed by a 1 and then only 0s, and that symbol (and every one before
+   *   it) decodes. This is because an encoder's range always has its middle in
+   *   it, once the settled bits are shifted out.
+   *
+   * So what a reader needs to know is just the position after the last bit of
+   * some whole symbol. The bits are put past the stored position first, where
+   * no reader takes them for bits of the stream, and then the position is
+   * stored once for the symbol ('publish').
+   *
+   * Going on to a new segment takes three stores: the position is moved to the
+   * end of the old segment, the new segment is linked, and the position is
+   * moved to where it is in the new one. A stored position at the very end of
+   * the last segment is what tells a reader to wait for the next store. The
+   * segments are allocated before any bit of the symbol is put ('reserve'), so
+   * that a writer can't be held up, or fail, with only part of it there.
+   *
+   * 'roll' is stored after the position: a reader that sees the position of a
+   * symbol then sees at least as many bits as the ones before it are owed.
+   */
+  struct newsegm {
+    uint64_t   ref;
+    cbatchseg* seg;
+  };
+
+  // segments allocated but not used yet
+  std::vector<newsegm> spares;
+
+  // the segment whose link to the next one isn't stored yet, and what that link will be
+  cbatchseg* unlinked     = nullptr;
+  uint64_t   unlinkedNext = 0;
+
+  // where the next bit goes in the current segment (the stored position catches up in 'publish')
+  uint32_t pos = 0;
+
+  template <typename T>
+    static void store(T* p, T x) { __atomic_store_n(p, x, __ATOMIC_RELEASE); }
+
+  void allocSegment() {
+    newsegm n;
+    n.ref = findSpace(this->file, pagetype::data, sizeof(cbatchseg), sizeof(size_t));
+    n.seg = reinterpret_cast<cbatchseg*>(mapFileData(this->file, n.ref, sizeof(cbatchseg)));
+    this->spares.push_back(n);
+  }
+
+  // make sure that there's a segment to go to for each one that 'bitc' bits from here will fill
+  void reserve(size_t bitc) {
+    size_t need = (bitc == 0) ? 0 : (this->buffer->bitIndex + bitc) / csegm::maxBits;
+    while (this->spares.size() < need) {
+      allocSegment();
+    }
+  }
+
+  // go on to a new segment, from one that is full
   void stepSegment() {
-    // (the new segment is linked only once it's allocated and mapped: if either step fails, this segment is still the last one)
-    uint64_t nextRef = findSpace(this->file, pagetype::data, sizeof(cbatchseg), sizeof(size_t));
-    auto* newseg = reinterpret_cast<cbatchseg*>(mapFileData(this->file, nextRef, sizeof(cbatchseg)));
-    this->seg->nextRef = nextRef;
-    unmapFileData(this->file, this->seg, sizeof(cbatchseg));
-    this->seg = newseg;
-    this->buffer->bitIndex = 0;
+    if (this->spares.empty()) {
+      allocSegment();
+    }
+    newsegm n = this->spares.front();
+    this->spares.erase(this->spares.begin());
+
+    if (this->unlinked == nullptr) {
+      this->unlinked     = this->seg;
+      this->unlinkedNext = n.ref;
+    } else {
+      // (no reader can reach this segment until the first one is linked)
+      this->seg->nextRef = n.ref;
+      unmapFileData(this->file, this->seg, sizeof(cbatchseg));
+    }
+    this->seg = n.seg;
+    this->pos = 0;
+  }
+
+  // let readers see the bits that were put
+  inline void publish() {
+    if (PRIV_HCFREGION_UNLIKELY(this->unlinked != nullptr)) {
+      cbatchseg* full = this->unlinked;
+      this->unlinked = nullptr;
+
+      store(&this->buffer->bitIndex, static_cast<uint32_t>(csegm::maxBits));
+      store(&full->nextRef,          this->unlinkedNext);
+      store(&this->buffer->bitIndex, this->pos);
+      unmapFileData(this->file, full, sizeof(cbatchseg));
+    } else {
+      store(&this->buffer->bitIndex, this->pos);
+    }
   }
 
   // start a new buffer with a given initial model
@@ -229,6 +372,7 @@ struct cwbitstream {
     newNode[0] = 1;
     newNode[1] = batchRef;
     newNode[2] = this->batchNode[2];
+    std::atomic_thread_fence(std::memory_order_release); // (what the new node leads to is there before the link to it)
     this->batchNode[2] = nodeLoc;
 
     unmapFileData(this->file, this->batchNode, nodeSize);
@@ -236,17 +380,17 @@ struct cwbitstream {
     return nodeLoc;
   }
 
-  // put some bits into the current bit buffer (allocating new buffers as needed)
-  inline void putbits(uint8_t v, uint8_t bc) {
+  // add some bits to the current segment, or new ones as needed (without publishing them)
+  inline void addbits(uint8_t v, uint8_t bc) {
     // if an earlier attempt to start a new segment failed (e.g. no space available), the current segment is still full
     // (never write past it, try again to start a new segment instead)
-    if (PRIV_HCFREGION_UNLIKELY(this->buffer->bitIndex >= csegm::maxBits)) {
+    if (PRIV_HCFREGION_UNLIKELY(this->pos >= csegm::maxBits)) {
       stepSegment();
     }
 
-    uint8_t  oc  = this->buffer->bitIndex&0x07;
+    uint8_t  oc  = this->pos&0x07;
     uint8_t  ac  = 8-oc;
-    uint32_t byi = this->buffer->bitIndex>>3;
+    uint32_t byi = this->pos>>3;
 
     this->seg->bits[byi] |= v << oc;
     if (bc > ac) {
@@ -255,79 +399,115 @@ struct cwbitstream {
       if (byi == csegm::bitsLen) {
         stepSegment();
         this->seg->bits[0] |= v >> ac;
-        this->buffer->bitIndex = bc-ac;
+        this->pos = bc-ac;
       } else {
         this->seg->bits[byi] |= v >> ac;
-        this->buffer->bitIndex += bc;
+        this->pos += bc;
       }
     } else {
-      this->buffer->bitIndex += bc;
-      if (this->buffer->bitIndex == csegm::maxBits) {
+      this->pos += bc;
+      if (this->pos == csegm::maxBits) {
         stepSegment();
       }
     }
   }
 
-  inline void putzeroes(uint32_t bitc) {
+  inline void addzeroes(uint32_t bitc) {
     // a run of zeroes can span any number of segments (an encoder roll is not bounded by the segment size)
-    while (bitc >= csegm::maxBits - this->buffer->bitIndex) {
-      bitc -= csegm::maxBits - this->buffer->bitIndex;
+    while (bitc >= csegm::maxBits - this->pos) {
+      bitc -= csegm::maxBits - this->pos;
       stepSegment();
     }
-    this->buffer->bitIndex += bitc;
+    this->pos += bitc;
   }
 
-  inline void putones(uint32_t bitc) {
+  inline void addones(uint32_t bitc) {
     size_t odds = bitc&0x07;
-    this->putbits((1<<odds)-1, odds);
+    this->addbits((1<<odds)-1, odds);
     bitc -= odds;
     while (bitc > 0) {
-      this->putbits(0xFF, 8);
+      this->addbits(0xFF, 8);
       bitc -= 8;
     }
   }
 
   // put an arithmetic encoder bit with an associated roll
   // (as needed for the boundary condition in arithmetic encoder range selection to retain numeric precision)
-  inline void put0roll(uint32_t roll) {
+  inline void add0roll(uint32_t roll) {
     switch (roll) {
-    case 0: this->putzeroes(1);    break; // 0
-    case 1: this->putbits(  2, 2); break; // 01
-    case 2: this->putbits(  6, 3); break; // 011
-    case 3: this->putbits( 14, 4); break; // 0111
-    case 4: this->putbits( 30, 5); break; // 01111
-    case 5: this->putbits( 62, 6); break; // 011111
-    case 6: this->putbits(126, 7); break; // 0111111
-    case 7: this->putbits(254, 8); break; // 01111111
+    case 0: this->addzeroes(1);    break; // 0
+    case 1: this->addbits(  2, 2); break; // 01
+    case 2: this->addbits(  6, 3); break; // 011
+    case 3: this->addbits( 14, 4); break; // 0111
+    case 4: this->addbits( 30, 5); break; // 01111
+    case 5: this->addbits( 62, 6); break; // 011111
+    case 6: this->addbits(126, 7); break; // 0111111
+    case 7: this->addbits(254, 8); break; // 01111111
     default:
-      this->putbits(254, 8);
-      this->putones(roll-7);
+      this->addbits(254, 8);
+      this->addones(roll-7);
       break;
     }
   }
-  inline void put1roll(uint32_t roll) {
+  inline void add1roll(uint32_t roll) {
     switch (roll) {
-    case 0: this->putones(1);    break; // 1
-    case 1: this->putbits(1, 2); break; // 10
-    case 2: this->putbits(1, 3); break; // 100
-    case 3: this->putbits(1, 4); break; // 1000
-    case 4: this->putbits(1, 5); break; // 10000
-    case 5: this->putbits(1, 6); break; // 100000
-    case 6: this->putbits(1, 7); break; // 1000000
-    case 7: this->putbits(1, 8); break; // 10000000
+    case 0: this->addones(1);    break; // 1
+    case 1: this->addbits(1, 2); break; // 10
+    case 2: this->addbits(1, 3); break; // 100
+    case 3: this->addbits(1, 4); break; // 1000
+    case 4: this->addbits(1, 5); break; // 10000
+    case 5: this->addbits(1, 6); break; // 100000
+    case 6: this->addbits(1, 7); break; // 1000000
+    case 7: this->addbits(1, 8); break; // 10000000
     default:
-      this->putbits(1, 8);
-      this->putzeroes(roll-7);
+      this->addbits(1, 8);
+      this->addzeroes(roll-7);
       break;
+    }
+  }
+
+  // put some bits and publish them, whole symbol or not
+  // (if there's no space for a new segment, the bits that fit are still put)
+  template <typename F>
+    inline void put(const F& add) {
+      this->pos = this->buffer->bitIndex;
+      try {
+        add();
+      } catch (...) {
+        publish();
+        throw;
+      }
+      publish();
+    }
+  void putbits(uint8_t v, uint8_t bc) { put([&]() { this->addbits(v, bc); }); }
+  void put0roll(uint32_t roll)        { put([&]() { this->add0roll(roll); }); }
+  void put1roll(uint32_t roll)        { put([&]() { this->add1roll(roll); }); }
+
+  // how many bits are settled in a range?
+  static size_t settledBits(arithn::code low, arithn::code high, uint32_t roll) {
+    size_t n = 0;
+    while (true) {
+      if (high < arithn::chalf || low >= arithn::chalf) {
+        n   += 1 + static_cast<size_t>(roll);
+        roll = 0;
+      } else if (low >= arithn::cfourth && high < arithn::c3fourth) {
+        ++roll;
+        low  -= arithn::cfourth;
+        high -= arithn::cfourth;
+      } else {
+        return n;
+      }
+      low  = (low << 1) & arithn::cmax;
+      high = ((high << 1) | 1) & arithn::cmax;
     }
   }
 
   // arithmetic encoding
   inline void write(arithn::code clow, arithn::code chigh, arithn::code cinterval) {
     // narrow and shift a copy of the encoder state, and store it back only once all of its bits have been put
-    // (if we fail to put them, e.g. with no space for a new segment, the stored state stays one that we can validly encode from)
-    // (the bits that were put before the failure stay in the stream, so this keeps later writes in bounds and well formed,
-    //  but it does not take the failed value back out: what follows it in the same batch may not decode as it was written)
+    // (if there's no space for them then nothing is put or stored: the batch is as it was before this symbol,
+    //  though a value is often many symbols, and those already written stay. What follows a value that failed
+    //  part way in the same batch may not decode as it was written)
     arithn::code low  = this->buffer->low;
     arithn::code high = this->buffer->high;
     uint32_t     roll = this->buffer->roll;
@@ -336,6 +516,12 @@ struct cwbitstream {
 
     high = low + (r * chigh / cinterval) - 1;
     low  = low + (r * clow  / cinterval);
+
+    // (a symbol settles 'cbits' bits at most, and those that were pending)
+    this->pos = this->buffer->bitIndex;
+    if (PRIV_HCFREGION_UNLIKELY(static_cast<size_t>(this->pos) + roll + 2*arithn::cbits >= csegm::maxBits)) {
+      reserve(settledBits(low, high, roll));
+    }
 
     // we need to account for overflow here and shift out bits as our range narrows
     // if high's most significant bit (MSB) goes from 1 to 0, we can shift out a 0
@@ -349,11 +535,11 @@ struct cwbitstream {
       arithn::code bc = PRIV_HCFREGION_COUNTLZ(high)-16; // how many 0s can we step through from 'high'?
       if (bc > 0) {
         if (roll > 0) {
-          this->put0roll(roll);
+          this->add0roll(roll);
           roll = 0;
-          this->putzeroes(bc-1);
+          this->addzeroes(bc-1);
         } else {
-          this->putzeroes(bc);
+          this->addzeroes(bc);
         }
         low  = (low << bc) & arithn::cmax;
         high = ((high << bc) | ((1<<bc)-1)) & arithn::cmax;
@@ -361,11 +547,11 @@ struct cwbitstream {
         bc = PRIV_HCFREGION_COUNTLZ(~(low | 0xFFFF0000))-16; // how many 1s can we step through from 'low'?
         if (bc > 0) {
           if (roll > 0) {
-            this->put1roll(roll);
+            this->add1roll(roll);
             roll = 0;
-            this->putones(bc-1);
+            this->addones(bc-1);
           } else {
-            this->putones(bc);
+            this->addones(bc);
           }
           low  = (low << bc) & arithn::cmax;
           high = ((high << bc) | ((1<<bc)-1)) & arithn::cmax;
@@ -382,18 +568,26 @@ struct cwbitstream {
       }
     }
 
+    publish();
+    store(&this->buffer->roll, roll);
     this->buffer->low  = low;
     this->buffer->high = high;
-    this->buffer->roll = roll;
   }
 
+  // put the last bits of a full batch, enough to decode the last values in it whatever follows them
+  // (a batch that isn't full yet doesn't have these bits, and a reader goes without them:
+  //  see crbitstream::getbitAtEnd)
   inline void flush() {
+    uint32_t roll = this->buffer->roll+1;
+    reserve(static_cast<size_t>(roll)+1);
+    this->pos = this->buffer->bitIndex;
     if (this->buffer->low < arithn::cfourth) {
-      this->put0roll(this->buffer->roll+1);
+      this->add0roll(roll);
     } else {
-      this->put1roll(this->buffer->roll+1);
+      this->add1roll(roll);
     }
-    this->buffer->roll=0;
+    publish();
+    store(&this->buffer->roll, 0U);
   }
 };
 
@@ -429,38 +623,163 @@ struct crbitstream {
   uint64_t limitTailRef  = 0;
   size_t   limitFullSegs = 0;
 
+  // what was seen of the batch the last time that it was looked at (see bitLimit):
+  // the count of values in it, and the count of bits put (never less than those of that many values)
+  uint64_t seenCount = 0;
+  size_t   bitsPut   = 0;
+
+  // the index into seg->bits where the bits known to be put there end
+  uint32_t segEnd = csegm::maxBits;
+
+  // the most pending bits ('roll') that are believed of a batch
+  //
+  // the writer owes these bits and has only stored how many there are, so
+  // nothing in the file shows that they're real. Each one doubles the odds
+  // against it, so a writer never owes nearly this many unless it's given
+  // values chosen to make it. If it does, the values coded since the first of
+  // them can't be read until the writer puts them.
+  static constexpr uint32_t maxPendingBits = csegm::maxBits;
+
+  // how many times to look again for a writer to finish going on to a new segment
+  //
+  // most of these are 100 us apart, so this takes 10 ms or more, for a writer
+  // that isn't running just then. A file can also be left that way, and can have
+  // any number of such batches, so a reader that keeps waiting in vain stops
+  // sleeping (after 'maxSleeps' in all).
+  static constexpr size_t maxWaits  = 200;
+  static constexpr size_t maxYields = 100;
+  static constexpr size_t maxSleeps = 500;
+
+  size_t sleepsLeft = maxSleeps;
+
+  // the last segment and count of values for which that wait ran out (don't wait for the same again)
+  uint64_t waitedRef   = 0;
+  uint64_t waitedCount = 0;
+
+  // wait for a writer that is between two segments, false if it has been long enough
+  bool awaitSegment(size_t* waits) {
+    if ((this->waitedRef == this->limitTailRef && this->waitedCount == this->seenCount) || *waits == maxWaits || (*waits >= maxYields && this->sleepsLeft == 0)) {
+      this->waitedRef   = this->limitTailRef;
+      this->waitedCount = this->seenCount;
+      return false;
+    }
+    if ((*waits)++ < maxYields) {
+      std::this_thread::yield();
+    } else {
+      --this->sleepsLeft;
+      std::this_thread::sleep_for(std::chrono::microseconds(100));
+    }
+    return true;
+  }
+
   // read bits
   bool getbit() {
-    ++this->bitsRead;
-    if (this->bitIndex == csegm::maxBits) {
-      if (this->seg->nextRef == 0) {
-        // past the last segment, read zeroes rather than follow the null link to the file header
-        return false;
-      }
-      this->seg      = reinterpret_cast<cbatchseg*>(mapFileDataInFile(this->file, this->seg->nextRef, sizeof(cbatchseg), "compressed series segment"));
-      this->bitIndex = 0;
+    if (PRIV_HCFREGION_UNLIKELY(this->bitIndex == this->segEnd)) {
+      return getbitAtEnd();
     }
+    ++this->bitsRead;
+    return segbit();
+  }
+  bool segbit() {
     bool bit = (this->seg->bits[this->bitIndex>>3]&(1<<((this->bitIndex)%8))) != 0;
     ++this->bitIndex;
     return bit;
   }
 
+  // read a bit at the end of a segment, or at the end of the bits known to be in this batch
+  //
+  // a writer puts a bit only once it's settled, so until a batch is flushed
+  // (when it's full) the bits in it stop short of the last values. What can
+  // always come next for those values is a 1 and then only 0s (the middle of
+  // the encoder's range, see cwbitstream), so that's what is read there.
+  __attribute__((noinline)) bool getbitAtEnd() {
+    if (this->buffer == nullptr) {
+      // (a stream can be read without its batch, and then there's only what is in its segments)
+      ++this->bitsRead;
+      return storedbit(0);
+    }
+    if (this->bitsRead == this->bitsPut) {
+      look();
+    }
+    size_t at = this->bitsRead++;
+    return (at < this->bitsPut) ? storedbit(at) : (at == this->bitsPut);
+  }
+
+  // read the bit that was put at a position in this batch (the next one in its segments)
+  bool storedbit(size_t at) {
+    if (this->bitIndex == csegm::maxBits) {
+      if (this->seg->nextRef == 0) {
+        // past the last segment, read zeroes rather than follow the null link to the file header
+        return false;
+      }
+      this->seg      = mapCSegment(this->file, this->seg->nextRef);
+      this->bitIndex = 0;
+      if (this->buffer != nullptr) {
+        this->segEnd = static_cast<uint32_t>(std::min<size_t>(csegm::maxBits, this->bitsPut - at));
+      }
+    }
+    return segbit();
+  }
+
+  // look at the batch again if values were added to it since the last time
+  // (if not, the bits seen then are enough for all of the values in it)
+  void look() {
+    if (!this->limitKnown || __atomic_load_n(&this->buffer->count, __ATOMIC_ACQUIRE) != this->seenCount) {
+      bitLimit(true);
+    }
+  }
+
+  // the writer has put more bits in this batch
+  //
+  // if any were read past the end of those before, 'value' has a 1 and 0s in
+  // place of them. A decoder only shifts bits into 'value' and takes constants
+  // away from it, so the difference that they make to it is just the
+  // difference between them (counting the last 'cbits' of them: the rest
+  // differ by a multiple of its range)
+  void setBitsPut(size_t put) {
+    if (put <= this->bitsPut) {
+      return;
+    }
+    size_t end = this->bitsPut;
+    this->bitsPut = put;
+    this->segEnd  = static_cast<uint32_t>(std::min<size_t>(csegm::maxBits, this->bitIndex + (put - std::min(this->bitsRead, end))));
+
+    if (this->bitsRead > end) {
+      size_t       n   = this->bitsRead - end;
+      arithn::code was = (n <= arithn::cbits) ? (arithn::code(1) << (n-1)) : 0;
+      arithn::code now = 0;
+      for (size_t at = end; at < this->bitsRead; ++at) {
+        bool bit = (at < put) ? storedbit(at) : (at == put);
+        now = ((now << 1) | (bit ? 1 : 0)) & arithn::cmax;
+      }
+      this->value = (this->value + now - was) & arithn::cmax;
+    }
+  }
+
   // the most bits that a decoder can take out of this batch: the bits written
-  // into its segments, plus the decoder's lookahead
+  // into its segments and those that the encoder still owes (its 'roll'), plus
+  // the decoder's lookahead
   //
-  // a decoder takes one bit for each bit that the encoder puts, 'cbits' ahead
-  // of it, so a decoder that has taken more than this is decoding bits that
-  // were never written (a value decoded out of them is not one that was stored)
+  // a decoder takes one bit for each bit that the encoder puts or owes,
+  // 'cbits' ahead of it, so a decoder that has taken more than this is
+  // decoding bits that were never coded (a value decoded out of them is not
+  // one that was stored)
   //
-  // the stored 'roll' (bits the encoder owes and will only put later) is left
-  // out on purpose: it comes out of the file, nothing in the file bounds it,
-  // and the values that were coded while it was pending can't be decoded
-  // until those bits are put anyway
+  // the stored 'roll' comes out of the file and nothing in the file bounds it,
+  // so it only counts here up to 'maxPendingBits' (one that claims more is
+  // left out altogether)
   //
   // the limit is remembered, with the last segment that the walk reached, and
   // 'refresh' walks on from there: a writer may still be appending to this
-  // batch, so a limit is only ever stale by being too low, and a reader has to
+  // batch, so a limit can be stale by being too low, and a reader has to
   // refresh it before it treats the batch as finished or refuses to read
+  // (it can also be too high while a symbol is being stored, so it doesn't say
+  // how many values there are: the batch's count does)
+  //
+  // (a writer built before 'cwbitstream::publish' stores the position, the
+  // link and the encoder state in an order that a reader can't follow: what it
+  // counted last can be misread if it's read while that writer is running, or
+  // after it ran out of space)
   size_t bitLimit(bool refresh = false) {
     if (refresh || !this->limitKnown) {
       // a segment is mapped only while its link is read, and is released again
@@ -468,7 +787,7 @@ struct crbitstream {
       struct MappedSeg {
         imagefile*       f;
         const cbatchseg* p;
-        MappedSeg(imagefile* f, uint64_t ref) : f(f), p(reinterpret_cast<const cbatchseg*>(mapFileDataInFile(f, ref, sizeof(cbatchseg), "compressed series segment"))) { }
+        MappedSeg(imagefile* f, uint64_t ref) : f(f), p(mapCSegment(f, ref)) { }
         ~MappedSeg() { try { unmapFileData(this->f, this->p, sizeof(cbatchseg)); } catch (...) { } }
         MappedSeg(const MappedSeg&) = delete;
         MappedSeg& operator=(const MappedSeg&) = delete;
@@ -479,29 +798,43 @@ struct crbitstream {
         this->limitFullSegs = 0;
       }
 
+      // (before the rest: what is read after a count is enough for that many values)
+      this->seenCount = __atomic_load_n(&this->buffer->count, __ATOMIC_ACQUIRE);
+
+      size_t waits = 0;
       while (true) {
         MappedSeg s(this->file, this->limitTailRef);
 
-        // (read through volatile: a writer in another process may be changing both)
-        const volatile uint64_t* link     = &s.p->nextRef;
-        const volatile uint32_t* position = &this->buffer->bitIndex;
-
-        uint64_t next = *link;
+        uint64_t next = __atomic_load_n(&s.p->nextRef, __ATOMIC_ACQUIRE);
         if (next == 0) {
-          // a writer links a new segment before it resets the write position,
-          // so a position read while this segment is still the last one is a
-          // position in this segment (if a segment has been linked since, the
-          // position may already be the new segment's: walk on and read it again)
-          //
-          // this is as much as a reader can do: the writer puts no barrier
-          // between those two stores, so on a machine that can show them to
-          // another process out of order, a limit read just as a segment is
-          // added can still be a segment short until it's next refreshed
-          uint32_t tailBits = *position;
-          next = *link;
+          uint32_t position = __atomic_load_n(&this->buffer->bitIndex, __ATOMIC_ACQUIRE);
+
+          // a writer that is between two segments will store the rest shortly
+          // (but a writer that ran out of space could stop here too, so don't wait for long)
+          if (position >= csegm::maxBits) {
+            if (awaitSegment(&waits)) {
+              continue;
+            }
+          } else if (waits > 0) {
+            this->sleepsLeft = maxSleeps;
+          }
+
+          // the pending bits are stored after the position, and the position
+          // after the link to the segment that it's in: if neither of those
+          // has changed by now, then these are enough bits for every value counted
+          // ('roll' can still be from before the last symbol put here, and then
+          //  the limit is too high for a moment, but not too low)
+          uint32_t roll = __atomic_load_n(&this->buffer->roll, __ATOMIC_ACQUIRE);
+          if (__atomic_load_n(&this->buffer->bitIndex, __ATOMIC_ACQUIRE) != position) {
+            continue;
+          }
+          next = __atomic_load_n(&s.p->nextRef, __ATOMIC_ACQUIRE);
           if (next == 0) {
-            this->limit      = this->limitFullSegs*csegm::maxBits + std::min<size_t>(tailBits, csegm::maxBits) + arithn::cbits;
+            size_t put = this->limitFullSegs*csegm::maxBits + std::min<size_t>(position, csegm::maxBits);
+
+            this->limit      = put + ((roll <= maxPendingBits) ? roll : 0) + arithn::cbits;
             this->limitKnown = true;
+            setBitsPut(put);
             break;
           }
         }
@@ -518,6 +851,10 @@ struct crbitstream {
   // has the decoder taken more bits than this batch holds?
   // (asked before each value is decoded: what comes after this is not data)
   bool pastEnd() {
+    // (if any of the bits taken were past those in the batch, the writer may have put them by now)
+    if (this->bitsRead > this->bitsPut && this->buffer != nullptr) {
+      look();
+    }
     return this->bitsRead > bitLimit() && this->bitsRead > bitLimit(true);
   }
 
@@ -567,6 +904,12 @@ struct crbitstream {
     return std::min<size_t>(n, bitsLeft() + 1);
   }
 
+  // there are no more batches
+  void finish() {
+    this->buffer = nullptr;
+    this->segEnd = csegm::maxBits;
+  }
+
   void reset(const cbatch* b) {
     this->low      = 0;
     this->high     = arithn::cmax;
@@ -581,11 +924,17 @@ struct crbitstream {
     this->limitTailRef  = 0;
     this->limitFullSegs = 0;
 
-    this->seg      = reinterpret_cast<cbatchseg*>(mapFileDataInFile(this->file, b->headBitBuffer, sizeof(cbatchseg), "compressed series segment"));
+    this->seenCount = 0;
+    this->bitsPut   = 0;
+    this->segEnd    = 0;
+    this->waitedRef = 0;
+
+    this->seg      = mapCSegment(this->file, b->headBitBuffer);
 
     for (arithn::code k = 0; k < arithn::cbits; ++k) {
-      this->value <<= 1;
-      this->value  |= getbit() ? 1 : 0;
+      // (first, as reading a bit can correct those already in 'value')
+      bool bit = getbit();
+      this->value = ((this->value << 1) | (bit ? 1 : 0)) & arithn::cmax;
     }
   }
 
@@ -610,9 +959,12 @@ struct crbitstream {
         break;
       }
 
-      this->low   = ((this->low   << 1) | 0)              & arithn::cmax;
-      this->high  = ((this->high  << 1) | 1)              & arithn::cmax;
-      this->value = ((this->value << 1) | (getbit()?1:0)) & arithn::cmax;
+      // (first, as reading a bit can correct those already in 'value')
+      bool bit = getbit();
+
+      this->low   = ((this->low   << 1) | 0)           & arithn::cmax;
+      this->high  = ((this->high  << 1) | 1)           & arithn::cmax;
+      this->value = ((this->value << 1) | (bit?1:0))   & arithn::cmax;
     }
   }
 
@@ -1322,6 +1674,9 @@ template <typename T>
 
     void operator()(const T& x) {
       compress<T>::write(&this->out, this->scratchModel, &this->scratchModelState, x);
+
+      // fence data storage and count increment
+      std::atomic_thread_fence(std::memory_order_release);
       ++this->out.buffer->count;
 
       if (this->out.buffer->count >= this->batchSize) {
@@ -1470,7 +1825,7 @@ template <typename T>
       while (root != 0) {
         ensureLinksEndInFile(this->f, ++steps, 3*sizeof(uint64_t), "compressed series node");
         auto* d = reinterpret_cast<uint64_t*>(mapFileDataInFile(this->f, root, 3*sizeof(uint64_t), "compressed series node"));
-        if (d[0] == 0) {
+        if (!isCSeqNode(d)) {
           root = 0;
         } else {
           this->batches.push(d[1]);
@@ -1488,11 +1843,11 @@ template <typename T>
       }
 
       if (this->batches.size() == 0) {
-        this->readState.buffer = nullptr;
+        this->readState.finish();
         return false;
       } else {
         // load this compressed data segment
-        this->readState.reset(reinterpret_cast<const cbatch*>(mapFileDataInFile(this->f, this->batches.front(), sizeof(cbatch), "compressed series batch")));
+        this->readState.reset(mapCBatch(this->f, this->batches.front()));
 
         // initialize the model for this batch
         const auto* modelState = reinterpret_cast<const uint8_t*>(mapFileDataInFile(this->f, this->readState.buffer->initModel, sizeof(PModel), "compressed series model"));

@@ -3,6 +3,7 @@
 #include <hobbes/db/cbindings.H>
 #include <hobbes/db/file.H>
 #include <hobbes/db/signals.H>
+#include <hobbes/db/storeerrors.H>
 #include <hobbes/eval/cc.H>
 #include <hobbes/eval/funcdefs.H>
 #include <cerrno>
@@ -179,7 +180,19 @@ char* dbloaddarr(long db, long offset) {
   return reinterpret_cast<char*>(reinterpret_cast<reader*>(db)->unsafeLoadDArray(offset));
 }
 
+// (a StoreErrors is in scope while a value is being stored, and then this loads an array to write it into)
 char* dbloadarr(long db, long offset, long esz) {
+  StoreErrors* errors = StoreErrors::current();
+  if (errors != nullptr && errors->wasAllocated(offset)) {
+    if (!errors->failed()) {
+      try {
+        return reinterpret_cast<char*>(reinterpret_cast<reader*>(db)->unsafeLoadArray(offset, esz));
+      } catch (...) {
+        errors->keep();
+      }
+    }
+    return errors->standInArray();
+  }
   return reinterpret_cast<char*>(reinterpret_cast<reader*>(db)->unsafeLoadArray(offset, esz));
 }
 
@@ -422,6 +435,10 @@ void dbunloaddarr(long db, long ptr) {
 }
 
 void dbunloadarr(long db, long ptr, long sz) {
+  const StoreErrors* errors = StoreErrors::current();
+  if (errors != nullptr && errors->isStandIn(reinterpret_cast<const void*>(ptr))) {
+    return;
+  }
   reinterpret_cast<reader*>(db)->unsafeUnloadArray(reinterpret_cast<void*>(ptr), sz);
 }
 
@@ -569,7 +586,12 @@ struct dbstorePF : public op {
 
 // allocate an unnamed value array out of a storage file
 long dballocarr(long db, long elemsz, long len) {
-  return reinterpret_cast<writer*>(db)->unsafeStoreArrayToOffset(elemsz, len);
+  uint64_t ref = 0; // (where no array can be)
+  keepingStoreErrors([&]() { ref = reinterpret_cast<writer*>(db)->unsafeStoreArrayToOffset(elemsz, len); });
+  if (StoreErrors* errors = StoreErrors::current()) {
+    errors->allocated(ref, len, sizeof(long) + elemsz * len);
+  }
+  return static_cast<long>(ref);
 }
 
 struct dballocArrF : public op {
