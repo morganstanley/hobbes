@@ -36,9 +36,12 @@
 
 #include <csignal>
 #include <fcntl.h>
+#include <pthread.h>
 #include <sys/file.h>
 #include <sys/resource.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <unistd.h>
 #include <zlib.h>
 
@@ -1791,4 +1794,188 @@ TEST(Hog, ConnectionsOpeningOneConsolidatedSessionShareIt) {
   // one that can't be prepared fails for each of them, and leaves none waiting
   EXPECT_EQ(openAtOnce({statementOf("s", 0, hobbes::MonoTypePtr(hobbes::TString::make("not storable")))}), size_t{4});
   EXPECT_EQ(logFilesIn(tmpDir.str()), size_t{1});
+}
+
+namespace {
+
+// Sends a file over one end of a socketpair, from a thread of its own so that
+// a send that never ends fails its test instead of hanging it. The connection
+// is closed when the send is over, which ends what 'receive' reads.
+class FileSend {
+public:
+  // (the file's position is moved to 'pos' first)
+  explicit FileSend(const std::string& path, off_t pos = 0) {
+    int fds[2] = {-1, -1};
+    const int file = ::open(path.c_str(), O_RDONLY);
+    if (file < 0 || ::lseek(file, pos, SEEK_SET) != pos || ::socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0) {
+      throw std::runtime_error("couldn't prepare to send '" + path + "'");
+    }
+    this->peer = fds[1];
+    struct timeval timeout = {10, 0};
+    setsockopt(this->peer, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+
+    std::promise<bool> result;
+    this->result = result.get_future();
+    this->sender = std::thread([file, s = fds[0]](std::promise<bool> result) {
+      bool sent = false;
+      {
+        hog::DefaultNetConnection c(s);
+        sent = c.sendFile(file);
+      }
+      ::close(file);
+      result.set_value(sent);
+    }, std::move(result));
+  }
+
+  ~FileSend() {
+    hangUp();
+    if (ended()) {
+      this->sender.join();
+    } else {
+      this->sender.detach();
+    }
+  }
+
+  FileSend(const FileSend&) = delete;
+  void operator=(const FileSend&) = delete;
+
+  // up to 'n' bytes, or fewer if the connection is closed (or goes quiet)
+  std::string receive(size_t n) {
+    std::string r;
+    std::vector<char> buf(65536);
+    while (r.size() < n) {
+      const ssize_t k = ::recv(this->peer, buf.data(), std::min(buf.size(), n - r.size()), 0);
+      if (k <= 0) {
+        break;
+      }
+      r.append(buf.data(), k);
+    }
+    return r;
+  }
+  std::string receiveAll() { return receive(std::numeric_limits<size_t>::max()); }
+
+  void hangUp() {
+    if (this->peer != -1) {
+      ::close(this->peer);
+      this->peer = -1;
+    }
+  }
+
+  void interrupt() { pthread_kill(this->sender.native_handle(), SIGUSR1); }
+
+  bool ended() { return !this->result.valid() || this->result.wait_for(std::chrono::seconds(10)) == std::future_status::ready; }
+  bool succeeded() { return this->result.get(); }
+
+private:
+  int               peer = -1;
+  std::future<bool> result;
+  std::thread       sender;
+};
+
+// installs a signal handler (without SA_RESTART), and puts the old one back
+class SignalHandler {
+public:
+  SignalHandler(int sig, void (*f)(int)) : sig(sig) {
+    struct sigaction a;
+    memset(&a, 0, sizeof(a));
+    a.sa_handler = f;
+    sigaction(sig, &a, &this->old);
+  }
+  ~SignalHandler() { sigaction(this->sig, &this->old, nullptr); }
+private:
+  int              sig;
+  struct sigaction old;
+};
+
+std::string writeBytes(const std::string& path, size_t n) {
+  std::string bytes(n, '\0');
+  for (size_t i = 0; i < n; ++i) {
+    bytes[i] = static_cast<char>((i * 131 + (i >> 9)) & 0xff);
+  }
+  std::ofstream(path, std::ios::binary) << bytes;
+  return bytes;
+}
+
+std::string framed(const std::string& body) {
+  const auto f = BufferConnection::frame(body);
+  return std::string(f.begin(), f.end());
+}
+
+// more than a socket will hold, so that sending it has to wait for the receiver
+const size_t largeFile = 8 * 1024 * 1024;
+
+std::atomic<int> interruptions{0};
+
+}
+
+TEST(Hog, SendFileSendsTheWholeFileOnceAndEnds) {
+  SignalHandler ignorePipe(SIGPIPE, SIG_IGN); // (as hog does)
+  TempDir tmpDir("/tmp/hobbes-hog-sendfile-XXXXXX");
+  const std::string path = tmpDir.str() + "/file";
+
+  for (size_t size : {size_t{0}, size_t{1}, size_t{4096}, size_t{4097}, size_t{100001}, largeFile + 17}) {
+    const std::string bytes = writeBytes(path, size);
+    FileSend s(path);
+    EXPECT_TRUE(s.receiveAll() == framed(bytes));
+    EXPECT_TRUE(s.ended());
+    EXPECT_TRUE(s.succeeded());
+  }
+
+  // all of it, wherever the descriptor was left
+  const std::string bytes = writeBytes(path, 10000);
+  FileSend s(path, 5000);
+  EXPECT_TRUE(s.receiveAll() == framed(bytes));
+  EXPECT_TRUE(s.ended());
+  EXPECT_TRUE(s.succeeded());
+}
+
+TEST(Hog, SendFileFailsIfTheFileIsCutShort) {
+  SignalHandler ignorePipe(SIGPIPE, SIG_IGN); // (as hog does)
+  TempDir tmpDir("/tmp/hobbes-hog-sendfile-XXXXXX");
+  const std::string path = tmpDir.str() + "/file";
+  writeBytes(path, largeFile);
+
+  FileSend s(path);
+  // (once the size has come, the file's size has been read)
+  EXPECT_EQ(s.receive(sizeof(uint64_t)).size(), sizeof(uint64_t));
+  std::filesystem::resize_file(path, largeFile / 2);
+  EXPECT_TRUE(s.receiveAll().size() <= largeFile / 2);
+  EXPECT_TRUE(s.ended());
+  EXPECT_TRUE(!s.succeeded());
+}
+
+TEST(Hog, SendFileFailsIfTheReceiverGoesAway) {
+  SignalHandler ignorePipe(SIGPIPE, SIG_IGN); // (as hog does)
+  TempDir tmpDir("/tmp/hobbes-hog-sendfile-XXXXXX");
+  const std::string path = tmpDir.str() + "/file";
+  writeBytes(path, largeFile);
+
+  FileSend s(path);
+  EXPECT_EQ(s.receive(10000).size(), size_t{10000});
+  s.hangUp();
+  EXPECT_TRUE(s.ended());
+  EXPECT_TRUE(!s.succeeded());
+}
+
+TEST(Hog, SendFileGoesOnAfterASignal) {
+  SignalHandler ignorePipe(SIGPIPE, SIG_IGN); // (as hog does)
+  SignalHandler count(SIGUSR1, [](int) { ++interruptions; });
+  TempDir tmpDir("/tmp/hobbes-hog-sendfile-XXXXXX");
+  const std::string path = tmpDir.str() + "/file";
+  const std::string expected = framed(writeBytes(path, largeFile));
+
+  FileSend s(path);
+  interruptions = 0;
+  std::string received;
+  for (size_t i = 0; i < 50; ++i) {
+    // (by then it waits for room in the socket, which this makes a little of)
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    s.interrupt();
+    received += s.receive(20000);
+  }
+  received += s.receiveAll();
+  EXPECT_TRUE(interruptions > 0);
+  EXPECT_TRUE(received == expected);
+  EXPECT_TRUE(s.ended());
+  EXPECT_TRUE(s.succeeded());
 }

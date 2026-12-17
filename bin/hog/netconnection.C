@@ -1,9 +1,11 @@
 #include <hobbes/ipc/net.H> // connectSocket
-#include <hobbes/util/codec.H> // fdwrite
 #include <hobbes/util/os.H> // BUILD_LINUX, BUILD_OSX
 
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <algorithm>
+#include <cerrno>
+#include <cstring>
 #include <stdexcept>
 #include <unistd.h>
 
@@ -12,27 +14,6 @@
 #endif
 
 #include "netconnection.H"
-
-#ifndef BUILD_LINUX
-/// @pre *o == 0
-ssize_t sendfile(int toFD, int fromFD, off_t* o, off_t sz) {
-  char buf[4096];
-  size_t i = 0;
-  do {
-    ssize_t di = read(fromFD, buf, sizeof(buf));
-
-    if (di < 0) {
-      if (errno != EINTR) { return -1; }
-    } else if (di == 0) {
-      return 0;
-    } else {
-      try { hobbes::fdwrite(toFD, buf, di); } catch (std::exception&) { return -1; }
-      *o += di;
-    }
-  } while (*o < sz);
-  return 0;
-}
-#endif
 
 int sendFlag() {
   #ifdef BUILD_LINUX
@@ -99,15 +80,31 @@ bool DefaultNetConnection::sendFile(int fd) {
     return false;
   }
 
-  off_t size = sb.st_size;
+  // send that many bytes from the start of the file (wherever its descriptor
+  // is positioned). Every pass moves 'offset' on, tries again, or fails.
   off_t offset = 0;
-
-  while (size != 0) {
-    const ssize_t sent = sendfile(this->fd, fd, &offset, size);
-    if (sent >= 0) {
-      size -= sent;
+  while (offset < sb.st_size) {
+    const size_t left = static_cast<size_t>(sb.st_size - offset);
+#ifdef BUILD_LINUX
+    const ssize_t n = sendfile(this->fd, fd, &offset, left);
+#else
+    // there is no sendfile with this signature, so copy
+    char buf[65536];
+    const ssize_t n = pread(fd, buf, std::min(left, sizeof(buf)), offset);
+    if (n > 0) {
+      if (!this->send(buf, static_cast<size_t>(n))) {
+        return false;
+      }
+      offset += n;
     }
-    else if (errno != EAGAIN) {
+#endif
+    if (n == 0) {
+      // the file was cut short after its size was sent. The receiver waits for
+      // bytes that don't exist, so this connection can't be used any more.
+      errno = EIO; // (callers report errno, which the end of a file doesn't set)
+      return false;
+    }
+    if (n < 0 && errno != EINTR && errno != EAGAIN) {
       return false;
     }
   }
