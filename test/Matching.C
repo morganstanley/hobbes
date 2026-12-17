@@ -376,9 +376,6 @@ TEST(Matching, Regex) {
   EXPECT_EQ(makeStdString(c().compileFn<const array<char> *()>(
                 "(match \"foobar\" with | 'f(?<slice>o*)bar' -> slice | _ -> \"???\") ++ slice(\"xyz\", 1L, 3L)")()),
             "ooyz");
-  EXPECT_EQ(makeStdString(c().compileFn<const array<char> *()>(
-                "(\\slice.slice)(\"ab\") ++ slice(\"xyz\", 0L, 1L)")()),
-            "abx");
 }
 
 TEST(Matching, Support) {

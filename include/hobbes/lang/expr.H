@@ -1448,8 +1448,8 @@ private:
 
   struct Bind {
     const switchExprTyFnScoped* f;
-    const str::seq& vns;
-    Bind(const switchExprTyFnScoped* f, const str::seq& vns);
+    str::seq vns; // (a copy, so that a temporary list can be bound)
+    Bind(const switchExprTyFnScoped* f, str::seq vns);
     ~Bind();
     Bind(const Bind&) = delete;
     Bind& operator=(const Bind&) = delete;

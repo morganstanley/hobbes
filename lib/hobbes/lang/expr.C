@@ -1648,8 +1648,8 @@ ExprPtr switchExprTyFn::with(const Switch* v) const {
   return wrapWithTy(v->type(), new Switch(switchOf(v->expr(), *this), switchOf(v->bindings(), *this), de, v->la()));
 }
 
-switchExprTyFnScoped::Bind::Bind(const switchExprTyFnScoped* f, const str::seq& vns) : f(f), vns(vns) {
-  for (const auto& vn : vns) { ++f->locals[vn]; }
+switchExprTyFnScoped::Bind::Bind(const switchExprTyFnScoped* f, str::seq vns) : f(f), vns(std::move(vns)) {
+  for (const auto& vn : this->vns) { ++f->locals[vn]; }
 }
 switchExprTyFnScoped::Bind::~Bind() {
   for (const auto& vn : this->vns) {
@@ -1673,8 +1673,7 @@ ExprPtr switchExprTyFnScoped::with(const Let* v) const {
 
 ExprPtr switchExprTyFnScoped::with(const LetRec* v) const {
   // every binding and the body are in the scope of all of the names bound
-  const str::seq vns = v->varNames();
-  Bind b(this, vns);
+  Bind b(this, v->varNames());
   LetRec::Bindings bs;
   for (const auto& vb : v->bindings()) {
     bs.push_back(LetRec::Binding(vb.first, switchOf(vb.second, *this)));
