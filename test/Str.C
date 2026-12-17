@@ -183,6 +183,31 @@ TEST(Str, UnescapeTruncatedHexEscape) {
   EXPECT_TRUE(str::unescape("abc\\") == "abc");
 }
 
+TEST(Str, HobbesStringLiteral) {
+  cc compiler;
+  auto quote = compiler.compileFn<const array<char>*(const array<char>*)>(
+      "value", "hobbesStringLiteral(value)");
+  EXPECT_EQ(makeStdString(quote(makeString(""))), "\"\"");
+  EXPECT_EQ(makeStdString(quote(makeString("say \"hi\"\\\n\r\t"))),
+            "\"say \\\"hi\\\"\\\\\\n\\r\\t\"");
+
+  std::string bytes;
+  for (int byte = 0; byte < 256; ++byte) {
+    bytes += static_cast<char>(byte);
+  }
+  const auto* value = makeString(bytes);
+  const auto literal = makeStdString(quote(value));
+  EXPECT_TRUE(literal.find("\\x00") != std::string::npos);
+  EXPECT_TRUE(literal.find("\\x7f\\x80") != std::string::npos);
+  EXPECT_EQ(makeStdString(compiler.compileFn<const array<char>*()>(literal)()), bytes);
+
+  auto matches = compiler.compileFn<bool(const array<char>*)>(
+      "value", "match value with | " + literal + " -> true | _ -> false");
+  EXPECT_TRUE(matches(value));
+  bytes[0] = 'x';
+  EXPECT_TRUE(!matches(makeString(bytes)));
+}
+
 // STRFR-433916: expandPath reaches wordexp() with type-checker-controlled
 // text (LoadFile constraints, lib/hobbes/db/bindings.C), so a $(...)/`...`
 // command substitution embedded in the path used to run an arbitrary shell
