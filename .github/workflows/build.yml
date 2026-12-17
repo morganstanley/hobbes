@@ -297,6 +297,36 @@ jobs:
         run: cmake --build build -j$(nproc)
       - name: Run Python tests
         run: ./build/hobbes-test --tests Python
+  macos-nix-build:
+    # the flake on Apple Silicon (aarch64-darwin), which no other job builds:
+    # macos-build uses Homebrew's LLVM
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        clang: [18, 21]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+            # Nix Flakes doesn't work on shallow clones
+            fetch-depth: 0
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes ca-references
+      - name: nix build hobbesPackages/clang-${{ matrix.clang }}/hobbes
+        run: |
+          .github/scripts/nix-build-retry.sh .#hobbesPackages/clang-${{ matrix.clang }}/hobbes
+      - name: nix log hobbesPackages/clang-${{ matrix.clang }}/hobbes
+        if: ${{ always() }}
+        run: |
+          nix log .#hobbesPackages/clang-${{ matrix.clang }}/hobbes &> macos-nix-clang-${{ matrix.clang }}-hobbes.log
+      - name: upload log macos-nix-clang-${{ matrix.clang }}-hobbes.log
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: output-log-file-macos-nix-clang-${{ matrix.clang }}
+          path: macos-nix-clang-${{ matrix.clang }}-hobbes.log
   macos-build:
     runs-on: macos-latest
     strategy:
