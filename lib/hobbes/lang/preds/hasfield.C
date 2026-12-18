@@ -170,9 +170,12 @@ struct RewriteFnAccess : public switchExprTyFn {
   ExprPtr with(const Var* v) const override {
     if (v->value() == FIELD_VALUE_FN) {
       if (const auto* fd = fieldFor(v->type(), v->type())) {
+        const Func* fty = is<Func>(v->type()->monoType());
+        if (fty == nullptr || fty->parameters().size() != 1) {
+          throw annotated_error(*v, "Internal error, expected 'fieldValue' to have a function type, not " + show(v->type()));
+        }
         std::string vn = freshName();
 
-        Func* fty = is<Func>(v->type()->monoType());
         MonoTypePtr recordType = fty->parameters()[0];
         ExprPtr p(new Proj(var(vn, recordType, v->la()), fd->second.second, v->la()));
         p->type(qualtype(list(fd->first), fty->result()));

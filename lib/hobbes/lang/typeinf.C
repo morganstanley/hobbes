@@ -788,12 +788,40 @@ Record::Members makeRecordMembers(const MkRecord::FieldDefs& fds, const MonoType
   return r;
 }
 
+// A local variable bound by 'let' or 'unpack' is given the whole qualified type of its value, so
+// each use of it states the value's constraints again. Inference relies on that (an annotation on
+// such a use can refine those constraints), but nothing after inference does: the constraints are
+// stated by the value, and by the binding expression that merges them in.
+//
+// What comes after inference reads a constraint on a variable's type as "this is the symbol that
+// the constraint was introduced for", and replaces the variable by its name: an overloaded
+// function by its instance, 'fieldValue' by a projection. A local that repeats its value's
+// constraints, and happens to be named like such a symbol, was taken for it. A regex capture
+// group can name one: '(?<slice>.*)' binds 'slice' to a call of the overloaded 'slice', and
+// '(?<fieldValue>.*)' binds 'fieldValue' in an expression that reads fields (OSS-Fuzz 597426287).
+//
+// So the uses of local variables that have constraints are noted as they are typed, and when
+// inference is done their types are left with no constraints.
+using LocalUses = std::vector<Var*>;
+
+static void unqualifyLocalUses(const LocalUses& uses) {
+  for (Var* v : uses) {
+    v->type(qualtype(v->type()->monoType()));
+  }
+}
+
 // type inference
 struct expTypeInfF : public switchExprM<UnitV> {
   const TEnvPtr& tenv;
   MonoTypeUnifier* u;
   Definitions* ds;
-  expTypeInfF(const TEnvPtr& tenv, MonoTypeUnifier* u, Definitions* ds) : tenv(tenv), u(u), ds(ds) { }
+
+  // the type environment that inference started in, and the uses of qualified local variables
+  // found since (see unqualifyLocalUses)
+  const TEnv* root;
+  LocalUses*  localUses;
+
+  expTypeInfF(const TEnvPtr& tenv, MonoTypeUnifier* u, Definitions* ds, const TEnv* root, LocalUses* localUses) : tenv(tenv), u(u), ds(ds), root(root), localUses(localUses) { }
 
   const QualTypePtr& qt(const QualTypePtr& qty) {
     spendInferenceRefineWork(qty->constraints().size());
@@ -823,12 +851,22 @@ struct expTypeInfF : public switchExprM<UnitV> {
 
   UnitV with(Var* v) override {
     v->type(this->tenv->lookup(v->value())->instantiate());
+
+    // is this a local variable with a qualified type?  (bound since inference started)
+    if (!v->type()->constraints().empty()) {
+      for (const TEnv* f = this->tenv.get(); f != nullptr && f != this->root; f = f->parentTypeEnv().get()) {
+        if (f->hasImmediateBinding(v->value())) {
+          this->localUses->push_back(v);
+          break;
+        }
+      }
+    }
     return unitv;
   }
 
   UnitV with(Let* v) override {
     switchOf(v->varExpr(), *this);
-    switchOf(v->bodyExpr(), expTypeInfF(bindFrame(this->tenv, v->var(), v->varExpr()->type()), this->u, this->ds));
+    switchOf(v->bodyExpr(), expTypeInfF(bindFrame(this->tenv, v->var(), v->varExpr()->type()), this->u, this->ds, this->root, this->localUses));
 
     Constraints cs = mergeConstraints(v->varExpr()->type()->constraints(), v->bodyExpr()->type()->constraints());
     v->type(qt(cs, v->bodyExpr()->type()->monoType()));
@@ -849,12 +887,12 @@ struct expTypeInfF : public switchExprM<UnitV> {
 
     Constraints cs;
     for (auto& b : v->bindings()) {
-      switchOf(b.second, expTypeInfF(lrtenv, this->u, this->ds));
+      switchOf(b.second, expTypeInfF(lrtenv, this->u, this->ds, this->root, this->localUses));
       mgu(b.second, lrtenv->lookup(b.first)->instantiate(), this->u);
       mergeConstraints(b.second->type()->constraints(), &cs);
     }
 
-    switchOf(v->bodyExpr(), expTypeInfF(lrtenv, this->u, this->ds));
+    switchOf(v->bodyExpr(), expTypeInfF(lrtenv, this->u, this->ds, this->root, this->localUses));
     mergeConstraints(v->bodyExpr()->type()->constraints(), &cs);
 
     v->type(qt(cs, v->bodyExpr()->type()->monoType()));
@@ -863,7 +901,7 @@ struct expTypeInfF : public switchExprM<UnitV> {
 
   UnitV with(Fn* v) override {
     MonoTypes argl = freshTypeVars(v->varNames().size());
-    switchOf(v->body(), expTypeInfF(fnFrame(this->tenv, v->varNames(), argl), this->u, this->ds));
+    switchOf(v->body(), expTypeInfF(fnFrame(this->tenv, v->varNames(), argl), this->u, this->ds, this->root, this->localUses));
 
     v->type(qt(v->body()->type()->constraints(), MonoTypePtr(Func::make(tuplety(argl), v->body()->type()->monoType()))));
     return unitv;
@@ -1008,7 +1046,7 @@ struct expTypeInfF : public switchExprM<UnitV> {
 
     for (Case::Bindings::const_iterator b = v->bindings().begin(); b != v->bindings().end(); ++b) {
       MonoTypePtr bty = freshTypeVar();
-      switchOf(b->exp, expTypeInfF(bindFrame(this->tenv, b->vname, bty), this->u, this->ds));
+      switchOf(b->exp, expTypeInfF(bindFrame(this->tenv, b->vname, bty), this->u, this->ds, this->root, this->localUses));
 
       mgu(b->exp, qualtype(rty), this->u);
 
@@ -1044,7 +1082,7 @@ struct expTypeInfF : public switchExprM<UnitV> {
 
     for (auto &b : v->bindings()) {
       MonoTypePtr bty = freshTypeVar();
-      switchOf(b.exp, expTypeInfF(bindFrame(this->tenv, b.vname, bty), this->u, this->ds));
+      switchOf(b.exp, expTypeInfF(bindFrame(this->tenv, b.vname, bty), this->u, this->ds, this->root, this->localUses));
 
       mgu(b.exp, qualtype(rty), this->u);
 
@@ -1163,7 +1201,7 @@ struct expTypeInfF : public switchExprM<UnitV> {
 
   UnitV with(Unpack* v) override {
     switchOf(v->package(), *this);
-    switchOf(v->expr(), expTypeInfF(bindFrame(this->tenv, v->varName(), unpackedType(substitute(this->u, v->package()->type()))), this->u, this->ds));
+    switchOf(v->expr(), expTypeInfF(bindFrame(this->tenv, v->varName(), unpackedType(substitute(this->u, v->package()->type()))), this->u, this->ds, this->root, this->localUses));
 
     Constraints cs = mergeConstraints(v->package()->type()->constraints(), v->expr()->type()->constraints());
 
@@ -1187,9 +1225,11 @@ ExprPtr validateType(const TEnvPtr& tenv, const ExprPtr& e, Definitions* ds) {
   try {
     MonoTypeUnifier u(tenv);
     inferenceWorkBudget work;
-    switchOf(e, expTypeInfF(tenv, &u, ds));
+    LocalUses localUses;
+    switchOf(e, expTypeInfF(tenv, &u, ds, tenv.get(), &localUses));
     refine(tenv, e, &u, ds);
     switchOf(e, applySubstitutionF(&u));
+    unqualifyLocalUses(localUses);
     return e;
   } catch (annotated_error&) {
     throw;
@@ -1208,8 +1248,10 @@ ExprPtr validateType(const TEnvPtr& tenv, const std::string& vname, const ExprPt
     rtenv->bind(vname, polytype(defTy));
 
     ExprPtr result(new Assump(e, qualtype(defTy), e->la()));
-    switchOf(result, expTypeInfF(rtenv, &u, ds));
+    LocalUses localUses;
+    switchOf(result, expTypeInfF(rtenv, &u, ds, rtenv.get(), &localUses));
     switchOf(result, applySubstitutionF(&u));
+    unqualifyLocalUses(localUses);
     return result;
   } catch (annotated_error&) {
     throw;
