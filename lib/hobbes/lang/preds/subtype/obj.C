@@ -346,8 +346,15 @@ struct ObjUnqualify : public switchExprTyFn {
   }
   
   ExprPtr with(const App* v) const override {
-    if (hasConstraint(this->constraint, v->fn()->type())) {
-      ExprPtr f    = is<Var>(v->fn()) != nullptr ? wrapWithTy(v->fn()->type(), v->fn()->clone()) : switchOf(v->fn(), *this);
+    if (!hasConstraint(this->constraint, v->fn()->type())) {
+      return wrapWithTy(v->type(), new App(v->fn(), switchOf(v->args(), *this), v->la()));
+    } else if (is<Var>(v->fn()) == nullptr) {
+      // the function is computed by an expression, and rewriting that expression
+      // makes each method in it adjust its own arguments (see 'with(const Var*)')
+      // so the arguments must not be adjusted here as well
+      return wrapWithTy(v->type(), new App(switchOf(v->fn(), *this), switchOf(v->args(), *this), v->la()));
+    } else {
+      ExprPtr f    = wrapWithTy(v->fn()->type(), v->fn()->clone());
       Exprs   args = switchOf(v->args(), *this);
       Idxs    ixs  = coercionIndexes(this->tenv, v->fn(), this->isa.greater, this->ds);
 
@@ -358,8 +365,6 @@ struct ObjUnqualify : public switchExprTyFn {
       }
 
       return wrapWithTy(v->type(), new App(f, args, v->la()));
-    } else {
-      return wrapWithTy(v->type(), new App(v->fn(), switchOf(v->args(), *this), v->la()));
     }
   }
 
