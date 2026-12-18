@@ -533,8 +533,8 @@ TEST(Matching, Regex) {
                   "match (\"ab\", 1) with | ('(?<size>a)b', 1) where " + guard + " -> size | ('(?<size>a)b', _) where " + guard + " -> size ++ \"2\" | ('(?<size>ab)', _) where " + guard + " -> size ++ \"3\" | _ -> \"none\"")()),
               "a");
     EXPECT_EQ(c().compileFn<long()>(
-                  "length(match (\"ab\", 1, 3) with | ('(?<size>a)b', 1, _) -> " + result + " | (_, 2, _) -> \"x\" | _ -> \"none\")")(),
-              71L);
+                  "length(match (\"ab\", 2, 3) with | ('(?<size>a)b', 1, _) -> " + result + " | ('(?<size>a)b', _, 3) -> \"2\" ++ " + result + " | (_, 2, _) -> \"x\" | _ -> \"none\")")(),
+              72L);
   }
 }
 
