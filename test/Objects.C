@@ -150,6 +150,11 @@ TEST(Objects, Inheritance) {
   EXPECT_TRUE(c().compileFn<bool()>("b.zzz() == 3333")());
 
   EXPECT_TRUE(c().compileFn<bool()>("sid.doblah() == 20")());
+
+  // a local variable bound to a method still applies it through a base class
+  EXPECT_TRUE(c().compileFn<bool()>("(let f = foo in f(b, 42, 3.14159, 'c')) == 30")());
+  EXPECT_TRUE(c().compileFn<bool()>("(match foo with | f -> f(b, 42, 3.14159, 'c')) == 30")());
+  EXPECT_TRUE(c().compileFn<bool()>("(let f = baz in f(b)) == 2222")());
 }
 
 TEST(Objects, Using) {
