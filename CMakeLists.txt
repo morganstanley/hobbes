@@ -271,9 +271,10 @@ if(BUILD_TESTING)
   # A hobbes-test process only grows: every hobbes::cc a test makes compiles the
   # prelude, the JIT keeps what it compiled, and the type memo is global. Run as
   # one process under ASan the suite reached 8GB against LLVM 18 and 13.5GB
-  # against LLVM 16 (whose lazy ORC JIT holds more per compiler), on a CI runner
-  # with 16GB of memory and 3GB of swap -- and the kernel's OOM killer then took
-  # it, which ctest reports as "Subprocess killed" with nothing else to go on.
+  # against LLVM 16 (whose ORC JIT was a lazy one then, and held more per
+  # compiler), on a CI runner with 16GB of memory and 3GB of swap -- and the
+  # kernel's OOM killer then took it, which ctest reports as "Subprocess killed"
+  # with nothing else to go on.
   # A group at a time, the peak is that of the largest group.
   #
   # The group names are the file names (test/Safe.C holds TEST(Safe, ...));
