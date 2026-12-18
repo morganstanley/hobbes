@@ -1132,6 +1132,12 @@ inline Exprs exprs(const Case::Bindings& bs) {
 using VarMapping = std::map<std::string, ExprPtr>;
 ExprPtr substitute(const VarMapping& vm, const ExprPtr& e, bool* mapped = nullptr);
 
+// give the variables that scope over an expression names that no program can write
+//  ('vns' are the names they were written with, and are replaced by the names they are given;
+//   the result is 'e' with each use of them replaced to match -- see the definition for why)
+ExprPtr hideBoundNames(str::seq* vns, const ExprPtr& e);
+ExprPtr hideBoundName(std::string* vn, const ExprPtr& e);
+
 // apply a type substitution across an expression
 ExprPtr substitute(const MonoTypeSubst& s, const ExprPtr& e);
 

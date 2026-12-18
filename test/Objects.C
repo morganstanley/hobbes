@@ -203,3 +203,144 @@ TEST(Objects, ThroughVarRef) {
 }
 #endif
 
+
+// 'x.f(y)', where 'x' has no field 'f', is the call 'f(x, y)' of the function 'f', and it is made by name.
+// A variable of the program that is named 'f' must not be what that call reaches. The variables of patterns
+// ('let', 'match', function arguments) never were, as they are renamed where they are bound; the variables of
+// 'case' and 'unpack' and the arguments of a definition kept the names they were written with, and were called
+// in place of the function (see hideBoundNames in lang/expr.C).
+static int addHundred(int x) { return x + 100; }
+static int timesTwo(int x) { return x * 2; }
+
+static cc& fc() {
+  static bool i = false;
+  if (!i) {
+    i = true;
+    c().bind("addHundred", &addHundred);
+    c().bind("timesTwo",   &timesTwo);
+  }
+  return c();
+}
+
+static std::string strOf(const std::string& expr) {
+  return makeStdString(fc().compileFn<const array<char>*()>(expr)());
+}
+
+// (each of these crashed when it ran)
+TEST(Objects, MethodCallUnderCaseVariableOfItsName) {
+  EXPECT_EQ(fc().compileFn<int()>("case (|A=\"x\"|::|A:[char],B:int|) of |A:addHundred = (3).addHundred(), B:x = 0|")(), 103);
+  EXPECT_EQ(fc().compileFn<int()>("case (|addHundred=\"x\"|::|addHundred:[char],B:int|) of |addHundred = (3).addHundred(), B = 0|")(), 103);
+  EXPECT_EQ(fc().compileFn<int()>("case (|A=\"x\"|::|A:[char],B:int|) of |A:addHundred = (3).addHundred() + (if (size(addHundred) == 1L) then 1 else 0), B:x = 0|")(), 104);
+
+  // a variable named like the instance function that an overloaded function is replaced by
+  EXPECT_EQ(strOf("case (|A=\"x\"|::|A:[char],B:int|) of |A:showInt = (3).show(), B:x = \"\"|"), "3");
+  EXPECT_EQ(strOf("case (|A=\"x\"|::|A:[char],B:int|) of |A:showInt = show(3) ++ showInt, B:x = \"\"|"), "3x");
+}
+
+TEST(Objects, MethodCallUnderUnpackVariableOfItsName) {
+  EXPECT_EQ(fc().compileFn<int()>("unpack addHundred = (let y = 1 in \\x.(x::int)+y) in (3).addHundred()")(), 103);
+  EXPECT_EQ(fc().compileFn<int()>("unpack addHundred = (let y = 1 in \\x.(x::int)+y) in addHundred.0(addHundred.1, (3).addHundred())")(), 104);
+}
+
+// (each of these crashed the compiler, where the argument wasn't a function that could be called as the method would be)
+TEST(Objects, MethodCallUnderDefinitionArgumentOfItsName) {
+  compile(&fc(), fc().readModule(
+    "showSecondArg show x = x.show()\n"
+    "showUnderInstFnName showInt x = x.show()\n"
+    "class MethodsUnderArgs a where\n"
+    "  muaFirst  :: a -> int\n"
+    "  muaSecond :: (a, int) -> int\n"
+    "instance MethodsUnderArgs int where\n"
+    "  muaFirst addHundred = addHundred.addHundred()\n"
+    "  muaSecond x timesTwo = x.timesTwo() + timesTwo\n"
+    "instance (Show a) => MethodsUnderArgs [a] where\n"
+    "  muaFirst show = if (show[0].show() == \"123\") then 3 else 0\n"
+    "  muaSecond xs n = n\n"
+  ));
+  EXPECT_EQ(strOf("showSecondArg(1, 2)"), "2");
+  EXPECT_EQ(strOf("showSecondArg(\"a\", 2.5)"), "2.5");
+  EXPECT_EQ(strOf("showSecondArg(1, [1,2])"), "[1, 2]");
+  EXPECT_EQ(strOf("showUnderInstFnName(1, 2)"), "2");
+
+  EXPECT_EQ(fc().compileFn<int()>("muaFirst(5)")(), 105);
+  EXPECT_EQ(fc().compileFn<int()>("muaSecond(1, 10)")(), 12);
+  EXPECT_EQ(fc().compileFn<int()>("muaFirst([123, 4])")(), 3);
+}
+
+// A method call is a call of the function, also where the variable of its name could have been called as it would be.
+// (These ran before the variables were renamed, and called the variable: they returned 4, 2, 11 and "hi".
+//  A method call can't be used to call a local variable otherwise: with no function of its name, it is an error.)
+TEST(Objects, MethodCallIsNotACallOfALocalFunction) {
+  EXPECT_EQ(fc().compileFn<int()>("case (|A=(\\x.x+1)|::|A:(int)->int,B:int|) of |A:addHundred = (3).addHundred(), B:x = 0|")(), 103);
+
+  compile(&fc(), fc().readModule(
+    "argNamedAddHundred x addHundred = x.addHundred()\n"
+    "argNamedTimesTwo x timesTwo = x.timesTwo()\n"
+    "argNamedShow show x = x.show()\n"
+    "argCalledByName x addHundred = addHundred(x)\n"
+    "argNamedLikeNothing x someFnArg = x.someFnArg()\n"
+  ));
+  EXPECT_EQ(fc().compileFn<int()>("argNamedAddHundred(1, (\\x.x+1)::(int)->int)")(), 101);
+  EXPECT_EQ(fc().compileFn<int()>("argNamedTimesTwo(1, (\\x.x+10)::(int)->int)")(), 2);
+  EXPECT_EQ(strOf("argNamedShow((\\x.\"hi\")::(int)->[char], 2)"), "2");
+
+  // the argument is still what its own name calls (always was)
+  EXPECT_EQ(fc().compileFn<int()>("argCalledByName(1, (\\x.x+1)::(int)->int)")(), 2);
+  EXPECT_EQ(fc().compileFn<int()>("case (|A=(\\x.x+1)|::|A:(int)->int,B:int|) of |A:addHundred = addHundred(3), B:x = 0|")(), 4);
+
+  // and a method call never reached a variable where no function has its name (always was)
+  EXPECT_EXCEPTION_MSG(fc().compileFn<int()>("argNamedLikeNothing(1, (\\x.x+1)::(int)->int)"), std::exception, "int.someFnArg");
+  EXPECT_EXCEPTION_MSG(fc().compileFn<int()>("case (|A=(\\x.x+1)|::|A:(int)->int,B:int|) of |A:someFnArg = (3).someFnArg(), B:x = 0|"), std::exception, "int.someFnArg");
+}
+
+// guards: these all passed before the variables of 'case', 'unpack' and definitions were renamed, and are here so
+// that renaming them changes nothing else
+TEST(Objects, RenamedVariablesKeepTheirScopes) {
+  // an overloaded function was never hidden by a variable of its name
+  EXPECT_EQ(strOf("case (|A=\"x\"|::|A:[char],B:int|) of |A:show = (3).show(), B:x = \"\"|"), "3");
+  EXPECT_EQ(strOf("case (|A=\"x\"|::|A:[char],B:int|) of |A:show = (3).show() ++ show, B:x = \"\"|"), "3x");
+  EXPECT_EQ(fc().compileFn<int()>("unpack f = (let y = 1 in \\x.(x::int)+y) in (3).addHundred()")(), 103);
+
+  // 'case' variables: one name in every binding, a constructor's name as its variable, a default, and shadowing by and
+  // of the other binders
+  EXPECT_EQ(fc().compileFn<int()>("case (|B=5|::|A:int,B:int|) of |A:x = x, B:x = x + 1|")(), 6);
+  EXPECT_EQ(fc().compileFn<int()>("case (|A=1|::|A:int,B:int|) of |A = A + 1, B = B|")(), 2);
+  EXPECT_EQ(fc().compileFn<int()>("case (|B=5|::|A:int,B:int|) of |A:x = x| default 77")(), 77);
+  EXPECT_EQ(fc().compileFn<int()>("(\\v.case v of |0:x = x + 1, 1:y = 0|)(|0=4|::(int+int))")(), 5);
+  EXPECT_EQ(fc().compileFn<int()>("case (|A=1|::|A:int,B:int|) of |A:x = (case (|A=x+1|::|A:int,B:int|) of |A:x = x * 10, B:y = x|), B:x = 0|")(), 20);
+  EXPECT_EQ(fc().compileFn<int()>("case (|A=1|::|A:int,B:int|) of |A:x = (case (|B=x+1|::|A:int,B:int|) of |A:x = x * 10, B:y = x + y|), B:x = 0|")(), 3);
+  EXPECT_EQ(fc().compileFn<int()>("case (|A=3|::|A:int,B:int|) of |A:x = (\\x.x+1)(x*2), B:x = let x = 5 in x|")(), 7);
+  EXPECT_EQ(fc().compileFn<int()>("case (|A=3|::|A:int,B:int|) of |A:x = match x with | 3 -> x + 1 | x -> x, B:x = 0|")(), 4);
+  EXPECT_EQ(fc().compileFn<int()>("let x = 2 in case (|A=3|::|A:int,B:int|) of |A:y = x + y, B:x = x|")(), 5);
+  EXPECT_EQ(fc().compileFn<int()>("case (|A=\"ab\"|::|A:[char],B:int|) of |A:x = if ((match x with | 'a(?<x>b)' -> size(x) | _ -> 0L) + size(x) == 3L) then 1 else 0, B:x = 0|")(), 1);
+  EXPECT_EQ(fc().compileFn<int()>("unpack z = (let y = 1 in \\x.(x::int)+y) in case (|A=3|::|A:int,B:int|) of |A:x = z.0(z.1, x), B:z = z|")(), 4);
+
+  // the arguments of definitions
+  compile(&fc(), fc().readModule(
+    "rvFirst x _ = x\n"
+    "rvThird _ _ y = y\n"
+    "rvFact n = if (n == 0) then 1 else n * rvFact(n - 1)\n"
+    "rvShadowed x y = (\\x.x + 1)(x * 2) + (let y = x in y) + (match y with | x -> x) + (case (|A=y|::|A:int,B:int|) of |A:x = x * 100, B:y = y|)\n"
+  ));
+  EXPECT_EQ(fc().compileFn<int()>("rvFirst(1, \"a\") + rvThird(1, 2, 3) + rvFact(5)")(), 124);
+  EXPECT_EQ(fc().compileFn<int()>("rvShadowed(10, 1)")(), 132);
+
+  // errors are reported as they were
+  EXPECT_EXCEPTION_MSG(compile(&fc(), fc().readModule("rvTwice x x = x")), std::exception, "Variable already defined: x");
+  EXPECT_EXCEPTION_MSG(compile(&fc(), fc().readModule("rvUndef abc xyz = abc + xy")), std::exception, "Undefined variable: 'xy'");
+  EXPECT_EXCEPTION_MSG(fc().compileFn<int()>("case (|A=1|::|A:int,B:int|) of |A:abc = abd, B:x = 0|"), std::exception, "Undefined variable: 'abd'");
+  EXPECT_EXCEPTION_MSG(fc().compileFn<int()>("case (|A=1|::|A:int,B:int|) of |A:abc = abc.nofield, B:x = 0|"), std::exception, "int.nofield::int");
+  EXPECT_EXCEPTION_MSG(fc().compileFn<int()>("unpack abc = (let y = 1 in \\x.(x::int)+y) in abc ++ \"x\""), std::exception, "Cannot unify types");
+}
+
+#ifndef __clang__
+// the same for a C++ member function (each of the first two crashed when it ran; the third called the variable, and returned 9)
+TEST(Objects, MemberFunctionUnderVariableOfItsName) {
+  EXPECT_EQ(fc().compileFn<int()>("case (|A=\"x\"|::|A:[char],B:int|) of |A:foo = b.foo(42, 3.14159, 'c'), B:x = 0|")(), 30);
+  EXPECT_EQ(fc().compileFn<int()>("unpack getX = (let y = 1 in \\x.(x::int)+y) in b.getX()")(), 7);
+  EXPECT_EQ(fc().compileFn<int()>("case (|A=getZ|::|A:(<Top>)->int,B:int|) of |A:getX = b.getX(), B:x = 0|")(), 7);
+
+  compile(&fc(), fc().readModule("memberUnderArg foo o = o.foo(42, 3.14159, 'c')"));
+  EXPECT_EQ(fc().compileFn<int()>("memberUnderArg(1, b)")(), 30);
+}
+#endif

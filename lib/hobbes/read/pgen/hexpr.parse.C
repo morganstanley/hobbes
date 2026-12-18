@@ -4201,7 +4201,7 @@ yyreduce:
 
   case 172: /* l6expr: "unpack" id "=" l6expr "in" l6expr  */
 #line 896 "hexpr.y"
-                                           { (yyval.exp) = new Unpack(*(yyvsp[-4].string), ExprPtr((yyvsp[-2].exp)), ExprPtr((yyvsp[0].exp)), m((yylsp[-5]), (yylsp[0]))); }
+                                           { std::string vn = *(yyvsp[-4].string); ExprPtr p((yyvsp[-2].exp)); ExprPtr e = hideBoundName(&vn, ExprPtr((yyvsp[0].exp))); (yyval.exp) = new Unpack(vn, p, e, m((yylsp[-5]), (yylsp[0]))); }
 #line 4205 "hexpr.parse.C"
     break;
 
@@ -4919,19 +4919,19 @@ yyreduce:
 
   case 291: /* varbind: id "=" l0expr  */
 #line 1052 "hexpr.y"
-                                  { (yyval.vbind) = autorelease(new Case::Binding(*(yyvsp[-2].string), *(yyvsp[-2].string), ExprPtr((yyvsp[0].exp)))); }
+                                  { std::string vn = *(yyvsp[-2].string); ExprPtr e = hideBoundName(&vn, ExprPtr((yyvsp[0].exp))); (yyval.vbind) = autorelease(new Case::Binding(*(yyvsp[-2].string), vn, e)); }
 #line 4923 "hexpr.parse.C"
     break;
 
   case 292: /* varbind: id ":" id "=" l0expr  */
 #line 1053 "hexpr.y"
-                                  { (yyval.vbind) = autorelease(new Case::Binding(*(yyvsp[-4].string), *(yyvsp[-2].string), ExprPtr((yyvsp[0].exp)))); }
+                                  { std::string vn = *(yyvsp[-2].string); ExprPtr e = hideBoundName(&vn, ExprPtr((yyvsp[0].exp))); (yyval.vbind) = autorelease(new Case::Binding(*(yyvsp[-4].string), vn, e)); }
 #line 4929 "hexpr.parse.C"
     break;
 
   case 293: /* varbind: "intV" ":" id "=" l0expr  */
 #line 1054 "hexpr.y"
-                                  { (yyval.vbind) = autorelease(new Case::Binding(".f" + str::from((yyvsp[-4].intv)), *(yyvsp[-2].string), ExprPtr((yyvsp[0].exp)))); }
+                                  { std::string vn = *(yyvsp[-2].string); ExprPtr e = hideBoundName(&vn, ExprPtr((yyvsp[0].exp))); (yyval.vbind) = autorelease(new Case::Binding(".f" + str::from((yyvsp[-4].intv)), vn, e)); }
 #line 4935 "hexpr.parse.C"
     break;
 

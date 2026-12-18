@@ -1147,6 +1147,59 @@ ExprPtr substitute(const VarMapping& vm, const ExprPtr& e, bool* mapped) {
   return switchOf(e, substVarF(vm, mapped));
 }
 
+// The variables that a program binds, under names that it can't write
+//
+// Some of the code that the compiler writes for a program refers to functions
+// by name. The one that matters here is a method call: where 'x' has no field
+// 'f', 'x.f(y)' is the call 'f(x, y)' of the function 'f' of the type
+// environment, and it is written as a call of the variable 'f' (see
+// HFTEnvLookupUnqualify in preds/hasfield/tenvlookup.C). If the program has a
+// local variable named 'f' in scope there, that call would name the local
+// variable, whatever it is.
+//
+// So a local variable isn't left with the name it was written with. The
+// variables of patterns ('let', 'match', function arguments, 'do',
+// comprehensions) are renamed by the match compiler (assignNames in
+// pat/pattern.C). This does the same for the binders that don't go through
+// it: the variables of 'case' and 'unpack' (the parser) and the arguments of a
+// definition (eval/cmodule.C).
+//
+// The name given is the written one with a prefix that no identifier, and no
+// name made up by the compiler, starts with. It is not a new name each time:
+// these variables shadow each other exactly as they did under their written
+// names, which is all that's wanted of them, and variables that were one name
+// stay one name. (That matters to compile time. A method call on a variable
+// has a constraint that mentions the variable, and each distinct constraint is
+// eliminated by a pass over the whole expression: a 'case' of 400 constructors
+// that each bind 'x' and call a method on it compiled in 0.15s with one name
+// for them, and in 1.1s with 400.)
+//
+// Substitution recurs, and may be asked for while a parse is under way, so the
+// expression is bounded first (see maxExprNestingDepth).
+static const char* const boundNamePrefix = ".local:";
+
+ExprPtr hideBoundNames(str::seq* vns, const ExprPtr& e) {
+  checkNestingDepth(e);
+
+  VarMapping vm;
+  for (auto& vn : *vns) {
+    const std::string written = vn;
+    vn = boundNamePrefix + written;
+    vm[written] = var(vn, e->la());
+  }
+
+  bool    renamed = false;
+  ExprPtr r       = substitute(vm, e, &renamed);
+  return renamed ? r : e;
+}
+
+ExprPtr hideBoundName(std::string* vn, const ExprPtr& e) {
+  str::seq vns = list(*vn);
+  ExprPtr  r   = hideBoundNames(&vns, e);
+  *vn = vns[0];
+  return r;
+}
+
 struct substTyF : public switchExprTyFn {
   const MonoTypeSubst& s;
   bool                 step;
