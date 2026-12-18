@@ -10,7 +10,10 @@
 #include <atomic>
 #include <exception>
 #include <memory>
+#include <map>
+#include <set>
 #include <unordered_map>
+#include <utility>
 
 namespace hobbes {
 
@@ -96,6 +99,72 @@ namespace {
   // or a class holding a provisional memo entry (below) each count as one
   thread_local size_t resolutionsInProgress = 0;
 
+  // how many instances have been defined, or generated, in all (and see
+  // TClass::refreshResolutions)
+  std::atomic<uint64_t> instanceGeneration{1};
+
+  // the questions that TClass::refine has asked on the way to an answer: a class
+  // and all of its arguments (with the unknown ones named in order), and how much
+  // was known when it was asked last
+  //
+  // What is known is the instances that there are, and the types assumed to have
+  // one while that is being found out (a class that determines nothing can be
+  // asked about a type on the way to an answer that its instance needs). An
+  // answer comes from these, so where there isn't one and neither has been added
+  // to since, it isn't asked again. (A type counts as assumed from the first time
+  // that it is, though it may be found to have no instance after that. So asking
+  // again could have had an answer, if it's assumed again by then, but only one
+  // that rests on an instance that there isn't.) That is so
+  //  * if the first is still being asked. An instance can lead back to the
+  //    question that it is an answer to, by way of a named type that stands for
+  //    itself, or for another that stands for it in turn (p = \a b.(b b a) and
+  //    q = \c d.(d d c) applied as (p p q) are (q q p) and then (p p q) again).
+  //    None of the types on the way is larger than the last, so the limits on
+  //    growth above don't see it.
+  //  * if the first had no answer. Each step asks several times about the same
+  //    part of a type, so the time to find that a part deep in it has no answer
+  //    would be exponential in how deep that is.
+  //
+  // They are forgotten when nothing is being resolved any more.
+  using ClassQuestion = std::pair<const void*, MonoTypes>;
+  thread_local std::map<ClassQuestion, uint64_t> questionsAsked;
+  thread_local size_t questionsInProgress = 0;
+
+  // (each is counted the first time only, or the types that fail again and again
+  // in a search would have the rest of it done again as well)
+  thread_local std::set<ClassQuestion> typesAssumed;
+
+  uint64_t whatIsKnown() {
+    return instanceGeneration.load() + typesAssumed.size(); // (neither goes down until the questions are forgotten)
+  }
+
+  void forgetQuestionsIfDone() {
+    if (questionsInProgress == 0 && resolutionsInProgress == 0) {
+      questionsAsked.clear();
+      typesAssumed.clear();
+    }
+  }
+
+  struct AskQuestion {
+    AskQuestion(const void* tclass, const MonoTypes& tys) {
+      const uint64_t now = whatIsKnown();
+      uint64_t& asked = questionsAsked[ClassQuestion(tclass, tys)]; // (0 if it wasn't)
+      this->isNew = asked != now;
+      asked = now;
+      ++questionsInProgress;
+    }
+    ~AskQuestion() {
+      if (questionsInProgress > 0) { // (see ~InstanceResolutionStep)
+        --questionsInProgress;
+      }
+      forgetQuestionsIfDone();
+    }
+    AskQuestion(const AskQuestion&) = delete;
+    AskQuestion& operator=(const AskQuestion&) = delete;
+
+    bool isNew;
+  };
+
   // one instance generator step, entered at TCInstanceFn::apply and
   // TCInstanceFn::satisfiable (the only places resolution recurses without a
   // memo to stop it)
@@ -137,6 +206,7 @@ namespace {
       if (this->grew && instanceResolutionGrowthSteps > 0) {
         --instanceResolutionGrowthSteps;
       }
+      forgetQuestionsIfDone();
     }
     InstanceResolutionStep(const InstanceResolutionStep&) = delete;
     InstanceResolutionStep& operator=(const InstanceResolutionStep&) = delete;
@@ -154,6 +224,11 @@ namespace {
   // constraint hung where the first two had been rejected in milliseconds.
   struct ProvisionalMemo {
     ProvisionalMemo(type_map<bool>& memo, const MonoTypes& mts) : memo(memo), mts(mts), unwinding(std::uncaught_exceptions()) {
+      // (the count goes up last: if either of these runs out of memory there's no
+      // destructor to bring it down again)
+      if (!hasFreeVariables(mts)) {
+        typesAssumed.insert(ClassQuestion(&memo, mts));
+      }
       memo.insert(mts, true);
       ++resolutionsInProgress;
     }
@@ -161,6 +236,7 @@ namespace {
       if (resolutionsInProgress > 0) { // (see ~InstanceResolutionStep)
         --resolutionsInProgress;
       }
+      forgetQuestionsIfDone();
       if (std::uncaught_exceptions() > this->unwinding) {
         try {
           this->memo.insert(this->mts, false);
@@ -337,8 +413,8 @@ void TClass::insert(const TCInstanceFnPtr& ifp) {
 // added in one compiler clears the memos of another's classes, which costs a
 // rederivation of what was memoized and nothing else, and is not a change
 // from before for the common case of one compiler per process.
+// (instanceGeneration is above, with what else uses it)
 namespace {
-  std::atomic<uint64_t> instanceGeneration{1};
   thread_local uint64_t requestGeneration = 0;
 }
 
@@ -357,10 +433,14 @@ void abandonInstanceResolution(AbandonedThreadWork* was) {
   was->instanceResolutionSteps       = instanceResolutionSizes.size();
   was->instanceResolutionGrowthSteps = instanceResolutionGrowthSteps;
   was->resolutionsInProgress         = resolutionsInProgress;
+  was->questionsInProgress           = questionsInProgress;
 
   instanceResolutionSizes.clear();
   instanceResolutionGrowthSteps = 0;
   resolutionsInProgress         = 0;
+  questionsInProgress           = 0;
+  questionsAsked.clear();
+  typesAssumed.clear();
   ++instanceGeneration;
 }
 
@@ -372,6 +452,13 @@ void TClass::refreshResolutions() const {
     this->testedInstances.clear();
     this->satfInstances.clear();
     this->memoGeneration = requestGeneration;
+  }
+}
+
+void TClass::releaseResolutions() const {
+  if (resolutionsInProgress == 0) {
+    this->testedInstances.clear();
+    this->satfInstances.clear();
   }
 }
 
@@ -461,6 +548,13 @@ bool TClass::refine(const TEnvPtr& tenv, const ConstraintPtr& c, const FunDep& f
     MonoTypePtr rty = select(args, fd.second);
 
     if (hasFreeVariables(rty)) {
+      // is this known to have no answer? (an instance that's there already is one)
+      TCInstances ground;
+      this->tcinstdb.matches(tenv, args, &ground);
+      const AskQuestion asking(this, simplifyVarNames(args));
+      if (ground.empty() && !asking.isNew) {
+        return false;
+      }
       TCInstances ms = matches(tenv, args, s, ds);
       if (ms.size() == 1) {
         mgu(rty, select(ms[0]->types(), fd.second), s);

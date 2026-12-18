@@ -1,6 +1,7 @@
 #define ZLIB_CONST
 
 #include <hobbes/hobbes.H>
+#include <hobbes/eval/hlock.H>
 #include <hobbes/storage.H>
 #include <hobbes/util/str.H>
 #include <hobbes/util/os.H>
@@ -15,8 +16,10 @@
 #include "network.H"
 #include "limits.H"
 #include "session.H"
+#include "hstore_bridge.H"
 #include "stat.H"
 #include "path.H"
+#include "typecost.H"
 #include "out.H"
 
 using namespace hobbes;
@@ -178,25 +181,43 @@ void read(gzbuffer* in, storage::statements* stmts) {
 
     // the name is untrusted here and is treated as code downstream -- bound
     // as a symbol and spliced into hobbes source that gets compiled -- so it
-    // has to be an identifier, which is all a producer emits. The type is
-    // decoded with a decoder that accepts an embedded expression tree, which
-    // nothing legitimate needs, and other things that are not plain data
-    // (see session.H). All are re-checked in initStorageSession
-    // (local sessions reach it another way); rejecting them here too keeps
-    // the wire gate and the compile-sink gate enforcing the same invariant.
+    // has to be an identifier, which is all a producer emits. (It is checked
+    // again in initStorageSession, see checkStatementTypes.)
     if (!isValidStatementName(s.name)) {
       throw std::runtime_error("rejected log session: statement name is not an identifier");
     }
-    const hobbes::MonoTypePtr sty = hobbes::decode(s.type);
-    if (hobbes::embedsExpression(sty)) {
-      throw std::runtime_error("rejected log session: statement '" + s.name + "' has a type carrying an embedded expression");
-    }
-    const std::string notData = hobbes::whyNotPlainData(sty);
-    if (!notData.empty()) {
-      throw std::runtime_error("rejected log session: statement '" + s.name + "' has a type with " + notData);
-    }
 
     stmts->push_back(s);
+  }
+}
+
+// The types are untrusted as well: see checkStatementType in session.H, which
+// is asked again in initStorageSession (local sessions reach it another way).
+// Refusing them here too keeps the wire gate and the compile-sink gate
+// enforcing the same invariant. What checkWireType refuses, and what would cost
+// too much, is refused only here.
+static void checkStatementTypes(const storage::statements& stmts, uint64_t maxSessionCost, bool compressed) {
+  // every type decoded below is entered in the process-wide type memo, whether
+  // or not it is accepted, and only its description is kept: let go of them
+  // all on every way out of here
+  CompactMTypeMemoryAtExit compactAfter;
+  CompileCost              cost(maxSessionCost, compressed);
+
+  for (const auto& s : stmts) {
+    cost.addDescription(s.name, s.type.size());
+
+    // (decoding reads through plain pointers into types, which another
+    // connection must not be compacting meanwhile)
+    hlock _;
+    const MonoTypePtr sty = decode(s.type);
+    checkStatementType(s.name, sty);
+    checkWireType(s.name, sty);
+
+    // preparing for these types holds up every other producer that wants to
+    // start a session, so bound what one message can ask for. This is the only
+    // gate for that: a local session is declared by a process that is trusted
+    // with the queue it shares with this one, and starts however long it takes.
+    cost.addStatement(s.name, sty);
   }
 }
 
@@ -207,7 +228,7 @@ DEFINE_STRUCT(
   (int,               remotePort)
 );
 
-void runRecvConnection(SessionGroup* sg, std::unique_ptr<NetConnection> connection, const std::string& dir, uint64_t maxSegmentBytes) {
+void runRecvConnection(SessionGroup* sg, std::unique_ptr<NetConnection> connection, const std::string& dir, uint64_t maxSegmentBytes, uint64_t maxSessionCost) {
   std::vector<uint8_t> outb, txn;
 
   const uint8_t ack = 1;
@@ -247,6 +268,15 @@ void runRecvConnection(SessionGroup* sg, std::unique_ptr<NetConnection> connecti
     storage::statements stmts;
     read(&zb, &stmts);
 
+    // checking types takes the compiler lock, and so waits for any session
+    // that is being prepared. Where a session is ready for exactly these
+    // statements, they have been checked already (with the same limit, so if
+    // they are compiled again, as they are where that session has failed, it
+    // is for no more than was allowed)
+    if (!hasSessionReadyFor(sg, stmts)) {
+      checkStatementTypes(stmts, maxSessionCost, storesCompressed(sg));
+    }
+
     // Acknowledge the validated session description, but do not allocate a
     // persistent storage session until the first non-empty data segment has
     // decoded completely. A segment that will be retried must not allocate a
@@ -263,6 +293,9 @@ void runRecvConnection(SessionGroup* sg, std::unique_ptr<NetConnection> connecti
     // buffers already held here.
     ProcessTxnF txnF;
     std::vector<size_t> txnLens;
+
+    DecodeLimit decodedLimit(maxDecodedBytes(maxSegmentBytes));
+
     while (true) {
       receiveIntoBuffer(*connection, &inb, maxSegmentBytes);
       gzbuffer zb(inb, &outb, maxSegmentBytes);
@@ -313,16 +346,16 @@ void runRecvConnection(SessionGroup* sg, std::unique_ptr<NetConnection> connecti
   }
 }
 
-void startRecvConnection(SessionGroup* sg, std::unique_ptr<NetConnection> connection, const std::string& dir, uint64_t maxSegmentBytes) {
+void startRecvConnection(SessionGroup* sg, std::unique_ptr<NetConnection> connection, const std::string& dir, uint64_t maxSegmentBytes, uint64_t maxSessionCost) {
   // Each connection owns its worker. Detaching means the C++ runtime reaps
   // the thread as soon as it finishes instead of retaining every completed
   // worker in a process-lifetime vector.
-  std::thread([sg, connection = std::move(connection), dir, maxSegmentBytes]() mutable {
-    runRecvConnection(sg, std::move(connection), dir, maxSegmentBytes);
+  std::thread([sg, connection = std::move(connection), dir, maxSegmentBytes, maxSessionCost]() mutable {
+    runRecvConnection(sg, std::move(connection), dir, maxSegmentBytes, maxSessionCost);
   }).detach();
 }
 
-[[noreturn]] void runRecvServer(std::unique_ptr<NetServer> server, const std::string& dir, bool consolidate, hobbes::StoredSeries::StorageMode sm, uint64_t maxSegmentBytes) {
+[[noreturn]] void runRecvServer(std::unique_ptr<NetServer> server, const std::string& dir, bool consolidate, hobbes::StoredSeries::StorageMode sm, uint64_t maxSegmentBytes, uint64_t maxSessionCost) {
   SessionGroup* sg = makeSessionGroup(consolidate, sm);
 
   while (true) {
@@ -335,7 +368,7 @@ void startRecvConnection(SessionGroup* sg, std::unique_ptr<NetConnection> connec
       // leave this function, which runs as the whole of a thread, and
       // terminate hog.
       try {
-        startRecvConnection(sg, std::move(conn), dir, maxSegmentBytes);
+        startRecvConnection(sg, std::move(conn), dir, maxSegmentBytes, maxSessionCost);
       } catch (std::exception& ex) {
         out() << "failed to start a thread for network connection: " << ex.what() << std::endl;
       }
@@ -352,15 +385,15 @@ void startRecvConnection(SessionGroup* sg, std::unique_ptr<NetConnection> connec
   }
 }
 
-std::thread pullRemoteDataT(const std::string& dir, const std::string& listenport, bool consolidate, hobbes::StoredSeries::StorageMode sm, uint64_t maxSegmentBytes) {
+std::thread pullRemoteDataT(const std::string& dir, const std::string& listenport, bool consolidate, hobbes::StoredSeries::StorageMode sm, uint64_t maxSegmentBytes, uint64_t maxSessionCost) {
   return std::thread([=](){
-    runRecvServer(createNetServer(listenport), dir, consolidate, sm, maxSegmentBytes);
+    runRecvServer(createNetServer(listenport), dir, consolidate, sm, maxSegmentBytes, maxSessionCost);
   });
 }
 
-bool pullRemoteData(const std::string& dir, const std::string& listenport, bool consolidate, hobbes::StoredSeries::StorageMode sm, uint64_t maxSegmentBytes) {
+bool pullRemoteData(const std::string& dir, const std::string& listenport, bool consolidate, hobbes::StoredSeries::StorageMode sm, uint64_t maxSegmentBytes, uint64_t maxSessionCost) {
   try {
-    auto recvThread = pullRemoteDataT(dir, listenport, consolidate, sm, maxSegmentBytes);
+    auto recvThread = pullRemoteDataT(dir, listenport, consolidate, sm, maxSegmentBytes, maxSessionCost);
     return true;
   } catch (std::exception& ex) {
     out() << "failed to run receive server @ " << listenport << ": " << ex.what() << std::endl;

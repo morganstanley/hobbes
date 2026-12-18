@@ -23,7 +23,8 @@
     LLVM_VERSION_MAJOR != 19 && \
     LLVM_VERSION_MAJOR != 20 && \
     LLVM_VERSION_MAJOR != 21 && \
-    LLVM_VERSION_MAJOR != 22
+    LLVM_VERSION_MAJOR != 22 && \
+    LLVM_VERSION_MAJOR != 23
 #error "I don't know how to use this version of LLVM"
 #endif
 
@@ -672,6 +673,15 @@ inline llvm::Value* memCopy(llvm::IRBuilder<>* b, llvm::Value* dst, uint32_t dst
 
 inline llvm::Value* memCopy(llvm::IRBuilder<>* b, llvm::Value* dst, uint32_t dstAlign, llvm::Value* src, uint32_t srcAlign, unsigned int sz) {
   return memCopy(b, dst, dstAlign, src, srcAlign, civalue(sz));
+}
+
+inline void memZero(llvm::IRBuilder<>* b, llvm::Value* dst, uint32_t dstAlign, unsigned int sz) {
+  llvm::Value* zero = llvm::Constant::getNullValue(byteType());
+#if LLVM_VERSION_MAJOR <= 9
+  b->CreateMemSet(dst, zero, civalue(sz), dstAlign);
+#else
+  b->CreateMemSet(dst, zero, civalue(sz), llvm::MaybeAlign(dstAlign));
+#endif
 }
 
 inline Constants mergePadding(const Constants& cs, const Record::Members& ms) {

@@ -3634,6 +3634,7 @@ std::string showWork(const AbandonedThreadWork& w) {
   count("instanceResolutionSteps",       w.instanceResolutionSteps);
   count("instanceResolutionGrowthSteps", w.instanceResolutionGrowthSteps);
   count("resolutionsInProgress",         w.resolutionsInProgress);
+  count("questionsInProgress",           w.questionsInProgress);
   count("importDirectories",             w.importDirectories);
   return ss.str();
 }
@@ -4415,13 +4416,51 @@ TEST(TypeInf, typeMemoLookupsTakeLogarithmicallyManyComparisons) {
     // a balanced tree of n keys is at most 2*log2(n+1) deep; a lookup goes
     // down it once and then tells "found" from "next", and the key is a tuple,
     // which compares its parts both ways: at most 4*log2(n)+4 comparisons, 52
-    // at n=4096 (an insertion looks the key up twice). Going through every
+    // at n=4096 (an insertion looks the key up once and then puts it in at
+    // the place found, which takes a few more). Going through every
     // entry would be n/2 = 2048 per lookup.
     size_t log2n = 0;
     while ((static_cast<size_t>(1) << log2n) < n) { ++log2n; }
     EXPECT_TRUE(finding   <= n * (4 * log2n + 4));
     EXPECT_TRUE(inserting <= 2 * n * (4 * log2n + 4));
   }
+}
+
+// An insertion keeps the place it found for a key across constructing the
+// value, and constructing it can erase entries (letting go of a value can run
+// something that compacts): the place it kept may be one of those.
+namespace {
+struct ErasedValue { long value; explicit ErasedValue(long v) : value(v) { } };
+}
+
+TEST(TypeInf, typeMemoInsertsAfterConstructionErasesEntries) {
+  using Memo = unique_refc_map<const ErasedValue, long>;
+  unique_refc_order order;
+  Memo m;
+  m.orderBy(&order);
+
+  size_t made = 0;
+  auto mk = [&](long v) { ++made; return new ErasedValue(v); };
+
+  // entries nothing else refers to, which a compaction erases
+  for (long k : {0L, 10L, 20L}) {
+    EXPECT_EQ(m.get(mk, k)->value, k);
+  }
+  EXPECT_EQ(made, static_cast<size_t>(3));
+
+  // 15 goes in just before 20, which is erased while 15 is being made
+  auto compactingMk = [&](long v) { order.compact(); ++made; return new ErasedValue(v); };
+  auto v15 = m.get(compactingMk, 15L);
+  EXPECT_EQ(v15->value, 15L);
+  EXPECT_EQ(made, static_cast<size_t>(4));
+
+  // 15 is there, and the others were erased and are made again
+  EXPECT_TRUE(m.get(mk, 15L).get() == v15.get());
+  EXPECT_EQ(made, static_cast<size_t>(4));
+  for (long k : {0L, 10L, 20L}) {
+    EXPECT_EQ(m.get(mk, k)->value, k);
+  }
+  EXPECT_EQ(made, static_cast<size_t>(7));
 }
 
 // and types are still told apart by every argument they are made with
@@ -4562,4 +4601,108 @@ TEST(TypeInf, comparingNestedTypesDoesNotLookIntoThemTwice) {
       EXPECT_EQ(s2 - s1, s1 - s0);
     }
   }
+}
+
+TEST(TypeInf, DataDoesNotRepresentATypeByItself) {
+  hobbes::cc lc;
+  const MonoTypePtr named = primty("named", primty("int"));
+
+  for (const auto& t : {primty("int"), MonoTypePtr(TString::make("x")), tlong(3), named}) {
+    const bool      stands = t == named;
+    const auto      rep    = freshTypeVar();
+    MonoTypeUnifier u(lc.typeEnv());
+    EXPECT_EQ(refine(lc.typeEnv(), std::make_shared<Constraint>("Data", list(t, rep)), &u, nullptr), stands);
+    EXPECT_EQ(satisfiable(lc.typeEnv(), std::make_shared<Constraint>("Data", list(t, rep)), nullptr), stands);
+    EXPECT_TRUE(*u.substitute(rep) == (stands ? *primty("int") : *rep));
+  }
+}
+
+TEST(TypeInf, aQuestionThatLeadsBackToItselfHasNoAnswer) {
+  hobbes::cc lc;
+  compile(&lc, lc.readModule(
+    "class Shape t s | t -> s where\n  shapeOf :: t -> s\n"
+    "instance Shape int long where\n  shapeOf _ = 0L\n"
+    "instance (Data d t, Shape t s) => Shape d s where\n  shapeOf x = shapeOf(unsafeCast(x)::t)\n"
+  ));
+  const auto shape = [&](const MonoTypePtr& t) {
+    const auto      v = freshTypeVar();
+    MonoTypeUnifier u(lc.typeEnv());
+    lc.refineFully(list(std::make_shared<Constraint>("Shape", list(t, v))), &u);
+    return show(u.substitute(v)) == "long";
+  };
+
+  // a (b b a) and (d d c) that lead to each other, and not to anything else
+  const auto flips = [](const char* n, const char* x, const char* y) {
+    return primty(n, tabs(str::strings(x, y), tapp(tvar(y), list(tvar(y), tvar(x)))));
+  };
+  const MonoTypePtr p = flips("p", "a", "b"), q = flips("q", "c", "d");
+
+  for (size_t i = 0; i < 2; ++i) {
+    EXPECT_TRUE(!shape(TString::make("x")));
+    EXPECT_TRUE(!shape(tapp(p, list(p, q))));
+    // (and they leave nothing behind for one that does have an answer)
+    EXPECT_TRUE(shape(primty("outer", primty("inner", primty("int")))));
+  }
+}
+
+TEST(TypeInf, aQuestionThatLeadsToAnotherHasAnAnswer) {
+  // each of these asks its own class about its own 't' on the way to an answer, and isn't circular
+  hobbes::cc lc;
+  compile(&lc, lc.readModule(
+    // ... with another 'u'
+    "class Loc t u s | t -> s where\n  loc :: (t,u) -> s\n"
+    "instance Loc int char long where\n  loc _ _ = 7L\n"
+    "instance (Loc t char s) => Loc t int s where\n  loc x _ = loc(x,'c')\n"
+    // ... in a member that isn't a function, when there is an instance but it's still being defined
+    "class Sz t s | t -> s where\n  sz :: t -> s\n  nm :: [char]\n"
+    "instance Sz [t] long where\n  sz xs = length(xs)\n  nm = show(sz([]::[t]))\n"
+    // ... in such a member of another class's instance, which is there by then
+    "class Bn t where\n  bn :: [char]\n"
+    "class Cn t s | t -> s where\n  cn :: t -> s\n"
+    "instance (Bn t) => Cn [t] long where\n  cn xs = length(xs)\n"
+    "instance (Show t) => Bn t where\n  bn = show(cn([]::[t]))\n"
+    // ... in an instance that's needed for the answer, and that needs the answer (so it's assumed)
+    "class Dd t where\n  dd :: (t,int) -> [char]\n"
+    "class Cd t s | t -> s where\n  cd :: (t,int) -> s\n"
+    "instance (Dd t) => Cd t [char] where\n  cd x n = if (n==0) then \"c\" else dd(x,n-1)\n"
+    "instance (Cd t s, Show s) => Dd t where\n  dd x n = if (n==0) then \"d\" else show(cd(x,n-1))\n"
+  ));
+  EXPECT_EQ(lc.compileFn<long()>("loc(1,2)")(), 7L);
+  EXPECT_EQ(makeStdString(lc.compileFn<const array<char>*()>("(nm :: (Sz [int] _) => [char])")()), "0");
+  EXPECT_EQ(makeStdString(lc.compileFn<const array<char>*()>("show(cn([1,2,3]))++(bn::(Bn int)=>[char])")()), "30");
+  EXPECT_EQ(makeStdString(lc.compileFn<const array<char>*()>("cd(1,0)++cd(1,1)++show(cd(1,0))")()), "cd\"c\"");
+}
+
+// (see AbandonThreadWorkHasClassesForgetWhatTheyAssumed)
+TEST(TypeInf, AbandonThreadWorkForgetsTheQuestionsBeingAsked) {
+  std::vector<std::string> was;
+
+  onItsOwnThread([&]() {
+    cc   c;
+    bool asking = false;
+    c.typeEnv()->bind("AbandonCtx", UnqualifierPtr(new CallingUnqualifier([&](const TEnvPtr&) {
+      if (asking) {
+        was.push_back(showWork(abandonThreadWork()));
+        was.push_back(showWork(abandonThreadWork()));
+        // (so that no instance comes of this: the constraint is a stand-in, and its functions couldn't be made)
+        throw std::runtime_error("abandoned");
+      }
+      return true;
+    })));
+    compile(&c, c.readModule(
+      "class AbandonQ a b | a -> b where\n  abandonQ :: a -> b\n"
+      "instance (AbandonCtx a) => AbandonQ [a] int where\n  abandonQ _ = 1\n"
+    ));
+
+    MonoTypeUnifier u(c.typeEnv());
+    asking = true;
+    c.refineFully(list(std::make_shared<Constraint>("AbandonQ", list(arrayty(primty("int")), freshTypeVar()))), &u);
+    asking = false;
+    was.push_back(showWork(abandonThreadWork())); // (the question has been left since)
+  });
+
+  EXPECT_EQ(was.size(), size_t{3});
+  EXPECT_TRUE(was[0].find("questionsInProgress=1") != std::string::npos);
+  EXPECT_EQ(was[1], "");
+  EXPECT_EQ(was[2], "");
 }

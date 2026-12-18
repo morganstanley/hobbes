@@ -1,7 +1,9 @@
 
 #include <atomic>
 #include <hobbes/db/series.H>
+#include <hobbes/db/storeerrors.H>
 #include <memory>
+#include <set>
 
 namespace hobbes {
 
@@ -207,12 +209,7 @@ MonoTypePtr storeAs(cc* c, const MonoTypePtr& ty) {
     )));
 
   // refine this constraint to a fixed point
-  Definitions ds;
-  while (refine(c->typeEnv(), tcst, &u, &ds)) {
-    c->drainUnqualifyDefs(ds);
-    ds.clear();
-  }
-  c->drainUnqualifyDefs(ds);
+  c->refineFully(list(tcst), &u);
 
   // make sure that the output type exists and is realizable
   MonoTypePtr result = u.substitute(sty);
@@ -329,7 +326,11 @@ void RawStoredSeries::record(const void* v, bool signal) {
   // store this data at the stream head
   //  (there is always room for it: this writer counts what it has put in the batch for itself,
   //   and never leaves a full batch at the stream head)
-  this->storeFn(this->outputFile, v, this->batchHead);
+  {
+    StoreErrors errors;
+    this->storeFn(this->outputFile, v, this->batchHead);
+    errors.rethrow();
+  }
 
   // if this value fills the batch, allocate a new batch cell before the value is counted
   //  (allocation can fail, and a full batch left at the stream head has no room for the next value,
@@ -363,12 +364,13 @@ void RawStoredSeries::record(const void* v, bool signal) {
   }
 }
 
+// (compiled code calls these)
 static void unsafeWriteToSeries(long ss, char* rec) {
-  reinterpret_cast<RawStoredSeries*>(ss)->record(reinterpret_cast<const void*>(rec), false);
+  keepingStoreErrors([&]() { reinterpret_cast<RawStoredSeries*>(ss)->record(reinterpret_cast<const void*>(rec), false); });
 }
 
 static void unsafeWriteUnitToSeries(long ss) {
-  reinterpret_cast<RawStoredSeries*>(ss)->record(nullptr, false);
+  keepingStoreErrors([&]() { reinterpret_cast<RawStoredSeries*>(ss)->record(nullptr, false); });
 }
 
 void RawStoredSeries::bindAs(cc* c, const std::string& vname) {
@@ -521,6 +523,43 @@ uint64_t RawStoredSeries::allocBatchNode(writer* file, uint64_t batchOffset, uin
  * record compressed data to a structured log file
  *******/
 
+// A variant is compressed as the ID of its constructor, for which the model has
+// as many symbols as there are constructors, of the 256 that a byte can have. One
+// with other IDs has values that can't be written, so refuse the type that has
+// it, rather than the first of those values.
+class CheckVariantIDs {
+public:
+  void in(const MonoTypePtr& t) {
+    if (!this->seen.insert(t).second) {
+      return;
+    }
+    const MonoTypePtr rt = repType(t);
+    if (const auto* a = is<Array>(rt)) {
+      in(a->type());
+    } else if (const auto* fa = is<FixedArray>(rt)) {
+      in(fa->type());
+    } else if (const auto* r = is<Record>(rt)) {
+      for (const auto& m : r->members()) {
+        in(m.type);
+      }
+    } else if (const auto* v = is<Variant>(rt)) {
+      const size_t n = v->members().size();
+      if (n > 256) {
+        throw std::runtime_error("Cannot compress a variant with more than 256 constructors (this has " + str::from(n) + ")");
+      }
+      for (const auto& m : v->members()) {
+        if (m.id >= n) {
+          throw std::runtime_error("Cannot compress a variant of " + str::from(n) + " constructors where one ('" + m.selector + "') has the ID " + str::from(m.id));
+        }
+        in(m.type);
+      }
+    }
+  }
+private:
+  TypeReductionWork     work;
+  std::set<MonoTypePtr> seen; // (a type made by a reduction has to outlive its entry)
+};
+
 std::pair<MonoTypePtr, MonoTypePtr> decideModelType(cc* c, const MonoTypePtr& t) {
   // construct the constraint that the input type stores to some output type
   MonoTypeUnifier u(c->typeEnv());
@@ -541,18 +580,14 @@ std::pair<MonoTypePtr, MonoTypePtr> decideModelType(cc* c, const MonoTypePtr& t)
     )));
 
   // refine this constraint to a fixed point
-  Definitions ds;
-  while (refine(c->typeEnv(), tcst, &u, &ds)) {
-    c->drainUnqualifyDefs(ds);
-    ds.clear();
-  }
-  c->drainUnqualifyDefs(ds);
+  c->refineFully(list(tcst), &u);
 
   // make sure that the output type exists and is realizable
   MonoTypePtr rsty = u.substitute(sty);
   MonoTypePtr rdty = u.substitute(dty);
 
   if (isMonoSingular(rsty) && isMonoSingular(rdty)) {
+    CheckVariantIDs().in(t); // (there's a model, so the type isn't too deep to walk)
     return std::pair<MonoTypePtr,MonoTypePtr>(rsty, rdty);
   } else {
     throw std::runtime_error("Cannot determine compression model type: " + show(t));
@@ -759,7 +794,11 @@ const MonoTypePtr& CompressedStoredSeries::storageType() const {
 // record a value in this series
 // (assumes that all such values are passed by reference)
 void CompressedStoredSeries::record(const void* x, bool signal) {
-  this->writeFn(&this->w, this->dynModel, x);
+  {
+    StoreErrors errors;
+    this->writeFn(&this->w, this->dynModel, x);
+    errors.rethrow();
+  }
 
   // fence data storage and count increment
   std::atomic_thread_fence(std::memory_order_release);
@@ -775,11 +814,11 @@ void CompressedStoredSeries::record(const void* x, bool signal) {
 // bind a function to record data into this series
 // (assumes that this series will live at least as long as the bound function is usable)
 static void unsafeWriteToCSeries(long css, char* rec) {
-  reinterpret_cast<CompressedStoredSeries*>(css)->record(reinterpret_cast<const void*>(rec), false);
+  keepingStoreErrors([&]() { reinterpret_cast<CompressedStoredSeries*>(css)->record(reinterpret_cast<const void*>(rec), false); });
 }
 
 static void unsafeWriteUnitToCSeries(long css) {
-  reinterpret_cast<CompressedStoredSeries*>(css)->record(nullptr, false);
+  keepingStoreErrors([&]() { reinterpret_cast<CompressedStoredSeries*>(css)->record(nullptr, false); });
 }
 
 void CompressedStoredSeries::bindAs(cc* c, const std::string& vname) {

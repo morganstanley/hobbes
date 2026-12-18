@@ -5,6 +5,7 @@
 #include <hobbes/util/os.H>
 
 #include <chrono>
+#include <cmath>
 #include <queue>
 #include <utility>
 
