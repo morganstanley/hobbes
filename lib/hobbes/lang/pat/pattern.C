@@ -151,6 +151,14 @@ bool MatchRegex::operator==(const Pattern& rhs) const {
 void MatchRegex::assignSubNames(const std::string&) {
 }
 
+std::string MatchRegex::captureVar(const std::string& group) const {
+  return this->capVarPrefix.empty() ? group : (this->capVarPrefix + group);
+}
+
+void MatchRegex::captureVarPrefix(const std::string& x) {
+  this->capVarPrefix = x;
+}
+
 // a literal character that the regex parser would read as an operator
 // (diffRegex/returnR in regex.C: grouping, alternation, any-char, charsets,
 // quantifiers, and the escape itself) has to be escaped when a string literal
@@ -717,6 +725,50 @@ struct inferMappingF : public switchPattern<UnitV> {
   }
 };
 
+// as inferMappingF, for the capture groups of regex patterns alone: these are named by the DFA
+// construction and not by assignNames, since which variable a group is bound to depends on which
+// of its column's regexes it belongs to
+struct inferCaptureMappingF : public switchPattern<UnitV> {
+  VarMapping* vm;
+  inferCaptureMappingF(VarMapping* vm) : vm(vm) { }
+  UnitV with(const MatchLiteral*) const override { return unitv; }
+  UnitV with(const MatchAny*) const override { return unitv; }
+
+  UnitV with(const MatchArray* x) const override {
+    for (auto i : x->indexes()) {
+      switchOf(x->pattern(i), *this);
+    }
+    return unitv;
+  }
+
+  UnitV with(const MatchRegex* x) const override {
+    for (const auto& vn : bindingNames(x->value())) {
+      (*this->vm)[vn] = ExprPtr(new Var(x->captureVar(vn), x->la()));
+    }
+    return unitv;
+  }
+
+  UnitV with(const MatchRecord* x) const override {
+    for (auto i : x->indexes()) {
+      switchOf(x->pattern(i).second, *this);
+    }
+    return unitv;
+  }
+
+  UnitV with(const MatchVariant* x) const override {
+    switchOf(x->value(), *this);
+    return unitv;
+  }
+};
+
+VarMapping regexCaptureMapping(const Patterns& ps) {
+  VarMapping r;
+  for (const auto& p : ps) {
+    switchOf(p, inferCaptureMappingF(&r));
+  }
+  return r;
+}
+
 VarMapping varMapping(const Patterns& ps) {
   // assuming that the input patterns have assigned names,
   // our renaming finds user-names in the input patterns and renames them to assigned names
@@ -1167,9 +1219,12 @@ static ExprPtr inSequenceScope(const VarMapping& scope, const ExprPtr& e) {
 // and return those renamings on their own
 static VarMapping bindInSequence(VarMapping* scope, const PatternPtr& p) {
   VarMapping vm = varMapping(list(p));
+  for (const auto& cv : regexCaptureMapping(list(p))) {
+    // (a regex capture is renamed too, by the DFA construction)
+    vm[cv.first] = cv.second;
+  }
   for (const auto& vn : accessibleBindingNames(p)) {
-    // a name that is bound without being renamed (a regex capture) hides an
-    // earlier binding of it just the same
+    // a name that is bound hides an earlier binding of it, renamed or not
     scope->erase(vn);
   }
   for (const auto& v : vm) {

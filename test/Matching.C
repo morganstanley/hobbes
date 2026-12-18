@@ -376,6 +376,85 @@ TEST(Matching, Regex) {
   EXPECT_EQ(makeStdString(c().compileFn<const array<char> *()>(
                 "(match \"foobar\" with | 'f(?<slice>o*)bar' -> slice | _ -> \"???\") ++ slice(\"xyz\", 1L, 3L)")()),
             "ooyz");
+
+  // a capture group is bound to a variable of the match's own, and not to the name it's written
+  // with, so the code that the match compiler writes after the group is bound still reaches the
+  // functions it refers to by name: 'slice' for the next group, 'size' for the next regex column,
+  // 'element' / 'packCArrLong' for an array or a string tested later
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char> *()>(
+                "match \"foobar\" with | 'f(?<slice>o*)(?<x>b)ar' -> slice ++ x | _ -> \"???\"")()),
+            "oob");
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char> *()>(
+                "match \"foobar\" with | 'f(?<slice>o*)(?<x>b)ar' where slice == \"oo\" -> slice ++ x | _ -> \"???\"")()),
+            "oob");
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char> *()>(
+                "match (\"foo\", \"bar\") with | ('f(?<slice>o*)', 'b(?<y>a)r') -> slice ++ y | _ -> \"???\"")()),
+            "ooa");
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char> *()>(
+                "match (\"foo\", \"bar\") with | ('f(?<size>o*)', 'b(?<slice>a)(?<element>r)') -> size ++ slice ++ element | _ -> \"???\"")()),
+            "ooar");
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char> *()>(
+                "match (\"foo\", \"bar\") with | ('f(?<openArrayView>o*)', 'b.r') -> openArrayView | _ -> \"???\"")()),
+            "oo");
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char> *()>(
+                "match (\"foo\", (|1=[1,2]|::()+[int])) with | ('f(?<element>o*)', |1=[a,b]|) -> element | _ -> \"???\"")()),
+            "oo");
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char> *()>(
+                "match (\"foo\", (|1=[1,2]|::()+[int])) with | ('f(?<size>o*)', |1=[a,b]|) -> size | _ -> \"???\"")()),
+            "oo");
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char> *()>(
+                "match (\"foo\", (|1=\"ab\"|::()+[char])) with | ('f(?<packCArrLong>o*)', |1=\"ab\"|) -> packCArrLong | _ -> \"???\"")()),
+            "oo");
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char> *()>(
+                "match [(\"foo\", \"bar\")] with | [('f(?<slice>o*)', 'b(?<x>a)r')] -> slice ++ x | _ -> \"???\"")()),
+            "ooa");
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char> *()>(
+                "match \"foobar\" with | 'f(?<slice>o*)(?<x>b)ar' -> (match x with | \"b\" -> slice | _ -> \"in\") | _ -> \"???\"")()),
+            "oo");
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char> *()>(
+                "match \"foobar\" with | 'f(?<convert>o*)bar' -> [convert][0] | _ -> \"???\"")()),
+            "oo");
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char> *()>(
+                "either('f(?<slice>o*)(?<x>b)ar'(\"foobar\"),\"\",\\r.r.slice ++ r.x)")()),
+            "oob");
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char> *()>(
+                "concat([slice ++ x | 'f(?<slice>o*)(?<x>b)ar' <- [\"foobar\", \"nope\", \"fbar\"]])")()),
+            "oobb");
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char> *()>(
+                "concat([slice ++ size | 'f(?<slice>o*)(?<y>b)ar' <- [\"foobar\", \"nope\", \"fbar\"], slice != \"\" | 'o(?<size>.*)' <- [slice], size != \"zz\"])")()),
+            "ooo");
+
+  // rows that capture the same name with different regexes each read their own capture, in the
+  // result and in the guard, where a string matches both regexes
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char> *()>(
+                "match (\"ab\", 1) with | ('(?<x>a)b', 1) -> x | ('(?<x>ab)', _) -> x ++ \"!\" | _ -> \"???\"")()),
+            "a");
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char> *()>(
+                "match (\"ab\", 2) with | ('(?<x>a)b', 1) -> x | ('(?<x>ab)', _) -> x ++ \"!\" | _ -> \"???\"")()),
+            "ab!");
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char> *()>(
+                "match (\"ab\", 1) with | ('(?<slice>a)b', 1) -> slice | ('(?<slice>ab)', _) -> slice ++ \"!\" | _ -> \"???\"")()),
+            "a");
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char> *()>(
+                "match \"ab\" with | '(?<x>a)b' where x == \"a\" -> \"g:\" ++ x | '(?<x>ab)' -> x | _ -> \"???\"")()),
+            "g:a");
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char> *()>(
+                "match \"ab\" with | '(?<x>a)b' where x == \"ab\" -> \"g:\" ++ x | '(?<x>ab)' -> x | _ -> \"???\"")()),
+            "ab");
+  // ... and rows that write the same regex still share what it captures
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char> *()>(
+                "match (\"ab\", 2) with | ('(?<x>a)b', 1) -> x | ('(?<x>a)b', _) -> x ++ \"!\" | _ -> \"???\"")()),
+            "a!");
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char> *()>(
+                "match (\"foo\", \"bar\") with | ('f(?<v>o*)', 'b(?<v>a)r') -> v | _ -> \"???\"")()),
+            "a");
+  // ... and a capture is in scope only in the rows of its own regex
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char> *()>(
+                "let x = \"outer\" in match (\"fo\", 2) with | ('f(?<x>o*)', 1) -> x | _ -> x")()),
+            "outer");
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char> *()>(
+                "let x = \"outer\" in match (\"fo\", 1) with | ('f(?<x>o*)', 1) -> x | _ -> x")()),
+            "o");
 }
 
 TEST(Matching, Support) {

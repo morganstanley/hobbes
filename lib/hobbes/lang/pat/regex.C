@@ -1908,13 +1908,13 @@ CRegexes makeRegexFn(cc* c, const Regexes& regexes, const LexicalAnnotation& roo
 /**************************
  * produce code to load capture vars out of a buffer for a given source regex
  **************************/
-CVarDefs unpackCaptureVars(const std::string& strVar, const std::string& bufferVar, const CRegexes& crgxs, size_t regex, const LexicalAnnotation& rootLA) {
+CVarDefs unpackCaptureVars(const std::string& strVar, const std::string& bufferVar, const CRegexes& crgxs, size_t regex, const LexicalAnnotation& rootLA, const std::string& varPrefix) {
   CVarDefs result;
   auto cvars = crgxs.captureVarsAt.find(regex);
   if (cvars == crgxs.captureVarsAt.end()) return result;
 
   for (const auto& vn : cvars->second) {
-    result.push_back(CVarDef(vn,
+    result.push_back(CVarDef(varPrefix + vn,
       fncall(
         var("slice", rootLA),
         list(
