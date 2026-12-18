@@ -4,6 +4,8 @@
 #include <hobbes/db/file.H>
 #include <hobbes/util/region.H>
 #include <atomic>
+#include <chrono>
+#include <future>
 #include <iomanip>
 #include <thread>
 #include "test.H"
@@ -206,6 +208,30 @@ TEST(Compiler, ccInManyThreads) {
   for (auto *p : ps) { p->join(); delete p; }
   EXPECT_EQ(badChecks, size_t(0));
 }
+
+// A function is whole when compileFn returns it: calling it compiles nothing.
+// A caller doesn't hold the compiler lock, so whatever a first call compiled
+// would be compiled beside the other threads that are compiling -- which is how
+// ccInManyThreads above crashed now and then with LLVM 11 to 17, where the JIT
+// was a lazy one.
+//
+// Compiling takes the lock of the LLVM context, so with that lock held here a
+// first call that compiles can't finish, and one that doesn't is done at once.
+#if LLVM_VERSION_MAJOR >= 11
+TEST(Compiler, firstCallOfACompiledFunctionCompilesNothing) {
+  hobbes::cc c;
+  int (*f)() = c.compileFn<int()>("sum([1..100])-100*101/2");
+
+  std::future<int> r;
+  std::future_status called = std::future_status::timeout;
+  hobbes::withContext([&](llvm::LLVMContext&) {
+    r = std::async(std::launch::async, f);
+    called = r.wait_for(std::chrono::seconds(10));
+  });
+  EXPECT_TRUE(called == std::future_status::ready);
+  EXPECT_EQ(r.get(), 0);
+}
+#endif
 
 using IArr = std::array<int, 10>;
 using IMat = std::array<IArr, 10>;
