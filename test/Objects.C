@@ -203,3 +203,67 @@ TEST(Objects, ThroughVarRef) {
 }
 #endif
 
+#ifndef __clang__
+// a derived object passed to a method of a base at a non-zero offset must have
+// its pointer adjusted exactly once, however the method is referred to
+class PA {
+public:
+  int a = 11;
+  int getA() { return this->a; }
+};
+class PB {
+public:
+  int bb = 22;
+  int getB() { return this->bb; }
+};
+class PD : public PA, public PB {
+public:
+  int cc = 33;
+  int getC() { return this->cc; }
+};
+static int pdSelf(PD* p) { return p->cc; }
+static int pdBoth(PD* p, PB* q) { return p->cc * 100 + q->bb; }
+static cc& pdc() {
+  static bool i = false;
+  if (!i) {
+    i = true;
+    static PD pd;
+    c().bind("pd", &pd);
+    c().bind("pdGetA", memberfn(&PD::getA));
+    c().bind("pdGetB", memberfn(&PD::getB));
+    c().bind("pdGetC", memberfn(&PD::getC));
+    c().bind("pdSelf", &pdSelf);
+    c().bind("pdBoth", &pdBoth);
+  }
+  return c();
+}
+TEST(Objects, MethodThroughExpr) {
+  // method named directly
+  EXPECT_EQ(pdc().compileFn<int()>("pdGetA(pd)")(), 11);
+  EXPECT_EQ(pdc().compileFn<int()>("pdGetB(pd)")(), 22);
+  EXPECT_EQ(pdc().compileFn<int()>("pdGetC(pd)")(), 33);
+
+  // method produced by an expression
+  EXPECT_EQ(pdc().compileFn<int()>("(if true then pdGetB else pdGetB)(pd)")(), 22);
+  EXPECT_EQ(pdc().compileFn<int()>("(pdGetB :: (<PD>) -> int)(pd)")(), 22);
+  EXPECT_EQ(pdc().compileFn<int()>("[pdGetB, pdGetB][0](pd)")(), 22);
+  EXPECT_EQ(pdc().compileFn<int()>("{f=pdGetB}.f(pd)")(), 22);
+  EXPECT_EQ(pdc().compileFn<int()>("(\\x.pdGetB)(1)(pd)")(), 22);
+  EXPECT_EQ(pdc().compileFn<int()>("let f = pdGetB in f(pd)")(), 22);
+  EXPECT_EQ(pdc().compileFn<int()>("(let f = pdGetB in f)(pd)")(), 22);
+  EXPECT_EQ(pdc().compileFn<int()>("let f = pdGetB in (if true then f else f)(pd)")(), 22);
+  EXPECT_EQ(pdc().compileFn<int()>("(if true then pdGetA else pdGetA)(pd)")(), 11);
+  EXPECT_EQ(pdc().compileFn<int()>("(if true then pdGetC else pdGetC)(pd)")(), 33);
+
+  // only the arguments that a function takes as a base are adjusted
+  EXPECT_EQ(pdc().compileFn<int()>("pdBoth(pd, pd)")(), 3322);
+  EXPECT_EQ(pdc().compileFn<int()>("(if true then pdBoth else pdBoth)(pd, pd)")(), 3322);
+  EXPECT_EQ(pdc().compileFn<int()>("(if pdGetB(pd) == 22 then pdSelf else pdSelf)(pd)")(), 33);
+
+  // the same through a virtual base, and through single inheritance
+  EXPECT_TRUE(c().compileFn<bool()>("(if true then getY else getY)(b) == 8.0")());
+  EXPECT_EQ(c().compileFn<int()>("(if true then getZ else getZ)(b)")(), 9);
+  EXPECT_EQ(c().compileFn<int()>("[getZ, getZ][0](b)")(), 9);
+  EXPECT_EQ(c().compileFn<int()>("(if \"ab\" == \"ab\" then doblah else doblah)(sid)")(), 20);
+}
+#endif
