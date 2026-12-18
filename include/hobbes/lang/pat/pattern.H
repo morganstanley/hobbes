@@ -185,11 +185,20 @@ public:
 
   static PatternPtr toRegex(const MatchArray&);
 
+  // the variable that a capture group of this regex is bound to where the regex matches.
+  // The match compiler picks it (see bindRegexCaptures in dfa.C), and it is not the name the
+  // group was written with: code that the compiler writes after the group is bound refers to
+  // functions by name ('slice', 'size', ...), and a group may be named like any of them.
+  // Until the pattern has been compiled, a group is bound to its own name.
+  std::string captureVar(const std::string& group) const;
+  void captureVarPrefix(const std::string&);
+
   void show(std::ostream&) const override;
   bool operator==(const Pattern&) const override;
   static const int type_case_id = 3;
 private:
-  RegexPtr regex;
+  RegexPtr    regex;
+  std::string capVarPrefix;
 
   void assignSubNames(const std::string&) override;
 };
@@ -310,6 +319,10 @@ bool isUnitPat(const PatternPtr&);
 
 // what variable names are introduced by a pattern (excluding _)?
 str::set accessibleBindingNames(const PatternPtr&);
+
+// the regex capture groups of some patterns, by the names they were written with, each as the
+// variable that the match compiler has bound it to (MatchRegex::captureVar)
+VarMapping regexCaptureMapping(const Patterns&);
 
 // how deeply does a pattern nest (a pattern with no sub-patterns is 1 deep)?
 // measured with an explicit stack, so it is safe on a pattern of any depth.
