@@ -125,27 +125,32 @@ bool HFTEnvLookupEliminator::refine(const TEnvPtr& tenv, const HasField& hf, Mon
 // rewrite funny-looking function calls
 //
 // the constraint is satisfied by the function named for the field in the type environment of the whole expression,
-// and the call that replaces the field access is made by that name, so we keep track of the local variables that
-// are in scope where the call is made (a local variable is what its name means there)
+// and the call that replaces the field access is made by that name, so we keep track of whether a local variable
+// has that name where the call is made (the variable is what the name means there)
+//
+// (just that is tracked, and the type environment is left as it is: a constraint is decided in the type environment
+//  of the whole expression, where no local variable can be taken for the function that it's named like)
 struct HFTEnvLookupUnqualify : public switchExprTyFn {
-  const TEnvPtr&       tenv;   // the type environment at this term
-  const TEnvPtr&       root;   // the type environment of the whole expression
-  bool                 hidden; // does a local variable of this term's scope have the field's name?
+  const TEnvPtr&       tenv;
   const ConstraintPtr& constraint;
   Definitions*         defs;
-  std::string          fname;
+  HasField             hf;
+  std::string          fname;      // the field's name
+  bool                 hidden;     // does a local variable of this term's scope have the field's name?
+  bool                 hiddenByArg;//   ... and is it a function argument?
+  MonoTypePtr          hiddenBy;   //   ... and what's its type (if known)?
 
-  HFTEnvLookupUnqualify(const TEnvPtr& tenv, const ConstraintPtr& cst, Definitions* defs) : tenv(tenv), root(tenv), hidden(false), constraint(cst), defs(defs) {
-    HasField hf;
-    if (dec(cst, &hf)) {
-      if (const TString* fn = is<TString>(hf.fieldName)) {
+  HFTEnvLookupUnqualify(const TEnvPtr& tenv, const ConstraintPtr& cst, Definitions* defs) : tenv(tenv), constraint(cst), defs(defs), hidden(false), hiddenByArg(false) {
+    if (dec(cst, &this->hf)) {
+      if (const TString* fn = is<TString>(this->hf.fieldName)) {
         this->fname = fn->value();
       }
     }
   }
 
-  HFTEnvLookupUnqualify(const HFTEnvLookupUnqualify& outer, const TEnvPtr& tenv, const str::seq& vns) :
-    tenv(tenv), root(outer.root), hidden(outer.hidden || in(outer.fname, vns)), constraint(outer.constraint), defs(outer.defs), fname(outer.fname)
+  // in the scope of a local variable with the field's name
+  HFTEnvLookupUnqualify(const HFTEnvLookupUnqualify& outer, bool arg, const MonoTypePtr& vty) :
+    tenv(outer.tenv), constraint(outer.constraint), defs(outer.defs), hf(outer.hf), fname(outer.fname), hidden(true), hiddenByArg(arg), hiddenBy(vty)
   {
   }
 
@@ -155,52 +160,61 @@ struct HFTEnvLookupUnqualify : public switchExprTyFn {
     return result;
   }
 
-  // rewrite a term in the scope of local variables
-  ExprPtr inScope(const str::seq& vns, const MonoTypes& vtys, const ExprPtr& e) const {
-    TEnvPtr frame = fnFrame(this->tenv, vns, vtys);
-    return switchOf(e, HFTEnvLookupUnqualify(*this, frame, vns));
-  }
-  ExprPtr inScope(const std::string& vn, const MonoTypePtr& vty, const ExprPtr& e) const {
-    return inScope(list(vn), list(vty), e);
-  }
-
   ExprPtr with(const Fn* v) const override {
     const Func* fty = is<Func>(v->type()->monoType());
     if (fty == nullptr) {
       throw annotated_error(*v, "Internal error, expected annotated function type");
     }
-    return wrapWithTy(v->type(), new Fn(v->varNames(), inScope(v->varNames(), fty->parameters(), v->body()), v->la()));
+
+    const str::seq& vns = v->varNames();
+    for (size_t i = vns.size(); i > 0; --i) {
+      if (vns[i-1] == this->fname) {
+        const MonoTypes& atys = fty->parameters();
+        HFTEnvLookupUnqualify scope(*this, true, (i-1) < atys.size() ? atys[i-1] : MonoTypePtr());
+        return wrapWithTy(v->type(), new Fn(vns, switchOf(v->body(), scope), v->la()));
+      }
+    }
+    return wrapWithTy(v->type(), new Fn(vns, switchOf(v->body(), *this), v->la()));
   }
 
   ExprPtr with(const Let* v) const override {
-    return wrapWithTy(v->type(),
-      new Let(v->var(), switchOf(v->varExpr(), *this), inScope(v->var(), v->varExpr()->type()->monoType(), v->bodyExpr()), v->la())
-    );
+    if (v->var() != this->fname) {
+      return switchExprTyFn::with(v);
+    }
+    HFTEnvLookupUnqualify scope(*this, false, v->varExpr()->type()->monoType());
+    return wrapWithTy(v->type(), new Let(v->var(), switchOf(v->varExpr(), *this), switchOf(v->bodyExpr(), scope), v->la()));
   }
 
   ExprPtr with(const LetRec* v) const override {
-    str::seq  vns;
-    MonoTypes vtys;
     for (const auto& b : v->bindings()) {
-      vns.push_back(b.first);
-      vtys.push_back(b.second->type()->monoType());
+      if (b.first == this->fname) {
+        HFTEnvLookupUnqualify scope(*this, false, b.second->type()->monoType());
+        return scope.switchExprTyFn::with(v);
+      }
     }
-
-    LetRec::Bindings bs;
-    for (const auto& b : v->bindings()) {
-      bs.push_back(LetRec::Binding(b.first, inScope(vns, vtys, b.second)));
-    }
-    return wrapWithTy(v->type(), new LetRec(bs, inScope(vns, vtys, v->bodyExpr()), v->la()));
+    return switchExprTyFn::with(v);
   }
 
   ExprPtr with(const Case* v) const override {
+    bool binds = false;
+    for (const auto& b : v->bindings()) {
+      if (b.vname == this->fname) { binds = true; break; }
+    }
+    if (!binds) {
+      return switchExprTyFn::with(v);
+    }
+
     const Variant* vty = is<Variant>(v->variant()->type()->monoType());
 
     Case::Bindings bs;
     for (const auto& b : v->bindings()) {
-      // (if the constructor's type can't be read here, the variable still hides the function)
-      const Variant::Member* m = (vty != nullptr) ? vty->mmember(b.selector) : nullptr;
-      bs.push_back(Case::Binding(b.selector, b.vname, inScope(b.vname, (m != nullptr) ? m->type : primty("unit"), b.exp)));
+      if (b.vname == this->fname) {
+        const Variant::Member* m = (vty != nullptr) ? vty->mmember(b.selector) : nullptr;
+        HFTEnvLookupUnqualify scope(*this, false, (m != nullptr) ? m->type : MonoTypePtr());
+        bs.push_back(Case::Binding(b.selector, b.vname, switchOf(b.exp, scope)));
+      } else {
+        bs.push_back(Case::Binding(b.selector, b.vname, switchOf(b.exp, *this)));
+      }
     }
 
     ExprPtr de = v->defaultExpr();
@@ -209,35 +223,64 @@ struct HFTEnvLookupUnqualify : public switchExprTyFn {
   }
 
   ExprPtr with(const Unpack* v) const override {
-    return wrapWithTy(v->type(),
-      new Unpack(v->varName(), switchOf(v->package(), *this), inScope(v->varName(), unpackedType(v->package()->type()->monoType()), v->expr()), v->la())
-    );
+    if (v->varName() != this->fname) {
+      return switchExprTyFn::with(v);
+    }
+    HFTEnvLookupUnqualify scope(*this, false, unpackedType(v->package()->type()->monoType()));
+    return wrapWithTy(v->type(), new Unpack(v->varName(), switchOf(v->package(), *this), switchOf(v->expr(), scope), v->la()));
   }
 
-  // call the function named for a field, at a given type
-  ExprPtr call(const Proj* p, const App* v, const QualTypePtr& nfty) const {
-    ExprPtr f(new Var(p->field(), p->la()));
-    f->type(nfty);
+  // the type that the local variable with the field's name is called at, if it can be called as the field's function would be
+  QualTypePtr localFnType() const {
+    const Func* ffty = is<Func>(this->hf.fieldType);
+    if (ffty == nullptr || this->hiddenBy == MonoTypePtr()) return QualTypePtr();
 
-    ExprPtr napp(new App(f, switchOf(trCons(p->record(), v->args()), *this), v->la()));
-    napp->type(qualtype(append(removeConstraint(this->constraint, v->type())->constraints(), nfty->constraints()), v->type()->monoType()));
-
-    if (!napp->type()->constraints().empty()) {
-      return unqualifyTypes(this->tenv, napp, this->defs);
-    } else {
-      return napp;
+    try {
+      MonoTypeUnifier s(this->tenv);
+      MonoTypePtr ifty(Func::make(tuplety(trCons(this->hf.recordType, ffty->parameters())), ffty->result()));
+      mgu(ifty, this->hiddenBy, &s);
+      return qualtype(s.substitute(this->hiddenBy));
+    } catch (std::exception&) {
+      return QualTypePtr();
     }
   }
 
-  // is this a call made by the field's name?
+  // call the function named for the field at a given type, with arguments that are already rewritten
+  //
+  // the constraints of the function are eliminated here, where they're introduced
+  // (every other constraint of the arguments is left to the pass over the whole expression that eliminates it, as
+  //  for any other term: eliminated from here, it'd be without the local variables in scope around this call)
+  ExprPtr call(const Proj* p, const App* v, const Exprs& args, const QualTypePtr& nfty) const {
+    ExprPtr f(new Var(p->field(), p->la()));
+    f->type(nfty);
+
+    Constraints cs   = removeConstraint(this->constraint, v->type())->constraints();
+    ExprPtr     napp(new App(f, args, v->la()));
+
+    if (nfty->constraints().empty()) {
+      napp->type(qualtype(cs, v->type()->monoType()));
+      return napp;
+    } else {
+      napp->type(qualtype(nfty->constraints(), v->type()->monoType()));
+      ExprPtr r = unqualifyTypes(this->tenv, napp, this->defs);
+      r->type(qualtype(append(cs, r->type()->constraints()), r->type()->monoType()));
+      return r;
+    }
+  }
+
+  // is this a call made by the field's name, with nothing left to decide what's called?
   bool callsByName(const ExprPtr& e) const {
     if (const App* ap = is<App>(stripAssumpHead(e))) {
       if (const Var* f = is<Var>(stripAssumpHead(ap->fn()))) {
-        return f->value() == this->fname;
+        return f->value() == this->fname && f->type()->constraints().empty();
       }
       return false;
     }
     return true; // (not known to be anything else)
+  }
+
+  [[noreturn]] void raiseHidden(const Proj* p) const {
+    throw hidden_field_function(*p, "Can't call '" + p->field() + "' as a method here, a local variable named '" + p->field() + "' hides the function");
   }
 
   ExprPtr with(const App* v) const override {
@@ -249,27 +292,41 @@ struct HFTEnvLookupUnqualify : public switchExprTyFn {
           throw annotated_error(*p, "Internal error, expected annotated function type");
         }
 
-        if (this->hidden) {
-          // a local variable has the field's name here
-          //
-          // if the function named for the field is overloaded and its constraints can be eliminated here, they select
-          // the function that's called and the call isn't made by the field's name, so the variable isn't in the way
-          // (a function with constraints that leave the name as it is, like a C++ member function, is still hidden)
-          QualTypePtr gfty = underlyingFnType(this->root, this->constraint);
-          if (gfty != QualTypePtr() && !gfty->constraints().empty()) {
-            ExprPtr r = call(p, v, gfty);
-            if (!callsByName(r)) {
-              return r;
-            }
+        QualTypePtr nfty = underlyingFnType(this->tenv, this->constraint);
+        if (nfty == QualTypePtr()) {
+          throw annotated_error(*p, "Internal error, no function to call for the field '" + p->field() + "'");
+        }
+        Exprs args = switchOf(trCons(p->record(), v->args()), *this);
+
+        if (!this->hidden) {
+          return call(p, v, args, nfty);
+        }
+
+        // a local variable has the field's name here
+        QualTypePtr lfty = localFnType();
+
+        // a function argument that can be called as the function would be, is called
+        if (this->hiddenByArg && lfty != QualTypePtr()) {
+          return call(p, v, args, lfty);
+        }
+
+        // if the function has constraints that select what's called (as for a type class method, replaced by an instance
+        // function), the call isn't made by the field's name and the variable isn't in the way of it
+        //
+        // if they can't be eliminated, that's the error to report, and if they can be and leave the name as it is (as for
+        // a C++ member function, which just has its object adjusted), the function is hidden
+        if (!nfty->constraints().empty()) {
+          ExprPtr r = call(p, v, args, nfty);
+          if (!callsByName(r)) {
+            return r;
           }
         }
 
-        // the call is made by name, to what the name means here (a local variable, if it can be called this way)
-        QualTypePtr nfty = underlyingFnType(this->tenv, this->constraint);
-        if (nfty == QualTypePtr()) {
-          throw hidden_field_function(*p, "Can't call '" + p->field() + "' as a method here, a local variable named '" + p->field() + "' hides the function");
+        // the call is made by name, so to the variable (if it can be called this way)
+        if (lfty == QualTypePtr()) {
+          raiseHidden(p);
         }
-        return call(p, v, nfty);
+        return call(p, v, args, lfty);
       }
     }
 

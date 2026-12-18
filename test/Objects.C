@@ -229,8 +229,9 @@ TEST(Objects, FunctionHiddenByLocal) {
   EXPECT_EQ(c().compileFn<int()>("(match \"ab\" with | 'a(?<addHundred>b)' -> 1 | _ -> 0) + (3).addHundred()")(), 104);
 
   // the variable of an 'unpack', and of a 'letrec'
+  EXPECT_EQ(c().compileFn<int()>("unpack f = (let y = 1 in \\x.(x::int)+y) in (3).addHundred()")(), 103);
   EXPECT_EXCEPTION_MSG(
-    c().compileFn<int()>("unpack addHundred = (let y = 1 in \\x.x+y) in (3).addHundred()"),
+    c().compileFn<int()>("unpack addHundred = (let y = 1 in \\x.(x::int)+y) in (3).addHundred()"),
     std::exception,
     "a local variable named 'addHundred' hides the function"
   );
@@ -251,13 +252,39 @@ TEST(Objects, FunctionHiddenByLocal) {
 // an overloaded function isn't called by its name, but replaced by the instance function that its constraint selects,
 // so a local variable with its name isn't in the way of it
 TEST(Objects, OverloadedFunctionNotHiddenByLocal) {
+  // (these three always worked, and are here so that they keep working)
   EXPECT_EQ(makeStdString(c().compileFn<const array<char>*()>("match \"ab\" with | 'a(?<show>b)' -> (3).show() | _ -> \"\"")()), "3");
   EXPECT_EQ(makeStdString(c().compileFn<const array<char>*()>("match \"ab\" with | 'a(?<show>b)' -> (3).show() ++ show | _ -> \"\"")()), "3b");
   EXPECT_EQ(makeStdString(c().compileFn<const array<char>*()>("case (|A=\"x\"|::|A:[char],B:int|) of |A:show = (3).show(), B:x = \"\"|")()), "3");
 
   // the argument of a definition keeps its name
+  // (this one crashed the compiler, unless the argument is a function that can be called as 'show' would be)
   compile(&c(), c().readModule("showSecondArg show x = x.show()"));
   EXPECT_EQ(makeStdString(c().compileFn<const array<char>*()>("showSecondArg(1, 2)")()), "2");
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char>*()>("showSecondArg(\"a\", [1,2])")()), "[1, 2]");
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char>*()>("showSecondArg((\\x.\"hi\")::(int)->[char], 2)")()), "hi");
+}
+
+// a local variable is in the way of a call made by its name, and of nothing else: not of the methods that are called
+// in a function called as a method, or in its arguments (these always worked, and are here so that they keep working)
+TEST(Objects, LocalHidesJustTheCallByItsName) {
+  compile(&c(), c().readModule("showOf x = x.show()\nshowBoth x y = show(x) ++ show(y)"));
+
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char>*()>("match \"ab\" with | 'a(?<show>b)' -> (3).showOf() | _ -> \"\"")()), "3");
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char>*()>("match \"ab\" with | 'a(?<show>b)' -> (3).showBoth((4).show()) | _ -> \"\"")()), "3\"4\"");
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char>*()>("match \"ab\" with | 'a(?<show>b)' -> \"x\".append((3).show()) | _ -> \"\"")()), "x3");
+
+  // and it's reported just where it's what's wrong
+  EXPECT_EXCEPTION_MSG(
+    c().compileFn<int()>("match \"ab\" with | 'a(?<size>b)' -> convert(\"abc\".size())::int | _ -> 0"),
+    std::exception,
+    "unresolved type constraint"
+  );
+  EXPECT_EXCEPTION_MSG(
+    c().compileFn<const array<char>*()>("match \"ab\" with | 'a(?<addHundred>b)' -> (3).addHundred().show() | _ -> \"\""),
+    std::exception,
+    "a local variable named 'addHundred' hides the function"
+  );
 }
 
 #ifndef __clang__
@@ -285,6 +312,17 @@ TEST(Objects, MethodHiddenByLocal) {
   // the variable of a 'case'
   EXPECT_EXCEPTION_MSG(
     c().compileFn<int()>("case (|A=\"x\"|::|A:[char],B:int|) of |A:foo = b.foo(42, 3.14159, 'c'), B:x = 0|"),
+    std::exception,
+    "a local variable named 'foo' hides the function"
+  );
+
+  EXPECT_EXCEPTION_MSG(
+    c().compileFn<int()>("match \"ab\" with | 'a(?<getX>b)' -> (b.getX()).addHundred() | _ -> 0"),
+    std::exception,
+    "a local variable named 'getX' hides the function"
+  );
+  EXPECT_EXCEPTION_MSG(
+    c().compileFn<int()>("match \"ab\" with | 'a(?<foo>b)' -> b.foo(b.foo(1, 3.14159, 'c'), 3.14159, 'c') | _ -> 0"),
     std::exception,
     "a local variable named 'foo' hides the function"
   );
