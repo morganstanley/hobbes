@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <stack>
 #include <iostream>
 #include <iomanip>

@@ -4706,3 +4706,16 @@ TEST(TypeInf, AbandonThreadWorkForgetsTheQuestionsBeingAsked) {
   EXPECT_EQ(was[1], "");
   EXPECT_EQ(was[2], "");
 }
+
+// While types are inferred, a use of a local variable repeats the constraints of the value that
+// it's bound to, so an annotation on the use can refine them. Clearing those constraints when
+// inference is done must not change that.
+TEST(TypeInf, AnnotationsRefineTheConstraintsOfLocalVariables) {
+  cc c;
+  EXPECT_EQ(c.compileFn<long()>("let x = convert(3) in (x :: (Convert int long) => _)")(), 3L);
+  EXPECT_EQ(c.compileFn<long()>("match convert(3) with | x -> (x :: (Convert int long) => _)")(), 3L);
+  EXPECT_EQ(c.compileFn<long()>("let x = convert(3) in (x :: long)")(), 3L);
+
+  // the value's one constraint can't be refined in two ways
+  EXPECT_EXCEPTION(c.compileFn<long()>("let x = convert(3) in ((x :: (Convert int double) => _), (x :: long)).1"));
+}

@@ -87,9 +87,21 @@ ORCJIT::ORCJIT() {
     return 0U;
   }();
 
-#if LLVM_VERSION_MAJOR >= 18
-  // Use LLJIT (eager) instead of LLLazyJIT to avoid bitcode round-trip
-  // issues with opaque pointers
+  // LLJIT, which compiles a module when one of its symbols is first looked up,
+  // and not LLLazyJIT, which leaves each function to be compiled when it is
+  // first called. hobbes looks a function up with the compiler lock held (see
+  // eval/hlock.H) but its caller makes that first call without it, so a lazy JIT
+  // took the function out of its module there (to compile it) with only the
+  // lock of the LLVM context that every compiler shares -- while other threads,
+  // holding the compiler lock, changed that context without the context's lock
+  // (binding a value in a scope, destroying a compiler). Two threads then wrote
+  // to the context's tables at once, and one of them crashed. Compiled here, a
+  // function is whole by the time it is handed out, and calling it compiles
+  // nothing.
+  //
+  // (LLVM 18 and later were given LLJIT first, for another reason: the lazy
+  // JIT takes a module through bitcode and back, which had issues with opaque
+  // pointers.)
   llvm::orc::LLJITBuilder jitBuilder;
   jit = llvm::cantFail(
       jitBuilder
@@ -101,26 +113,6 @@ ORCJIT::ORCJIT() {
   jit->getMainJITDylib().addGenerator(
       cantFail(llvm::orc::DynamicLibrarySearchGenerator::GetForCurrentProcess(
           jit->getDataLayout().getGlobalPrefix())));
-#else
-  llvm::orc::LLLazyJITBuilder jitBuilder;
-  jit = llvm::cantFail(
-      jitBuilder
-          .setJITTargetMachineBuilder(
-              llvm::cantFail(llvm::orc::JITTargetMachineBuilder::detectHost()))
-          .setNumCompileThreads(tn)
-#if LLVM_VERSION_MAJOR < 16
-          .setLazyCompileFailureAddr(llvm::pointerToJITTargetAddress(+[] {
-#else
-          .setLazyCompileFailureAddr(llvm::orc::ExecutorAddr::fromPtr(+[] {
-#endif
-            throw std::runtime_error("exiting on lazy call through failure");
-          }))
-          .create());
-  jit->getIRTransformLayer().setTransform(optimizeModule);
-  jit->getMainJITDylib().addGenerator(
-      cantFail(llvm::orc::DynamicLibrarySearchGenerator::GetForCurrentProcess(
-          jit->getDataLayout().getGlobalPrefix())));
-#endif
 
   mangle = std::make_unique<llvm::orc::MangleAndInterner>(
       jit->getExecutionSession(), jit->getDataLayout());
@@ -130,13 +122,8 @@ ORCJIT::~ORCJIT() = default;
 
 llvm::Error ORCJIT::addModule(std::unique_ptr<llvm::Module> m) {
   return withContext([&, this](auto &) {
-#if LLVM_VERSION_MAJOR >= 18
     return jit->addIRModule(
         llvm::orc::ThreadSafeModule(std::move(m), threadSafeContext()));
-#else
-    return jit->addLazyIRModule(
-        llvm::orc::ThreadSafeModule(std::move(m), threadSafeContext()));
-#endif
   });
 }
 

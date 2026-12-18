@@ -19,11 +19,7 @@
 namespace llvm {
 class Module;
 namespace orc {
-#if LLVM_VERSION_MAJOR >= 18
 class LLJIT;
-#else
-class LLLazyJIT;
-#endif
 class MaterializationResponsibility;
 class MangleAndInterner;
 } // namespace orc
@@ -52,11 +48,7 @@ public:
   llvm::Error addExternalCallableSymbol(llvm::StringRef name, void *ptr);
 
 private:
-#if LLVM_VERSION_MAJOR >= 18
   std::unique_ptr<llvm::orc::LLJIT> jit;
-#else
-  std::unique_ptr<llvm::orc::LLLazyJIT> jit;
-#endif
   std::unique_ptr<llvm::orc::MangleAndInterner> mangle;
 };
 } // namespace hobbes

@@ -178,11 +178,17 @@ jobs:
         with:
           name: ubuntu2604-build-logs
           path: build/
-  apt-llvm22-build:
+  apt-llvm-build:
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        # the newest LLVM majors, which nix does not package yet
+        llvm: [22, 23]
+    name: apt-llvm${{ matrix.llvm }}-build
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - name: Install LLVM 22 from apt.llvm.org
+      - name: Install LLVM ${{ matrix.llvm }} from apt.llvm.org
         env:
           # the installer that adds apt.llvm.org's repository, pinned to a
           # revision and checked against its hash rather than run as whatever
@@ -198,6 +204,7 @@ jobs:
           # fetch leaves a zero-byte key that makes every later attempt skip
           # the key, add the repository, and fail with NO_PUBKEY
           LLVM_APT_KEY_FPR: 6084F3CF814B57C1CF12EFD515CF4D18AF4F7421
+          LLVM: ${{ matrix.llvm }}
         run: |
           export DEBIAN_FRONTEND=noninteractive
           sudo apt-get update
@@ -222,7 +229,7 @@ jobs:
           ok=
           wait=15
           for i in 1 2 3 4 5 6; do
-            if sudo bash /tmp/llvm.sh 22; then ok=1; break; fi
+            if sudo bash /tmp/llvm.sh "$LLVM"; then ok=1; break; fi
             [ "$i" = 6 ] && break
             echo "llvm.sh failed (attempt $i), retrying in ${wait}s"
             sleep "$wait"
@@ -231,13 +238,15 @@ jobs:
           [ -n "$ok" ]
           sudo apt-get install -y --no-install-recommends \
             -o Acquire::Retries=5 \
-            clang-22 llvm-22-dev libclang-22-dev
+            "clang-$LLVM" "llvm-$LLVM-dev" "libclang-$LLVM-dev"
       - name: Configure
+        env:
+          LLVM: ${{ matrix.llvm }}
         run: |
-          export PATH="/usr/lib/llvm-22/bin:$PATH"
-          CC=clang-22 CXX=clang++-22 cmake -B build \
+          export PATH="/usr/lib/llvm-$LLVM/bin:$PATH"
+          CC="clang-$LLVM" CXX="clang++-$LLVM" cmake -B build \
             -DCMAKE_BUILD_TYPE=Release \
-            -DLLVM_DIR=/usr/lib/llvm-22/lib/cmake/llvm
+            -DLLVM_DIR="/usr/lib/llvm-$LLVM/lib/cmake/llvm"
       - name: Build
         run: cmake --build build -j$(nproc)
       - name: Test
@@ -304,6 +313,35 @@ jobs:
         with:
           name: rhel10-build-logs
           path: build/
+  fedora45-build:
+    # GCC 16 with the LLVM (23) that Fedora ships with it: the newest GCC that
+    # nixpkgs, which the linux-gcc-build matrix uses, does not have at its
+    # pinned revision
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    container:
+      image: quay.io/fedora/fedora:45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Install dependencies
+        run: |
+          dnf install -y gcc gcc-c++ cmake make python3 \
+            ncurses-devel zlib-devel libzstd-devel readline-devel \
+            llvm-devel
+      - name: Build hobbes
+        run: |
+          gcc --version
+          CC=gcc CXX=g++ cmake -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j$(nproc)
+      - name: Test hobbes
+        run: cd build && ctest --output-on-failure
+      - name: Upload build logs
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: fedora45-build-logs
+          path: build/
   python-compat:
     runs-on: ubuntu-24.04
     strategy:
@@ -360,10 +398,14 @@ jobs:
           name: output-log-file-macos-nix-clang-${{ matrix.clang }}
           path: macos-nix-clang-${{ matrix.clang }}-hobbes.log
   macos-build:
+    # built the way hobbes is developed on a Mac: with Homebrew's LLVM and
+    # that LLVM's own clang (and so its libc++ headers), not AppleClang
     runs-on: macos-latest
     strategy:
+      fail-fast: false
       matrix:
-        llvm: [18]
+        # the oldest LLVM hobbes is built with on macOS and the newest two
+        llvm: [18, 22, 23]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
@@ -374,9 +416,22 @@ jobs:
           brew install llvm@${{ matrix.llvm }} readline zstd
       - name: Configure
         run: |
-          export LLVM_DIR="$(brew --prefix llvm@${{ matrix.llvm }})/lib/cmake/llvm"
-          export PATH="$(brew --prefix llvm@${{ matrix.llvm }})/bin:$PATH"
-          cmake -B build -DCMAKE_BUILD_TYPE=Release -DLLVM_DIR="$LLVM_DIR"
+          LLVM="$(brew --prefix llvm@${{ matrix.llvm }})"
+          export PATH="$LLVM/bin:$PATH"
+          # Homebrew's clang compiles against the Command Line Tools' SDK,
+          # and CMake would find zlib and curses in Xcode's: name one SDK for
+          # both, or the include directory CMake found is not one the compiler
+          # knows as its own, and goes in ahead of libc++'s headers
+          SDK="$(xcrun --show-sdk-path)"
+          # and target this macOS, which Homebrew's libraries are built for;
+          # an older clang would pick an older one and warn at every link
+          MACOS="$(sw_vers -productVersion | cut -d. -f1)"
+          cmake -B build -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_SYSROOT="$SDK" \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOS" \
+            -DCMAKE_C_COMPILER="$LLVM/bin/clang" \
+            -DCMAKE_CXX_COMPILER="$LLVM/bin/clang++" \
+            -DLLVM_DIR="$LLVM/lib/cmake/llvm"
       - name: Build
         run: |
           cmake --build build -j$(sysctl -n hw.ncpu)

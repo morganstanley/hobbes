@@ -3511,7 +3511,8 @@ TEST(Net, aPeerLeavingMidDecodeDoesNotDisturbTheServer) {
   }
   EXPECT_TRUE(msToServeAnotherClient(other, 42) < 5000);
   PayloadClient p(timedConnection(testNotingServerPort()));
-  EXPECT_EQ(p.echoAll({"after", "that"}), std::vector<std::string>({"after", "that"}));
+  const std::vector<std::string> after = {"after", "that"};
+  EXPECT_EQ(p.echoAll(after), after);
 }
 
 TEST(Net, aPeerThatDoesNotReadItsRepliesDoesNotStallTheServer) {

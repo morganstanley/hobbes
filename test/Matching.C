@@ -343,6 +343,39 @@ TEST(Matching, Regex) {
   EXPECT_EQ(makeStdString(c().compileFn<const array<char> *()>(
                 "either('f(?<os>o*)bar'(\"foobaz\"),\"\",.os)")()),
             "");
+
+  // a capture group named like the field accessor 'fieldValue' binds a local variable that hides
+  // the accessor, and the field access rewrite must not take it for the accessor (OSS-Fuzz 597426287)
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char> *()>(
+                "either('f(?<fieldValue>o*)bar'(\"foobar\"),\"\",.fieldValue)")()),
+            "oo");
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char> *()>(
+                "match \"foobar\" with | 'f(?<fieldValue>o*)bar' -> fieldValue | _ -> \"???\"")()),
+            "oo");
+  EXPECT_EQ(c().compileFn<long()>(
+                "either('(?<fieldValue>a+)b'(\"aab\"),0L,\\r.length(r.fieldValue))")(),
+            2L);
+  // ... and the accessor itself is still rewritten beside such a local, in the same expression
+  EXPECT_EQ(c().compileFn<long()>(
+                "(match \"foobar\" with | 'f(?<fieldValue>o*)bar' -> length(fieldValue) | _ -> 0L) + "
+                "(fieldValue :: ({x:long}/\"x\"::long) => {x:long}->long)({x=4L})")(),
+            6L);
+
+  // a capture group named like an overloaded function binds a local variable that hides it, and
+  // overload resolution must not take it for the function (the capture is bound with 'slice' itself)
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char> *()>(
+                "match \"foobar\" with | 'f(?<slice>o*)bar' -> slice | _ -> \"???\"")()),
+            "oo");
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char> *()>(
+                "either('f(?<slice>o*)bar'(\"foobar\"),\"\",.slice)")()),
+            "oo");
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char> *()>(
+                "match \"foobar\" with | 'f(?<size>o*)(?<slice>b)ar' -> size ++ slice | _ -> \"???\"")()),
+            "oob");
+  // ... and the overloaded function itself is still resolved beside such a local
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char> *()>(
+                "(match \"foobar\" with | 'f(?<slice>o*)bar' -> slice | _ -> \"???\") ++ slice(\"xyz\", 1L, 3L)")()),
+            "ooyz");
 }
 
 TEST(Matching, Support) {

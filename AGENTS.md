@@ -43,7 +43,12 @@ cmake --build build -j$(nproc) --target hobbes-test hi mock-proc
 ```bash
 # macOS (Homebrew)
 brew install cmake llvm@18 readline zstd
-cmake -B build -DCMAKE_BUILD_TYPE=Release -DLLVM_DIR="$(brew --prefix llvm@18)/lib/cmake/llvm"
+LLVM="$(brew --prefix llvm@18)"
+cmake -B build -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_C_COMPILER="$LLVM/bin/clang" -DCMAKE_CXX_COMPILER="$LLVM/bin/clang++" \
+  -DCMAKE_OSX_SYSROOT="$(xcrun --show-sdk-path)" \
+  -DCMAKE_OSX_DEPLOYMENT_TARGET="$(sw_vers -productVersion | cut -d. -f1)" \
+  -DLLVM_DIR="$LLVM/lib/cmake/llvm"
 cmake --build build -j$(sysctl -n hw.ncpu)
 ```
 
