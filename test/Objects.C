@@ -155,6 +155,10 @@ TEST(Objects, Inheritance) {
   EXPECT_TRUE(c().compileFn<bool()>("(let f = foo in f(b, 42, 3.14159, 'c')) == 30")());
   EXPECT_TRUE(c().compileFn<bool()>("(match foo with | f -> f(b, 42, 3.14159, 'c')) == 30")());
   EXPECT_TRUE(c().compileFn<bool()>("(let f = baz in f(b)) == 2222")());
+  EXPECT_TRUE(c().compileFn<bool()>("(let f = getY in f(b)) == 8.0")());
+  EXPECT_TRUE(c().compileFn<bool()>("(let f = getZ in f(b)) == 9")());
+  EXPECT_TRUE(c().compileFn<bool()>("(let f = foo in let g = f in g(b, 42, 3.14159, 'c')) == 30")());
+  EXPECT_TRUE(c().compileFn<bool()>("(match (foo, baz) with | (f, g) -> f(b, 42, 3.14159, 'c') + g(b)) == 2252")());
 }
 
 TEST(Objects, Using) {
