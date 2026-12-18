@@ -203,3 +203,98 @@ TEST(Objects, ThroughVarRef) {
 }
 #endif
 
+
+// 'x.f(y)' is rewritten to a call of the function named 'f', which a local variable named 'f' hides
+// (the variables of a pattern are renamed and hide nothing, the named groups of a regex aren't)
+static int addHundred(int x) { return x + 100; }
+
+TEST(Objects, FunctionHiddenByLocal) {
+  c().bind("addHundred", &addHundred);
+
+  EXPECT_EQ(c().compileFn<int()>("match \"ab\" with | 'a(?<x>b)' -> if (size(x) == 1L) then (3).addHundred() else -1 | _ -> 0")(), 103);
+  EXPECT_EQ(c().compileFn<int()>("let addHundred = \"x\" in (3).addHundred()")(), 103);
+
+  EXPECT_EXCEPTION_MSG(
+    c().compileFn<int()>("match \"ab\" with | 'a(?<addHundred>b)' -> (3).addHundred() | _ -> 0"),
+    std::exception,
+    "a local variable named 'addHundred' hides the function"
+  );
+  EXPECT_EXCEPTION_MSG(
+    c().compileFn<int()>("match \"ab\" with | 'a(?<addHundred>b)' -> sum(map(\\x.x.addHundred(), [1,2])) | _ -> 0"),
+    std::exception,
+    "a local variable named 'addHundred' hides the function"
+  );
+
+  // the variable hides the function just where it's in scope
+  EXPECT_EQ(c().compileFn<int()>("(match \"ab\" with | 'a(?<addHundred>b)' -> 1 | _ -> 0) + (3).addHundred()")(), 104);
+
+  // the variable of an 'unpack', and of a 'letrec'
+  EXPECT_EXCEPTION_MSG(
+    c().compileFn<int()>("unpack addHundred = (let y = 1 in \\x.x+y) in (3).addHundred()"),
+    std::exception,
+    "a local variable named 'addHundred' hides the function"
+  );
+
+  LexicalAnnotation la;
+  LetRec::Bindings bs;
+  bs.push_back(LetRec::Binding("addHundred", ExprPtr(new Fn(str::strings("x", "y"), c().readExpr("x+y+1"), la))));
+  EXPECT_EXCEPTION_MSG(
+    c().compileFn<int()>(ExprPtr(new LetRec(bs, c().readExpr("(3).addHundred()"), la))),
+    std::exception,
+    "a local variable named 'addHundred' hides the function"
+  );
+
+  // a local variable that can be called as the function would be, is called
+  EXPECT_EQ(c().compileFn<int()>(ExprPtr(new Let("addHundred", c().readExpr("(\\x.x+1)::(int)->int"), c().readExpr("(3).addHundred()"), la)))(), 4);
+}
+
+// an overloaded function isn't called by its name, but replaced by the instance function that its constraint selects,
+// so a local variable with its name isn't in the way of it
+TEST(Objects, OverloadedFunctionNotHiddenByLocal) {
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char>*()>("match \"ab\" with | 'a(?<show>b)' -> (3).show() | _ -> \"\"")()), "3");
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char>*()>("match \"ab\" with | 'a(?<show>b)' -> (3).show() ++ show | _ -> \"\"")()), "3b");
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char>*()>("case (|A=\"x\"|::|A:[char],B:int|) of |A:show = (3).show(), B:x = \"\"|")()), "3");
+
+  // the argument of a definition keeps its name
+  compile(&c(), c().readModule("showSecondArg show x = x.show()"));
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char>*()>("showSecondArg(1, 2)")()), "2");
+}
+
+#ifndef __clang__
+TEST(Objects, MethodHiddenByLocal) {
+  EXPECT_EQ(c().compileFn<int()>("match \"ab\" with | 'a(?<x>b)' -> if (size(x) == 1L) then b.foo(42, 3.14159, 'c') else -1 | _ -> 0")(), 30);
+  EXPECT_EQ(c().compileFn<int()>("let foo = \"x\" in b.foo(42, 3.14159, 'c')")(), 30);
+
+  // a regex capture, used and unused, and from within a function
+  EXPECT_EXCEPTION_MSG(
+    c().compileFn<int()>("match \"ab\" with | 'a(?<foo>b)' -> if (size(foo) == 1L) then b.foo(42, 3.14159, 'c') else -1 | _ -> 0"),
+    std::exception,
+    "a local variable named 'foo' hides the function"
+  );
+  EXPECT_EXCEPTION_MSG(
+    c().compileFn<int()>("match \"ab\" with | 'a(?<getX>b)' -> b.getX() | _ -> 0"),
+    std::exception,
+    "a local variable named 'getX' hides the function"
+  );
+  EXPECT_EXCEPTION_MSG(
+    c().compileFn<int()>("match \"ab\" with | 'a(?<foo>b)' -> (\\x.b.foo(42, 3.14159, x))('c') | _ -> 0"),
+    std::exception,
+    "a local variable named 'foo' hides the function"
+  );
+
+  // the variable of a 'case'
+  EXPECT_EXCEPTION_MSG(
+    c().compileFn<int()>("case (|A=\"x\"|::|A:[char],B:int|) of |A:foo = b.foo(42, 3.14159, 'c'), B:x = 0|"),
+    std::exception,
+    "a local variable named 'foo' hides the function"
+  );
+
+  // (a method that isn't applied isn't a failure to call it)
+  EXPECT_EXCEPTION_MSG(c().compileFn<int()>("(\\f.f())(b.getX)"), std::exception, "Cannot unqualify constraint");
+
+  // a 'let' that isn't made from a pattern
+  LexicalAnnotation la;
+  ExprPtr e(new Let("foo", ExprPtr(mkarray("x", la)), c().readExpr("b.foo(42, 3.14159, 'c')"), la));
+  EXPECT_EXCEPTION_MSG(c().compileFn<int()>(e), std::exception, "a local variable named 'foo' hides the function");
+}
+#endif

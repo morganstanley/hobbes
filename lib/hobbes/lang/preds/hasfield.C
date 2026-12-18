@@ -199,6 +199,10 @@ ExprPtr FieldVerifier::unqualify(const TEnvPtr& tenv, const ConstraintPtr& cst, 
           rewrite.add(cst, hf);
           return hfe->unqualify(tenv, cst, switchOf(e, rewrite), ds);
         }
+      } catch (hidden_field_function&) {
+        // this says where the field can't be read and why, and no other way of reading it is tried
+        // (the constraint is satisfied by a function, that just can't be called by name there)
+        throw;
       } catch (std::exception& exn) {
       }
     }

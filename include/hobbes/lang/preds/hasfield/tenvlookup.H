@@ -6,6 +6,12 @@
 
 namespace hobbes {
 
+// a field can't be read as a function call because a local variable has the function's name
+// (this is reported as it is, rather than as a failure to eliminate the field constraint)
+struct hidden_field_function : public annotated_error {
+  using annotated_error::annotated_error;
+};
+
 struct HFTEnvLookupEliminator : public HFEliminator {
   bool satisfied(const TEnvPtr& tenv, const HasField&, Definitions*) const override;
   bool satisfiable(const TEnvPtr& tenv, const HasField&, Definitions*) const override;
