@@ -224,7 +224,13 @@ These primitives can be combined with arrays:
 0xdeadbeef
 ```
 
-They can also be combined with records/tuples:
+`hobbesStringLiteral :: [char] -> [char]` renders a string as a complete,
+double-quoted Hobbes source literal. Use it to insert string values into
+generated Hobbes expressions or match patterns. It escapes double quotes,
+backslashes, and bytes outside printable ASCII, including NUL, so parsing the
+literal recovers the original bytes. The `show` function formats values for display.
+
+These primitives can also be combined with records/tuples:
 
 ```
 > {name="Jimmy", age=45, job="programmer"}

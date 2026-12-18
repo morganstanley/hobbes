@@ -391,6 +391,31 @@ const array<char>* showString(std::string* x) {
   return makeString("\"" + *x + "\"");
 }
 
+static const array<char>* hobbesStringLiteral(const array<char>* input) {
+  std::string literal;
+  literal.reserve(input->size);
+  literal += '"';
+  for (size_t i = 0; i < input->size; ++i) {
+    const auto byte = static_cast<unsigned char>(input->data[i]);
+    switch (byte) {
+    case '"':  literal += "\\\""; break;
+    case '\\': literal += "\\\\"; break;
+    case '\n': literal += "\\n"; break;
+    case '\r': literal += "\\r"; break;
+    case '\t': literal += "\\t"; break;
+    default:
+      if (byte < 0x20 || byte > 0x7e) {
+        literal += "\\x";
+        literal += str::hex(byte);
+      } else {
+        literal += static_cast<char>(byte);
+      }
+    }
+  }
+  literal += '"';
+  return makeString(literal);
+}
+
 const array<char>* showTimespanV(timespanT x) {
   return makeString(showTimespan(x.value));
 }
@@ -979,6 +1004,7 @@ void initStdFuncDefs(cc& ctx) {
   ctx.bind("showFloat",    &showFloat);
   ctx.bind("showDouble",   &showDouble);
   ctx.bind("showString",   &showString);
+  ctx.bind("hobbesStringLiteral", &hobbesStringLiteral);
   ctx.bind("showTimespan", &showTimespanV);
   ctx.bind("showTime",     &showTimeV);
   ctx.bind("showDateTime", &showDateTimeV);
