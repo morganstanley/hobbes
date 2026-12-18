@@ -1218,10 +1218,13 @@ static ExprPtr inSequenceScope(const VarMapping& scope, const ExprPtr& e) {
 // (compileMatch leaves a pattern with the names it gave its variables),
 // and return those renamings on their own
 static VarMapping bindInSequence(VarMapping* scope, const PatternPtr& p) {
-  VarMapping vm = varMapping(list(p));
-  for (const auto& cv : regexCaptureMapping(list(p))) {
-    // (a regex capture is renamed too, by the DFA construction)
-    vm[cv.first] = cv.second;
+  // (a regex capture is renamed too, by the DFA construction -- and after the
+  //  pattern's variables are, so where a variable and a capture group of one
+  //  pattern have the same name, the name is the variable's here as it is in
+  //  the row of a match)
+  VarMapping vm = regexCaptureMapping(list(p));
+  for (const auto& v : varMapping(list(p))) {
+    vm[v.first] = v.second;
   }
   for (const auto& vn : accessibleBindingNames(p)) {
     // a name that is bound hides an earlier binding of it, renamed or not
