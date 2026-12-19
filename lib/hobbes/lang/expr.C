@@ -262,7 +262,7 @@ bool Var::operator==(const Var& rhs) const { return this->id == rhs.id; }
 const std::string& Var::value() const { return this->id; }
 void Var::value(const std::string& nid) { this->id = nid; }
 Expr* Var::clone() const { return new Var(this->id,la()); }
-void Var::show(std::ostream& out) const { out << this->id; }
+void Var::show(std::ostream& out) const { out << writtenVarName(this->id); }
 void Var::showAnnotated(std::ostream& out) const { show(out); showTy(out, type()); }
 
 Let::Let(const std::string& id, const ExprPtr& e, const ExprPtr& b, const LexicalAnnotation& la) : Base(la), id(id), e(e), b(b) { }
@@ -278,14 +278,14 @@ void Let::varExpr(const ExprPtr&  ne)  { this->e  = ne; }
 void Let::bodyExpr(const ExprPtr& nb)  { this->b  = nb; }
 
 void Let::show(std::ostream& out) const {
-  out << "let " << this->id << " = ";
+  out << "let " << writtenVarName(this->id) << " = ";
   this->e->show(out);
   out << " in ";
   this->b->show(out);
 }
 
 void Let::showAnnotated(std::ostream& out) const {
-  out << "(let " << this->id << " = ";
+  out << "(let " << writtenVarName(this->id) << " = ";
   this->e->showAnnotated(out);
   out << " in ";
   this->b->showAnnotated(out);
@@ -334,10 +334,10 @@ void LetRec::show(std::ostream& out) const {
     this->e->show(out);
   } else {
     out << "letrec ";
-    out << this->bs[0].first << " = ";
+    out << writtenVarName(this->bs[0].first) << " = ";
     this->bs[0].second->show(out);
     for (size_t i = 1; i < this->bs.size(); ++i) {
-      out << "; " << this->bs[i].first << " = ";
+      out << "; " << writtenVarName(this->bs[i].first) << " = ";
       this->bs[i].second->show(out);
     }
     out << " in ";
@@ -351,10 +351,10 @@ void LetRec::showAnnotated(std::ostream& out) const {
     this->e->showAnnotated(out);
   } else {
     out << "letrec ";
-    out << this->bs[0].first << " = ";
+    out << writtenVarName(this->bs[0].first) << " = ";
     this->bs[0].second->showAnnotated(out);
     for (size_t i = 1; i < this->bs.size(); ++i) {
-      out << "; " << this->bs[i].first << " = ";
+      out << "; " << writtenVarName(this->bs[i].first) << " = ";
       this->bs[i].second->showAnnotated(out);
     }
     out << " in ";
@@ -378,10 +378,10 @@ Expr* Fn::clone() const { return new Fn(this->vs, ExprPtr(this->e->clone()),la()
 void Fn::show(std::ostream& out) const {
   out << "\\(";
   if (this->vs[0] != "_") {
-    out << this->vs[0];
+    out << writtenVarName(this->vs[0]);
     for (size_t i = 1; i < this->vs.size(); ++i) {
       out << ", ";
-      out << this->vs[i];
+      out << writtenVarName(this->vs[i]);
     }
   }
   out << ").(";
@@ -391,10 +391,10 @@ void Fn::show(std::ostream& out) const {
 void Fn::showAnnotated(std::ostream& out) const {
   out << "(\\(";
   if (this->vs[0] != "_") {
-    out << this->vs[0];
+    out << writtenVarName(this->vs[0]);
     for (size_t i = 1; i < this->vs.size(); ++i) {
       out << ", ";
-      out << this->vs[i];
+      out << writtenVarName(this->vs[i]);
     }
   }
   out << ").(";
@@ -720,7 +720,7 @@ void Case::show(std::ostream& out) const {
     if (b != this->bs.begin()) out << ", ";
 
     if (b->selector != b->vname) {
-      out << b->selector << ":" << b->vname;
+      out << b->selector << ":" << writtenVarName(b->vname);
     } else {
       out << b->selector;
     }
@@ -741,7 +741,7 @@ void Case::showAnnotated(std::ostream& out) const {
     if (b != this->bs.begin()) out << ", ";
 
     if (b->selector != b->vname) {
-      out << b->selector << ":" << b->vname;
+      out << b->selector << ":" << writtenVarName(b->vname);
     } else {
       out << b->selector;
     }
@@ -956,14 +956,14 @@ void Unpack::expr   (const ExprPtr&     nbody) { this->body = nbody; }
 void Unpack::show(std::ostream& out) const {
   out << "unpack ";
   this->pkg->show(out);
-  out << " as " << this->vn << " in ";
+  out << " as " << writtenVarName(this->vn) << " in ";
   this->body->show(out);
 }
 
 void Unpack::showAnnotated(std::ostream& out) const {
   out << "unpack (";
   this->pkg->showAnnotated(out);
-  out << ") as " << this->vn;
+  out << ") as " << writtenVarName(this->vn);
   if (this->pkg->type() != QualTypePtr()) {
     out << " ";
     showTy(out, unpackedType(this->pkg->type()));
@@ -1145,6 +1145,177 @@ struct substVarF : public switchExprC<ExprPtr> {
 
 ExprPtr substitute(const VarMapping& vm, const ExprPtr& e, bool* mapped) {
   return switchOf(e, substVarF(vm, mapped));
+}
+
+// The local variables of a program, under names that it can't write
+//
+// Some of the code that the compiler writes for a program refers to functions
+// by name. The one that matters here is a method call: where 'x' has no field
+// 'f', 'x.f(y)' is the call 'f(x, y)' of the function 'f' of the type
+// environment, and it is written as a call of the variable 'f' (see
+// HFTEnvLookupUnqualify in preds/hasfield/tenvlookup.C). The function that an
+// overloaded call selects is named the same way ('showInt' for 'show(3)').
+// If the program has a local variable of that name in scope there, the call
+// would name the local variable, whatever it is.
+//
+// So no local variable is compiled under a name that a function can have.
+// The variables of patterns ('let', 'match', function arguments, 'do') are
+// renamed by the match compiler where they are bound (assignNames in
+// pat/pattern.C). Every other one is renamed here, in one pass over an
+// expression as it comes to be compiled (cc::unsweetenExpression): the
+// variables of 'case' and 'unpack', the arguments of a definition or of a
+// compiled function, the named groups of a regex, and the variables of terms
+// made through the C++ API. It is done there, and not
+// where the parser makes the term, so that everything before it reads the
+// names as written: a term that is printed, and the checks of a language
+// option ('Safe' goes by the names of variables).
+//
+// The name given is the written one behind a prefix that no identifier, and
+// no name made up by the compiler, starts with (hiddenVarName). It is not a
+// new name each time: variables shadow each other exactly as they did under
+// their written names, which is all that's wanted of them, and variables that
+// were one name stay one name. (That matters to compile time. A method call
+// on a variable has a constraint that mentions the variable, and each
+// distinct constraint is eliminated by a pass over the whole expression: a
+// 'case' of 400 constructors that each bind 'x' and call a method on it
+// compiled in 0.15s with one name for them, and in 1.1s with 400.)
+// Anything that shows a variable to a person shows it by writtenVarName.
+//
+// A use of a variable keeps its own place in the source, so an error at it
+// is reported where it is.
+//
+// What this can't tell apart is a name that the parser itself wrote: 'y[i:]'
+// is read as a call of 'size', which an argument named 'size' still hides.
+struct hideLocalNamesF : public switchExprTyFn {
+  // the written names bound around the expression being read (how many times each)
+  mutable std::map<std::string, size_t> bound;
+  mutable bool                          renamed = false;
+
+  struct Scope {
+    const hideLocalNamesF* f;
+    str::seq               vns;
+
+    Scope(const hideLocalNamesF* f, const str::seq& names) : f(f) {
+      for (const auto& vn : names) { bind(vn); }
+    }
+    Scope(const hideLocalNamesF* f, const std::string& name) : f(f) {
+      bind(name);
+    }
+    ~Scope() {
+      for (const auto& vn : this->vns) {
+        auto b = this->f->bound.find(vn);
+        if (--b->second == 0) { this->f->bound.erase(b); }
+      }
+    }
+    Scope(const Scope&) = delete;
+    Scope& operator=(const Scope&) = delete;
+
+    void bind(const std::string& vn) {
+      if (isWrittenVarName(vn)) {
+        ++this->f->bound[vn];
+        this->vns.push_back(vn);
+        this->f->renamed = true;
+      }
+    }
+  };
+
+  static std::string hidden(const std::string& vn) {
+    return isWrittenVarName(vn) ? hiddenVarName(vn) : vn;
+  }
+
+  ExprPtr with(const Var* v) const override {
+    return wrapWithTy(v->type(), new Var(this->bound.count(v->value()) != 0 ? hiddenVarName(v->value()) : v->value(), v->la()));
+  }
+
+  ExprPtr with(const Let* v) const override {
+    ExprPtr ve = switchOf(v->varExpr(), *this);
+    Scope   s(this, v->var());
+    return wrapWithTy(v->type(), new Let(hidden(v->var()), ve, switchOf(v->bodyExpr(), *this), v->la()));
+  }
+
+  ExprPtr with(const LetRec* v) const override {
+    Scope            s(this, v->varNames());
+    LetRec::Bindings bs;
+    for (const auto& b : v->bindings()) {
+      bs.push_back(LetRec::Binding(hidden(b.first), switchOf(b.second, *this)));
+    }
+    return wrapWithTy(v->type(), new LetRec(bs, switchOf(v->bodyExpr(), *this), v->la()));
+  }
+
+  ExprPtr with(const Fn* v) const override {
+    Scope        s(this, v->varNames());
+    Fn::VarNames vns;
+    for (const auto& vn : v->varNames()) {
+      vns.push_back(hidden(vn));
+    }
+    return wrapWithTy(v->type(), new Fn(vns, switchOf(v->body(), *this), v->la()));
+  }
+
+  ExprPtr with(const Case* v) const override {
+    ExprPtr        ve = switchOf(v->variant(), *this);
+    Case::Bindings bs;
+    for (const auto& b : v->bindings()) {
+      Scope s(this, b.vname);
+      bs.push_back(Case::Binding(b.selector, hidden(b.vname), switchOf(b.exp, *this)));
+    }
+    ExprPtr de = v->defaultExpr();
+    if (de) {
+      de = switchOf(de, *this);
+    }
+    return wrapWithTy(v->type(), new Case(ve, bs, de, v->la()));
+  }
+
+  ExprPtr with(const Unpack* v) const override {
+    ExprPtr pe = switchOf(v->package(), *this);
+    Scope   s(this, v->varName());
+    return wrapWithTy(v->type(), new Unpack(hidden(v->varName()), pe, switchOf(v->expr(), *this), v->la()));
+  }
+
+  // a type that the program ascribes can quote an expression ('e :: (TypeOf `x` t) => t'),
+  // which is in the scope of the variables around the ascription
+  struct inQuotedExprs : public switchTyFn {
+    const hideLocalNamesF* f;
+    explicit inQuotedExprs(const hideLocalNamesF* f) : f(f) { }
+    MonoTypePtr with(const TExpr* v) const override {
+      return TExpr::make(switchOf(v->expr(), *this->f));
+    }
+  };
+
+  static bool quotesExpr(const QualTypePtr& qt) {
+    for (const auto& c : qt->constraints()) {
+      for (const auto& a : c->arguments()) {
+        if (embedsExpression(a)) { return true; }
+      }
+    }
+    return embedsExpression(qt->monoType());
+  }
+
+  ExprPtr with(const Assump* v) const override {
+    QualTypePtr ty = v->ty();
+    if (ty && !this->bound.empty() && quotesExpr(ty)) {
+      inQuotedExprs q(this);
+      Constraints   cs;
+      for (const auto& c : ty->constraints()) {
+        cs.push_back(std::make_shared<Constraint>(c->name(), switchOf(c->arguments(), q)));
+      }
+      ty = qualtype(cs, switchOf(ty->monoType(), q));
+    }
+    return wrapWithTy(v->type(), new Assump(switchOf(v->expr(), *this), ty, v->la()));
+  }
+};
+
+ExprPtr hideLocalNames(const ExprPtr& e, str::seq* argNames) {
+  hideLocalNamesF f;
+  if (argNames == nullptr) {
+    ExprPtr r = switchOf(e, f);
+    return f.renamed ? r : e;
+  } else {
+    hideLocalNamesF::Scope s(&f, *argNames);
+    for (auto& vn : *argNames) {
+      vn = hideLocalNamesF::hidden(vn);
+    }
+    return switchOf(e, f);
+  }
 }
 
 struct substTyF : public switchExprTyFn {
