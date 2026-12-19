@@ -366,24 +366,7 @@ void compile(const ModulePtr &, cc *e, const ClassDef *cd) {
   }
 }
 
-// The function of a definition written with arguments ('f x y = ...'), with
-// its arguments under names that no program can write, as the arguments of a
-// function expression already are (see hideBoundNames in lang/expr.C): an
-// argument named like a function ('g show x = x.show()') was called in place
-// of that function by the method calls of the definition.
-//
-// A definition that names two arguments alike is left as it was written, to
-// be reported as it has been ("Variable already defined: x").
-static ExprPtr hideArgNames(const ExprPtr &fe) {
-  const Fn *f = is<Fn>(fe);
-  if (f == nullptr || toSet(f->varNames()).size() != f->varNames().size()) {
-    return fe;
-  }
-  Fn::VarNames vns  = f->varNames();
-  ExprPtr      body = hideBoundNames(&vns, f->body());
-  return ExprPtr(new Fn(vns, body, f->la()));
-}
-
+// compile class instance member definitions
 MemberMapping compileMembers(const ModulePtr &m, MonoTypeUnifier *u,
                              const TClassPtr &c, const MonoTypes &targs, cc *e,
                              const MVarDefs &ds, bool asfn) {
@@ -411,9 +394,6 @@ MemberMapping compileMembers(const ModulePtr &m, MonoTypeUnifier *u,
       mexp = d->varExpr();
     }
     mexp = translateExprWithOpts(m, mexp);
-    if (gendef) {
-      mexp = hideArgNames(mexp);
-    }
 
     // determine how to store this member depending on whether we're making an
     // instance function, or if we're generating a new function for a ground
@@ -546,9 +526,6 @@ void compile(const ModulePtr &m, cc *e, const MVarDef *mvd) {
              : ExprPtr(new Fn(Fn::VarNames(mvd->varWithArgs().begin() + 1,
                                            mvd->varWithArgs().end()),
                               mvd->varExpr(), mvd->la())));
-  if (mvd->varWithArgs().size() > 1) {
-    vde = hideArgNames(vde);
-  }
 
   // make sure that globals with inaccessible names (evaluated for side-effects)
   // have monomorphic type (otherwise they'll quietly fail to run)

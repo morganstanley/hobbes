@@ -1,6 +1,7 @@
 
 #include <hobbes/hobbes.H>
 #include "test.H"
+#include <sstream>
 
 using namespace hobbes;
 
@@ -207,8 +208,9 @@ TEST(Objects, ThroughVarRef) {
 // 'x.f(y)', where 'x' has no field 'f', is the call 'f(x, y)' of the function 'f', and it is made by name.
 // A variable of the program that is named 'f' must not be what that call reaches. The variables of patterns
 // ('let', 'match', function arguments) never were, as they are renamed where they are bound; the variables of
-// 'case' and 'unpack' and the arguments of a definition kept the names they were written with, and were called
-// in place of the function (see hideBoundNames in lang/expr.C).
+// 'case' and 'unpack', the arguments of a definition or of a compiled function, the named groups of a regex and
+// the variables of terms built here kept the names they were written with, and were called in place of the
+// function. They are compiled under names that no program can write (see hideLocalNames in lang/expr.C).
 static int addHundred(int x) { return x + 100; }
 static int timesTwo(int x) { return x * 2; }
 
@@ -315,6 +317,10 @@ TEST(Objects, RenamedVariablesKeepTheirScopes) {
   EXPECT_EQ(fc().compileFn<int()>("case (|A=\"ab\"|::|A:[char],B:int|) of |A:x = if ((match x with | 'a(?<x>b)' -> size(x) | _ -> 0L) + size(x) == 3L) then 1 else 0, B:x = 0|")(), 1);
   EXPECT_EQ(fc().compileFn<int()>("unpack z = (let y = 1 in \\x.(x::int)+y) in case (|A=3|::|A:int,B:int|) of |A:x = z.0(z.1, x), B:z = z|")(), 4);
 
+  // an expression quoted in a type is in the scope of the variables around it
+  EXPECT_EQ(fc().compileFn<int()>("case (|A=3|::|A:int,B:int|) of |A:x = (unsafeCast(40) :: (TypeOf `x` t) => t) + x, B:y = y|")(), 43);
+  EXPECT_EQ(fc().compileFn<int(int)>("x", "(unsafeCast(40) :: (TypeOf `x` t) => t) + x")(7), 47);
+
   // the arguments of definitions
   compile(&fc(), fc().readModule(
     "rvFirst x _ = x\n"
@@ -331,6 +337,72 @@ TEST(Objects, RenamedVariablesKeepTheirScopes) {
   EXPECT_EXCEPTION_MSG(fc().compileFn<int()>("case (|A=1|::|A:int,B:int|) of |A:abc = abd, B:x = 0|"), std::exception, "Undefined variable: 'abd'");
   EXPECT_EXCEPTION_MSG(fc().compileFn<int()>("case (|A=1|::|A:int,B:int|) of |A:abc = abc.nofield, B:x = 0|"), std::exception, "int.nofield::int");
   EXPECT_EXCEPTION_MSG(fc().compileFn<int()>("unpack abc = (let y = 1 in \\x.(x::int)+y) in abc ++ \"x\""), std::exception, "Cannot unify types");
+}
+
+// (the first and third were "Unsatisfiable predicate" errors: the argument was taken for the function)
+TEST(Objects, MethodCallUnderCompiledFunctionArgumentOfItsName) {
+  EXPECT_EQ(fc().compileFn<int(int)>("addHundred", "(3).addHundred()")(7), 103);
+  EXPECT_EQ(fc().compileFn<int(int)>("addHundred", "addHundred + 1")(7), 8);
+  EXPECT_EQ(makeStdString(fc().compileFn<const array<char>*(int)>("show", "(3).show()")(7)), "3");
+  EXPECT_EQ(fc().compileFn<int(int)>("x", "case (|B=3|::|A:int,B:int|) of |A:x = x + 1, B:y = x|")(7), 7);
+  EXPECT_EQ(fc().compileFn<int(int)>("x", "case (|A=3|::|A:int,B:int|) of |A:x = x + 1, B:y = x|")(7), 4);
+}
+
+// (each of these crashed when it ran)
+TEST(Objects, MethodCallUnderVariableOfABuiltTerm) {
+  LexicalAnnotation la;
+  EXPECT_EQ(fc().compileFn<int()>(ExprPtr(new Let("addHundred", fc().readExpr("\"x\""), fc().readExpr("(3).addHundred()"), la)))(), 103);
+
+  Case::Bindings bs;
+  bs.push_back(Case::Binding("A", "addHundred", fc().readExpr("(3).addHundred()")));
+  bs.push_back(Case::Binding("B", "y", fc().readExpr("0")));
+  EXPECT_EQ(fc().compileFn<int()>(ExprPtr(new Case(fc().readExpr("|A=\"x\"|::|A:[char],B:int|"), bs, la)))(), 103);
+
+  // a variable of a built term is still what its own name refers to
+  EXPECT_EQ(fc().compileFn<int()>(ExprPtr(new Let("addHundred", fc().readExpr("4"), fc().readExpr("addHundred + 1"), la)))(), 5);
+}
+
+TEST(Objects, MethodCallUnderRegexGroupOfItsName) {
+  EXPECT_EQ(fc().compileFn<int()>("match \"ab\" with | 'a(?<addHundred>b)' -> (3).addHundred() | _ -> 0")(), 103);
+  EXPECT_EQ(strOf("match \"ab\" with | 'a(?<showInt>b)' -> (3).show() ++ showInt | _ -> \"\""), "3b");
+}
+
+// guards: a renamed variable is reported by the name and at the place it was written. These all passed before any
+// variable was renamed (with these positions and this text), and are here so that renaming loses neither.
+TEST(Objects, RenamedVariablesAreReportedAsWritten) {
+  // the position of an error at a use of the variable is the use's own
+  EXPECT_EXCEPTION_MSG(compile(&fc(), fc().readModule("posOfArg fff yyy = 1 + 2 + fff(1) + fff(\"a\") + yyy")), std::exception, "1,37-39: Cannot unify types");
+  EXPECT_EXCEPTION_MSG(fc().compileFn<int()>("case (|A=3|::|A:int,B:[char]|) of |A:x = (do { x <- x + 1; return x*2 }), B:x = 0|"), std::exception, "1,48-48: Failed to get reference to global variable: x");
+  EXPECT_EXCEPTION_MSG(fc().compileFn<void()>("unpack abc = (let y = 1 in \\x.(x::int)+y) in (abc <- abc)"), std::exception, "1,47-49: Failed to get reference to global variable: abc");
+
+  // its name in a message is the written one
+  EXPECT_EXCEPTION_MSG(compile(&fc(), fc().readModule("assignToArg abc = abc <- 2")), std::exception, "1,19-21: Failed to get reference to global variable: abc");
+  compile(&fc(), fc().readModule("assignToSumOfArg abc = (abc + 1) <- 2"));
+  EXPECT_EXCEPTION_MSG(fc().compileFn<void()>("assignToSumOfArg(1)"), std::exception, "(abc, 1)");
+  EXPECT_EXCEPTION_MSG(fc().compileFn<void()>("case (|A=3|::|A:int,B:[char]|) of |A:xyz = (xyz + 1) <- 2, B:x = ()|"), std::exception, "(xyz, 1)");
+  EXPECT_EXCEPTION_MSG(compile(&fc(), fc().readModule("argTwice x x = x")), std::exception, "Variable already defined: x");
+
+  // a term is printed as it was written, before it is compiled and after
+  EXPECT_EQ(show(fc().readExpr("case v of |A:x=x+1, B:y=x|")), "case (v) {A:x.+(x, 1), B:y.x}");
+  EXPECT_EQ(show(fc().readExpr("unpack x = v in x.0(x.1)")), "unpack v as x in (x..f0)(x..f1)");
+  const std::string compiled = showAnnotated(fc().unsweetenExpression(fc().readExpr("case (|A=3|::|A:int,B:int|) of |A:x=x+1, B:y=y|")));
+  EXPECT_TRUE(compiled.find("{A:x.") != std::string::npos);
+  EXPECT_TRUE(compiled.find(", B:y.y:int}") != std::string::npos);
+  EXPECT_TRUE(compiled.find(".local") == std::string::npos);
+
+  std::ostringstream ms;
+  fc().readModule("printedDef show x = x.show()\nprintedCase v = case v of |A:q=q+1,B:z=z|")->show(ms);
+  EXPECT_TRUE(ms.str().find("printedDef show x = (x.show)(())") != std::string::npos);
+  EXPECT_TRUE(ms.str().find("{A:q.+(q, 1), B:z.z}") != std::string::npos);
+
+  // and a term read back from its encoding is the term that was written
+  std::vector<uint8_t> enc;
+  ExprPtr written = fc().readExpr("case (|A=3|::|A:int,B:int|) of |A:x=x+1, B:y=y|");
+  encode(written, &enc);
+  ExprPtr decoded;
+  decode(enc, &decoded);
+  EXPECT_TRUE(*written == *decoded);
+  EXPECT_EQ(fc().compileFn<int()>(decoded)(), 4);
 }
 
 #ifndef __clang__

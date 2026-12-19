@@ -1404,7 +1404,7 @@ llvm::Value* jitcc::lookupVar(const std::string& vn, const MonoTypePtr& vty) {
   }
 
   // well there's no other way to find a variable ...
-  throw std::runtime_error("Internal error, reference to undefined variable: " + vn);
+  throw std::runtime_error("Internal error, reference to undefined variable: " + writtenVarName(vn));
 }
 
 llvm::Value* jitcc::internConstString(const std::string& x) {

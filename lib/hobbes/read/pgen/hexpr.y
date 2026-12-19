@@ -893,7 +893,7 @@ l6expr: l6expr "(" cargs ")"    { $$ = new App(ExprPtr($1), *$3, m(@1, @4)); }
 
       /* existential construction / elimination */
       | "pack" l6expr                      { $$ = new Pack(ExprPtr($2), m(@1, @2)); }
-      | "unpack" id "=" l6expr "in" l6expr { std::string vn = *$2; ExprPtr p($4); ExprPtr e = hideBoundName(&vn, ExprPtr($6)); $$ = new Unpack(vn, p, e, m(@1, @6)); }
+      | "unpack" id "=" l6expr "in" l6expr { $$ = new Unpack(*$2, ExprPtr($4), ExprPtr($6), m(@1, @6)); }
 
       /* constant values */
       | "boolV"     { $$ = new Bool($1, m(@1)); }
@@ -1049,9 +1049,9 @@ recfieldpath: recfieldpath "." recfieldname { $$ = $1; $$->push_back(*$3); }
 varfields: varbind               { $$ = autorelease(new Case::Bindings()); $$->push_back(*$1); }
          | varfields "," varbind { $$ = $1; $$->push_back(*$3); }
 
-varbind: id            "=" l0expr { std::string vn = *$1; ExprPtr e = hideBoundName(&vn, ExprPtr($3)); $$ = autorelease(new Case::Binding(*$1, vn, e)); }
-       | id     ":" id "=" l0expr { std::string vn = *$3; ExprPtr e = hideBoundName(&vn, ExprPtr($5)); $$ = autorelease(new Case::Binding(*$1, vn, e)); }
-       | "intV" ":" id "=" l0expr { std::string vn = *$3; ExprPtr e = hideBoundName(&vn, ExprPtr($5)); $$ = autorelease(new Case::Binding(".f" + str::from($1), vn, e)); }
+varbind: id            "=" l0expr { $$ = autorelease(new Case::Binding(*$1, *$1, ExprPtr($3))); }
+       | id     ":" id "=" l0expr { $$ = autorelease(new Case::Binding(*$1, *$3, ExprPtr($5))); }
+       | "intV" ":" id "=" l0expr { $$ = autorelease(new Case::Binding(".f" + str::from($1), *$3, ExprPtr($5))); }
 
 cargs: /* nothing */    { $$ = autorelease(new Exprs()); }
      | l0expr           { $$ = autorelease(new Exprs()); $$->push_back(ExprPtr($1)); }

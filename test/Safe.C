@@ -181,6 +181,39 @@ TEST(Safe, safeModeFollowsImportsBetweenModules) {
   ::rmdir(dir.c_str());
 }
 
+// Local variables are compiled under names of the compiler's own (see
+// hideLocalNames in lang/expr.C), and that is done after this check: it reads
+// a variable by the name it was written with, whatever binds it, and a
+// definition that it refuses is printed as it was written. (A guard: these
+// all held before any variable was renamed. The check goes by variable names
+// only, so a method call 'x.pexec()' has always passed it, and still does.)
+TEST(Safe, safeModeReadsVariablesAsWritten) {
+  expectSafeRejects("pexec", "case v of |A:pexec = pexec + 1, B:x = x|");
+  expectSafeRejects("pexec", "unpack pexec = v in pexec.0(pexec.1)");
+  hobbes::translateExprWithOpts(std::vector<std::string>{"Safe"}, c().readExpr("case v of |A:x = x + 1, B:x = x|"));
+
+  hobbes::cc lc;
+  hobbes::compile(&lc, lc.readModule(
+    "unsafeInc x = x + 1\n"
+    "{-# UNSAFE unsafeInc #-}\n"
+    "viaCase v = case v of |A:q = unsafeInc(q), B:x = x|\n"
+    "argNamedUnsafe unsafeInc = unsafeInc + 1\n"
+  ));
+  for (const char* call : { "viaCase(|A=1|::|A:int,B:int|)", "argNamedUnsafe(1)" }) {
+    bool threw = false;
+    try {
+      hobbes::translateExprWithOpts(std::vector<std::string>{"Safe"}, lc.readExpr(call));
+    } catch (std::exception& ex) {
+      threw = true;
+      const std::string msg = ex.what();
+      EXPECT_TRUE(msg.find("{unsafeInc}") != std::string::npos);
+      EXPECT_TRUE(msg.find(".local") == std::string::npos);
+      EXPECT_TRUE(msg.find("{A:q.unsafeInc(q), B:x.x}") != std::string::npos || msg.find("argNamedUnsafe unsafeInc = +(unsafeInc, 1)") != std::string::npos);
+    }
+    EXPECT_TRUE(threw);
+  }
+}
+
 // A module cannot lift a Safe-mode denial for the process that loaded it: a
 // file consisting of nothing but {-# SAFE pexec #-} used to do exactly that,
 // because pragmas are applied after the definition loop so the module never

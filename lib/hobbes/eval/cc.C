@@ -273,7 +273,7 @@ ExprPtr cc::unsweetenExpression(const TEnvPtr& te, const std::string& vname, con
 
   ExprPtr result;
   try {
-    result = macroExpand(unqualifyTypes(te, validateType(te, vname, closureConvert(this->tenv, vname, e), &ds), &ds));
+    result = macroExpand(unqualifyTypes(te, validateType(te, vname, closureConvert(this->tenv, vname, hideLocalNames(e)), &ds), &ds));
   } catch (std::exception& ex) {
     // the residual definitions are half-resolved and the drain will usually
     // fail on them too; that failure must not replace the one being reported
@@ -737,12 +737,15 @@ void* cc::unsafeCompileFn(const MonoTypePtr& retTy, const str::seq& tnames, cons
     throw annotated_error(*exp, ss.str());
   }
 
+  // the arguments are local variables of the expression (see hideLocalNames)
+  ExprPtr body = hideLocalNames(exp, &names);
+
   return
     this->jit->reifyMachineCodeForFn(
       retTy,
       names,
       argTys,
-      unsweetenExpression(allocTEnvFrame(names, argTys, this->tenv), assume(exp, retTy, exp->la()))
+      unsweetenExpression(allocTEnvFrame(names, argTys, this->tenv), assume(body, retTy, exp->la()))
     );
 }
 
