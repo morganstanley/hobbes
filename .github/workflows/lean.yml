@@ -1,0 +1,75 @@
+name: "Lean model"
+
+# lean/ holds a Lean 4 model of the core type system and a proof that its
+# typing rules are sound. Three checks:
+#
+#   - the model builds, which is what checks the proofs: a proof that does not
+#     hold fails the build, and so does one left unfinished (sorry);
+#   - doc/en/language/typerules.rst is what the model generates, so the page
+#     of typing rules cannot drift from the rules that are proved;
+#   - the compiler agrees with the model on the test suite's expressions: for
+#     every one the model covers, the model's rules give the type the compiler
+#     gave and the model's evaluation the value the compiled code returned.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'lean/**'
+      - 'doc/en/language/typerules.rst'
+      - 'lib/hobbes/**'
+      - 'include/hobbes/**'
+      - 'test/**'
+      - 'CMakeLists.txt'
+      - '.github/workflows/lean.yml'
+  pull_request:
+    paths:
+      - 'lean/**'
+      - 'doc/en/language/typerules.rst'
+      - 'lib/hobbes/**'
+      - 'include/hobbes/**'
+      - 'test/**'
+      - 'CMakeLists.txt'
+      - '.github/workflows/lean.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  proofs:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Install elan
+        # elan is the Lean toolchain manager; it fetches the Lean version that
+        # lean/lean-toolchain pins the first time lake runs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends elan
+      - name: Check the proofs
+        working-directory: lean
+        run: |
+          lake build 2>&1 | tee build.log
+          if grep -q "declaration uses 'sorry'" build.log; then
+            echo "a proof is incomplete (sorry)"
+            exit 1
+          fi
+      - name: Regenerate the typing rules page
+        run: lean/gen-doc.sh
+      - name: Compare with the checked-in page
+        run: git diff --exit-code -- doc/en/language/typerules.rst
+
+  difftest:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            elan cmake clang-18 llvm-18-dev libncurses-dev libreadline-dev zlib1g-dev libzstd-dev
+      - name: Configure
+        run: |
+          CC=clang-18 CXX=clang++-18 cmake -B build -DCMAKE_BUILD_TYPE=Release \
+            -DLLVM_DIR=/usr/lib/llvm-18/lib/cmake/llvm
+      - name: Check the compiler against the model
+        run: lean/difftest.sh build

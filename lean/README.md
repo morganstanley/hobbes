@@ -1,0 +1,222 @@
+# A formal model of the Hobbes core type system
+
+This directory holds a Lean 4 model of the core of the Hobbes language: its
+types, its typing rules, how its terms evaluate, and a proof that the typing
+rules are sound for that evaluation.
+
+Every proof here is checked by Lean: `lake build` succeeds with no `sorry`,
+and the theorems rest only on Lean's three standard axioms (`propext`,
+`Classical.choice`, `Quot.sound`).
+
+The model is also checked against the compiler. For every expression in the
+test suite that the model covers, the model's rules give the type the
+compiler gave, and the model's evaluation gives the value the compiled code
+returned. See [Checking the compiler against the model](#checking-the-compiler-against-the-model).
+
+## Checking it
+
+```bash
+# install elan (the Lean toolchain manager); on Ubuntu 24.04:
+sudo apt-get install -y elan
+
+cd lean
+lake build
+```
+
+`lean-toolchain` pins the Lean version, and `elan` fetches it on first use.
+The model uses only the Lean core library, so there is nothing else to
+download. `lake build` prints nothing but progress when every proof checks.
+
+## What is proved
+
+About the calculus (`HobbesCore/Soundness.lean`):
+
+| Theorem | Statement |
+|---|---|
+| `progress` | A closed, well-typed term is a value, or takes a step, or is about to read an array out of bounds. |
+| `preservation` | A step leaves a term's type unchanged. |
+| `type_safety` | However long a closed, well-typed term runs, it is a value, or takes another step, or is about to read an array out of bounds. |
+
+Hobbes does not check array indices, so an out-of-bounds read is the one
+failure the type system does not rule out, and the theorems say so explicitly
+(`OutOfBounds` in `HobbesCore/Semantics.lean`).
+
+About the two programs that make the model something you can run:
+
+| Theorem | Statement |
+|---|---|
+| `infer_sound` | A type the checker `infer` computes for a term is a type the rules give it. |
+| `step?_sound` | A step the evaluator `step?` takes is a step of the calculus. |
+| `checked_run_safe`, `checked_run_typed` | A term the checker accepts, run for any number of steps, still has its type and is a value, takes another step, or is about to read out of bounds. |
+
+Nothing is proved in the other direction: the checker may refuse a term the
+rules accept, and the evaluator may stop where the calculus could go on.
+
+## The calculus
+
+| File | Contents |
+|---|---|
+| `HobbesCore/Syntax.lean` | Primitive types, constants and operators; types, terms, renaming and substitution |
+| `HobbesCore/Typing.lean` | The typing rules (`HasType`) |
+| `HobbesCore/Semantics.lean` | Values, single steps, out-of-bounds reads |
+| `HobbesCore/TypeSubst.lean` | How substitutions of type variables compose |
+| `HobbesCore/Soundness.lean` | Progress, preservation, type safety |
+| `HobbesCore/Check.lean` | A type checker that runs (`infer`), proved sound |
+| `HobbesCore/Eval.lean` | An evaluator that runs (`step?`, `run`), proved sound |
+| `HobbesCore/Checked.lean` | The two together |
+| `HobbesCore/Examples.lean` | A few closed terms |
+| `docgen/Rules.lean`, `gen-doc.sh` | Generate `doc/en/language/typerules.rst` from the rules |
+| `DiffTest.lean`, `difftest/`, `difftest.sh` | Check the compiler against the model |
+
+Each typing rule is the declarative reading of one case of `expTypeInfF` in
+`lib/hobbes/lang/typeinf.C`:
+
+| Rule | Hobbes | Case in `typeinf.C` |
+|---|---|---|
+| `lit` | literals | `with(Unit*)`, `with(Bool*)`, `with(Int*)` and the rest |
+| `op1`, `op2` | `iadd(a, b)`, `not(a)` | `with(App*)` on a built-in from `eval/func.C` |
+| `var` | `x` | `with(Var*)` |
+| `lam` | `\x.b` | `with(Fn*)` |
+| `fixfn` | `letrec f = \x.b` | `with(LetRec*)` |
+| `app` | `f(a)` | `with(App*)` |
+| `let_` | `let x = e in b` | `with(Let*)` |
+| `recNil`, `recCons` | `{l = e, ...}` | `with(MkRecord*)` |
+| `proj` | `e.l` | `with(Proj*)` and the `HasField` constraint |
+| `inj` | `\|l=e\|` | `with(MkVariant*)` and the constructor constraint |
+| `vcase`, `absurd` | `case e of ...` with no default | `with(Case*)` |
+| `arrNil`, `arrCons` | `[e, ...]` | `with(MkArray*)` |
+| `aidx` | `a[i]` | `with(AIndex*)` |
+| `roll`, `unroll` | `roll`, `unroll` | the constraint in `preds/recty.C` |
+| `pack`, `unpack` | `pack`, `unpack` | `with(Pack*)`, `with(Unpack*)` |
+| `ite` | `if c then t else e` | none: an application of the built-in function `if` |
+
+Three things the implementation does are read off directly:
+
+- **`let` does not generalise.** `with(Let*)` binds the variable at the one
+  type inferred for its definition. Polymorphism in Hobbes comes from
+  top-level definitions, which the model does not have.
+- **`letrec` binds functions.** `letRecFrame` gives every binding a function
+  type.
+- **A function takes one argument.** `with(Fn*)` builds `Func(tuple(args), result)`,
+  so a function of several arguments is a function of one record.
+
+## The page of typing rules
+
+`doc/en/language/typerules.rst` states every typing and evaluation rule as an
+inference rule. It is generated: `gen-doc.sh` elaborates `docgen/Rules.lean`,
+which reads the rules out of the model, so the page is always what the proofs
+are about. After changing a rule, run `lean/gen-doc.sh` and commit the page.
+CI fails if the checked-in page is out of date.
+
+## Checking the compiler against the model
+
+```bash
+cmake -B build -DCMAKE_BUILD_TYPE=Release -DLLVM_DIR=/usr/lib/llvm-18/lib/cmake/llvm
+lean/difftest.sh build
+```
+
+`difftest.sh` ties the model to the implementation by running both on the
+same expressions:
+
+1. `hobbes-lean-export` (`difftest/export.C`) finds every expression the
+   tests pass to `compileFn<T()>`, and asks the compiler for the typed tree it
+   generates code from: after closure conversion, type inference, constraint
+   resolution and macro expansion. If the tree stays inside the model, it
+   writes the tree in the model's terms with the compiler's type, runs the
+   compiled code, and writes the result.
+2. `lake exe difftest` (`DiffTest.lean`) checks each one. `infer` has to
+   compute the compiler's type, and `run` has to reach the compiled code's
+   result. By `infer_sound` and `run_steps`, each agreement is a typing
+   derivation and an evaluation in the model.
+
+Because the tree is taken after constraint resolution, an overloaded name
+has already become a built-in operator (`1 + 2` is `iadd(1, 2)`), and a
+nested function has already become a packed pair of code and environment.
+This checks the core rules on real compiler output. It does not check
+constraint resolution itself.
+
+Today the tests hold 496 distinct expressions of this form:
+
+| | Expressions |
+|---|---|
+| Agree on type and value | 92 |
+| Agree on type; the result is not a primitive value to compare | 2 |
+| Differ | 0 |
+| Outside the model | 402 |
+
+Of the 402 outside the model, 223 do not compile on their own, 98 call a
+function that a type class instance stands for, and 71 use another global.
+The rest use a `letrec` of several functions or a type the model does not
+have. Nearly all of the 223 use a storage file or a value their test binds
+from C++, which nothing in the model stands for. Most of the other two
+groups need an array's length, a string comparison or a compiled regular
+expression: the model has no rule for the first, and without it cannot
+follow the instance functions behind the other two. `lake exe difftest <file> --verbose` lists each one with its
+reason.
+
+The exporter is not verified, so an agreement is only as good as its
+translation, which is kept mechanical for that reason: a function of several
+arguments becomes a function of one record, a literal becomes a chain of
+single extensions, and a variable becomes a count of binders. A `case` with a
+default branch becomes one with that branch at each constructor it does not
+name, and a `switch` becomes its value bound once and a chain of equality
+tests.
+
+### A disagreement the model found
+
+`difftest/divergences.txt` lists expressions the compiler accepts and the
+model's rules reject, and `difftest.sh` checks that each still does. There is
+one:
+
+```
+unpack a = ((\x.\y.x+y)(10)) in
+unpack b = ((\x.\y.x*2L+(y::long))(7L)) in
+a.0(b.1, 5)
+```
+
+`a` and `b` are closures: packages of code and an environment whose type is
+hidden. This applies `a`'s code to `b`'s environment. The compiler accepts
+it, and the compiled code reads the `long` in `b`'s environment as the `int`
+`a`'s code expects, returning 12. The cause is that the compiler types the
+variable an `unpack` binds by putting one fixed stand-in type where the
+hidden type goes (`unpackedType` in `lang/type.C`), so every unpacked package
+appears to hide the same type. The model's `unpack` rule gives each package a
+fresh type variable, which is what keeps `preservation` true, and rejects the
+expression.
+
+## How the model differs from Hobbes
+
+The model is shaped so that every term former has a fixed number of subterms,
+which keeps the proofs to plain structural induction:
+
+- A record or array literal is built one member at a time, from `recNil` and
+  `recCons`, or `arrNil` and `arrCons`.
+- A `case` is taken apart one constructor at a time: `vcase e l b r` runs `b`
+  if `e` was built with `l`, and otherwise runs `r` on `e` at a variant type
+  with `l` struck off. `absurd` closes the chain.
+- Record member lists and variant constructor lists are rows inside the one
+  inductive of types, so `record unit` can be written. No rule gives a term
+  such a type.
+
+The model is a superset in two ways: a row may repeat a label (the first
+wins), which Hobbes rejects, and `recCons` and `arrCons` accept any term as
+the tail, not only a literal.
+
+## What is left out
+
+- **Mutation.** Assignment (`<-`) needs a store, and the theorems change shape
+  with one.
+- **Type inference.** The rules say which typings are valid, not how
+  `typeinf.C` finds one. Unification and principal types are not modelled.
+- **Qualified types.** Type classes, functional dependencies, and every
+  constraint other than the member and constructor lookups in `proj` and
+  `inj`. The model describes a program after its constraints are resolved.
+- **Top-level polymorphism**, and with it `TGen`.
+- **`case` with a default branch**, `switch` on literals, and pattern
+  matching, which Hobbes compiles to these. The differential test writes the
+  first two in the model's terms, as above.
+- **Integer division, remainder, shifts and bitwise operators.** Dividing an
+  integer by zero is undefined in Hobbes, and the model has no rule for it.
+- **`int128`**, fixed-length arrays, opaque pointers, and type-level numbers,
+  strings and functions.
+- **Mutually recursive `letrec`.** The model binds one function.

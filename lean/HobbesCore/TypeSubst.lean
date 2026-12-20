@@ -1,0 +1,265 @@
+/-
+How renaming and substitution of type variables compose. These are the usual
+de Bruijn bookkeeping lemmas; the typing rules for `roll`, `unroll`, `pack`
+and `unpack` substitute into types, so the proof that typing survives a type
+substitution needs them.
+
+Each composition law is first proved for any function that agrees pointwise
+with the composite (the primed lemmas), which is the form the induction under
+a binder needs, and then specialised.
+-/
+import HobbesCore.Syntax
+
+namespace HobbesCore
+
+universe u v w
+
+theorem congr2 {α : Sort u} {β : Sort v} {γ : Sort w} (f : α → β → γ) {a a' : α} {b b' : β}
+    (h1 : a = a') (h2 : b = b') : f a b = f a' b' := by
+  subst h1; subst h2; rfl
+
+/-! ## Renaming after renaming -/
+
+theorem upRen_comp' {ξ ζ θ : Nat → Nat} (h : ∀ n, ζ (ξ n) = θ n) :
+    ∀ n, upRen ζ (upRen ξ n) = upRen θ n := by
+  intro n
+  cases n with
+  | zero => rfl
+  | succ n => exact congrArg Nat.succ (h n)
+
+theorem Ty.rename_rename' (t : Ty) :
+    ∀ (ξ ζ θ : Nat → Nat), (∀ n, ζ (ξ n) = θ n) →
+      (t.rename ξ).rename ζ = t.rename θ := by
+  induction t with
+  | prim p => intro _ _ _ _; rfl
+  | var n => intro ξ ζ θ h; exact congrArg Ty.var (h n)
+  | fn a b iha ihb => intro ξ ζ θ h; exact congr2 Ty.fn (iha ξ ζ θ h) (ihb ξ ζ θ h)
+  | arr t ih => intro ξ ζ θ h; exact congrArg Ty.arr (ih ξ ζ θ h)
+  | rowNil => intro _ _ _ _; rfl
+  | rowCons l t r iht ihr =>
+    intro ξ ζ θ h; exact congr2 (Ty.rowCons l) (iht ξ ζ θ h) (ihr ξ ζ θ h)
+  | record r ih => intro ξ ζ θ h; exact congrArg Ty.record (ih ξ ζ θ h)
+  | variant r ih => intro ξ ζ θ h; exact congrArg Ty.variant (ih ξ ζ θ h)
+  | mu t ih =>
+    intro ξ ζ θ h
+    exact congrArg Ty.mu (ih (upRen ξ) (upRen ζ) (upRen θ) (upRen_comp' h))
+  | ex t ih =>
+    intro ξ ζ θ h
+    exact congrArg Ty.ex (ih (upRen ξ) (upRen ζ) (upRen θ) (upRen_comp' h))
+
+theorem Ty.rename_rename (t : Ty) (ξ ζ : Nat → Nat) :
+    (t.rename ξ).rename ζ = t.rename (fun n => ζ (ξ n)) :=
+  Ty.rename_rename' t ξ ζ (fun n => ζ (ξ n)) (fun _ => rfl)
+
+/-! ## Substitution after renaming -/
+
+theorem upTy_ren' {ξ : Nat → Nat} {σ τ : Nat → Ty} (h : ∀ n, σ (ξ n) = τ n) :
+    ∀ n, upTy σ (upRen ξ n) = upTy τ n := by
+  intro n
+  cases n with
+  | zero => rfl
+  | succ n => exact congrArg Ty.shift (h n)
+
+theorem Ty.rename_subst' (t : Ty) :
+    ∀ (ξ : Nat → Nat) (σ τ : Nat → Ty), (∀ n, σ (ξ n) = τ n) →
+      (t.rename ξ).subst σ = t.subst τ := by
+  induction t with
+  | prim p => intro _ _ _ _; rfl
+  | var n => intro ξ σ τ h; exact h n
+  | fn a b iha ihb => intro ξ σ τ h; exact congr2 Ty.fn (iha ξ σ τ h) (ihb ξ σ τ h)
+  | arr t ih => intro ξ σ τ h; exact congrArg Ty.arr (ih ξ σ τ h)
+  | rowNil => intro _ _ _ _; rfl
+  | rowCons l t r iht ihr =>
+    intro ξ σ τ h; exact congr2 (Ty.rowCons l) (iht ξ σ τ h) (ihr ξ σ τ h)
+  | record r ih => intro ξ σ τ h; exact congrArg Ty.record (ih ξ σ τ h)
+  | variant r ih => intro ξ σ τ h; exact congrArg Ty.variant (ih ξ σ τ h)
+  | mu t ih =>
+    intro ξ σ τ h
+    exact congrArg Ty.mu (ih (upRen ξ) (upTy σ) (upTy τ) (upTy_ren' h))
+  | ex t ih =>
+    intro ξ σ τ h
+    exact congrArg Ty.ex (ih (upRen ξ) (upTy σ) (upTy τ) (upTy_ren' h))
+
+theorem Ty.rename_subst (t : Ty) (ξ : Nat → Nat) (σ : Nat → Ty) :
+    (t.rename ξ).subst σ = t.subst (fun n => σ (ξ n)) :=
+  Ty.rename_subst' t ξ σ (fun n => σ (ξ n)) (fun _ => rfl)
+
+/-! ## Renaming after substitution -/
+
+theorem upTy_rename' {σ τ : Nat → Ty} {ξ : Nat → Nat}
+    (h : ∀ n, (σ n).rename ξ = τ n) :
+    ∀ n, (upTy σ n).rename (upRen ξ) = upTy τ n := by
+  intro n
+  cases n with
+  | zero => rfl
+  | succ n =>
+    exact ((Ty.rename_rename (σ n) Nat.succ (upRen ξ)).trans
+      (Ty.rename_rename (σ n) ξ Nat.succ).symm).trans (congrArg Ty.shift (h n))
+
+theorem Ty.subst_rename' (t : Ty) :
+    ∀ (σ : Nat → Ty) (ξ : Nat → Nat) (τ : Nat → Ty), (∀ n, (σ n).rename ξ = τ n) →
+      (t.subst σ).rename ξ = t.subst τ := by
+  induction t with
+  | prim p => intro _ _ _ _; rfl
+  | var n => intro σ ξ τ h; exact h n
+  | fn a b iha ihb => intro σ ξ τ h; exact congr2 Ty.fn (iha σ ξ τ h) (ihb σ ξ τ h)
+  | arr t ih => intro σ ξ τ h; exact congrArg Ty.arr (ih σ ξ τ h)
+  | rowNil => intro _ _ _ _; rfl
+  | rowCons l t r iht ihr =>
+    intro σ ξ τ h; exact congr2 (Ty.rowCons l) (iht σ ξ τ h) (ihr σ ξ τ h)
+  | record r ih => intro σ ξ τ h; exact congrArg Ty.record (ih σ ξ τ h)
+  | variant r ih => intro σ ξ τ h; exact congrArg Ty.variant (ih σ ξ τ h)
+  | mu t ih =>
+    intro σ ξ τ h
+    exact congrArg Ty.mu (ih (upTy σ) (upRen ξ) (upTy τ) (upTy_rename' h))
+  | ex t ih =>
+    intro σ ξ τ h
+    exact congrArg Ty.ex (ih (upTy σ) (upRen ξ) (upTy τ) (upTy_rename' h))
+
+theorem Ty.subst_rename (t : Ty) (σ : Nat → Ty) (ξ : Nat → Nat) :
+    (t.subst σ).rename ξ = t.subst (fun n => (σ n).rename ξ) :=
+  Ty.subst_rename' t σ ξ (fun n => (σ n).rename ξ) (fun _ => rfl)
+
+/-! ## Substitution after substitution -/
+
+theorem upTy_subst' {σ τ θ : Nat → Ty} (h : ∀ n, (σ n).subst τ = θ n) :
+    ∀ n, (upTy σ n).subst (upTy τ) = upTy θ n := by
+  intro n
+  cases n with
+  | zero => rfl
+  | succ n =>
+    exact ((Ty.rename_subst (σ n) Nat.succ (upTy τ)).trans
+      (Ty.subst_rename (σ n) τ Nat.succ).symm).trans (congrArg Ty.shift (h n))
+
+theorem Ty.subst_subst' (t : Ty) :
+    ∀ (σ τ θ : Nat → Ty), (∀ n, (σ n).subst τ = θ n) →
+      (t.subst σ).subst τ = t.subst θ := by
+  induction t with
+  | prim p => intro _ _ _ _; rfl
+  | var n => intro σ τ θ h; exact h n
+  | fn a b iha ihb => intro σ τ θ h; exact congr2 Ty.fn (iha σ τ θ h) (ihb σ τ θ h)
+  | arr t ih => intro σ τ θ h; exact congrArg Ty.arr (ih σ τ θ h)
+  | rowNil => intro _ _ _ _; rfl
+  | rowCons l t r iht ihr =>
+    intro σ τ θ h; exact congr2 (Ty.rowCons l) (iht σ τ θ h) (ihr σ τ θ h)
+  | record r ih => intro σ τ θ h; exact congrArg Ty.record (ih σ τ θ h)
+  | variant r ih => intro σ τ θ h; exact congrArg Ty.variant (ih σ τ θ h)
+  | mu t ih =>
+    intro σ τ θ h
+    exact congrArg Ty.mu (ih (upTy σ) (upTy τ) (upTy θ) (upTy_subst' h))
+  | ex t ih =>
+    intro σ τ θ h
+    exact congrArg Ty.ex (ih (upTy σ) (upTy τ) (upTy θ) (upTy_subst' h))
+
+theorem Ty.subst_subst (t : Ty) (σ τ : Nat → Ty) :
+    (t.subst σ).subst τ = t.subst (fun n => (σ n).subst τ) :=
+  Ty.subst_subst' t σ τ (fun n => (σ n).subst τ) (fun _ => rfl)
+
+/-! ## The identity substitution, and renaming as a substitution -/
+
+theorem upTy_id' {σ : Nat → Ty} (h : ∀ n, σ n = .var n) :
+    ∀ n, upTy σ n = .var n := by
+  intro n
+  cases n with
+  | zero => rfl
+  | succ n => exact congrArg Ty.shift (h n)
+
+theorem Ty.subst_id' (t : Ty) :
+    ∀ (σ : Nat → Ty), (∀ n, σ n = .var n) → t.subst σ = t := by
+  induction t with
+  | prim p => intro _ _; rfl
+  | var n => intro σ h; exact h n
+  | fn a b iha ihb => intro σ h; exact congr2 Ty.fn (iha σ h) (ihb σ h)
+  | arr t ih => intro σ h; exact congrArg Ty.arr (ih σ h)
+  | rowNil => intro _ _; rfl
+  | rowCons l t r iht ihr => intro σ h; exact congr2 (Ty.rowCons l) (iht σ h) (ihr σ h)
+  | record r ih => intro σ h; exact congrArg Ty.record (ih σ h)
+  | variant r ih => intro σ h; exact congrArg Ty.variant (ih σ h)
+  | mu t ih => intro σ h; exact congrArg Ty.mu (ih (upTy σ) (upTy_id' h))
+  | ex t ih => intro σ h; exact congrArg Ty.ex (ih (upTy σ) (upTy_id' h))
+
+theorem upTy_var' {ξ : Nat → Nat} {σ : Nat → Ty} (h : ∀ n, σ n = .var (ξ n)) :
+    ∀ n, upTy σ n = .var (upRen ξ n) := by
+  intro n
+  cases n with
+  | zero => rfl
+  | succ n => exact congrArg Ty.shift (h n)
+
+theorem Ty.rename_eq_subst' (t : Ty) :
+    ∀ (ξ : Nat → Nat) (σ : Nat → Ty), (∀ n, σ n = .var (ξ n)) →
+      t.rename ξ = t.subst σ := by
+  induction t with
+  | prim p => intro _ _ _; rfl
+  | var n => intro ξ σ h; exact (h n).symm
+  | fn a b iha ihb => intro ξ σ h; exact congr2 Ty.fn (iha ξ σ h) (ihb ξ σ h)
+  | arr t ih => intro ξ σ h; exact congrArg Ty.arr (ih ξ σ h)
+  | rowNil => intro _ _ _; rfl
+  | rowCons l t r iht ihr =>
+    intro ξ σ h; exact congr2 (Ty.rowCons l) (iht ξ σ h) (ihr ξ σ h)
+  | record r ih => intro ξ σ h; exact congrArg Ty.record (ih ξ σ h)
+  | variant r ih => intro ξ σ h; exact congrArg Ty.variant (ih ξ σ h)
+  | mu t ih => intro ξ σ h; exact congrArg Ty.mu (ih (upRen ξ) (upTy σ) (upTy_var' h))
+  | ex t ih => intro ξ σ h; exact congrArg Ty.ex (ih (upRen ξ) (upTy σ) (upTy_var' h))
+
+/-! ## The laws the typing proofs use -/
+
+/-- Shifting is the substitution that sends each variable to the next. -/
+theorem Ty.shift_eq_subst (t : Ty) : t.shift = t.subst (fun n => .var (n + 1)) :=
+  Ty.rename_eq_subst' t Nat.succ (fun n => .var (n + 1)) (fun _ => rfl)
+
+/-- Substituting under a binder commutes with shifting past it. -/
+theorem Ty.shift_subst_up (t : Ty) (σ : Nat → Ty) :
+    t.shift.subst (upTy σ) = (t.subst σ).shift :=
+  (Ty.rename_subst t Nat.succ (upTy σ)).trans (Ty.subst_rename t σ Nat.succ).symm
+
+/-- Filling in a variable that a shift has just made room for changes nothing. -/
+theorem Ty.shift_subst_inst (t w : Ty) : t.shift.subst (instTy w) = t :=
+  (Ty.rename_subst' t Nat.succ (instTy w) Ty.var (fun _ => rfl)).trans
+    (Ty.subst_id' t Ty.var (fun _ => rfl))
+
+/-- Substitution distributes over filling in the outermost bound variable. -/
+theorem Ty.subst0_subst (t w : Ty) (σ : Nat → Ty) :
+    (t.subst0 w).subst σ = (t.subst (upTy σ)).subst0 (w.subst σ) := by
+  have h : ∀ n, (upTy σ n).subst (instTy (w.subst σ)) = (instTy w n).subst σ := by
+    intro n
+    cases n with
+    | zero => rfl
+    | succ n => exact Ty.shift_subst_inst (σ n) (w.subst σ)
+  exact (Ty.subst_subst t (instTy w) σ).trans
+    (Ty.subst_subst' t (upTy σ) (instTy (w.subst σ)) _ h).symm
+
+/-! ## Rows -/
+
+theorem Ty.field?_cons_eq (l : String) (t r : Ty) :
+    (Ty.rowCons l t r).field? l = some t := by
+  show (if l = l then some t else r.field? l) = some t
+  exact if_pos rfl
+
+theorem Ty.field?_cons_ne {l l' : String} (t r : Ty) (h : l ≠ l') :
+    (Ty.rowCons l' t r).field? l = r.field? l := by
+  show (if l = l' then some t else r.field? l) = r.field? l
+  exact if_neg h
+
+/-- The empty row has no members. -/
+theorem Ty.rowNil_field? {l : String} {A : Ty} (h : Ty.rowNil.field? l = some A) : False := by
+  have h' : (none : Option Ty) = some A := h
+  cases h'
+
+/-- A member of a row is still a member, at the substituted type, after substitution. -/
+theorem Ty.field?_subst (σ : Nat → Ty) {l : String} {A : Ty} (r : Ty)
+    (h : r.field? l = some A) : (r.subst σ).field? l = some (A.subst σ) := by
+  induction r with
+  | rowCons l' t r _ ih =>
+    by_cases hl : l = l'
+    · subst hl
+      rw [Ty.field?_cons_eq] at h
+      have ht : t = A := Option.some.inj h
+      subst ht
+      exact Ty.field?_cons_eq l (t.subst σ) (r.subst σ)
+    · rw [Ty.field?_cons_ne t r hl] at h
+      exact (Ty.field?_cons_ne (t.subst σ) (r.subst σ) hl).trans (ih h)
+  | _ =>
+    have h' : (none : Option Ty) = some A := h
+    cases h'
+
+end HobbesCore

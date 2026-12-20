@@ -1,0 +1,294 @@
+/-
+Writes doc/en/language/typerules.rst from the model.
+
+Run through `lean/gen-doc.sh`. Elaborating this file reads the constructors of
+the model's inductive relations out of the environment and prints each as an
+inference rule, so the page is always what the proofs are about. The "Lean
+model" workflow regenerates the page and fails if it differs from the
+checked-in copy.
+-/
+import Lean
+import HobbesCore
+
+open Lean Meta
+
+namespace HobbesCore.DocGen
+
+/-- The names the page gives to the term variables a context adds, innermost first. -/
+def binderNames : Array String := #["x", "f"]
+
+/-- Wrap in parentheses unless the text is already a single token or bracketed. -/
+def atom (s : String) : String :=
+  let closed := (s.startsWith "(" && s.endsWith ")") || (s.startsWith "[" && s.endsWith "]")
+    || (s.startsWith "{" && s.endsWith "}") || (s.startsWith "|" && s.endsWith "|")
+  if closed || s.all (fun c => c.isAlphanum || c == '\'' || c == '_') then s else s!"({s})"
+
+/-- Text for anything the page has no notation for. -/
+def fallback (e : Expr) : MetaM String := do
+  -- an index is a 64-bit integer in the model and `toInt` its value as a number
+  return ((← ppExpr e).pretty).replace ".toInt" ""
+
+/-- A primitive type. -/
+def prim (e : Expr) : MetaM String := do
+  match_expr e with
+  | Prim.unit => return "()"
+  | Prim.bool => return "bool"
+  | Prim.char => return "char"
+  | Prim.byte => return "byte"
+  | Prim.short => return "short"
+  | Prim.int => return "int"
+  | Prim.long => return "long"
+  | Prim.float => return "float"
+  | Prim.double => return "double"
+  | Const.prim c => return s!"typeof({← fallback c})"
+  | _ => fallback e
+
+mutual
+
+/-- The members of a row, without the brackets around them. -/
+partial def row (e : Expr) : MetaM String := do
+  match_expr e with
+  | Ty.rowNil => return ""
+  | Ty.rowCons l t r =>
+    let rest ← row r
+    let head := s!"{← ty l}:{← ty t}"
+    return if rest.isEmpty then head else s!"{head}, {rest}"
+  | _ => ty e
+
+partial def ty (e : Expr) : MetaM String := do
+  match_expr e with
+  | Ty.prim p => prim p
+  | Ty.var n => return s!"t{← fallback n}"
+  | Ty.fn a b =>
+    let sa ← ty a
+    let sa := if (sa.splitOn " -> ").length > 1 then s!"({sa})" else sa
+    return s!"{sa} -> {← ty b}"
+  | Ty.arr t => return s!"[{← ty t}]"
+  | Ty.record r => return "{" ++ (← row r) ++ "}"
+  | Ty.variant r => return s!"|{← row r}|"
+  | Ty.mu t => return s!"^t.{← ty t}"
+  | Ty.ex t => return s!"exists t.{← ty t}"
+  | Ty.subst0 t w => return s!"{atom (← ty t)}[{← ty w}/t]"
+  | Ty.shift t => ty t
+  | Ty.rowNil => return ""
+  | Ty.rowCons _ _ _ => row e
+  | _ => fallback e
+
+end
+
+/-- A context, with names for the variables it adds to the nearest context variable. -/
+partial def ctx (e : Expr) : MetaM String := do
+  let rec entries (e : Expr) (acc : Array Expr) : Array Expr × Expr :=
+    match_expr e with
+    | List.cons _ a g => entries g (acc.push a)
+    | _ => (acc, e)
+  let (added, base) := entries e #[]
+  let baseText ← match_expr base with
+    | List.nil _ => pure "·"
+    | shiftCtx g => fallback g
+    | _ => fallback base
+  let mut out := baseText
+  -- the outermost addition is written first
+  for i in [0:added.size] do
+    let j := added.size - 1 - i
+    out := s!"{out}, {binderNames[j]!} : {← ty added[j]!}"
+  return out
+
+partial def term (e : Expr) : MetaM String := do
+  match_expr e with
+  | Term.var x => fallback x
+  | Term.lit c =>
+    match_expr c with
+    | Const.unit => return "()"
+    | Const.bool b =>
+      match_expr b with
+      | Bool.true => return "true"
+      | Bool.false => return "false"
+      | _ => fallback b
+    | Const.long n => fallback n
+    | _ => fallback c
+  | Term.op1 o a => return s!"{← fallback o}({← term a})"
+  | Term.op2 o a b => return s!"{← fallback o}({← term a}, {← term b})"
+  | Term.ite c t f => return s!"if {← term c} then {← term t} else {← term f}"
+  | Term.lam b => return s!"\\x.{← term b}"
+  | Term.fixfn b => return s!"fix f.\\x.{← term b}"
+  | Term.app f a => return s!"{atom (← term f)}({← term a})"
+  | Term.let_ a b => return s!"let x = {← term a} in {← term b}"
+  | Term.recNil => return "{}"
+  | Term.recCons l a r => return "{" ++ s!"{← fallback l} = {← term a}, ..{← term r}" ++ "}"
+  | Term.proj a l => return s!"{atom (← term a)}.{← fallback l}"
+  | Term.inj l a => return s!"|{← fallback l} = {← term a}|"
+  | Term.vcase a l b r =>
+    return s!"case {← term a} of |{← fallback l} = x| {← term b} else x. {← term r}"
+  | Term.absurd a => return s!"case {← term a} of nothing"
+  | Term.arrNil => return "[]"
+  | Term.arrCons a r => return s!"[{← term a}, ..{← term r}]"
+  | Term.aidx a i => return s!"{atom (← term a)}[{← term i}]"
+  | Term.roll a => return s!"roll({← term a})"
+  | Term.unroll a => return s!"unroll({← term a})"
+  | Term.pack a => return s!"pack {← term a}"
+  | Term.unpack a b => return s!"unpack x = {← term a} in {← term b}"
+  | Term.subst0 b v => return s!"{atom (← term b)}[{← term v}/x]"
+  | Term.subst b s =>
+    match_expr s with
+    | instTm2 v f => return s!"{atom (← term b)}[{← term v}/x, {← term f}/f]"
+    | _ => fallback e
+  | _ => fallback e
+
+/-- One premise or conclusion. -/
+def judgment (e : Expr) : MetaM String := do
+  match_expr e with
+  | HasType g a t => return s!"{← ctx g} ⊢ {← term a} : {← ty t}"
+  | Step a b => return s!"{← term a}  ⟶  {← term b}"
+  | Value a => return s!"{← term a} is a value"
+  | OutOfBounds a => return s!"{← term a} is out of bounds"
+  | Eq _ lhs rhs =>
+    match_expr lhs with
+    | lookup g x =>
+      match_expr rhs with
+      | Option.some _ a => return s!"{← fallback g}({← fallback x}) = {← ty a}"
+      | _ => fallback e
+    | Ty.field? r l =>
+      match_expr rhs with
+      | Option.some _ a => return s!"({← fallback l}:{← ty a}) in {← ty r}"
+      | _ => fallback e
+    | Op1.sig o =>
+      match_expr rhs with
+      | Option.some _ pr =>
+        match_expr pr with
+        | Prod.mk _ _ p r => return s!"{← fallback o} : {← prim p} -> {← prim r}"
+        | _ => fallback e
+      | _ => fallback e
+    | Op2.sig o =>
+      match_expr rhs with
+      | Option.some _ pr =>
+        match_expr pr with
+        | Prod.mk _ _ p r => return s!"{← fallback o} : ({← prim p} * {← prim p}) -> {← prim r}"
+        | _ => fallback e
+      | _ => fallback e
+    | Op1.eval o c =>
+      match_expr rhs with
+      | Option.some _ r => return s!"{← fallback o}({← fallback c}) = {← fallback r}"
+      | _ => fallback e
+    | Op2.eval o c1 c2 =>
+      match_expr rhs with
+      | Option.some _ r =>
+        return s!"{← fallback o}({← fallback c1}, {← fallback c2}) = {← fallback r}"
+      | _ => fallback e
+    | _ => fallback e
+  | _ => fallback e
+
+/-- The rule a constructor states: its premises and its conclusion. -/
+def rule (ctor : Name) : MetaM (Array String × String) := do
+  let info ← getConstInfoCtor ctor
+  forallTelescope info.type fun xs concl => do
+    let mut premises := #[]
+    for x in xs do
+      let decl ← x.fvarId!.getDecl
+      if decl.binderInfo.isExplicit && (← isProp decl.type) then
+        premises := premises.push (← judgment decl.type)
+    return (premises, ← judgment concl)
+
+/-- A rule laid out with its premises over a line and its conclusion under it. -/
+def ruleBlock (ctor : Name) : MetaM String := do
+  let (premises, concl) ← rule ctor
+  let top := "     ".intercalate premises.toList
+  let width := max top.length concl.length
+  let bar := "".pushn '-' width
+  let body := if premises.isEmpty then s!"   {bar}\n   {concl}" else s!"   {top}\n   {bar}\n   {concl}"
+  let doc := match ← findDocString? (← getEnv) ctor with
+    | some d =>
+      -- the docstrings mark code with one backquote, reStructuredText with two
+      "\n" ++ (" ".intercalate ((d.trim.splitOn "\n").map String.trim)).replace "`" "``" ++ "\n"
+    | none => ""
+  return s!"``{ctor.getString!}``\n{doc}\n.. code-block:: text\n\n{body}\n"
+
+/-- Every rule of an inductive relation, in declaration order. -/
+def rules (ind : Name) (keep : Name → Bool := fun _ => true) : MetaM String := do
+  let info ← getConstInfoInduct ind
+  let blocks ← (info.ctors.filter keep).mapM ruleBlock
+  return "\n".intercalate blocks
+
+def heading (title : String) (underline : Char) : String :=
+  s!"{title}\n{"".pushn underline title.length}\n"
+
+/-- The constructors of `Step` that compute; the rest evaluate inside a term. -/
+def computes (ctor : Name) : Bool :=
+  [``Step.op1Eval, ``Step.op2Eval, ``Step.iteTrue, ``Step.iteFalse, ``Step.beta, ``Step.betaFix, ``Step.letV, ``Step.projHere,
+   ``Step.projThere, ``Step.caseHere, ``Step.caseThere, ``Step.idxHere, ``Step.idxThere,
+   ``Step.unrollRoll, ``Step.unpackPack].contains ctor
+
+def page : MetaM String := do
+  let mut out := ".. This page is generated from lean/ by lean/gen-doc.sh. Do not edit it.\n\n"
+  out := out ++ heading "Typing Rules" '*' ++ "
+This page states the typing rules for the core of the language, and how the
+terms of that core evaluate. It is generated from the Lean model in ``lean/``,
+where the rules are proved sound: a closed, well-typed term never reaches a
+state the rules give no meaning to. The one failure the types do not rule out
+is reading an array out of bounds, because array indices are not checked.
+
+The model covers part of the language. Type classes and every other
+constraint, type inference, assignment, and polymorphic top-level definitions
+are outside it; ``lean/README.md`` lists what is covered and how the model's
+terms relate to the syntax you write.
+
+The rules describe a program after the compiler has resolved its overloaded
+names. Where you write ``1 + 2``, the rules see the built-in operator the
+``Add`` instance for ``int`` stands for, applied to two constants.
+
+" ++ heading "Reading the rules" '=' ++ "
+A rule says that the judgment under the line holds when every judgment over
+it does. ``Γ ⊢ e : T`` reads \"in context ``Γ``, the term ``e`` has type
+``T``\"; a context lists the types of the variables in scope, and ``·`` is
+the empty one. ``e ⟶ e'`` reads \"``e`` evaluates to ``e'`` in one step\".
+
+The model has no variable names: a variable is the number of binders between
+it and the one that binds it. The page writes ``x`` for the variable the
+nearest binder introduces and ``f`` for the next one out, and ``t`` for the
+type variable that ``^t.T`` and ``exists t.T`` bind. ``e[v/x]`` is ``e`` with
+``v`` in place of ``x``, and ``T[W/t]`` is ``T`` with ``W`` in place of
+``t``.
+
+The model builds records and arrays one member at a time and takes variants
+apart one constructor at a time. ``{l = e, ..r}`` is the record ``r`` with
+member ``l`` added in front, ``[e, ..a]`` is the array ``a`` with ``e`` added
+in front, and ``case e of |l = x| b else x. r`` runs ``b`` when ``e`` was
+built with ``l`` and otherwise runs ``r`` with ``x`` bound to ``e``. The
+record, array and ``case`` forms you write are nestings of these.
+
+``c`` is a constant of a primitive type and ``typeof(c)`` is that type. ``o``
+is a built-in operator on constants: arithmetic and comparison at each of
+``char``, ``byte``, ``short``, ``int``, ``long``, ``float`` and ``double``
+(division at ``float`` and ``double`` only), negation, ``not``, and the
+conversions between primitive types. ``o : p -> r`` gives an operator's
+argument and result types, and ``o(c) = c'`` what it computes.
+
+" ++ heading "Typing" '=' ++ "\n" ++ (← rules ``HasType) ++ "\n"
+    ++ heading "Values" '=' ++ "
+A value is a term that is fully evaluated.\n\n" ++ (← rules ``Value) ++ "\n"
+    ++ heading "Evaluation" '=' ++ "
+Evaluation is call-by-value and left to right.\n\n"
+    ++ heading "Computation" '-' ++ "\n" ++ (← rules ``Step computes) ++ "\n"
+    ++ heading "Evaluation inside a term" '-' ++ "\n"
+    ++ (← rules ``Step (fun c => !computes c)) ++ "\n"
+    ++ heading "Out-of-bounds reads" '=' ++ "
+A term is out of bounds when the next thing it would do is read an array at
+an index the array does not have.\n\n" ++ (← rules ``OutOfBounds) ++ "\n"
+    ++ heading "What is proved" '=' ++ "
+**Progress.** If ``· ⊢ e : T`` then ``e`` is a value, or ``e ⟶ e'`` for some
+``e'``, or ``e`` is out of bounds.
+
+**Preservation.** If ``Γ ⊢ e : T`` and ``e ⟶ e'`` then ``Γ ⊢ e' : T``.
+
+**Type safety.** If ``· ⊢ e : T`` and ``e`` evaluates to ``e'`` in any number
+of steps, then ``e'`` is a value, or takes another step, or is out of bounds.
+"
+  return out
+
+end HobbesCore.DocGen
+
+open HobbesCore.DocGen in
+#eval show MetaM Unit from do
+  let some path ← IO.getEnv "HOBBES_TYPERULES_OUT"
+    | throwError "set HOBBES_TYPERULES_OUT to the file to write"
+  IO.FS.writeFile path (← page)

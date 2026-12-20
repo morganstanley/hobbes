@@ -58,6 +58,7 @@ License information `here <https://github.com/Morgan-Stanley/hobbes/blob/master/
   language/types
   language/controlflow
   language/polymorphism
+  language/typerules
 
 .. toctree::
   :hidden:
