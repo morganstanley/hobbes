@@ -1,0 +1,5 @@
+name = "HobbesCore"
+defaultTargets = ["HobbesCore"]
+
+[[lean_lib]]
+name = "HobbesCore"

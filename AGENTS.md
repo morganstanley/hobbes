@@ -126,6 +126,7 @@ bin/
 test/                 Test suite (one .C file per group)
 scripts/              Python utilities (fregion.py reader)
 cmake/                CMake find-modules
+lean/                 Lean 4 model of the core type system (see lean/README.md)
 doc/                  Documentation
 ```
 

@@ -1,0 +1,39 @@
+name: "Lean model"
+
+# lean/ holds a Lean 4 model of the core type system and a proof that its
+# typing rules are sound. This builds it, which is what checks the proofs: a
+# proof that does not hold fails the build. Lean also rejects a build that
+# uses `sorry` here, because the step below greps for the warning it prints.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'lean/**'
+      - '.github/workflows/lean.yml'
+  pull_request:
+    paths:
+      - 'lean/**'
+      - '.github/workflows/lean.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Install elan
+        # elan is the Lean toolchain manager; it fetches the Lean version that
+        # lean/lean-toolchain pins the first time lake runs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends elan
+      - name: Check the proofs
+        working-directory: lean
+        run: |
+          lake build 2>&1 | tee build.log
+          if grep -q "declaration uses 'sorry'" build.log; then
+            echo "a proof is incomplete (sorry)"
+            exit 1
+          fi

@@ -34,3 +34,6 @@ test_report.json
 # what `conan create` and `conan install` leave behind
 /test_package/build/
 CMakeUserPresets.json
+
+# Lean build output (lean/ holds the formal model of the type system)
+/lean/.lake/
