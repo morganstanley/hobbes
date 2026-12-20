@@ -175,8 +175,8 @@ recursive function of the model, written out where it is used.
 ### A disagreement the model found
 
 `difftest/divergences.txt` lists expressions the compiler accepts and the
-model's rules reject, and `difftest.sh` checks that each still does. There is
-one:
+model's rules reject, and `difftest.sh` checks that each still does. The list
+is empty now. It held one:
 
 ```
 unpack a = ((\x.\y.x+y)(10)) in
@@ -185,14 +185,15 @@ a.0(b.1, 5)
 ```
 
 `a` and `b` are closures: packages of code and an environment whose type is
-hidden. This applies `a`'s code to `b`'s environment. The compiler accepts
-it, and the compiled code reads the `long` in `b`'s environment as the `int`
-`a`'s code expects, returning 12. The cause is that the compiler types the
+hidden. This applies `a`'s code to `b`'s environment. The compiler accepted
+it, and the compiled code read the `long` in `b`'s environment as the `int`
+`a`'s code expects, returning 12. The cause was that the compiler typed the
 variable an `unpack` binds by putting one fixed stand-in type where the
-hidden type goes (`unpackedType` in `lang/type.C`), so every unpacked package
-appears to hide the same type. The model's `unpack` rule gives each package a
-fresh type variable, which is what keeps `preservation` true, and rejects the
-expression.
+hidden type goes, so every unpacked package appeared to hide the same type.
+The model's `unpack` rule gives each package a fresh type variable, which is
+what keeps `preservation` true, and rejects the expression. The compiler now
+gives each `unpack` a hidden type of its own and rejects it too
+(`Existentials` in `test/`).
 
 ## How the model differs from Hobbes
 
