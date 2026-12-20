@@ -8,8 +8,32 @@
 #include <sys/time.h>
 #include <sys/resource.h>
 #include <fcntl.h>
+#include <cstdio>
+#ifdef BUILD_LINUX
+#include <stdio_ext.h>
+#endif
 
 namespace hi {
+
+// Put stdout back where it was after a reply has been printed to a client
+// through it. A flush that failed (the client went away, or its send timed
+// out) is that reply's failure and not the stream's: left in std::cout, it
+// would have every later reply come out empty. And what the flush could not
+// send may still be in the C stream's buffer (BSD's stdio keeps it there),
+// from where it would go out with whatever is printed next -- to the console,
+// or in a reply to somebody else. So it is thrown away while stdout is still
+// this client's.
+static void restoreStdout(int stdoutc) {
+#ifdef BUILD_LINUX
+  __fpurge(stdout);
+#else
+  fpurge(stdout);
+#endif
+  clearerr(stdout);
+  dup2(stdoutc, STDOUT_FILENO);
+  close(stdoutc);
+  std::cout.clear();
+}
 
 // blocking write shorthand
 //
@@ -19,13 +43,16 @@ namespace hi {
 // could trip deliberately) on top of a single ::write whose short count was
 // never resumed. With SIGPIPE ignored (hi's main) the write reports EPIPE
 // instead of killing the process, and the rest of this reply is abandoned.
+//
+// EAGAIN is not retried (see www.H): the socket is blocking here, so it means
+// that the connection's send timeout passed with the client taking nothing.
 void write(int fd, const char* s, size_t n) {
   size_t o = 0;
   while (o < n) {
     ssize_t rc = ::write(fd, s + o, n - o);
     if (rc > 0) {
       o += static_cast<size_t>(rc);
-    } else if (rc < 0 && (errno == EINTR || errno == EAGAIN)) {
+    } else if (rc < 0 && errno == EINTR) {
       continue;
     } else {
       return; // the client is gone, or will not take the rest of this reply
@@ -220,8 +247,7 @@ void WWWServer::evalHxpFile(const hobbes::HTTPRequest&, int fd, const WWWFile& f
     std::cout << std::flush;
 
     // put stdout back
-    dup2(stdoutc, STDOUT_FILENO);
-    close(stdoutc);
+    restoreStdout(stdoutc);
   } catch (std::exception& ex) {
     write(fd, "HTTP 500 ERROR\n\n");
     write(fd, ex.what());
@@ -311,10 +337,19 @@ WWWServer::WWWServer(int port, hobbes::cc* c, std::vector<std::string> opts,
   }
 
   // start the HTTP server
-  hobbes::installHTTPD(port, &WWWServer::evalHTTPRequest, this);
+  this->httpd = hobbes::installHTTPD(port, &WWWServer::evalHTTPRequest, this);
 }
 
-WWWServer::~WWWServer() = default;
+// stop listening: a connection accepted after this would be handed to a
+// server that is gone. (One that is already part-way through sending its
+// request still refers to this server, so the event loop must not be run
+// again with such a connection open; hi destroys its server only on exit.)
+WWWServer::~WWWServer() {
+  if (this->httpd >= 0) {
+    hobbes::unregisterEventHandler(this->httpd);
+    close(this->httpd);
+  }
+}
 
 std::string urlDecode(const std::string& x) {
   using namespace hobbes::str;
@@ -382,14 +417,43 @@ std::string showType(hobbes::cc& c, const hobbes::QualTypePtr& t) {
   return ss.str();
 }
 
+// The type of a binding, as it is shown to a person.
+//
+// To be shown, the variables that a polymorphic binding's type quantifies over
+// have to be given names. PolyType::instantiate() gives them fresh ones
+// (".t<n>", from a counter that only goes up), and every type built from them
+// on the way to the text is interned in the process-wide type memo. Under
+// fresh names those are types that nothing will ever ask for again, so each
+// listing of the environment added a few thousand entries (over a megabyte)
+// to the memo for good -- and GET / is such a listing, served to anyone who
+// can connect. Nothing here needs the names to be fresh: the instance is
+// shown and dropped, never unified with anything. So the variables get the
+// same names every time (".v<i>", which like a fresh name is not one that
+// source text can spell, so it can't capture a variable already in the type),
+// and a second listing interns nothing that the first did not.
+std::string showBindingType(hobbes::cc& c, const hobbes::PolyTypePtr& t) {
+  hobbes::Names vns;
+  for (size_t i = 0; i < t->typeVariables(); ++i) {
+    vns.push_back(".v" + hobbes::str::from(i));
+  }
+  return showType(c, vns.empty() ? t->qualtype() : hobbes::instantiate(vns, t->qualtype()));
+}
+
 void WWWServer::printDefaultPage(int fd) {
+  // What showing the environment interned is of no further use once the page
+  // is made. This page needs no secret, so let go of it here (as the net REPL
+  // does for a request) rather than keep it until some compiler is destroyed,
+  // which in a hi that only serves pages is never. This takes the compiler
+  // lock, after the reply has been written.
+  hobbes::CompactMTypeMemoryAtExit compactAfter;
+
   std::ostringstream b;
   b << "<html><head><title>hi process</title></head><body><pre>";
 
   b << "<h2>Environment</h2>\n<table>";
   for (const auto& vty : this->c->typeEnv()->typeEnvTable()) {
     if (!vty.first.empty() && vty.first[0] != '.') {
-      b << "<tr><td><b>" << vty.first << "</b></td><td>" << showType(*this->c, vty.second->instantiate()) << "</td></tr>";
+      b << "<tr><td><b>" << vty.first << "</b></td><td>" << showBindingType(*this->c, vty.second) << "</td></tr>";
     }
   }
   b << "</table>";
@@ -424,8 +488,7 @@ void WWWServer::printQueryResult(int fd, const std::string& expr) {
     std::cout << std::flush;
 
     // put stdout back
-    dup2(stdoutc, STDOUT_FILENO);
-    close(stdoutc);
+    restoreStdout(stdoutc);
   } catch (std::exception& ex) {
     write(fd, "HTTP 200 OK\n\n");
     write(fd, ex.what());
@@ -489,6 +552,17 @@ void WWWServer::eval(const hobbes::HTTPRequest& req, int fd) {
 
 void WWWServer::evalHTTPRequest(const hobbes::HTTPRequest& req, int fd, void* ud) {
   // go back to blocking mode for this socket .. we have nothing left to incrementally read
+  //
+  // The reply is written from here, inside the event loop, so nothing else is
+  // served until it has gone. What keeps a client that does not read its reply
+  // from holding the process there is the send timeout that every HTTP
+  // connection is accepted with (lib/hobbes/events/httpd.C), together with
+  // the writes of a page, a file or an error taking EAGAIN -- that timeout --
+  // as the end of the reply. (A send that times out with part of it gone
+  // reports the part, so it is the send after that one which ends the reply.)
+  // The two routes that need the secret are bounded less closely: the result
+  // of an expression is dropped from the first print that fails, but a .hxp
+  // page goes on to try each of its pieces, and can wait once for every one.
   fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) & ~O_NONBLOCK);
 
   auto* server = reinterpret_cast<WWWServer*>(ud);
@@ -559,7 +633,7 @@ WWWServer::VarBindingDescs* WWWServer::getVarBindingDescs() {
   for (const auto& vty : tenvTable) {
     if (!vty.first.empty() && vty.first[0] != '.') {
       result->data[i].first  = hobbes::makeString(vty.first);
-      result->data[i].second = hobbes::makeString(showType(*this->c, vty.second->instantiate()));
+      result->data[i].second = hobbes::makeString(showBindingType(*this->c, vty.second));
       ++i;
     }
   }

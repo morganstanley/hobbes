@@ -40,6 +40,18 @@ struct HTTPRequest {
 bool httpHeaderMatches(const HTTPRequest&, const std::string& name,
                        const std::string& expectedValue);
 
+// Called with a complete request and the connection to answer it on, which
+// the server closes when the handler returns.
+//
+// It runs on the event loop that serves every listener in the process, so
+// nothing else is served until it returns. The connection is non-blocking. A
+// handler that makes it blocking to write its reply (hi -w does) is kept from
+// waiting indefinitely on a client that does not read by a send timeout of 10
+// seconds, set on every connection when it is accepted: a send that the
+// client takes nothing of for that long fails with EAGAIN (or returns a short
+// count). Take that as the end of the reply. Sending again waits again, and
+// a loop that retries on EAGAIN never ends while the client stays connected.
+// The timeout is per send, so a client that reads slowly is not bounded by it.
 using HTTPRequestHandler = void (*)(const HTTPRequest &, int, void *);
 
 // Decides whether a request may reach the handler. Return true to let it.
