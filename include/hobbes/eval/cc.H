@@ -201,7 +201,12 @@ public:
   bool drainingDefs;
   LetRec::Bindings drainDefs;
   str::seq drainTypeBindings; // names the current batch gave types to (undone if it fails)
+  str::seq drainNames;        // names the current batch is to define (the instances that use them are withdrawn if it fails)
   void drainUnqualifyDefs(const Definitions &ds);
+  void undoDrainedBatch(const str::seq &typed, const str::seq &names);
+  // the same two lists for each batch that is being compiled just now (a
+  // batch can be interrupted there too: see abandonInterruptedWork)
+  std::vector<std::pair<str::seq, str::seq>> drainsCompiling;
 
   // learn what there is to learn from some constraints (as 'refine' does, to a
   // fixed point), defining the functions of the instances generated for it --

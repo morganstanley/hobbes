@@ -1649,6 +1649,43 @@ TEST(Storage, Inference) {
   EXPECT_EQ(show(c.unsweetenExpression(c.readExpr("newPrim() :: (StoreInto () {a:int,b:[char]} z) => z"))->type()), "{ a:int, b:[char]@? }");
 }
 
+// A record with a member that can't be stored has no storage type, and each
+// step of finding that out asks about the rest of the record several times
+// (two overlapping instances, each refined in two rounds). The answer that
+// there is none was worked out again each time, so the time to refuse a record
+// went up fourfold for each field ahead of the one at fault: minutes for six
+// ints and a function. hog asks this about whatever type a producer declares.
+// These are 12 fields, a function under an array, and a tuple, which is
+// resolved the same way.
+TEST(Storage, UnstorableRecordIsRefusedWithoutDelay) {
+  cc lc;
+
+  Record::Members ms;
+  MonoTypes       ts;
+  for (size_t i = 0; i < 12; ++i) {
+    ms.push_back(Record::Member("x" + str::from(i), primty("int")));
+    ts.push_back(primty("int"));
+  }
+  MonoTypePtr storable(Record::make(ms));
+  MonoTypePtr fn(functy(list(primty("int")), primty("int")));
+
+  const auto t0 = std::chrono::steady_clock::now();
+
+  ms.push_back(Record::Member("f", fn));
+  EXPECT_EXCEPTION_MSG(storeAs(&lc, Record::make(ms)), std::exception, "Cannot determine storage type");
+  EXPECT_EXCEPTION_MSG(storeAs(&lc, Record::make(ms)), std::exception, "Cannot determine storage type");
+  ms.back() = Record::Member("f", arrayty(fn));
+  EXPECT_EXCEPTION_MSG(storeAs(&lc, Record::make(ms)), std::exception, "Cannot determine storage type");
+  ts.push_back(fn);
+  EXPECT_EXCEPTION_MSG(storeAs(&lc, tuplety(ts)), std::exception, "Cannot determine storage type");
+
+  // (milliseconds, against hours)
+  EXPECT_TRUE(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(30));
+
+  // and what can be stored still is
+  EXPECT_EQ(show(storeAs(&lc, storable)), show(storable));
+}
+
 TEST(Storage, StoredTypesWithEmbeddedExpressionsAreRefused) {
   // a file reference stored in a file is 'T@?', and is completed with the
   // reader's own file when a field is projected. A stored type that names

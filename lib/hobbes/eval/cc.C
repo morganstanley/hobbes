@@ -28,7 +28,9 @@
 #include <fstream>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <stdexcept>
+#include <string>
 #include <unordered_map>
 
 namespace hobbes {
@@ -44,12 +46,21 @@ void cc::abandonInterruptedWork() {
   // (as the outermost drain does when its batch fails: see drainUnqualifyDefs)
   this->drainingDefs = false;
   this->drainDefs.clear();
-  for (const auto& vname : this->drainTypeBindings) {
-    if (this->tenv->hasBinding(vname) && !hasValueBinding(vname)) {
-      this->tenv->unbind(vname);
-    }
+  // (the batches that were being compiled have left the lists above for
+  // 'drainsCompiling', and the frames that would take them back are gone)
+  str::seq typed, names;
+  typed.swap(this->drainTypeBindings);
+  names.swap(this->drainNames);
+  for (const auto& b : this->drainsCompiling) {
+    typed.insert(typed.end(), b.first.begin(), b.first.end());
+    names.insert(names.end(), b.second.begin(), b.second.end());
   }
-  this->drainTypeBindings.clear();
+  this->drainsCompiling.clear();
+  try {
+    undoDrainedBatch(typed, names);
+  } catch (...) {
+    // (the compiler has to be put back in order whatever becomes of this)
+  }
 
   this->jit->abandonInterruptedWork();
 }
@@ -306,6 +317,8 @@ void cc::drainUnqualifyDefs(const Definitions& ds) {
   // on means nothing is ever handed to the JIT again)
   this->drainingDefs = true;
   str::seq typed;
+  str::seq names;
+  bool compiling = false;
   try {
     unsweetenDefs(ds);
     this->drainingDefs = false; // compiling may drain batches of its own
@@ -313,22 +326,70 @@ void cc::drainUnqualifyDefs(const Definitions& ds) {
     LetRec::Bindings bs;
     bs.swap(this->drainDefs);
     typed.swap(this->drainTypeBindings);
+    names.swap(this->drainNames);
     if (!bs.empty()) {
+      // an interrupt can leave from here without unwinding (hi's does, by
+      // longjmp), so what this batch has to answer for is kept where
+      // abandonInterruptedWork finds it for as long as it is compiled
+      this->drainsCompiling.push_back(std::make_pair(typed, names));
+      compiling = true;
       this->jit->compileFunctions(bs);
+      compiling = false;
+      this->drainsCompiling.pop_back();
     }
   } catch (...) {
+    if (compiling) {
+      this->drainsCompiling.pop_back();
+    }
     this->drainingDefs = false;
     this->drainDefs.clear();
     typed.insert(typed.end(), this->drainTypeBindings.begin(), this->drainTypeBindings.end());
     this->drainTypeBindings.clear();
+    names.insert(names.end(), this->drainNames.begin(), this->drainNames.end());
+    this->drainNames.clear();
 
-    // whatever the batch typed but never compiled must not stay visible
-    for (const auto& vname : typed) {
-      if (this->tenv->hasBinding(vname) && !hasValueBinding(vname)) {
-        this->tenv->unbind(vname);
-      }
+    try {
+      undoDrainedBatch(typed, names);
+    } catch (...) {
+      // (the failure of the batch is the one to report)
     }
     throw;
+  }
+}
+
+// take back what a batch of residual definitions that was not compiled left
+// behind it: 'typed' are the names it gave types to, and 'names' all those it
+// was to define
+void cc::undoDrainedBatch(const str::seq& typed, const str::seq& names) {
+  // whatever the batch typed but never compiled must not stay visible
+  for (const auto& vname : typed) {
+    if (this->tenv->hasBinding(vname) && !hasValueBinding(vname)) {
+      this->tenv->unbind(vname);
+    }
+  }
+
+  // nor may a type class instance that was generated along with it. An
+  // instance is entered in its class as soon as it is resolved, with members
+  // that only name the functions to be compiled here (the '.rfn' names of
+  // TCInstanceFn::apply), and it answers for its types from then on. Left in
+  // place, it would answer with functions that nothing is ever going to define:
+  // every later use of the instance type-checks, and then fails as a reference
+  // to an undefined variable. So the instances that use a function this batch
+  // has lost are withdrawn (from every class: a member can be resolved to the
+  // function of another class's instance), to be generated again, with new
+  // functions, the next time they are asked for. The names of the lost
+  // functions are forward declarations by now for nothing, and go too.
+  std::set<std::string> lost;
+  for (const auto& vname : names) {
+    if (vname.compare(0, 4, ".rfn") == 0 && !hasValueBinding(vname)) {
+      lost.insert(vname);
+    }
+  }
+  if (!lost.empty()) {
+    forgetInstancesUsing(this->tenv, lost);
+    for (const auto& vname : lost) {
+      this->tenv->root()->unbind(vname);
+    }
   }
 }
 
@@ -350,6 +411,11 @@ void cc::refineFully(const Constraints& cs, MonoTypeUnifier* u) {
 
 // forward declare the polymorphic functions, batch letrec compile the monomorphic functions
 void cc::unsweetenDefs(const Definitions& ds) {
+  // the batch answers for all of these, the ones it never gets to as well
+  for (const auto &d : ds) {
+    this->drainNames.push_back(d.first);
+  }
+
   for (const auto &d : ds) {
     const std::string& vname = d.first;
     const ExprPtr&     e     = d.second;
@@ -431,8 +497,39 @@ void cc::bind(const PolyTypePtr& ty, const std::string& vn, void* x) {
   this->jit->bindGlobal(vn, requireMonotype(ty), x);
 }
 
+// Types are shared (each distinct type is made once), so the term that a type
+// stands for -- what is walked by whatever recurs into a type without
+// remembering where it has been -- can be exponentially larger than the type.
+// An alias that mentions its parameter twice makes such a type of a line of
+// text: 'csmodel k' (boot/zstorage.hob) is a record with two arrays of length
+// k, and applied to its own expansion it doubles the term and adds one record.
+// A chain of aliases without parameters, each a pair of the one before, does
+// the same. Aliases are replaced as a type is read, at each parenthesis, so
+//
+//   * replacing aliases visits each shared part of a type once in a call,
+//     however many paths lead to it (it used to walk the term, and reading 24
+//     nested applications of csmodel took ten seconds, twice as long for each
+//     level more), and
+//
+//   * an alias whose definition, or whose application to some arguments, stands
+//     for a term of more than maxTypeAliasExpansionSize nodes is refused where
+//     that is found, and not handed on to the walks that do take a term's time
+//     over a type.
+//
+// The term is measured as the type is shared, so measuring costs what the type
+// does.
+static void checkAliasExpansionSize(const std::string& name, const MonoTypePtr& ty, const char* what) {
+  if (typeTermSize(ty, maxTypeAliasExpansionSize + 1) > maxTypeAliasExpansionSize) {
+    throw std::runtime_error(
+      "The type alias '" + name + "' " + what + " a type of more than " + str::from(maxTypeAliasExpansionSize) +
+      " nodes (types that repeat a type that repeats another double in size at each step)"
+    );
+  }
+}
+
 // define a transparent type alias
 void cc::defineTypeAlias(const std::string& name, const str::seq& argNames, const MonoTypePtr& ty) {
+  checkAliasExpansionSize(name, ty, "is defined as");
   this->ttyDefs[name] = TTyDef(argNames, ty);
 }
 
@@ -465,7 +562,40 @@ struct repTypeAliasesF : public switchTyFn {
     return Prim::make(v->name(), v->representation());
   }
 
-  MonoTypePtr with(const TApp* v) const override {
+  // each type that holds others is replaced once, and what it was replaced by
+  // is remembered for the rest of the call
+  MonoTypePtr with(const TAbs*       v) const override { return once(v); }
+  MonoTypePtr with(const TApp*       v) const override { return once(v); }
+  MonoTypePtr with(const FixedArray* v) const override { return once(v); }
+  MonoTypePtr with(const Array*      v) const override { return once(v); }
+  MonoTypePtr with(const Variant*    v) const override { return once(v); }
+  MonoTypePtr with(const Record*     v) const override { return once(v); }
+  MonoTypePtr with(const Func*       v) const override { return once(v); }
+  MonoTypePtr with(const Exists*     v) const override { return once(v); }
+  MonoTypePtr with(const Recursive*  v) const override { return once(v); }
+
+private:
+  // (keyed by address: the type being replaced holds all of these for as long
+  // as the call lasts, and this does not outlive the call)
+  mutable std::unordered_map<const MonoType*, MonoTypePtr> replaced;
+
+  template <typename T>
+  MonoTypePtr once(const T* v) const {
+    auto r = this->replaced.find(v);
+    if (r != this->replaced.end()) {
+      return r->second;
+    }
+    MonoTypePtr t = replace(v);
+    this->replaced[v] = t;
+    return t;
+  }
+
+  template <typename T>
+  MonoTypePtr replace(const T* v) const {
+    return switchTyFn::with(v);
+  }
+
+  MonoTypePtr replace(const TApp* v) const {
     if (const Prim* f = is<Prim>(v->fn())) {
       auto td = this->ttyDefs.find(f->name());
       if (td != this->ttyDefs.end()) {
@@ -477,7 +607,9 @@ struct repTypeAliasesF : public switchTyFn {
         for (size_t i = 0; i < v->args().size(); ++i) {
           s[td->second.first[i]] = switchOf(v->args()[i], *this);
         }
-        return substituteStep(s, td->second.second);
+        MonoTypePtr t = substituteStep(s, td->second.second);
+        checkAliasExpansionSize(f->name(), t, "expands here to");
+        return t;
       }
     }
 

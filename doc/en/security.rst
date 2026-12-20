@@ -146,6 +146,16 @@ read (or compile) fails with an error at a fixed limit rather than running on:
        lookahead set (and the terminal in conflict, if it is not among
        them), and 64 characters of a name; the error says how much was left
        out. Its first line names the terminal in conflict once in full
+   * - What a type alias stands for: its definition, and each application
+       of it to arguments, as it is expanded (an alias that repeats its
+       parameter doubles a type each time it is applied to its own
+       expansion, and so does a chain of aliases that are each a pair of
+       the one before)
+     - 100,000 nodes of the type as it is written out
+       (``maxTypeAliasExpansionSize`` in ``hobbes/lang/type.H``);
+       ``cc::defineTypeAlias`` and ``cc::replaceTypeAliases`` throw
+       ``std::runtime_error`` past it. A type written without aliases is
+       not measured
    * - Type-class instance resolution
      - refused once 256 nested steps each ask about a larger type than the
        step before, or one step asks about a type 32× the size of the

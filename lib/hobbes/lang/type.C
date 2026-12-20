@@ -789,6 +789,10 @@ private:
 };
 }
 
+size_t typeTermSize(const MonoTypePtr& ty, size_t limit) {
+  return typeTermMeasure(limit).size(ty);
+}
+
 // a type to show in an error message, unless its term is too large to print.
 //
 // The errors about the size and the layout of a type are raised for what a

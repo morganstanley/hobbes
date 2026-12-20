@@ -123,6 +123,69 @@ TEST(Compiler, compileRecoversAfterResidualDefinitionFailure) {
   EXPECT_EQ(c().compileFn<int()>("recoverGood(40)")(), 42);
 }
 
+// A generated instance is entered in its class as soon as it is resolved, with
+// members that only name functions ('.rfn...') queued in the batch being
+// drained. When the batch failed, the instance stayed: every later request for
+// it was answered with functions that nothing was ever going to define, and
+// failed with "reference to undefined variable: .rfn...". (hog resolves storage
+// instances for whatever type a producer declares, on one compiler for every
+// session, so one refused session could keep later ones out.)
+TEST(Compiler, compileRecoversInstancesGeneratedForFailedBatch) {
+  compile(
+    &c(),
+    c().readModule(
+      "class Recovers a where\n"
+      "  recovers :: a -> int\n"
+      "instance Recovers int where\n"
+      "  recovers x = x\n"
+      "instance (Recovers a) => Recovers [a] where\n"
+      "  recovers xs = recovers(xs[0]) + 1\n"
+    )
+  );
+
+  // 'Recovers [int]' is generated for the first definition, then the second
+  // fails the batch
+  Definitions ds;
+  ds.emplace_back("recoverInstGood", c().readExpr("\\().recovers([41])"));
+  ds.emplace_back("recoverInstBad",  c().readExpr("unboundValue"));
+  EXPECT_EXCEPTION_MSG(c().drainUnqualifyDefs(ds), std::exception, "unboundValue");
+  EXPECT_EQ(c().compileFn<int()>("recovers([41])")(), 42);
+
+  // the same when the instance's own function is what fails to compile, for
+  // the instances generated on the way to it ('Recovers [[int]]')
+  c().forwardDeclare("recoverInstMissing", intToInt()); // type-checks, but there's nothing to call
+  compile(
+    &c(),
+    c().readModule(
+      "instance (Recovers a) => Recovers (a * a) where\n"
+      "  recovers p = recoverInstMissing(recovers(p.0))\n"
+    )
+  );
+  EXPECT_EXCEPTION_MSG(c().compileFn<int()>("recovers(([[1]], [[2]]))"), std::exception, "recoverInstMissing");
+  EXPECT_EQ(c().compileFn<int()>("recovers([[40]])")(), 42);
+
+  // and for an instance with no function of its own, whose member was resolved
+  // to the function of another instance ('Recovers [[[int]]]')
+  compile(
+    &c(),
+    c().readModule(
+      "class RecoversToo a where\n"
+      "  recoversToo :: a -> int\n"
+      "instance (Recovers a) => RecoversToo [a] where\n"
+      "  recoversToo = recovers\n"
+    )
+  );
+  Definitions dsToo;
+  dsToo.emplace_back("recoverInstToo",    c().readExpr("\\().recoversToo([[[39]]])"));
+  dsToo.emplace_back("recoverInstTooBad", c().readExpr("unboundValue"));
+  EXPECT_EXCEPTION_MSG(c().drainUnqualifyDefs(dsToo), std::exception, "unboundValue");
+  EXPECT_EQ(c().compileFn<int()>("recoversToo([[[39]]])")(), 42);
+
+  // an instance that compiled before the failed batch is kept, and so is what
+  // was compiled for it
+  EXPECT_EQ(c().compileFn<int()>("recovers([41])")(), 42);
+}
+
 static int appC(const closure<int(int)>& c) { return c(7); }
 TEST(Compiler, liftClosTypes) {
   c().bind("appC", &appC);

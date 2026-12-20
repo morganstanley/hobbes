@@ -1301,6 +1301,95 @@ TEST(Parse, TypeAliasesAreBoundedWhereTheyAreExpanded) {
   EXPECT_EQ(lc->compileFn<int()>("1+2")(), 3);
 }
 
+// an alias is replaced by its definition where it is read, and each distinct
+// type is made once and shared. So an alias that uses its parameter twice
+// doubles the term that its argument stands for and adds one node to the type:
+// 'csmodel k' (boot/zstorage.hob) is a record with two arrays of length k
+static std::string nestedAliasType(const std::string& alias, size_t levels) {
+  return times(levels, "(" + alias + " ") + "a" + times(levels, ")");
+}
+
+static bool readsAsExpr(const std::string& src) {
+  try {
+    c().readExpr(src);
+    return true;
+  } catch (const std::exception&) {
+    return false;
+  }
+}
+
+TEST(Parse, NestedTypeAliasesAreReplacedInBoundedTime) {
+  const char* tooLarge = "a type of more than";
+
+  // Replacing the aliases of a type walked its term and not the type, once for
+  // each pair of parentheses around it, so each level of csmodel doubled the
+  // time to read it: 24 levels took ten seconds, and these 64 (645 bytes)
+  // would not finish (an unfixed build hangs here). A type is walked as it is
+  // shared now, and the application whose expansion is more than what follows
+  // could walk is refused.
+  EXPECT_EXCEPTION_MSG(c().readExpr("()::" + nestedAliasType("csmodel", 64)), std::exception, tooLarge);
+  EXPECT_EXCEPTION_MSG(c().readModule("x :: " + nestedAliasType("csmodel", 64)), std::exception, tooLarge);
+
+  // wherever the bound falls, the application that crosses it is refused in
+  // each place the grammar makes one: in parentheses, in an array type, and at
+  // the head of a signature (where it is first read as a constraint)
+  size_t levels = 1;
+  while (levels < 64 && readsAsExpr("()::" + nestedAliasType("csmodel", levels + 1))) {
+    ++levels;
+  }
+  EXPECT_TRUE(levels >= 8 && levels < 32);
+
+  const std::string largest = nestedAliasType("csmodel", levels);
+  EXPECT_EXCEPTION_MSG(c().readExpr("()::(csmodel " + largest + ")"), std::exception, tooLarge);
+  EXPECT_EXCEPTION_MSG(c().readExpr("()::[csmodel " + largest + "]"), std::exception, tooLarge);
+  EXPECT_EXCEPTION_MSG(c().readModule("x :: (csmodel " + largest + ") -> int"), std::exception, tooLarge);
+
+  // while a type within it reads, however it is wrapped
+  EXPECT_TRUE(c().readExpr("()::((((" + largest + "))))") != nullptr);
+  EXPECT_TRUE(c().readExpr("()::[" + largest + "]") != nullptr);
+  EXPECT_TRUE(c().readModule("x :: " + largest + " -> int") != nullptr);
+
+  // an alias that uses its parameter once adds a few nodes to the term at
+  // each level, and nests as deep as it is written
+  EXPECT_TRUE(c().readExpr("()::" + nestedAliasType("stream", 64)) != nullptr);
+
+  // and ordinary uses read as they did
+  EXPECT_TRUE(c().readExpr("()::(csmodel 256)") != nullptr);
+  EXPECT_EQ(show(c().readExpr("1+2")), "+(1, 2)");
+}
+
+TEST(Parse, TypeAliasDefinitionsAreBoundedInSize) {
+  // aliases without parameters double a term as well, where each is a pair of
+  // the one before it: 40 of these lines are a term of 2^40 nodes, in 40 types.
+  // The definition whose term is past the bound is refused (and so are the
+  // ones after it, for the name that then stands for nothing)
+  cc lc;
+  size_t defined = 0;
+  try {
+    compile(&lc, lc.readModule("type SzA0 = int"));
+    for (size_t i = 1; i <= 40; ++i) {
+      compile(&lc, lc.readModule("type SzA" + str::from(i) + " = {x:SzA" + str::from(i - 1) + ", y:SzA" + str::from(i - 1) + "}"));
+      defined = i;
+    }
+    EXPECT_TRUE(false);
+  } catch (const std::exception& ex) {
+    EXPECT_TRUE(std::string(ex.what()).find("is defined as a type of more than") != std::string::npos);
+  }
+  EXPECT_TRUE(defined >= 8 && defined < 32);
+  EXPECT_TRUE(lc.isTypeAliasName("SzA" + str::from(defined)));
+  EXPECT_FALSE(lc.isTypeAliasName("SzA" + str::from(defined + 1)));
+
+  // an alias with a parameter is measured as it is defined too, and what an
+  // application of one expands to wherever it is made
+  EXPECT_TRUE(compiles(&lc, "type SzPair a = {x:a, y:a}\nszok :: (SzPair SzA" + str::from(defined - 1) + ") -> int\nszok _ = 1"));
+  EXPECT_EXCEPTION_MSG(compile(&lc, lc.readModule("sztoobig :: (SzPair SzA" + str::from(defined) + ") -> int\nsztoobig _ = 1")), std::exception, "expands here to a type of more than");
+  MonoTypePtr last = lc.replaceTypeAliases(Prim::make("SzA" + str::from(defined)));
+  EXPECT_EXCEPTION_MSG(lc.defineTypeAlias("SzB", str::seq(), tuplety(list(last, last))), std::exception, "is defined as a type of more than");
+
+  // and the compiler is still usable afterwards
+  EXPECT_EQ(lc.compileFn<int()>("1+2")(), 3);
+}
+
 TEST(Parse, KnownTypesAreMeasuredOnceForARead) {
   // what a named type stands for counts toward nesting, and so does what an
   // alias expands to; and nesting is checked on every definition a module

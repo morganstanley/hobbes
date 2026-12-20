@@ -2434,6 +2434,76 @@ TEST(TypeInf, InstancesOfAnotherClassDefinedAfterARefusalAreFound) {
   EXPECT_EQ(lc.compileFn<int()>("derived(3)")(), 8);
 }
 
+// A name that isn't an ordinary binding is looked for among the type
+// predicates, and so is a new name, to decide that it is free. That search
+// asked every type class in turn, and there is a class for each generic
+// definition: reading a regex literal defines its matcher, generic in the
+// array it runs on, so a text of N distinct regexes took time quadratic in N
+// to read -- and each text read after it was slower as well, even where that
+// one was rejected, since the classes stay. A class's members are found by
+// name now, however many classes there are.
+TEST(TypeInf, FindingANameDoesNotAskEveryClass) {
+  struct CountedClass : public TClass {
+    CountedClass(const std::string& name, const Members& ms, size_t* asked) : TClass(name, 1, ms, LexicalAnnotation::null()), asked(asked) { }
+    PolyTypePtr lookup(const std::string& vn) const override {
+      ++*this->asked;
+      return TClass::lookup(vn);
+    }
+    size_t* asked;
+  };
+
+  TEnvPtr tenv = std::make_shared<TEnv>();
+  size_t asked = 0;
+  auto bindClass = [&](const std::string& cname, const std::string& member) {
+    TClass::Members ms;
+    ms[member] = functy(list(tgen(0)), primty("int"));
+    tenv->bind(cname, UnqualifierPtr(new CountedClass(cname, ms, &asked)));
+  };
+
+  // binding a class checks that its members are free, which is not a question
+  // for the classes bound before it (19,900 questions, where each was asked)
+  const size_t classes = 200;
+  for (size_t i = 0; i < classes; ++i) {
+    bindClass("C" + str::from(i), "m" + str::from(i));
+  }
+  EXPECT_EQ(asked, size_t(0));
+
+  // nor is a name that is bound nowhere
+  EXPECT_FALSE(tenv->hasBinding("nosuch"));
+  EXPECT_EQ(asked, size_t(0));
+
+  // a member is found in its own class, and only that one is asked
+  for (size_t i = 0; i < classes; i += 50) {
+    asked = 0;
+    QualTypePtr mty = tenv->lookup("m" + str::from(i))->instantiate();
+    EXPECT_EQ(asked, size_t(1));
+    EXPECT_EQ(mty->constraints().size(), size_t(1));
+    EXPECT_EQ(mty->constraints()[0]->name(), "C" + str::from(i));
+  }
+  EXPECT_TRUE(tenv->boundVariables().count("m7") == 1);
+
+  // a member's name is still taken, for a variable and for another class
+  EXPECT_EXCEPTION_MSG(tenv->bind("m7", polytype(primty("int"))), std::exception, "Variable already defined: m7");
+  EXPECT_EXCEPTION_MSG(bindClass("D", "m7"), std::exception, "Variable already defined: m7");
+
+  // predicates that aren't classes are still asked, wherever they sort
+  EXPECT_FALSE(tenv->hasBinding("unroll"));
+  tenv->bind(FixIsoRecur::constraintName(), UnqualifierPtr(new FixIsoRecur()));
+  asked = 0;
+  EXPECT_TRUE(tenv->hasBinding("unroll"));
+  EXPECT_EXCEPTION_MSG(bindClass("E", "unroll"), std::exception, "Variable already defined: unroll");
+  EXPECT_EQ(asked, size_t(0));
+  EXPECT_TRUE(tenv->boundVariables().count("unroll") == 1);
+
+  // and in a compiler: each regex literal read leaves a class behind, also in
+  // a text that is rejected, and names resolve as they did
+  cc lc;
+  const size_t before = lc.typeEnv()->unqualifiers().size();
+  EXPECT_EXCEPTION(lc.readExpr("['aaa','aab','aac','aad','aae','aaf','aag','aah'] ))"));
+  EXPECT_TRUE(lc.typeEnv()->unqualifiers().size() >= before + 8);
+  EXPECT_TRUE(lc.compileFn<bool()>("\"aac\" matches 'aa[a-h]' and (case unroll(cons(1,nil())) of |0:_=0, 1:p=p.0|) == 1")());
+}
+
 // the limit is far from what ordinary code resolves through: a recursive
 // instance whose context asks about a smaller type than its head bottoms out,
 // and one that nests sixty levels deep resolves as it always has

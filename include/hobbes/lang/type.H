@@ -1171,6 +1171,16 @@ bool hasFreeVariables(const MonoTypes&);
 // checks this and refuses (hog's log-session init message is one).
 bool embedsExpression(const MonoTypePtr&);
 
+// the number of nodes in the term that a type stands for, or 'limit' if it has
+// at least that many. Types are shared, so the term can be exponentially larger
+// than the type; the count is remembered for each shared type as it is taken,
+// and costs what the type does.
+size_t typeTermSize(const MonoTypePtr&, size_t limit);
+
+// the most nodes that the term of a type alias may have: as it is defined,
+// and as it is applied to arguments (see cc::replaceTypeAliases)
+const size_t maxTypeAliasExpansionSize = 100000;
+
 // is this type more than a description of plain data? If it is, what was
 // found is named (as in "a file reference"); if not, the result is empty.
 //
