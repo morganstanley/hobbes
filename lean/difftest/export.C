@@ -349,6 +349,9 @@ std::string apply(const App* a, Scope& s) {
         }
         throw Outside("a cast other than roll or unroll");
       }
+      if (name == "length" && args.size() == 1 && is<Array>(typeOf(args[0])) != nullptr) {
+        return "(alen " + term(args[0], s) + ")";
+      }
       if (args.size() == 1 && modelOperators1().count(name) != 0) {
         return "(op1 " + quote(name) + " " + term(args[0], s) + ")";
       }

@@ -100,6 +100,13 @@ def step? : Term → Option Term
         | _ => none
       | _ => (step? i).map (.aidx a)
     else (step? a).map (fun a' => .aidx a' i)
+  | .alen a =>
+    if a.isValue then
+      match a with
+      | .arrNil => some (.lit (.long 0))
+      | .arrCons _ r => some (.op2 (.arith .add .long) (.lit (.long 1)) (.alen r))
+      | _ => none
+    else (step? a).map .alen
   | .roll e => (step? e).map .roll
   | .unroll e =>
     if e.isValue then
@@ -263,6 +270,19 @@ theorem step?_sound (e : Term) : ∀ (e' : Term), step? e = some e' → Step e e
     simp only [step?] at h
     obtain ⟨x, hx, rfl⟩ := map_some h
     exact .roll (ih _ hx)
+  | alen a ih =>
+    intro e' h
+    simp only [step?] at h
+    split at h
+    · next hv =>
+      split at h
+      · cases h; exact .lenNil
+      · have hval := isValue_sound _ hv
+        cases hval with
+        | arrCons hv1 hv2 => cases h; exact .lenCons hv1 hv2
+      · cases h
+    · obtain ⟨x, hx, rfl⟩ := map_some h
+      exact .alen (ih _ hx)
   | unroll e ih =>
     intro e' h
     simp only [step?] at h

@@ -77,6 +77,9 @@ inductive HasType : Ctx → Term → Ty → Prop
       HasType Γ e A → HasType Γ a (.arr A) → HasType Γ (.arrCons e a) (.arr A)
   | aidx {Γ : Ctx} {a i : Term} {A : Ty} :
       HasType Γ a (.arr A) → HasType Γ i (.prim .long) → HasType Γ (.aidx a i) A
+  /-- An array's length is a `long`, whatever its elements are. -/
+  | alen {Γ : Ctx} {a : Term} {A : Ty} :
+      HasType Γ a (.arr A) → HasType Γ (.alen a) (.prim .long)
   | roll {Γ : Ctx} {e : Term} {T : Ty} :
       HasType Γ e (T.subst0 (.mu T)) → HasType Γ (.roll e) (.mu T)
   | unroll {Γ : Ctx} {e : Term} {T : Ty} :

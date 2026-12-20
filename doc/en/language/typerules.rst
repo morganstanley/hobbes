@@ -201,6 +201,16 @@ The branch for ``l`` sees the payload; the fallback sees the same variant with `
    ----------------------------
    Γ ⊢ a[i] : A
 
+``alen``
+
+An array's length is a ``long``, whatever its elements are.
+
+.. code-block:: text
+
+   Γ ⊢ a : [A]
+   --------------------
+   Γ ⊢ length(a) : long
+
 ``roll``
 
 .. code-block:: text
@@ -427,6 +437,23 @@ Computation
    ---------------------------------------
    [v, ..a][n]  ⟶  a[n - 1]
 
+``lenNil``
+
+.. code-block:: text
+
+   ----------------
+   length([])  ⟶  0
+
+``lenCons``
+
+An array is one longer than the array after its first element.
+
+.. code-block:: text
+
+   v is a value     a is a value
+   ----------------------------------
+   length([v, ..a])  ⟶  1 + length(a)
+
 ``unrollRoll``
 
 .. code-block:: text
@@ -581,6 +608,14 @@ Evaluation inside a term
    a is a value     i  ⟶  i'
    -------------------------
    a[i]  ⟶  a[i']
+
+``alen``
+
+.. code-block:: text
+
+   a  ⟶  a'
+   ------------------------
+   length(a)  ⟶  length(a')
 
 ``roll``
 
@@ -770,6 +805,14 @@ an index the array does not have.
    a is a value     i is out of bounds
    -----------------------------------
    a[i] is out of bounds
+
+``alen``
+
+.. code-block:: text
+
+   a is out of bounds
+   --------------------------
+   length(a) is out of bounds
 
 ``roll``
 

@@ -48,6 +48,11 @@ inductive Step : Term → Term → Prop
   | idxThere {n : Int64} {v a : Term} :
       0 < n.toInt → Value v → Value a →
       Step (.aidx (.arrCons v a) (.lit (.long n))) (.aidx a (.lit (.long (n - 1))))
+  | lenNil : Step (.alen .arrNil) (.lit (.long 0))
+  /-- An array is one longer than the array after its first element. -/
+  | lenCons {v a : Term} :
+      Value v → Value a →
+      Step (.alen (.arrCons v a)) (.op2 (.arith .add .long) (.lit (.long 1)) (.alen a))
   | unrollRoll {v : Term} : Value v → Step (.unroll (.roll v)) v
   | unpackPack {v b : Term} : Value v → Step (.unpack (.pack v) b) (b.subst0 v)
   -- evaluation inside a term
@@ -73,6 +78,7 @@ inductive Step : Term → Term → Prop
       Value e → Step a a' → Step (.arrCons e a) (.arrCons e a')
   | aidxL {a a' i : Term} : Step a a' → Step (.aidx a i) (.aidx a' i)
   | aidxR {a i i' : Term} : Value a → Step i i' → Step (.aidx a i) (.aidx a i')
+  | alen {a a' : Term} : Step a a' → Step (.alen a) (.alen a')
   | roll {e e' : Term} : Step e e' → Step (.roll e) (.roll e')
   | unroll {e e' : Term} : Step e e' → Step (.unroll e) (.unroll e')
   | pack {e e' : Term} : Step e e' → Step (.pack e) (.pack e')
@@ -114,6 +120,7 @@ inductive OutOfBounds : Term → Prop
   | arrConsR {e a : Term} : Value e → OutOfBounds a → OutOfBounds (.arrCons e a)
   | aidxL {a i : Term} : OutOfBounds a → OutOfBounds (.aidx a i)
   | aidxR {a i : Term} : Value a → OutOfBounds i → OutOfBounds (.aidx a i)
+  | alen {a : Term} : OutOfBounds a → OutOfBounds (.alen a)
   | roll {e : Term} : OutOfBounds e → OutOfBounds (.roll e)
   | unroll {e : Term} : OutOfBounds e → OutOfBounds (.unroll e)
   | pack {e : Term} : OutOfBounds e → OutOfBounds (.pack e)
