@@ -31,7 +31,7 @@ lake build difftest
 
 echo "== test expressions"
 # the floor is below the number that agree today; raise it as the model grows
-lake exe difftest "$out/tests.sexp" --min-agree 85
+lake exe difftest "$out/tests.sexp" --min-agree 95
 
 echo "== known divergences"
 lake exe difftest "$out/divergences.sexp" --expect-differ
