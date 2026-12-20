@@ -97,6 +97,19 @@ public:
   cc();
   virtual ~cc();
 
+  // while it resolves constraints, the compiler writes definitions of its own,
+  // one for each type class instance member that is used (".rfn.tN"). A
+  // compiler made to keep them records each one as it types it, from the
+  // prelude's on, for a tool that has to see all of the code an expression
+  // runs. One made the usual way keeps none
+  enum GeneratedDefinitions { DiscardGeneratedDefinitions, KeepGeneratedDefinitions };
+  explicit cc(GeneratedDefinitions);
+
+  // the generated definitions compiled so far, in the order they were
+  // compiled, each with its typed expression (empty unless this compiler was
+  // made to keep them)
+  const LetRec::Bindings& generatedDefinitions() const;
+
   // parse expressions
   using readModuleFileFn = ModulePtr (*)(cc *, const std::string &);
   ModulePtr readModuleFile(const std::string &);
@@ -200,6 +213,8 @@ public:
   // unqualification
   bool drainingDefs;
   LetRec::Bindings drainDefs;
+  bool keepGeneratedDefs;
+  LetRec::Bindings generatedDefs;
   str::seq drainTypeBindings; // names the current batch gave types to (undone if it fails)
   str::seq drainNames;        // names the current batch is to define (the instances that use them are withdrawn if it fails)
   void drainUnqualifyDefs(const Definitions &ds);

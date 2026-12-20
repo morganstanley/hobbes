@@ -167,3 +167,32 @@ TEST(Definitions, AbandonedImportsLeaveNoDirectoryBehind) {
   EXPECT_EQ(afterImport, static_cast<size_t>(0));
   EXPECT_EQ(keptValue, 42);
 }
+
+// a compiler made to keep the definitions it generates for type class
+// instance members reports them, from the prelude's on, and one made the
+// usual way reports none
+TEST(Definitions, GeneratedDefinitionsAreKeptOnRequest) {
+  cc keeps(cc::KeepGeneratedDefinitions);
+  size_t fromPrelude = keeps.generatedDefinitions().size();
+  EXPECT_TRUE(fromPrelude > 0);
+
+  // comparing records of this type needs an instance that nothing has used yet
+  EXPECT_TRUE(keeps.compileFn<bool()>("{gdkA=1, gdkB='c'} == {gdkA=1, gdkB='c'}")());
+  const LetRec::Bindings& gds = keeps.generatedDefinitions();
+  EXPECT_TRUE(gds.size() > fromPrelude);
+  for (const auto& gd : gds) {
+    // each is named as a generated function and carries its resolved type
+    EXPECT_EQ(gd.first.substr(0, 5), std::string(".rfn."));
+    EXPECT_TRUE(gd.second->type() != QualTypePtr());
+    EXPECT_TRUE(gd.second->type()->constraints().empty());
+  }
+
+  // the same expression again generates nothing new
+  size_t afterFirst = gds.size();
+  EXPECT_TRUE(keeps.compileFn<bool()>("{gdkA=1, gdkB='c'} == {gdkA=1, gdkB='c'}")());
+  EXPECT_EQ(keeps.generatedDefinitions().size(), afterFirst);
+
+  cc usual;
+  EXPECT_TRUE(usual.compileFn<bool()>("{gdkA=1, gdkB='c'} == {gdkA=1, gdkB='c'}")());
+  EXPECT_EQ(usual.generatedDefinitions().size(), size_t(0));
+}
