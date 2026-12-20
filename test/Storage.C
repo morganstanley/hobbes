@@ -984,6 +984,25 @@ static std::string mkFName() {
   return uniqueFilename("/tmp/hdb-unittest", ".db");
 }
 
+// A file reference carries the expression of its file, which is evaluated again at global scope wherever the
+// reference is used. Where the file was reached through a local variable (of the name of the global one: nothing
+// else can be found again at global scope), that expression is the variable as it was written.
+TEST(Storage, FileReferencesThroughALocalVariableOfTheFilesName) {
+  std::string fname = mkFName();
+  try {
+    hobbes::cc wc;
+    wc.define("cdb", "writeFile(\"" + fname + "\")::(file _ {vs:[int]@?})");
+    wc.compileFn<void()>("cdb.vs <- allocateArray(10L)")();
+    compile(&wc, wc.readModule("sizeThroughArg cdb = size(load(cdb.vs))"));
+    EXPECT_EQ(wc.compileFn<long()>("sizeThroughArg(cdb)")(), 10L);
+    EXPECT_EQ(wc.compileFn<long()>("case (|A=cdb|) of |A:cdb = size(load(cdb.vs))|")(), 10L);
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
+}
+
 TEST(Storage, uniqueFilenames) {
   // Create file1
   std::string file1 = uniqueFilename("/tmp/hfiles-unittest", ".log.staging");

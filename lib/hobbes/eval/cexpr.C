@@ -727,7 +727,7 @@ private:
       llvm::Value* vl  = this->c->lookupVarRef(gv->value());
 
       if (vl == nullptr) {
-        throw annotated_error(*e, "Failed to get reference to global variable: " + gv->value());
+        throw annotated_error(*e, "Failed to get reference to global variable: " + writtenVarName(gv->value()));
       }
 
 #if LLVM_VERSION_MAJOR >= 18

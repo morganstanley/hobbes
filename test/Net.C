@@ -4271,6 +4271,29 @@ TEST(Net, aRetiredConnectionIsNotReusedForTheNextQuery) {
   EXPECT_TRUE(threw);
 }
 
+// A quoted expression is evaluated by the peer it is sent to, in the peer's
+// scope: a name in it that is also a local variable where the quote was
+// written is the peer's variable of that name. (The whole round trip can't be
+// driven from here -- see above -- so this asks the server directly for the
+// type of the expression that the compiled 'case' holds, which is the
+// question that resolving its Invoke constraint would ask.)
+TEST(Net, quotedExpressionsAreSentAsWritten) {
+  const int port = testServerPort();
+  c().define("quotedInServerScope", "1000");
+
+  hobbes::cc client;
+  ExprPtr e = client.unsweetenExpression(client.readExpr(
+    "case (|A=\"a\"|::|A:[char]|) of |A:quotedInServerScope = `(\\x.x+quotedInServerScope)`|"
+  ));
+  const TApp* q = is<TApp>(e->type()->monoType());
+  EXPECT_TRUE(q != nullptr && q->args().size() == 1);
+  const TExpr* qe = is<TExpr>(q->args()[0]);
+  EXPECT_TRUE(qe != nullptr);
+
+  Client peer("localhost:" + str::from(port));
+  EXPECT_TRUE(*peer.output(qe->expr(), primty("int")) == *primty("int"));
+}
+
 namespace hobbes {
 void readOrMark(int fd, char* data, size_t size);
 void writeOrMark(int fd, const char* data, size_t size);
