@@ -780,6 +780,52 @@ const TCInstances& TClass::instances() const {
   return this->tcinstances;
 }
 
+size_t TClass::forgetInstancesUsing(const std::set<std::string>& names) {
+  TCInstances keep;
+  for (const auto& inst : this->tcinstances) {
+    bool uses = false;
+    for (const auto& mm : inst->memberMapping()) {
+      for (const auto& vn : freeVars(mm.second)) {
+        if (names.count(vn) != 0) {
+          uses = true;
+          break;
+        }
+      }
+      if (uses) {
+        break;
+      }
+    }
+    if (!uses) {
+      keep.push_back(inst);
+    }
+  }
+
+  const size_t forgotten = this->tcinstances.size() - keep.size();
+  if (forgotten != 0) {
+    this->tcinstances.swap(keep);
+    this->tcinstdb.clear();
+    for (const auto& inst : this->tcinstances) {
+      this->tcinstdb.insert(inst->types(), inst);
+    }
+
+    // (what was resolved through them is no longer so)
+    forgetResolutions();
+  }
+  return forgotten;
+}
+
+size_t forgetInstancesUsing(const TEnvPtr& tenv, const std::set<std::string>& names) {
+  size_t forgotten = 0;
+  if (!names.empty()) {
+    for (const auto& uq : tenv->root()->unqualifiers()) {
+      if (auto* c = dynamic_cast<TClass*>(uq.second.get())) {
+        forgotten += c->forgetInstancesUsing(names);
+      }
+    }
+  }
+  return forgotten;
+}
+
 bool TClass::hasGroundInstanceAt(const MonoTypes& mts) const {
   return this->tcinstdb.lookup(mts) != nullptr;
 }

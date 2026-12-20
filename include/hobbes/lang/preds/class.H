@@ -6,6 +6,8 @@
 #include <hobbes/lang/expr.H>
 #include <hobbes/lang/typemap.H>
 #include <memory>
+#include <set>
+#include <string>
 
 namespace hobbes {
 
@@ -81,6 +83,10 @@ public:
   // Call it with the compiler lock held (see cc::forgetResolutions).
   void releaseResolutions() const;
   const TCInstanceFns& instanceFns() const;
+
+  // withdraw the instances whose members refer to any of these names (see
+  // forgetInstancesUsing, below); returns how many there were
+  size_t forgetInstancesUsing(const std::set<std::string>&);
 private:
   friend class TCInstanceFn;
 
@@ -178,6 +184,12 @@ public:
   MonoTypes     itys;
   size_t order; // where does this instance function belong in its family?
 };
+
+// withdraw the instances, of any class, whose members refer to any of these
+// names; returns how many there were. For the functions of generated instances
+// that turned out not to compile (see cc::drainUnqualifyDefs): an instance is
+// in its class before the functions that its members name are compiled.
+size_t forgetInstancesUsing(const TEnvPtr&, const std::set<std::string>&);
 
 // utilities for testing satisfiability of arbitrary class constraints
 bool isClassSatisfied(const TEnvPtr&, const std::string&, const MonoTypes&, Definitions*);

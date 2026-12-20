@@ -6,7 +6,10 @@
 #include <hobbes/lang/expr.H>
 #include <hobbes/util/lannotation.H>
 #include <memory>
+#include <string>
+#include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 namespace hobbes {
 
@@ -78,6 +81,12 @@ class UnqualifierSet : public Unqualifier {
     FunDeps     dependencies(const ConstraintPtr&)                                           const override;
   private:
     Unqualifiers uqs;
+
+    // the type class that has a member of a given name (with the name it is
+    // bound by), and the predicates that are not type classes (see lookup)
+    using ClassByName = std::pair<std::string, UnqualifierPtr>;
+    std::unordered_map<std::string, ClassByName> classOfMember;
+    Unqualifiers                                 nonClassUqs;
 };
 using UnqualifierSetPtr = std::shared_ptr<UnqualifierSet>;
 

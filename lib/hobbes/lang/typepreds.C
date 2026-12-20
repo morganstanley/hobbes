@@ -10,6 +10,25 @@ void UnqualifierSet::add(const std::string& name, const UnqualifierPtr& uq) {
     throw std::runtime_error("Redefinition of the '" + name + "' type predicate.");
   } else {
     this->uqs[name] = uq;
+
+    // a class has its members from when it is made, so they are indexed here
+    // (see lookup). Any other predicate may come to overload more names after
+    // it is bound, as eliminators are added to it, and is asked each time.
+    if (dynamic_cast<const TClass*>(uq.get()) != nullptr) {
+      for (const auto& vn : uq->bindings()) {
+        // (TEnv::bind refuses a class with a member that is bound already. If
+        // two are added here all the same, the one found is the one that was:
+        // the first in the order of their names)
+        auto c = this->classOfMember.find(vn);
+        if (c == this->classOfMember.end()) {
+          this->classOfMember[vn] = ClassByName(name, uq);
+        } else if (name < c->second.first) {
+          c->second = ClassByName(name, uq);
+        }
+      }
+    } else {
+      this->nonClassUqs[name] = uq;
+    }
   }
 }
 
@@ -81,8 +100,29 @@ ExprPtr UnqualifierSet::unqualify(const TEnvPtr& tenv, const ConstraintPtr& cst,
   }
 }
 
+// This is asked for every name that is not an ordinary binding, and again to
+// decide that a new name is free, so it can't cost a step for each class there
+// is: every generic definition is a class of its own ('.genc...', see
+// definePrivateClass), and that includes the matcher made for each distinct
+// regex literal in a text as it is read, whether or not the text is accepted.
+// Asking each class in turn made reading N such literals quadratic in N, and
+// every later read and compile in the same compiler slower for them.
+//
+// So the members of classes are found by name, and only the predicates that
+// are not classes (a few dozen, however much has been compiled) are asked in
+// turn. A class is asked before they are, where it used to be whichever came
+// first by name; a name has one meaning unless a predicate is given an
+// eliminator for a name that a class already has.
 PolyTypePtr UnqualifierSet::lookup(const std::string& vn) const {
-  for (const auto &uq : this->uqs) {
+  auto c = this->classOfMember.find(vn);
+  if (c != this->classOfMember.end()) {
+    PolyTypePtr pt = c->second.second->lookup(vn);
+    if (pt != PolyTypePtr()) {
+      return pt;
+    }
+  }
+
+  for (const auto &uq : this->nonClassUqs) {
     PolyTypePtr pt = uq.second->lookup(vn);
     if (pt != PolyTypePtr()) {
       return pt;
