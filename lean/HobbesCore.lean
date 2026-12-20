@@ -1,4 +1,5 @@
 import HobbesCore.Syntax
+import HobbesCore.Store
 import HobbesCore.TypeSubst
 import HobbesCore.Typing
 import HobbesCore.Semantics

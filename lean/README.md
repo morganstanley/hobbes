@@ -33,13 +33,24 @@ About the calculus (`HobbesCore/Soundness.lean`):
 
 | Theorem | Statement |
 |---|---|
-| `progress` | A closed, well-typed term is a value, or takes a step, or is about to read an array out of bounds. |
-| `preservation` | A step leaves a term's type unchanged. |
-| `type_safety` | However long a closed, well-typed term runs, it is a value, or takes another step, or is about to read an array out of bounds. |
+| `progress` | A closed, well-typed term, with a store that agrees with its typing, is a value, or takes a step, or fails in one of the ways `Fault` lists. |
+| `preservation` | A step leaves a term's type unchanged, and leaves a store that agrees with its typing, which may have grown by the arrays the step made. |
+| `type_safety` | However long a closed, well-typed program runs, starting with an empty store, it is a value, or takes another step, or fails in one of the ways `Fault` lists. |
 
-Hobbes does not check array indices, so an out-of-bounds read is the one
-failure the type system does not rule out, and the theorems say so explicitly
-(`OutOfBounds` in `HobbesCore/Semantics.lean`).
+Arrays can be written to, so they live in a store, and a term refers to one
+by its address. A store agrees with its typing (`StoreOk`) when every cell
+that has been written holds a value of its array's element type; that is
+what keeps a read well typed after any number of writes through any number
+of references.
+
+The type system does not rule out every failure, and the theorems name the
+ones it leaves (`Fault` in `HobbesCore/Semantics.lean`):
+
+- reading or writing an array at an index it does not have, which Hobbes does
+  not check;
+- reading an element of a new array before anything was written to it, which
+  Hobbes does not check either: `newArray` hands back memory as it finds it;
+- asking for an array of negative length, which Hobbes stops with an error.
 
 About the two programs that make the model something you can run:
 
@@ -47,7 +58,7 @@ About the two programs that make the model something you can run:
 |---|---|
 | `infer_sound` | A type the checker `infer` computes for a term is a type the rules give it. |
 | `step?_sound` | A step the evaluator `step?` takes is a step of the calculus. |
-| `checked_run_safe`, `checked_run_typed` | A term the checker accepts, run for any number of steps, still has its type and is a value, takes another step, or is about to read out of bounds. |
+| `checked_run_safe`, `checked_run_typed` | A term the checker accepts, run for any number of steps, still has its type and is a value, takes another step, or fails in one of the ways `Fault` lists. |
 
 Nothing is proved in the other direction: the checker may refuse a term the
 rules accept, and the evaluator may stop where the calculus could go on.
@@ -58,7 +69,8 @@ rules accept, and the evaluator may stop where the calculus could go on.
 |---|---|
 | `HobbesCore/Syntax.lean` | Primitive types, constants and operators; types, terms, renaming and substitution |
 | `HobbesCore/Typing.lean` | The typing rules (`HasType`) |
-| `HobbesCore/Semantics.lean` | Values, single steps, out-of-bounds reads |
+| `HobbesCore/Store.lean` | The store that arrays live in |
+| `HobbesCore/Semantics.lean` | Values, single steps against a store, and the failures the types allow |
 | `HobbesCore/TypeSubst.lean` | How substitutions of type variables compose |
 | `HobbesCore/Soundness.lean` | Progress, preservation, type safety |
 | `HobbesCore/Check.lean` | A type checker that runs (`infer`), proved sound |
@@ -87,6 +99,8 @@ Each typing rule is the declarative reading of one case of `expTypeInfF` in
 | `arrNil`, `arrCons` | `[e, ...]` | `with(MkArray*)` |
 | `aidx` | `a[i]` | `with(AIndex*)` |
 | `alen` | `length(a)` | the type of the built-in `length` |
+| `anew` | `newArray(n)` | the type of the built-in `newArray` |
+| `aset` | `a[i] <- v` | `with(Assign*)`, where the left side is an array element |
 | `roll`, `unroll` | `roll`, `unroll` | the constraint in `preds/recty.C` |
 | `pack`, `unpack` | `pack`, `unpack` | `with(Pack*)`, `with(Unpack*)` |
 | `ite` | `if c then t else e` | none: an application of the built-in function `if` |
@@ -136,21 +150,23 @@ nested function has already become a packed pair of code and environment.
 This checks the core rules on real compiler output. It does not check
 constraint resolution itself.
 
-Today the tests hold 497 distinct expressions of this form:
+Today the tests hold 556 distinct expressions of this form:
 
 | | Expressions |
 |---|---|
-| Agree on type and value | 126 |
-| Agree on type; the result is not a primitive value to compare | 2 |
+| Agree on type and value | 155 |
+| Agree on type; the result is not a primitive value to compare | 4 |
 | Differ | 0 |
-| Outside the model | 369 |
+| Outside the model | 397 |
 
-Of the 369 outside the model, 223 do not compile on their own and 130 use a
+Of the 397 outside the model, 247 do not compile on their own and 132 use a
 global the model has nothing for. The rest use a `letrec` of several
-functions or a type the model does not have. Nearly all of the 223 use a
-storage file or a value their test binds from C++. Of the 130, 45 use a
-compiled regular expression, and most of the others build an array by
-writing into it, which the model, having no assignment, cannot follow.
+functions or a type the model does not have, and one stops with an error
+when it is run, as it is meant to: it asks for an array of negative length.
+Nearly all of the 247 use a storage file or a value their test binds from
+C++. The 132 are spread thinly: regular expressions with capture groups,
+`int128`, bit vectors, `show`, and the functions that take records and
+variants apart by their types.
 
 The compiler writes a function for each type class instance member that an
 expression uses. The exporter makes its compiler with
@@ -219,10 +235,15 @@ The model is a superset in two ways: a row may repeat a label (the first
 wins), which Hobbes rejects, and `recCons` and `arrCons` accept any term as
 the tail, not only a literal.
 
+An array literal is built from the back: `[]` makes an empty array, and each
+element put in front makes a new array one longer. Hobbes makes the array
+once. Nothing can tell the two apart, because nothing holds a reference to
+the arrays made on the way.
+
 ## What is left out
 
-- **Mutation.** Assignment (`<-`) needs a store, and the theorems change shape
-  with one.
+- **Assignment to anything but an array element.** A record member can be
+  assigned to in Hobbes; the model's records are values and cannot be.
 - **Type inference.** The rules say which typings are valid, not how
   `typeinf.C` finds one. Unification and principal types are not modelled.
 - **Qualified types.** Type classes, functional dependencies, and every

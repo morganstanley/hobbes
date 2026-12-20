@@ -1,7 +1,7 @@
 /-
 The typing rules of the core calculus.
 
-`HasType Γ e T` says that term `e` has type `T` when its free variables have
+`HasType S Γ e T` says that term `e` has type `T` when its free variables have
 the types listed in `Γ`. There is exactly one rule for each term former, and
 no rule applies to more than one, so a derivation follows the shape of the
 term. The rules are the declarative reading of what `expTypeInfF` in
@@ -31,68 +31,77 @@ def shiftCtx : Ctx → Ctx
   | [] => []
   | A :: Γ => A.shift :: shiftCtx Γ
 
-inductive HasType : Ctx → Term → Ty → Prop
-  | var {Γ : Ctx} {x : Nat} {A : Ty} :
-      lookup Γ x = some A → HasType Γ (.var x) A
-  | lit {Γ : Ctx} {c : Const} : HasType Γ (.lit c) (.prim c.prim)
+inductive HasType : Ctx → Ctx → Term → Ty → Prop
+  | var {S Γ : Ctx} {x : Nat} {A : Ty} :
+      lookup Γ x = some A → HasType S Γ (.var x) A
+  | lit {S Γ : Ctx} {c : Const} : HasType S Γ (.lit c) (.prim c.prim)
   /-- A built-in operator takes and returns the primitive types of its signature. -/
-  | op1 {Γ : Ctx} {o : Op1} {a : Term} {p r : Prim} :
-      o.sig = some (p, r) → HasType Γ a (.prim p) → HasType Γ (.op1 o a) (.prim r)
-  | op2 {Γ : Ctx} {o : Op2} {a b : Term} {p r : Prim} :
-      o.sig = some (p, r) → HasType Γ a (.prim p) → HasType Γ b (.prim p) →
-      HasType Γ (.op2 o a b) (.prim r)
-  | ite {Γ : Ctx} {c t e : Term} {A : Ty} :
-      HasType Γ c (.prim .bool) → HasType Γ t A → HasType Γ e A → HasType Γ (.ite c t e) A
-  | lam {Γ : Ctx} {b : Term} {A B : Ty} :
-      HasType (A :: Γ) b B → HasType Γ (.lam b) (.fn A B)
+  | op1 {S Γ : Ctx} {o : Op1} {a : Term} {p r : Prim} :
+      o.sig = some (p, r) → HasType S Γ a (.prim p) → HasType S Γ (.op1 o a) (.prim r)
+  | op2 {S Γ : Ctx} {o : Op2} {a b : Term} {p r : Prim} :
+      o.sig = some (p, r) → HasType S Γ a (.prim p) → HasType S Γ b (.prim p) →
+      HasType S Γ (.op2 o a b) (.prim r)
+  | ite {S Γ : Ctx} {c t e : Term} {A : Ty} :
+      HasType S Γ c (.prim .bool) → HasType S Γ t A → HasType S Γ e A → HasType S Γ (.ite c t e) A
+  | lam {S Γ : Ctx} {b : Term} {A B : Ty} :
+      HasType S (A :: Γ) b B → HasType S Γ (.lam b) (.fn A B)
   /-- Inside its own body a recursive function has the type it is given. -/
-  | fixfn {Γ : Ctx} {b : Term} {A B : Ty} :
-      HasType (A :: .fn A B :: Γ) b B → HasType Γ (.fixfn b) (.fn A B)
-  | app {Γ : Ctx} {f a : Term} {A B : Ty} :
-      HasType Γ f (.fn A B) → HasType Γ a A → HasType Γ (.app f a) B
+  | fixfn {S Γ : Ctx} {b : Term} {A B : Ty} :
+      HasType S (A :: .fn A B :: Γ) b B → HasType S Γ (.fixfn b) (.fn A B)
+  | app {S Γ : Ctx} {f a : Term} {A B : Ty} :
+      HasType S Γ f (.fn A B) → HasType S Γ a A → HasType S Γ (.app f a) B
   /-- `let` does not generalise: the bound variable has one type in the body. -/
-  | let_ {Γ : Ctx} {e b : Term} {A B : Ty} :
-      HasType Γ e A → HasType (A :: Γ) b B → HasType Γ (.let_ e b) B
-  | recNil {Γ : Ctx} : HasType Γ .recNil (.record .rowNil)
-  | recCons {Γ : Ctx} {l : String} {e r : Term} {A R : Ty} :
-      HasType Γ e A → HasType Γ r (.record R) →
-      HasType Γ (.recCons l e r) (.record (.rowCons l A R))
-  | proj {Γ : Ctx} {e : Term} {l : String} {R A : Ty} :
-      HasType Γ e (.record R) → R.field? l = some A → HasType Γ (.proj e l) A
+  | let_ {S Γ : Ctx} {e b : Term} {A B : Ty} :
+      HasType S Γ e A → HasType S (A :: Γ) b B → HasType S Γ (.let_ e b) B
+  | recNil {S Γ : Ctx} : HasType S Γ .recNil (.record .rowNil)
+  | recCons {S Γ : Ctx} {l : String} {e r : Term} {A R : Ty} :
+      HasType S Γ e A → HasType S Γ r (.record R) →
+      HasType S Γ (.recCons l e r) (.record (.rowCons l A R))
+  | proj {S Γ : Ctx} {e : Term} {l : String} {R A : Ty} :
+      HasType S Γ e (.record R) → R.field? l = some A → HasType S Γ (.proj e l) A
   /-- A variant value has any variant type that gives its constructor its payload type. -/
-  | inj {Γ : Ctx} {l : String} {e : Term} {R A : Ty} :
-      HasType Γ e A → R.field? l = some A → HasType Γ (.inj l e) (.variant R)
+  | inj {S Γ : Ctx} {l : String} {e : Term} {R A : Ty} :
+      HasType S Γ e A → R.field? l = some A → HasType S Γ (.inj l e) (.variant R)
   /--
   The branch for `l` sees the payload; the fallback sees the same variant
   with `l` struck off.
   -/
-  | vcase {Γ : Ctx} {e : Term} {l : String} {b r : Term} {A R T : Ty} :
-      HasType Γ e (.variant (.rowCons l A R)) →
-      HasType (A :: Γ) b T → HasType (.variant R :: Γ) r T →
-      HasType Γ (.vcase e l b r) T
-  | absurd {Γ : Ctx} {e : Term} {T : Ty} :
-      HasType Γ e (.variant .rowNil) → HasType Γ (.absurd e) T
-  | arrNil {Γ : Ctx} {A : Ty} : HasType Γ .arrNil (.arr A)
-  | arrCons {Γ : Ctx} {e a : Term} {A : Ty} :
-      HasType Γ e A → HasType Γ a (.arr A) → HasType Γ (.arrCons e a) (.arr A)
-  | aidx {Γ : Ctx} {a i : Term} {A : Ty} :
-      HasType Γ a (.arr A) → HasType Γ i (.prim .long) → HasType Γ (.aidx a i) A
+  | vcase {S Γ : Ctx} {e : Term} {l : String} {b r : Term} {A R T : Ty} :
+      HasType S Γ e (.variant (.rowCons l A R)) →
+      HasType S (A :: Γ) b T → HasType S (.variant R :: Γ) r T →
+      HasType S Γ (.vcase e l b r) T
+  | absurd {S Γ : Ctx} {e : Term} {T : Ty} :
+      HasType S Γ e (.variant .rowNil) → HasType S Γ (.absurd e) T
+  | arrNil {S Γ : Ctx} {A : Ty} : HasType S Γ .arrNil (.arr A)
+  | arrCons {S Γ : Ctx} {e a : Term} {A : Ty} :
+      HasType S Γ e A → HasType S Γ a (.arr A) → HasType S Γ (.arrCons e a) (.arr A)
+  | aidx {S Γ : Ctx} {a i : Term} {A : Ty} :
+      HasType S Γ a (.arr A) → HasType S Γ i (.prim .long) → HasType S Γ (.aidx a i) A
   /-- An array's length is a `long`, whatever its elements are. -/
-  | alen {Γ : Ctx} {a : Term} {A : Ty} :
-      HasType Γ a (.arr A) → HasType Γ (.alen a) (.prim .long)
-  | roll {Γ : Ctx} {e : Term} {T : Ty} :
-      HasType Γ e (T.subst0 (.mu T)) → HasType Γ (.roll e) (.mu T)
-  | unroll {Γ : Ctx} {e : Term} {T : Ty} :
-      HasType Γ e (.mu T) → HasType Γ (.unroll e) (T.subst0 (.mu T))
+  | alen {S Γ : Ctx} {a : Term} {A : Ty} :
+      HasType S Γ a (.arr A) → HasType S Γ (.alen a) (.prim .long)
+  /-- A new array can be of any element type; nothing is in it yet. -/
+  | anew {S Γ : Ctx} {n : Term} {A : Ty} :
+      HasType S Γ n (.prim .long) → HasType S Γ (.anew n) (.arr A)
+  | aset {S Γ : Ctx} {a i v : Term} {A : Ty} :
+      HasType S Γ a (.arr A) → HasType S Γ i (.prim .long) → HasType S Γ v A →
+      HasType S Γ (.aset a i v) (.prim .unit)
+  /-- The store typing `S` gives the element type of the array at each address. -/
+  | loc {S Γ : Ctx} {l : Nat} {A : Ty} :
+      lookup S l = some A → HasType S Γ (.loc l) (.arr A)
+  | roll {S Γ : Ctx} {e : Term} {T : Ty} :
+      HasType S Γ e (T.subst0 (.mu T)) → HasType S Γ (.roll e) (.mu T)
+  | unroll {S Γ : Ctx} {e : Term} {T : Ty} :
+      HasType S Γ e (.mu T) → HasType S Γ (.unroll e) (T.subst0 (.mu T))
   /-- `W` is the hidden witness type. -/
-  | pack {Γ : Ctx} {e : Term} {T W : Ty} :
-      HasType Γ e (T.subst0 W) → HasType Γ (.pack e) (.ex T)
+  | pack {S Γ : Ctx} {e : Term} {T W : Ty} :
+      HasType S Γ e (T.subst0 W) → HasType S Γ (.pack e) (.ex T)
   /--
   The body is checked with the witness as a fresh type variable, which the
   result type `B` cannot mention.
   -/
-  | unpack {Γ : Ctx} {e b : Term} {T B : Ty} :
-      HasType Γ e (.ex T) → HasType (T :: shiftCtx Γ) b B.shift →
-      HasType Γ (.unpack e b) B
+  | unpack {S Γ : Ctx} {e b : Term} {T B : Ty} :
+      HasType S Γ e (.ex T) → HasType (shiftCtx S) (T :: shiftCtx Γ) b B.shift →
+      HasType S Γ (.unpack e b) B
 
 end HobbesCore

@@ -317,6 +317,13 @@ inductive Term where
   | aidx (a i : Term)
   /-- The number of elements of an array. -/
   | alen (a : Term)
+  /-- A new array of `n` elements, none of them written yet. -/
+  | anew (n : Term)
+  /-- Write `v` as element `i` of the array `a`. -/
+  | aset (a i v : Term)
+  /-- The array at address `l` of the store. No program is written with one;
+  they appear as a program runs. -/
+  | loc (l : Nat)
   | roll (e : Term)
   | unroll (e : Term)
   | pack (e : Term)
@@ -344,6 +351,9 @@ def Term.rename : Term → (Nat → Nat) → Term
   | .arrCons e a, ξ => .arrCons (e.rename ξ) (a.rename ξ)
   | .aidx a i, ξ => .aidx (a.rename ξ) (i.rename ξ)
   | .alen a, ξ => .alen (a.rename ξ)
+  | .anew n, ξ => .anew (n.rename ξ)
+  | .aset a i v, ξ => .aset (a.rename ξ) (i.rename ξ) (v.rename ξ)
+  | .loc l, _ => .loc l
   | .roll e, ξ => .roll (e.rename ξ)
   | .unroll e, ξ => .unroll (e.rename ξ)
   | .pack e, ξ => .pack (e.rename ξ)
@@ -375,6 +385,9 @@ def Term.subst : Term → (Nat → Term) → Term
   | .arrCons e a, σ => .arrCons (e.subst σ) (a.subst σ)
   | .aidx a i, σ => .aidx (a.subst σ) (i.subst σ)
   | .alen a, σ => .alen (a.subst σ)
+  | .anew n, σ => .anew (n.subst σ)
+  | .aset a i v, σ => .aset (a.subst σ) (i.subst σ) (v.subst σ)
+  | .loc l, _ => .loc l
   | .roll e, σ => .roll (e.subst σ)
   | .unroll e, σ => .unroll (e.subst σ)
   | .pack e, σ => .pack (e.subst σ)
