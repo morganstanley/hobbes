@@ -74,9 +74,9 @@ theorem HasType.tsubst {Γ : Ctx} {e : Term} {T : Ty} (h : HasType Γ e T) :
     ∀ (σ : Nat → Ty), HasType (substCtx σ Γ) e (T.subst σ) := by
   induction h with
   | var hx => intro σ; exact .var (lookup_substCtx σ _ _ _ hx)
-  | unit => intro σ; exact .unit
-  | bool => intro σ; exact .bool
-  | long => intro σ; exact .long
+  | lit => intro σ; exact .lit
+  | op1 hs _ ih => intro σ; exact .op1 hs (ih σ)
+  | op2 hs _ _ iha ihb => intro σ; exact .op2 hs (iha σ) (ihb σ)
   | ite _ _ _ ihc iht ihe => intro σ; exact .ite (ihc σ) (iht σ) (ihe σ)
   | lam _ ih => intro σ; exact .lam (ih σ)
   | fixfn _ ih => intro σ; exact .fixfn (ih σ)
@@ -146,9 +146,9 @@ theorem HasType.rename {Γ : Ctx} {e : Term} {T : Ty} (h : HasType Γ e T) :
       HasType Δ (e.rename ξ) T := by
   induction h with
   | var hx => intro Δ ξ hξ; exact .var (hξ _ _ hx)
-  | unit => intro Δ ξ hξ; exact .unit
-  | bool => intro Δ ξ hξ; exact .bool
-  | long => intro Δ ξ hξ; exact .long
+  | lit => intro Δ ξ hξ; exact .lit
+  | op1 hs _ ih => intro Δ ξ hξ; exact .op1 hs (ih ξ hξ)
+  | op2 hs _ _ iha ihb => intro Δ ξ hξ; exact .op2 hs (iha ξ hξ) (ihb ξ hξ)
   | ite _ _ _ ihc iht ihe => intro Δ ξ hξ; exact .ite (ihc ξ hξ) (iht ξ hξ) (ihe ξ hξ)
   | lam _ ih => intro Δ ξ hξ; exact .lam (ih (upRen ξ) (ren_cons _ hξ))
   | fixfn _ ih =>
@@ -201,9 +201,9 @@ theorem HasType.subst {Γ : Ctx} {e : Term} {T : Ty} (h : HasType Γ e T) :
       HasType Δ (e.subst σ) T := by
   induction h with
   | var hx => intro Δ σ hσ; exact hσ _ _ hx
-  | unit => intro Δ σ hσ; exact .unit
-  | bool => intro Δ σ hσ; exact .bool
-  | long => intro Δ σ hσ; exact .long
+  | lit => intro Δ σ hσ; exact .lit
+  | op1 hs _ ih => intro Δ σ hσ; exact .op1 hs (ih σ hσ)
+  | op2 hs _ _ iha ihb => intro Δ σ hσ; exact .op2 hs (iha σ hσ) (ihb σ hσ)
   | ite _ _ _ ihc iht ihe => intro Δ σ hσ; exact .ite (ihc σ hσ) (iht σ hσ) (ihe σ hσ)
   | lam _ ih => intro Δ σ hσ; exact .lam (ih (upTm σ) (sub_cons _ hσ))
   | fixfn _ ih =>
@@ -302,17 +302,53 @@ theorem pack_inv {Γ : Ctx} {e : Term} {T : Ty} (h : HasType Γ (.pack e) (.ex T
 
 /-! ## The shape of a value follows from its type -/
 
-theorem canon_bool {Γ : Ctx} {v : Term} (hv : Value v) (ht : HasType Γ v .bool) :
-    ∃ b, v = .bool b := by
+theorem lit_inv {Γ : Ctx} {c : Const} {T : Ty} (h : HasType Γ (.lit c) T) :
+    T = .prim c.prim := by
+  cases h with
+  | lit => rfl
+
+/-- A value of primitive type is a constant of that type. -/
+theorem canon_prim {Γ : Ctx} {v : Term} {p : Prim} (hv : Value v)
+    (ht : HasType Γ v (.prim p)) : ∃ c, v = .lit c ∧ c.prim = p := by
   cases hv with
-  | bool => exact ⟨_, rfl⟩
+  | lit =>
+    have h := lit_inv ht
+    injection h with h
+    exact ⟨_, rfl, h.symm⟩
   | _ => cases ht
 
-theorem canon_long {Γ : Ctx} {v : Term} (hv : Value v) (ht : HasType Γ v .long) :
-    ∃ n, v = .long n := by
-  cases hv with
-  | long => exact ⟨_, rfl⟩
-  | _ => cases ht
+theorem canon_bool {Γ : Ctx} {v : Term} (hv : Value v) (ht : HasType Γ v (.prim .bool)) :
+    ∃ b, v = .lit (.bool b) := by
+  obtain ⟨c, rfl, hc⟩ := canon_prim hv ht
+  cases c <;> first | exact ⟨_, rfl⟩ | cases hc
+
+theorem canon_long {Γ : Ctx} {v : Term} (hv : Value v) (ht : HasType Γ v (.prim .long)) :
+    ∃ n, v = .lit (.long n) := by
+  obtain ⟨c, rfl, hc⟩ := canon_prim hv ht
+  cases c <;> first | exact ⟨_, rfl⟩ | cases hc
+
+/-! ## Operators compute on constants of their argument types -/
+
+theorem Op1.eval_total {o : Op1} {p r : Prim} {c : Const} (hs : o.sig = some (p, r))
+    (hc : c.prim = p) : ∃ c', o.eval c = some c' ∧ c'.prim = r := by
+  subst hc
+  cases o with
+  | neg q => cases q <;> cases c <;> simp_all [Op1.sig, Op1.eval, Const.prim]
+  | not => cases c <;> simp_all [Op1.sig, Op1.eval, Const.prim]
+  | conv k =>
+    cases k <;> cases c <;> simp_all [Op1.sig, Op1.eval, Conv.sig, Conv.eval, Const.prim]
+
+theorem Op2.eval_total {o : Op2} {p r : Prim} {c1 c2 : Const} (hs : o.sig = some (p, r))
+    (h1 : c1.prim = p) (h2 : c2.prim = p) :
+    ∃ c', o.eval c1 c2 = some c' ∧ c'.prim = r := by
+  subst h1
+  -- the two constants are of the same type, which leaves one case for each type
+  cases c1 <;> cases c2 <;> simp [Const.prim] at h2 <;> cases o with
+  | arith k q =>
+    cases k <;> cases q <;>
+      simp_all [Op2.sig, Op2.eval, Arith.int, Prim.isArith, Const.prim]
+  | cmp k q =>
+    cases q <;> simp_all [Op2.sig, Op2.eval, Prim.isArith, Const.prim]
 
 theorem canon_fn {Γ : Ctx} {v : Term} {A B : Ty} (hv : Value v)
     (ht : HasType Γ v (.fn A B)) : (∃ b, v = .lam b) ∨ (∃ b, v = .fixfn b) := by
@@ -371,16 +407,15 @@ theorem no_empty_variant {Γ : Ctx} {v : Term} (hv : Value v)
 
 /-- Reading an array value at an integer value either works or is out of bounds. -/
 theorem aidx_step {Γ : Ctx} {a i : Term} {A : Ty} (hva : Value a) (hvi : Value i)
-    (hta : HasType Γ a (.arr A)) (hti : HasType Γ i .long) :
+    (hta : HasType Γ a (.arr A)) (hti : HasType Γ i (.prim .long)) :
     (∃ e', Step (.aidx a i) e') ∨ OutOfBounds (.aidx a i) := by
   obtain ⟨n, rfl⟩ := canon_long hvi hti
   cases hva with
   | arrNil => exact .inr .nil
   | arrCons hv1 hv2 =>
-    by_cases h0 : n = 0
-    · subst h0
-      exact .inl ⟨_, .idxHere hv1 hv2⟩
-    · by_cases hneg : n < 0
+    by_cases h0 : n.toInt = 0
+    · exact .inl ⟨_, .idxHere h0 hv1 hv2⟩
+    · by_cases hneg : n.toInt < 0
       · exact .inr (.neg hneg hv1 hv2)
       · exact .inl ⟨_, .idxThere (by omega) hv1 hv2⟩
   | _ => cases hta
@@ -391,9 +426,27 @@ theorem progress_aux {Γ : Ctx} {e : Term} {T : Ty} (ht : HasType Γ e T) :
     Γ = [] → Value e ∨ (∃ e', Step e e') ∨ OutOfBounds e := by
   induction ht with
   | var hx => intro hΓ; subst hΓ; exact (lookup_nil hx).elim
-  | unit => intro _; exact .inl .unit
-  | bool => intro _; exact .inl .bool
-  | long => intro _; exact .inl .long
+  | lit => intro _; exact .inl .lit
+  | op1 hsig ha ih =>
+    intro hΓ
+    rcases ih hΓ with hv | ⟨_, hs⟩ | hb
+    · obtain ⟨c, rfl, hc⟩ := canon_prim hv ha
+      obtain ⟨_, he, _⟩ := Op1.eval_total hsig hc
+      exact .inr (.inl ⟨_, .op1Eval he⟩)
+    · exact .inr (.inl ⟨_, .op1 hs⟩)
+    · exact .inr (.inr (.op1 hb))
+  | op2 hsig ha hb iha ihb =>
+    intro hΓ
+    rcases iha hΓ with hva | ⟨_, hs⟩ | ho
+    · rcases ihb hΓ with hvb | ⟨_, hs⟩ | ho
+      · obtain ⟨c1, rfl, hc1⟩ := canon_prim hva ha
+        obtain ⟨c2, rfl, hc2⟩ := canon_prim hvb hb
+        obtain ⟨_, he, _⟩ := Op2.eval_total hsig hc1 hc2
+        exact .inr (.inl ⟨_, .op2Eval he⟩)
+      · exact .inr (.inl ⟨_, .op2R hva hs⟩)
+      · exact .inr (.inr (.op2R hva ho))
+    · exact .inr (.inl ⟨_, .op2L hs⟩)
+    · exact .inr (.inr (.op2L ho))
   | ite hc _ _ ihc _ _ =>
     intro hΓ
     rcases ihc hΓ with hv | ⟨_, hs⟩ | hb
@@ -518,6 +571,42 @@ theorem progress {e : Term} {T : Ty} (ht : HasType [] e T) :
 theorem preservation {e e' : Term} (hs : Step e e') :
     ∀ {Γ : Ctx} {T : Ty}, HasType Γ e T → HasType Γ e' T := by
   induction hs with
+  | op1Eval he =>
+    intro Γ T ht
+    cases ht with
+    | op1 hsig ha =>
+      have h := lit_inv ha
+      injection h with h
+      obtain ⟨c'', he', hr⟩ := Op1.eval_total hsig h.symm
+      rw [he] at he'
+      cases he'
+      rw [← hr]
+      exact .lit
+  | op2Eval he =>
+    intro Γ T ht
+    cases ht with
+    | op2 hsig ha hb =>
+      have h1 := lit_inv ha
+      have h2 := lit_inv hb
+      injection h1 with h1
+      injection h2 with h2
+      obtain ⟨c'', he', hr⟩ := Op2.eval_total hsig h1.symm h2.symm
+      rw [he] at he'
+      cases he'
+      rw [← hr]
+      exact .lit
+  | op1 _ ih =>
+    intro Γ T ht
+    cases ht with
+    | op1 hsig ha => exact .op1 hsig (ih ha)
+  | op2L _ ih =>
+    intro Γ T ht
+    cases ht with
+    | op2 hsig ha hb => exact .op2 hsig (ih ha) hb
+  | op2R _ _ ih =>
+    intro Γ T ht
+    cases ht with
+    | op2 hsig ha hb => exact .op2 hsig ha (ih hb)
   | iteTrue =>
     intro Γ T ht
     cases ht with
@@ -575,7 +664,7 @@ theorem preservation {e e' : Term} (hs : Step e e') :
   | idxThere _ _ _ =>
     intro Γ T ht
     cases ht with
-    | aidx h _ => exact .aidx (arrCons_inv h).2 .long
+    | aidx h _ => exact .aidx (arrCons_inv h).2 .lit
   | unrollRoll _ =>
     intro Γ T ht
     cases ht with

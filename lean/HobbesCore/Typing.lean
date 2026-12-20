@@ -34,11 +34,15 @@ def shiftCtx : Ctx → Ctx
 inductive HasType : Ctx → Term → Ty → Prop
   | var {Γ : Ctx} {x : Nat} {A : Ty} :
       lookup Γ x = some A → HasType Γ (.var x) A
-  | unit {Γ : Ctx} : HasType Γ .unit .unit
-  | bool {Γ : Ctx} {b : Bool} : HasType Γ (.bool b) .bool
-  | long {Γ : Ctx} {n : Int} : HasType Γ (.long n) .long
+  | lit {Γ : Ctx} {c : Const} : HasType Γ (.lit c) (.prim c.prim)
+  /-- A built-in operator takes and returns the primitive types of its signature. -/
+  | op1 {Γ : Ctx} {o : Op1} {a : Term} {p r : Prim} :
+      o.sig = some (p, r) → HasType Γ a (.prim p) → HasType Γ (.op1 o a) (.prim r)
+  | op2 {Γ : Ctx} {o : Op2} {a b : Term} {p r : Prim} :
+      o.sig = some (p, r) → HasType Γ a (.prim p) → HasType Γ b (.prim p) →
+      HasType Γ (.op2 o a b) (.prim r)
   | ite {Γ : Ctx} {c t e : Term} {A : Ty} :
-      HasType Γ c .bool → HasType Γ t A → HasType Γ e A → HasType Γ (.ite c t e) A
+      HasType Γ c (.prim .bool) → HasType Γ t A → HasType Γ e A → HasType Γ (.ite c t e) A
   | lam {Γ : Ctx} {b : Term} {A B : Ty} :
       HasType (A :: Γ) b B → HasType Γ (.lam b) (.fn A B)
   /-- Inside its own body a recursive function has the type it is given. -/
@@ -72,7 +76,7 @@ inductive HasType : Ctx → Term → Ty → Prop
   | arrCons {Γ : Ctx} {e a : Term} {A : Ty} :
       HasType Γ e A → HasType Γ a (.arr A) → HasType Γ (.arrCons e a) (.arr A)
   | aidx {Γ : Ctx} {a i : Term} {A : Ty} :
-      HasType Γ a (.arr A) → HasType Γ i .long → HasType Γ (.aidx a i) A
+      HasType Γ a (.arr A) → HasType Γ i (.prim .long) → HasType Γ (.aidx a i) A
   | roll {Γ : Ctx} {e : Term} {T : Ty} :
       HasType Γ e (T.subst0 (.mu T)) → HasType Γ (.roll e) (.mu T)
   | unroll {Γ : Ctx} {e : Term} {T : Ty} :

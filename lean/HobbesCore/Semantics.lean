@@ -11,9 +11,7 @@ namespace HobbesCore
 
 /-- Fully evaluated terms. -/
 inductive Value : Term → Prop
-  | unit : Value .unit
-  | bool {b : Bool} : Value (.bool b)
-  | long {n : Int} : Value (.long n)
+  | lit {c : Const} : Value (.lit c)
   | lam {b : Term} : Value (.lam b)
   | fixfn {b : Term} : Value (.fixfn b)
   | recNil : Value .recNil
@@ -27,8 +25,12 @@ inductive Value : Term → Prop
 /-- `Step e e'`: `e` evaluates to `e'` in one step. -/
 inductive Step : Term → Term → Prop
   -- computation
-  | iteTrue {t e : Term} : Step (.ite (.bool true) t e) t
-  | iteFalse {t e : Term} : Step (.ite (.bool false) t e) e
+  | op1Eval {o : Op1} {c c' : Const} :
+      o.eval c = some c' → Step (.op1 o (.lit c)) (.lit c')
+  | op2Eval {o : Op2} {c1 c2 c' : Const} :
+      o.eval c1 c2 = some c' → Step (.op2 o (.lit c1) (.lit c2)) (.lit c')
+  | iteTrue {t e : Term} : Step (.ite (.lit (.bool true)) t e) t
+  | iteFalse {t e : Term} : Step (.ite (.lit (.bool false)) t e) e
   | beta {b v : Term} : Value v → Step (.app (.lam b) v) (b.subst0 v)
   | betaFix {b v : Term} :
       Value v → Step (.app (.fixfn b) v) (b.subst (instTm2 v (.fixfn b)))
@@ -41,14 +43,18 @@ inductive Step : Term → Term → Prop
       Value v → Step (.vcase (.inj l v) l b r) (b.subst0 v)
   | caseThere {l l' : String} {v b r : Term} :
       l' ≠ l → Value v → Step (.vcase (.inj l' v) l b r) (r.subst0 (.inj l' v))
-  | idxHere {v a : Term} :
-      Value v → Value a → Step (.aidx (.arrCons v a) (.long 0)) v
-  | idxThere {n : Int} {v a : Term} :
-      0 < n → Value v → Value a →
-      Step (.aidx (.arrCons v a) (.long n)) (.aidx a (.long (n - 1)))
+  | idxHere {n : Int64} {v a : Term} :
+      n.toInt = 0 → Value v → Value a → Step (.aidx (.arrCons v a) (.lit (.long n))) v
+  | idxThere {n : Int64} {v a : Term} :
+      0 < n.toInt → Value v → Value a →
+      Step (.aidx (.arrCons v a) (.lit (.long n))) (.aidx a (.lit (.long (n - 1))))
   | unrollRoll {v : Term} : Value v → Step (.unroll (.roll v)) v
   | unpackPack {v b : Term} : Value v → Step (.unpack (.pack v) b) (b.subst0 v)
   -- evaluation inside a term
+  | op1 {o : Op1} {a a' : Term} : Step a a' → Step (.op1 o a) (.op1 o a')
+  | op2L {o : Op2} {a a' b : Term} : Step a a' → Step (.op2 o a b) (.op2 o a' b)
+  | op2R {o : Op2} {a b b' : Term} :
+      Value a → Step b b' → Step (.op2 o a b) (.op2 o a b')
   | ite {c c' t e : Term} : Step c c' → Step (.ite c t e) (.ite c' t e)
   | appL {f f' a : Term} : Step f f' → Step (.app f a) (.app f' a)
   | appR {f a a' : Term} : Value f → Step a a' → Step (.app f a) (.app f a')
@@ -85,9 +91,13 @@ it out. The first two rules are the failing reads; the rest find one at the
 position that evaluates next.
 -/
 inductive OutOfBounds : Term → Prop
-  | nil {n : Int} : OutOfBounds (.aidx .arrNil (.long n))
-  | neg {n : Int} {v a : Term} :
-      n < 0 → Value v → Value a → OutOfBounds (.aidx (.arrCons v a) (.long n))
+  | nil {n : Int64} : OutOfBounds (.aidx .arrNil (.lit (.long n)))
+  | neg {n : Int64} {v a : Term} :
+      n.toInt < 0 → Value v → Value a →
+      OutOfBounds (.aidx (.arrCons v a) (.lit (.long n)))
+  | op1 {o : Op1} {a : Term} : OutOfBounds a → OutOfBounds (.op1 o a)
+  | op2L {o : Op2} {a b : Term} : OutOfBounds a → OutOfBounds (.op2 o a b)
+  | op2R {o : Op2} {a b : Term} : Value a → OutOfBounds b → OutOfBounds (.op2 o a b)
   | ite {c t e : Term} : OutOfBounds c → OutOfBounds (.ite c t e)
   | appL {f a : Term} : OutOfBounds f → OutOfBounds (.app f a)
   | appR {f a : Term} : Value f → OutOfBounds a → OutOfBounds (.app f a)

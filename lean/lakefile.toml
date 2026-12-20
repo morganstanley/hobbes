@@ -3,3 +3,9 @@ defaultTargets = ["HobbesCore"]
 
 [[lean_lib]]
 name = "HobbesCore"
+
+# checks the compiler's view of its test expressions against the model
+# (see difftest.sh)
+[[lean_exe]]
+name = "difftest"
+root = "DiffTest"

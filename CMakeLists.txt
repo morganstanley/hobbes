@@ -265,6 +265,10 @@ if(BUILD_TESTING)
   if(NOT HOBBES_FILESYSTEM_IN_LIBSTDCXX)
     target_link_libraries(hobbes-test PRIVATE stdc++fs)
   endif()
+  # writes the tests' expressions, as the compiler types them, for the Lean
+  # model in lean/ to check (lean/difftest.sh); not part of a normal build
+  add_executable(hobbes-lean-export EXCLUDE_FROM_ALL lean/difftest/export.C)
+  target_link_libraries(hobbes-lean-export PRIVATE hobbes)
   # One ctest test per test group, each in a process of its own, rather than one
   # test that runs every group in a single process.
   #

@@ -1,0 +1,16 @@
+# Expressions the compiler accepts and the model's typing rules reject.
+#
+# lean/difftest.sh checks that each of these still differs. One that stops
+# differing has been fixed in the compiler, or the model has changed, and
+# either way it comes off this list. Each entry is written the way the tests
+# write an expression, which is the form hobbes-lean-export reads.
+
+# An unpack does not keep the hidden types of different packages apart.
+#
+# The compiler types the variable an unpack binds by putting one fixed stand-in
+# type where the hidden type goes (unpackedType in lib/hobbes/lang/type.C), so
+# two unpacked packages appear to hide the same type. Here `a` is a closure
+# whose environment holds an int and `b` one whose environment holds a long,
+# and a's code is applied to b's environment. The model's `unpack` rule gives
+# each package a fresh type variable and rejects this.
+compileFn<int()>("unpack a = ((\\x.\\y.x+y)(10)) in (unpack b = ((\\x.\\y.x*2L+(y::long))(7L)) in (a.0(b.1, 5)))")

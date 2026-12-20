@@ -10,6 +10,178 @@ and `ex` (existential types, written `exists x.T`). Terms bind a variable in
 -/
 namespace HobbesCore
 
+/-! ## Primitive types, constants and operators -/
+
+/-- The primitive types. `int128` is left out: Lean has no matching machine type. -/
+inductive Prim where
+  | unit | bool | char | byte | short | int | long | float | double
+  deriving DecidableEq, Repr
+
+/--
+Constants of the primitive types, at the width Hobbes stores them. `char` and
+`byte` are both eight bits and compare as unsigned numbers.
+-/
+inductive Const where
+  | unit
+  | bool (b : Bool)
+  | char (c : UInt8)
+  | byte (b : UInt8)
+  | short (n : Int16)
+  | int (n : Int32)
+  | long (n : Int64)
+  | float (x : Float32)
+  | double (x : Float)
+
+/-- The type of a constant. -/
+def Const.prim : Const → Prim
+  | .unit => .unit
+  | .bool _ => .bool
+  | .char _ => .char
+  | .byte _ => .byte
+  | .short _ => .short
+  | .int _ => .int
+  | .long _ => .long
+  | .float _ => .float
+  | .double _ => .double
+
+/-- Arithmetic. Division is modelled for `float` and `double` only: dividing an
+integer by zero is undefined in Hobbes, and the model has no rule for it. -/
+inductive Arith where
+  | add | sub | mul | div
+  deriving DecidableEq, Repr
+
+inductive Cmp where
+  | eq | neq | lt | lte | gt | gte
+  deriving DecidableEq, Repr
+
+/-- The built-in conversions, under the names Hobbes binds them to. -/
+inductive Conv where
+  | b2i | b2l | i2d | i2f | i2l | l2d | l2f | s2i | f2d | tl2i | ti2s | ti2b | tl2b
+  deriving DecidableEq, Repr
+
+/-- Operators of one argument. -/
+inductive Op1 where
+  | neg (p : Prim)
+  | not
+  | conv (c : Conv)
+  deriving DecidableEq, Repr
+
+/-- Operators of two arguments, both of primitive type `p`. -/
+inductive Op2 where
+  | arith (o : Arith) (p : Prim)
+  | cmp (o : Cmp) (p : Prim)
+  deriving DecidableEq, Repr
+
+/-- The primitive types that have arithmetic and comparison. -/
+def Prim.isArith : Prim → Bool
+  | .unit | .bool => false
+  | _ => true
+
+def Conv.sig : Conv → Prim × Prim
+  | .b2i => (.byte, .int)
+  | .b2l => (.byte, .long)
+  | .i2d => (.int, .double)
+  | .i2f => (.int, .float)
+  | .i2l => (.int, .long)
+  | .l2d => (.long, .double)
+  | .l2f => (.long, .float)
+  | .s2i => (.short, .int)
+  | .f2d => (.float, .double)
+  | .tl2i => (.long, .int)
+  | .ti2s => (.int, .short)
+  | .ti2b => (.int, .byte)
+  | .tl2b => (.long, .byte)
+
+/-- The argument and result types of an operator, if it exists at its type. -/
+def Op1.sig : Op1 → Option (Prim × Prim)
+  | .neg .short => some (.short, .short)
+  | .neg .int => some (.int, .int)
+  | .neg .long => some (.long, .long)
+  | .neg .float => some (.float, .float)
+  | .neg .double => some (.double, .double)
+  | .neg _ => none
+  | .not => some (.bool, .bool)
+  | .conv c => some c.sig
+
+/-- The type of both arguments and the result type, if the operator exists at its type. -/
+def Op2.sig : Op2 → Option (Prim × Prim)
+  | .arith .div .float => some (.float, .float)
+  | .arith .div .double => some (.double, .double)
+  | .arith .div _ => none
+  | .arith _ p => if p.isArith then some (p, p) else none
+  | .cmp _ p => if p.isArith then some (p, .bool) else none
+
+/-- Integer arithmetic, which wraps around. -/
+def Arith.int {α : Type} [Add α] [Sub α] [Mul α] : Arith → α → α → Option α
+  | .add, a, b => some (a + b)
+  | .sub, a, b => some (a - b)
+  | .mul, a, b => some (a * b)
+  | .div, _, _ => none
+
+/-- Floating point arithmetic. -/
+def Arith.flt {α : Type} [Add α] [Sub α] [Mul α] [Div α] : Arith → α → α → α
+  | .add, a, b => a + b
+  | .sub, a, b => a - b
+  | .mul, a, b => a * b
+  | .div, a, b => a / b
+
+/--
+Comparison. Every case is built from `<` and `==` so that the floating point
+ones are the ordered comparisons Hobbes compiles to: all of them, `neq`
+included, are false when either side is not a number.
+-/
+def Cmp.app {α : Type} [BEq α] [LT α] [∀ a b : α, Decidable (a < b)] : Cmp → α → α → Bool
+  | .eq, a, b => a == b
+  | .neq, a, b => decide (a < b) || decide (b < a)
+  | .lt, a, b => decide (a < b)
+  | .lte, a, b => decide (a < b) || a == b
+  | .gt, a, b => decide (b < a)
+  | .gte, a, b => decide (b < a) || a == b
+
+def Conv.eval : Conv → Const → Option Const
+  | .b2i, .byte a => some (.int (Int32.ofNat a.toNat))
+  | .b2l, .byte a => some (.long (Int64.ofNat a.toNat))
+  | .i2d, .int a => some (.double (Float.ofInt a.toInt))
+  | .i2f, .int a => some (.float (Float32.ofInt a.toInt))
+  | .i2l, .int a => some (.long a.toInt64)
+  | .l2d, .long a => some (.double (Float.ofInt a.toInt))
+  | .l2f, .long a => some (.float (Float32.ofInt a.toInt))
+  | .s2i, .short a => some (.int a.toInt32)
+  | .f2d, .float a => some (.double a.toFloat)
+  | .tl2i, .long a => some (.int a.toInt32)
+  | .ti2s, .int a => some (.short a.toInt16)
+  | .ti2b, .int a => some (.byte a.toInt8.toUInt8)
+  | .tl2b, .long a => some (.byte a.toInt8.toUInt8)
+  | _, _ => none
+
+/-- What an operator computes from a constant; `none` when the constant is of the wrong type. -/
+def Op1.eval : Op1 → Const → Option Const
+  | .neg _, .short a => some (.short (-a))
+  | .neg _, .int a => some (.int (-a))
+  | .neg _, .long a => some (.long (-a))
+  | .neg _, .float a => some (.float (-a))
+  | .neg _, .double a => some (.double (-a))
+  | .not, .bool a => some (.bool (!a))
+  | .conv c, a => c.eval a
+  | _, _ => none
+
+def Op2.eval : Op2 → Const → Const → Option Const
+  | .arith o _, .char a, .char b => (o.int a b).map .char
+  | .arith o _, .byte a, .byte b => (o.int a b).map .byte
+  | .arith o _, .short a, .short b => (o.int a b).map .short
+  | .arith o _, .int a, .int b => (o.int a b).map .int
+  | .arith o _, .long a, .long b => (o.int a b).map .long
+  | .arith o _, .float a, .float b => some (.float (o.flt a b))
+  | .arith o _, .double a, .double b => some (.double (o.flt a b))
+  | .cmp o _, .char a, .char b => some (.bool (o.app a b))
+  | .cmp o _, .byte a, .byte b => some (.bool (o.app a b))
+  | .cmp o _, .short a, .short b => some (.bool (o.app a b))
+  | .cmp o _, .int a, .int b => some (.bool (o.app a b))
+  | .cmp o _, .long a, .long b => some (.bool (o.app a b))
+  | .cmp o _, .float a, .float b => some (.bool (o.app a b))
+  | .cmp o _, .double a, .double b => some (.bool (o.app a b))
+  | _, _, _ => none
+
 /-! ## Types -/
 
 /--
@@ -17,12 +189,12 @@ Types of the core calculus.
 
 Rows (`rowNil`, `rowCons`) are the member lists of record and variant types.
 They share this one inductive with ordinary types so that plain structural
-induction covers both; nothing stops `record unit` from being written, but no
-term has such a type other than through a rule that would equally accept a
-well-formed row, so the junk is harmless.
+induction covers both; nothing stops `record (prim unit)` from being written,
+but no term has such a type other than through a rule that would equally
+accept a well-formed row, so the junk is harmless.
 -/
 inductive Ty where
-  | unit | bool | long
+  | prim (p : Prim)
   | var (n : Nat)
   | fn (a b : Ty)
   | arr (t : Ty)
@@ -32,6 +204,7 @@ inductive Ty where
   | variant (r : Ty)
   | mu (t : Ty)
   | ex (t : Ty)
+  deriving DecidableEq, Repr
 
 /-- Lift a renaming under one binder. -/
 def upRen (ξ : Nat → Nat) : Nat → Nat
@@ -40,9 +213,7 @@ def upRen (ξ : Nat → Nat) : Nat → Nat
 
 /-- Rename the free type variables of a type. -/
 def Ty.rename : Ty → (Nat → Nat) → Ty
-  | .unit, _ => .unit
-  | .bool, _ => .bool
-  | .long, _ => .long
+  | .prim p, _ => .prim p
   | .var n, ξ => .var (ξ n)
   | .fn a b, ξ => .fn (a.rename ξ) (b.rename ξ)
   | .arr t, ξ => .arr (t.rename ξ)
@@ -63,9 +234,7 @@ def upTy (σ : Nat → Ty) : Nat → Ty
 
 /-- Apply a substitution to the free type variables of a type. -/
 def Ty.subst : Ty → (Nat → Ty) → Ty
-  | .unit, _ => .unit
-  | .bool, _ => .bool
-  | .long, _ => .long
+  | .prim p, _ => .prim p
   | .var n, σ => σ n
   | .fn a b, σ => .fn (a.subst σ) (b.subst σ)
   | .arr t, σ => .arr (t.subst σ)
@@ -106,9 +275,11 @@ members are nestings of these.
 -/
 inductive Term where
   | var (x : Nat)
-  | unit
-  | bool (b : Bool)
-  | long (n : Int)
+  /-- A constant. -/
+  | lit (c : Const)
+  /-- A built-in operator applied to its argument. -/
+  | op1 (o : Op1) (a : Term)
+  | op2 (o : Op2) (a b : Term)
   /-- `if c then t else e`. -/
   | ite (c t e : Term)
   /-- `\x.b`. -/
@@ -148,9 +319,9 @@ inductive Term where
 /-- Rename the free variables of a term. -/
 def Term.rename : Term → (Nat → Nat) → Term
   | .var x, ξ => .var (ξ x)
-  | .unit, _ => .unit
-  | .bool b, _ => .bool b
-  | .long n, _ => .long n
+  | .lit c, _ => .lit c
+  | .op1 o a, ξ => .op1 o (a.rename ξ)
+  | .op2 o a b, ξ => .op2 o (a.rename ξ) (b.rename ξ)
   | .ite c t e, ξ => .ite (c.rename ξ) (t.rename ξ) (e.rename ξ)
   | .lam b, ξ => .lam (b.rename (upRen ξ))
   | .fixfn b, ξ => .fixfn (b.rename (upRen (upRen ξ)))
@@ -178,9 +349,9 @@ def upTm (σ : Nat → Term) : Nat → Term
 /-- Apply a substitution to the free variables of a term. -/
 def Term.subst : Term → (Nat → Term) → Term
   | .var x, σ => σ x
-  | .unit, _ => .unit
-  | .bool b, _ => .bool b
-  | .long n, _ => .long n
+  | .lit c, _ => .lit c
+  | .op1 o a, σ => .op1 o (a.subst σ)
+  | .op2 o a b, σ => .op2 o (a.subst σ) (b.subst σ)
   | .ite c t e, σ => .ite (c.subst σ) (t.subst σ) (e.subst σ)
   | .lam b, σ => .lam (b.subst (upTm σ))
   | .fixfn b, σ => .fixfn (b.subst (upTm (upTm σ)))
