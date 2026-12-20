@@ -413,6 +413,17 @@ std::string apply(const App* a, Scope& s) {
       if (name == "length" && args.size() == 1 && is<Array>(typeOf(args[0])) != nullptr) {
         return "(alen " + term(args[0], s) + ")";
       }
+      if (name == "packLong" && args.size() == 8) {
+        // eight characters as the bytes of a long, first character highest:
+        // each is shifted into place and the results are or-ed together. with
+        // every character in bits of its own, that is the same number as
+        // multiplying by 256 and adding, which is what the model has
+        std::string packed = "(op1 \"c2l\" " + term(args[0], s) + ")";
+        for (size_t i = 1; i < args.size(); ++i) {
+          packed = "(op2 \"ladd\" (op2 \"lmul\" " + packed + " (long 256)) (op1 \"c2l\" " + term(args[i], s) + "))";
+        }
+        return packed;
+      }
       if (args.size() == 1 && modelOperators1().count(name) != 0) {
         return "(op1 " + quote(name) + " " + term(args[0], s) + ")";
       }

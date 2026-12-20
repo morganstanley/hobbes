@@ -57,6 +57,9 @@ inductive Cmp where
 /-- The built-in conversions, under the names Hobbes binds them to. -/
 inductive Conv where
   | b2i | b2l | i2d | i2f | i2l | l2d | l2f | s2i | f2d | tl2i | ti2s | ti2b | tl2b
+  /-- A character read as a number from 0 to 255. Hobbes has no operator of
+  this name: it is the step `packLong` takes with each of its characters. -/
+  | c2l
   deriving DecidableEq, Repr
 
 /-- Operators of one argument. -/
@@ -91,6 +94,7 @@ def Conv.sig : Conv → Prim × Prim
   | .ti2s => (.int, .short)
   | .ti2b => (.int, .byte)
   | .tl2b => (.long, .byte)
+  | .c2l => (.char, .long)
 
 /-- The argument and result types of an operator, if it exists at its type. -/
 def Op1.sig : Op1 → Option (Prim × Prim)
@@ -152,6 +156,7 @@ def Conv.eval : Conv → Const → Option Const
   | .ti2s, .int a => some (.short a.toInt16)
   | .ti2b, .int a => some (.byte a.toInt8.toUInt8)
   | .tl2b, .long a => some (.byte a.toInt8.toUInt8)
+  | .c2l, .char a => some (.long (Int64.ofNat a.toNat))
   | _, _ => none
 
 /-- What an operator computes from a constant; `none` when the constant is of the wrong type. -/

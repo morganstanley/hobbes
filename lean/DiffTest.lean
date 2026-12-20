@@ -161,6 +161,7 @@ def toOp1 : String → Option Op1
   | "ti2s" => some (.conv .ti2s)
   | "ti2b" => some (.conv .ti2b)
   | "tl2b" => some (.conv .tl2b)
+  | "c2l" => some (.conv .c2l)
   | _ => none
 
 def toConst : Sexp → Except String (Option Const)
