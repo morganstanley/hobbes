@@ -72,7 +72,9 @@ size_t expandedRegexSize(const RegexPtr&);
 using CVarDef = std::pair<std::string, ExprPtr>;
 using CVarDefs = std::vector<CVarDef>;
 
-CVarDefs unpackCaptureVars(const std::string& strVar, const std::string& bufferVar, const CRegexes&, size_t regex, const LexicalAnnotation&);
+// load the capture groups of one regex out of the buffer that a match filled in, each into the
+// variable named by 'varPrefix' and then the group's own name
+CVarDefs unpackCaptureVars(const std::string& strVar, const std::string& bufferVar, const CRegexes&, size_t regex, const LexicalAnnotation&, const std::string& varPrefix = "");
 
 }
 

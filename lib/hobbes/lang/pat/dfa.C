@@ -845,6 +845,37 @@ static RegexPtr arrayRegex(MDFA* dfa, const PatternPtr& p) {
   return r;
 }
 
+// The variables that the capture groups of a regex are bound to
+//
+// A capture group is written with a name, '(?<x>.*)', and that name is a
+// variable in its row's guard and result. It used to be the variable that
+// the state testing the regex bound, too, with a 'let' around the states that
+// follow. But those states are code written here, which refers to functions
+// by name: the next group of the same regex is loaded with 'slice', the next
+// regex column is run over the 'size' of its string, a column of strings is
+// opened with 'openArrayView'. A group named like one of those hid it from
+// the code that came after: '(?<slice>a)(?<x>b)' was a type error wherever
+// 'slice' was not the last group loaded. And one name is one variable, so
+// where a string matched two regexes of a column that each had a group of
+// the same name, the first row read what the second row's regex captured.
+//
+// So a group is bound to a variable that no program can write and that only
+// the regex's own rows read: the column's variable, the position of the regex
+// among those the column tests (rows that write the same regex share what it
+// captures, as before), and the name of the group. The rows of the regex have
+// the group's name replaced by that variable in their guard and result, as
+// the variables of every other kind of pattern are replaced (assignNames in
+// pattern.C). That is done once for the match, before any state is made
+// (bindRegexCaptures).
+//
+// What this does not change: a name bound around a match by the program
+// itself -- by 'let', a function, or the pattern of an enclosing match, a
+// capture group included -- still hides the functions that the match inside
+// it is written with.
+static std::string regexCaptureVarPrefix(const std::string& colVar, size_t regexIdx) {
+  return colVar + ".cap" + str::from(regexIdx) + ".";
+}
+
 // the position of a regex among those its column can test, adding it to them
 // if it is not there (after collectColumnRegexes it should be, but
 // correctness only asks that every regex a state tests be among them).
@@ -885,9 +916,11 @@ static size_t columnRegexIndex(MDFA* dfa, const std::string& colVar, const Regex
   return i;
 }
 
+// (each regex pattern is told here, too, which variables its capture groups
+//  are bound to where it matches: see regexCaptureVarPrefix)
 static void collectColumnRegexes(MDFA* dfa, const PatternPtr& p) {
-  if (const MatchRegex* mr = is<MatchRegex>(p)) {
-    columnRegexIndex(dfa, mr->name(), mr->value(), true);
+  if (MatchRegex* mr = is<MatchRegex>(p)) {
+    mr->captureVarPrefix(regexCaptureVarPrefix(mr->name(), columnRegexIndex(dfa, mr->name(), mr->value(), true)));
   } else if (const MatchArray* ma = is<MatchArray>(p)) {
     try {
       columnRegexIndex(dfa, ma->name(), arrayRegex(dfa, p), false);
@@ -911,6 +944,27 @@ void collectColumnRegexes(MDFA* dfa, const PatternRows& ps) {
       collectColumnRegexes(dfa, p);
     }
   }
+}
+
+// the rows of a table, with the capture groups of each row's regexes replaced
+// in its guard and result by the variables they are bound to
+// (regexCaptureVarPrefix; a row without capture groups is left as it is)
+static PatternRows bindRegexCaptures(const PatternRows& ps) {
+  PatternRows rows = ps;
+  for (auto& row : rows) {
+    const VarMapping cvm = regexCaptureMapping(row.patterns);
+    if (!cvm.empty()) {
+      bool renamed = false;
+      if (row.guard) {
+        ExprPtr g = substitute(cvm, row.guard, &renamed);
+        if (renamed) { row.guard = g; }
+      }
+      renamed = false;
+      ExprPtr r = substitute(cvm, row.result, &renamed);
+      if (renamed) { row.result = r; }
+    }
+  }
+  return rows;
 }
 
 // the function that matches every regex of a column: made once for the
@@ -1067,7 +1121,7 @@ MStatePtr makeRegexState(MDFA* dfa, const PatternRows& ps, size_t c) {
 
     CVarDefs cvds;
     for (auto rgx : unpack) {
-      CVarDefs rcvds = unpackCaptureVars(switchVar, rcaptureVar, regexFn, rgx, dfa->rootLA);
+      CVarDefs rcvds = unpackCaptureVars(switchVar, rcaptureVar, regexFn, rgx, dfa->rootLA, regexCaptureVarPrefix(switchVar, rgx));
       cvds.insert(cvds.end(), rcvds.begin(), rcvds.end());
     }
 
@@ -1889,11 +1943,14 @@ stateidx_t makeDFAState(MDFA* dfa, const PatternRows& xps) {
 }
 
 // deconstruct the pattern match table to produce the equivalent DFA
-stateidx_t makeDFA(MDFA* dfa, const PatternRows& ps, const LexicalAnnotation& la) {
+stateidx_t makeDFA(MDFA* dfa, const PatternRows& written, const LexicalAnnotation& la) {
   dfa->rootLA = la;
 
   // every regex column is matched by one function, over all of its regexes
-  collectColumnRegexes(dfa, ps);
+  collectColumnRegexes(dfa, written);
+
+  // and what its regexes capture is bound to variables of the match's own
+  const PatternRows ps = bindRegexCaptures(written);
 
   // start by adding 0-ref states and placeholder parameters for each final expression
   std::vector<stateidx_t> finalStates;
@@ -1926,7 +1983,7 @@ stateidx_t makeDFA(MDFA* dfa, const PatternRows& ps, const LexicalAnnotation& la
       std::ostringstream fss;
       fss << "Unreachable row" << (unreachableRows.size() > 1 ? "s" : "") << " in match expression:\n";
       for (size_t ur : unreachableRows) {
-        fss << "  " << show(ps[ur]) << std::endl;
+        fss << "  " << show(written[ur]) << std::endl;
       }
       if (dfa->c->ignoreUnreachableMatches()) {
         dfa->c->gatherUnreachableMatches({.la = la, .lines = fss.str()});
@@ -1942,7 +1999,7 @@ stateidx_t makeDFA(MDFA* dfa, const PatternRows& ps, const LexicalAnnotation& la
       size_t fs = finalStates[r];
 
       if (dfa->states[fs]->refs == 0) {
-        dfa->c->unreachableMatchRowsPtr->emplace_back(r, ps[r]);
+        dfa->c->unreachableMatchRowsPtr->emplace_back(r, written[r]);
       }
     }
   }
