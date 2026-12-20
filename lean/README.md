@@ -136,30 +136,29 @@ nested function has already become a packed pair of code and environment.
 This checks the core rules on real compiler output. It does not check
 constraint resolution itself.
 
-Today the tests hold 496 distinct expressions of this form:
+Today the tests hold 497 distinct expressions of this form:
 
 | | Expressions |
 |---|---|
-| Agree on type and value | 100 |
+| Agree on type and value | 109 |
 | Agree on type; the result is not a primitive value to compare | 2 |
 | Differ | 0 |
-| Outside the model | 394 |
+| Outside the model | 386 |
 
-Of the 394 outside the model, 223 do not compile on their own, 116 use a
-global the model has nothing for, and 39 call a function that a type class
-instance stands for. The rest use a `letrec` of several functions or a type
-the model does not have. Nearly all of the 223 use a storage file or a value
-their test binds from C++. Of the 116, 44 use a compiled regular expression,
-and most of the others build an array by writing into it, which the model,
-having no assignment, cannot follow.
+Of the 386 outside the model, 223 do not compile on their own and 147 use a
+global the model has nothing for. The rest use a `letrec` of several
+functions or a type the model does not have. Nearly all of the 223 use a
+storage file or a value their test binds from C++. Of the 147, 45 use a
+compiled regular expression, 17 compare strings through `packLong`, which
+reads eight characters as one `long`, and most of the others build an array
+by writing into it, which the model, having no assignment, cannot follow.
 
 The compiler writes a function for each type class instance member that an
-expression uses. The exporter reads those functions as the compiler types
-them and writes a call to one as a call to its definition, so the model
-checks the instance's code along with the expression. It can only read the
-ones written while it is watching: the 39 above call functions that were
-already written when the compiler built its prelude, string comparison among
-them.
+expression uses. The exporter makes its compiler with
+`cc::KeepGeneratedDefinitions`, which has it keep those functions as it
+types them, from the prelude's on, and writes a call to one as a call to its
+definition. So the model checks the instance's code along with the
+expression.
 `lake exe difftest <file> --verbose` lists each one with its
 reason.
 

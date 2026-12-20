@@ -259,10 +259,10 @@ std::string function(const Fn* f, const MonoTypePtr& fty, Scope& s, std::string*
 
 /*
  * the functions the compiler writes while it resolves constraints, one for
- * each type class instance member an expression uses (.rfn.tN). main takes
- * their typed trees from the compiler before it compiles them. a reference to
- * one becomes its definition, written out in place: a definition is closed,
- * so it reads the same wherever it is put
+ * each type class instance member that is used (.rfn.tN). the compiler is
+ * made to keep their typed trees (cc::KeepGeneratedDefinitions), and main
+ * copies them here. a reference to one becomes its definition, written out
+ * in place: a definition is closed, so it reads the same wherever it is put
  */
 struct Generated {
   ExprPtr     tree;
@@ -676,37 +676,21 @@ int main(int argc, char** argv) {
     }
   }
 
-  cc c;
+  // a compiler that keeps the definitions it generates, the prelude's among
+  // them, so that every one an expression calls can be read
+  cc     c(cc::KeepGeneratedDefinitions);
+  size_t read = 0;
   for (const auto& src : sources) {
-    // while the compiler believes that it is already collecting a batch of
-    // generated definitions, it adds to the batch and leaves compiling it to
-    // whoever started it. that is how their typed trees are read here, before
-    // the compiler is told to go on and compile them
     ExprPtr tree;
     bool    compiles = true;
-    c.drainingDefs = true;
     try {
       tree = c.unsweetenExpression(c.readExpr(src));
-      for (const auto& d : c.drainDefs) {
-        generated()[d.first].tree = d.second;
-      }
-      c.drainingDefs = false;
-      c.drainUnqualifyDefs(Definitions());
     } catch (std::exception&) {
-      // most often the expression uses something its test binds first. leave
-      // the compiler as a failed batch of its own would
-      for (const auto& d : c.drainDefs) {
-        generated().erase(d.first);
-      }
-      c.drainingDefs = false;
-      c.drainDefs.clear();
-      for (const auto& vname : c.drainTypeBindings) {
-        if (c.typeEnv()->hasBinding(vname) && !c.hasValueBinding(vname)) {
-          c.typeEnv()->unbind(vname);
-        }
-      }
-      c.drainTypeBindings.clear();
+      // most often the expression uses something its test binds first
       compiles = false;
+    }
+    for (const auto& gds = c.generatedDefinitions(); read < gds.size(); ++read) {
+      generated()[gds[read].first].tree = gds[read].second;
     }
     if (!compiles) {
       std::cout << "(skip " << quote(src) << " " << quote("does not compile on its own") << ")\n";
