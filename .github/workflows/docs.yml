@@ -1,0 +1,32 @@
+name: "Documentation"
+
+# Builds the Sphinx documentation in doc/en and fails on any warning, so that
+# a page or a setting that stops building is caught when it changes. Nothing
+# is published from here.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'doc/**'
+      - '.github/workflows/docs.yml'
+  pull_request:
+    paths:
+      - 'doc/**'
+      - '.github/workflows/docs.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # Sphinx and the theme come from Ubuntu 24.04's archive, so the versions
+    # change only with the runner
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Install Sphinx
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-sphinx python3-sphinx-rtd-theme
+      - name: Build the pages
+        run: sphinx-build -W --keep-going -b html doc/en "$RUNNER_TEMP/html"

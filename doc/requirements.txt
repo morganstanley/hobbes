@@ -1,0 +1,5 @@
+# what Read the Docs installs to build the pages (.readthedocs.yaml). these
+# are the versions Ubuntu 24.04 packages, which the Documentation workflow
+# builds with
+sphinx==7.2.6
+sphinx-rtd-theme==2.0.0
