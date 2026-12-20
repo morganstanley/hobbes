@@ -3608,10 +3608,36 @@ MonoTypes requireMonotype(const PolyTypes& pts) {
 }
 
 // project out of existential types
-MonoTypePtr unpackedType(const Exists* ety) {
+//
+// A value of a hidden type is stored in place and passed by reference, as a fixed
+// array is, and nothing may be assumed about its size. The stand-in for a hidden
+// type in a layout is therefore an array of one char.
+static MonoTypePtr hiddenTypeRepresentation() {
+  return arrayty(primty("char"), 1);
+}
+
+MonoTypePtr openedType(const Exists* ety, const MonoTypePtr& hiddenTy) {
   MonoTypeSubst s;
-  s[ety->absTypeName()] = arrayty(primty("char"), 1);
+  s[ety->absTypeName()] = hiddenTy;
   return substitute(s, ety->absType());
+}
+
+MonoTypePtr unpackedType(const Exists* ety) {
+  return openedType(ety, hiddenTypeRepresentation());
+}
+
+// the type that one 'unpack' gives to what its package hides: a type with a name
+// that nothing else has (and that can't be written), so that it unifies only with
+// itself, and with the representation of the stand-in, so that it is compiled as
+// the stand-in is
+static const char hiddenTypePrefix[] = ".hidden.";
+
+MonoTypePtr freshHiddenType(const Exists* ety) {
+  return Prim::make(hiddenTypePrefix + ety->absTypeName() + freshName(), hiddenTypeRepresentation());
+}
+
+bool isHiddenType(const Prim* p) {
+  return p->representation() && p->name().compare(0, sizeof(hiddenTypePrefix) - 1, hiddenTypePrefix) == 0;
 }
 
 MonoTypePtr unpackedType(const MonoTypePtr& mty) {
