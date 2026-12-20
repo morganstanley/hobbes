@@ -86,6 +86,7 @@ Each typing rule is the declarative reading of one case of `expTypeInfF` in
 | `vcase`, `absurd` | `case e of ...` with no default | `with(Case*)` |
 | `arrNil`, `arrCons` | `[e, ...]` | `with(MkArray*)` |
 | `aidx` | `a[i]` | `with(AIndex*)` |
+| `alen` | `length(a)` | the type of the built-in `length` |
 | `roll`, `unroll` | `roll`, `unroll` | the constraint in `preds/recty.C` |
 | `pack`, `unpack` | `pack`, `unpack` | `with(Pack*)`, `with(Unpack*)` |
 | `ite` | `if c then t else e` | none: an application of the built-in function `if` |
@@ -139,19 +140,20 @@ Today the tests hold 496 distinct expressions of this form:
 
 | | Expressions |
 |---|---|
-| Agree on type and value | 92 |
+| Agree on type and value | 93 |
 | Agree on type; the result is not a primitive value to compare | 2 |
 | Differ | 0 |
-| Outside the model | 402 |
+| Outside the model | 401 |
 
-Of the 402 outside the model, 223 do not compile on their own, 98 call a
-function that a type class instance stands for, and 71 use another global.
+Of the 401 outside the model, 223 do not compile on their own, 105 call a
+function that a type class instance stands for, and 63 use another global.
 The rest use a `letrec` of several functions or a type the model does not
 have. Nearly all of the 223 use a storage file or a value their test binds
-from C++, which nothing in the model stands for. Most of the other two
-groups need an array's length, a string comparison or a compiled regular
-expression: the model has no rule for the first, and without it cannot
-follow the instance functions behind the other two. `lake exe difftest <file> --verbose` lists each one with its
+from C++, which nothing in the model stands for. Most of the 105 compare
+strings or arrays, or print a value; the compiler writes a function for each
+such instance, and the exporter does not yet follow a call into one. Most of
+the 63 use a compiled regular expression.
+`lake exe difftest <file> --verbose` lists each one with its
 reason.
 
 The exporter is not verified, so an agreement is only as good as its

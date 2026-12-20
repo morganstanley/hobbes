@@ -29,4 +29,14 @@ example : OutOfBounds (.aidx .arrNil (.lit (.long 0))) :=
 example : Step (.op2 (.arith .add .int) (.lit (.int 1)) (.lit (.int 2))) (.lit (.int 3)) :=
   .op2Eval rfl
 
+/-- The length of an array of `int` is a `long`. -/
+example : HasType [] (.alen (.arrCons (.lit (.int 7)) .arrNil)) (.prim .long) :=
+  .alen (.arrCons .lit .arrNil)
+
+/-- It is one more than the length of the rest. -/
+example :
+    Step (.alen (.arrCons (.lit (.int 7)) .arrNil))
+      (.op2 (.arith .add .long) (.lit (.long 1)) (.alen .arrNil)) :=
+  .lenCons .lit .arrNil
+
 end HobbesCore

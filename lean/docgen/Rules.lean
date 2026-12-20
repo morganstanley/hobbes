@@ -108,7 +108,15 @@ partial def term (e : Expr) : MetaM String := do
     | Const.long n => fallback n
     | _ => fallback c
   | Term.op1 o a => return s!"{← fallback o}({← term a})"
-  | Term.op2 o a b => return s!"{← fallback o}({← term a}, {← term b})"
+  | Term.op2 o a b =>
+    -- the one rule that names an operator adds two longs
+    match_expr o with
+    | Op2.arith f p =>
+      if f.isConstOf ``Arith.add && p.isConstOf ``Prim.long then
+        return s!"{← term a} + {← term b}"
+      else
+        return s!"{← fallback o}({← term a}, {← term b})"
+    | _ => return s!"{← fallback o}({← term a}, {← term b})"
   | Term.ite c t f => return s!"if {← term c} then {← term t} else {← term f}"
   | Term.lam b => return s!"\\x.{← term b}"
   | Term.fixfn b => return s!"fix f.\\x.{← term b}"
@@ -124,6 +132,7 @@ partial def term (e : Expr) : MetaM String := do
   | Term.arrNil => return "[]"
   | Term.arrCons a r => return s!"[{← term a}, ..{← term r}]"
   | Term.aidx a i => return s!"{atom (← term a)}[{← term i}]"
+  | Term.alen a => return s!"length({← term a})"
   | Term.roll a => return s!"roll({← term a})"
   | Term.unroll a => return s!"unroll({← term a})"
   | Term.pack a => return s!"pack {← term a}"
@@ -216,6 +225,7 @@ def heading (title : String) (underline : Char) : String :=
 def computes (ctor : Name) : Bool :=
   [``Step.op1Eval, ``Step.op2Eval, ``Step.iteTrue, ``Step.iteFalse, ``Step.beta, ``Step.betaFix, ``Step.letV, ``Step.projHere,
    ``Step.projThere, ``Step.caseHere, ``Step.caseThere, ``Step.idxHere, ``Step.idxThere,
+   ``Step.lenNil, ``Step.lenCons,
    ``Step.unrollRoll, ``Step.unpackPack].contains ctor
 
 def page : MetaM String := do

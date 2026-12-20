@@ -91,6 +91,7 @@ theorem HasType.tsubst {Γ : Ctx} {e : Term} {T : Ty} (h : HasType Γ e T) :
   | arrNil => intro σ; exact .arrNil
   | arrCons _ _ ihe iha => intro σ; exact .arrCons (ihe σ) (iha σ)
   | aidx _ _ iha ihi => intro σ; exact .aidx (iha σ) (ihi σ)
+  | alen _ ih => intro σ; exact .alen (ih σ)
   | roll _ ih =>
     intro σ
     have h := ih σ
@@ -168,6 +169,7 @@ theorem HasType.rename {Γ : Ctx} {e : Term} {T : Ty} (h : HasType Γ e T) :
   | arrNil => intro Δ ξ hξ; exact .arrNil
   | arrCons _ _ ihe iha => intro Δ ξ hξ; exact .arrCons (ihe ξ hξ) (iha ξ hξ)
   | aidx _ _ iha ihi => intro Δ ξ hξ; exact .aidx (iha ξ hξ) (ihi ξ hξ)
+  | alen _ ih => intro Δ ξ hξ; exact .alen (ih ξ hξ)
   | roll _ ih => intro Δ ξ hξ; exact .roll (ih ξ hξ)
   | unroll _ ih => intro Δ ξ hξ; exact .unroll (ih ξ hξ)
   | pack _ ih => intro Δ ξ hξ; exact .pack (ih ξ hξ)
@@ -223,6 +225,7 @@ theorem HasType.subst {Γ : Ctx} {e : Term} {T : Ty} (h : HasType Γ e T) :
   | arrNil => intro Δ σ hσ; exact .arrNil
   | arrCons _ _ ihe iha => intro Δ σ hσ; exact .arrCons (ihe σ hσ) (iha σ hσ)
   | aidx _ _ iha ihi => intro Δ σ hσ; exact .aidx (iha σ hσ) (ihi σ hσ)
+  | alen _ ih => intro Δ σ hσ; exact .alen (ih σ hσ)
   | roll _ ih => intro Δ σ hσ; exact .roll (ih σ hσ)
   | unroll _ ih => intro Δ σ hσ; exact .unroll (ih σ hσ)
   | pack _ ih => intro Δ σ hσ; exact .pack (ih σ hσ)
@@ -536,6 +539,15 @@ theorem progress_aux {Γ : Ctx} {e : Term} {T : Ty} (ht : HasType Γ e T) :
     · exact .inl (.roll hv)
     · exact .inr (.inl ⟨_, .roll hs⟩)
     · exact .inr (.inr (.roll hb))
+  | alen ha ih =>
+    intro hΓ
+    rcases ih hΓ with hv | ⟨_, hs⟩ | hb
+    · cases hv with
+      | arrNil => exact .inr (.inl ⟨_, .lenNil⟩)
+      | arrCons hv1 hv2 => exact .inr (.inl ⟨_, .lenCons hv1 hv2⟩)
+      | _ => cases ha
+    · exact .inr (.inl ⟨_, .alen hs⟩)
+    · exact .inr (.inr (.alen hb))
   | unroll he ih =>
     intro hΓ
     rcases ih hΓ with hv | ⟨_, hs⟩ | hb
@@ -665,6 +677,14 @@ theorem preservation {e e' : Term} (hs : Step e e') :
     intro Γ T ht
     cases ht with
     | aidx h _ => exact .aidx (arrCons_inv h).2 .lit
+  | lenNil =>
+    intro Γ T ht
+    cases ht with
+    | alen _ => exact .lit
+  | lenCons _ _ =>
+    intro Γ T ht
+    cases ht with
+    | alen h => exact .op2 rfl .lit (.alen (arrCons_inv h).2)
   | unrollRoll _ =>
     intro Γ T ht
     cases ht with
@@ -735,6 +755,10 @@ theorem preservation {e e' : Term} (hs : Step e e') :
     intro Γ T ht
     cases ht with
     | roll he => exact .roll (ih he)
+  | alen _ ih =>
+    intro Γ T ht
+    cases ht with
+    | alen ha => exact .alen (ih ha)
   | unroll _ ih =>
     intro Γ T ht
     cases ht with

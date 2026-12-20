@@ -207,6 +207,7 @@ partial def toTerm (s : Sexp) : Except String ATerm := do
   | .list [.atom "anil", t] => return .arrNil (← toTy t)
   | .list [.atom "acons", e, a] => return .arrCons (← toTerm e) (← toTerm a)
   | .list [.atom "aidx", a, i] => return .aidx (← toTerm a) (← toTerm i)
+  | .list [.atom "alen", a] => return .alen (← toTerm a)
   | .list [.atom "roll", t, e] =>
     match ← toTy t with
     | .mu b => return .roll b (← toTerm e)

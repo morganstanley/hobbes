@@ -310,6 +310,8 @@ inductive Term where
   | arrCons (e a : Term)
   /-- `a[i]`. -/
   | aidx (a i : Term)
+  /-- The number of elements of an array. -/
+  | alen (a : Term)
   | roll (e : Term)
   | unroll (e : Term)
   | pack (e : Term)
@@ -336,6 +338,7 @@ def Term.rename : Term → (Nat → Nat) → Term
   | .arrNil, _ => .arrNil
   | .arrCons e a, ξ => .arrCons (e.rename ξ) (a.rename ξ)
   | .aidx a i, ξ => .aidx (a.rename ξ) (i.rename ξ)
+  | .alen a, ξ => .alen (a.rename ξ)
   | .roll e, ξ => .roll (e.rename ξ)
   | .unroll e, ξ => .unroll (e.rename ξ)
   | .pack e, ξ => .pack (e.rename ξ)
@@ -366,6 +369,7 @@ def Term.subst : Term → (Nat → Term) → Term
   | .arrNil, _ => .arrNil
   | .arrCons e a, σ => .arrCons (e.subst σ) (a.subst σ)
   | .aidx a i, σ => .aidx (a.subst σ) (i.subst σ)
+  | .alen a, σ => .alen (a.subst σ)
   | .roll e, σ => .roll (e.subst σ)
   | .unroll e, σ => .unroll (e.subst σ)
   | .pack e, σ => .pack (e.subst σ)

@@ -40,6 +40,7 @@ inductive ATerm where
   | arrNil (A : Ty)
   | arrCons (e a : ATerm)
   | aidx (a i : ATerm)
+  | alen (a : ATerm)
   /-- The result has type `mu T`. -/
   | roll (T : Ty) (e : ATerm)
   | unroll (e : ATerm)
@@ -67,6 +68,7 @@ def ATerm.erase : ATerm → Term
   | .arrNil _ => .arrNil
   | .arrCons e a => .arrCons e.erase a.erase
   | .aidx a i => .aidx a.erase i.erase
+  | .alen a => .alen a.erase
   | .roll _ e => .roll e.erase
   | .unroll e => .unroll e.erase
   | .pack _ e => .pack e.erase
@@ -196,6 +198,10 @@ def infer : Ctx → ATerm → Option Ty
     match infer Γ a, infer Γ i with
     | some (.arr A), some ti => if ti = .prim .long then some A else none
     | _, _ => none
+  | Γ, .alen a =>
+    match infer Γ a with
+    | some (.arr _) => some (.prim .long)
+    | _ => none
   | Γ, .roll T e =>
     match infer Γ e with
     | some te => if te = T.subst0 (.mu T) then some (.mu T) else none
@@ -349,6 +355,12 @@ theorem infer_sound (a : ATerm) :
       split at h
       · next hti => cases h; subst hti; exact .aidx (iha _ _ ha) (ihi _ _ hi)
       · cases h
+    · cases h
+  | alen a ih =>
+    intro Γ T h
+    simp only [infer] at h
+    split at h
+    · next A ha => cases h; exact .alen (ih _ _ ha)
     · cases h
   | roll T' e ih =>
     intro Γ T h
