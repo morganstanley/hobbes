@@ -29,6 +29,8 @@
  *     the order of the variant type's constructors, with the default branch,
  *     if there is one, at each constructor the case does not name;
  *   - a switch becomes its value bound once and a chain of equality tests;
+ *   - a function the compiler wrote for a type class instance becomes a
+ *     recursive function, written out at each place that refers to it;
  *   - a variable becomes the number of binders between it and its own.
  */
 #include <hobbes/hobbes.H>
@@ -253,6 +255,65 @@ const std::set<std::string>& modelOperators2() {
   return ops;
 }
 
+std::string function(const Fn* f, const MonoTypePtr& fty, Scope& s, std::string* argTy, std::string* resTy);
+
+/*
+ * the functions the compiler writes while it resolves constraints, one for
+ * each type class instance member an expression uses (.rfn.tN). main takes
+ * their typed trees from the compiler before it compiles them. a reference to
+ * one becomes its definition, written out in place: a definition is closed,
+ * so it reads the same wherever it is put
+ */
+struct Generated {
+  ExprPtr     tree;
+  enum { Untranslated, InProgress, Inside, Excluded } state = Untranslated;
+  std::string term;   // when Inside
+  std::string reason; // when Excluded
+};
+std::map<std::string, Generated>& generated() {
+  static std::map<std::string, Generated> defs;
+  return defs;
+}
+
+bool generatedTerm(const std::string& name, std::string* out) {
+  auto d = generated().find(name);
+  if (d == generated().end()) {
+    return false;
+  }
+  Generated& g = d->second;
+  if (g.state == Generated::InProgress) {
+    // the model's recursive functions each refer to themselves alone
+    throw Outside("functions that are defined in terms of each other");
+  }
+  if (g.state == Generated::Untranslated) {
+    g.state = Generated::InProgress;
+    try {
+      Scope   s;
+      ExprPtr e = stripAssumptions(g.tree);
+      if (const Fn* f = is<Fn>(e)) {
+        // it may call itself, so it is the model's recursive function, with
+        // its own name bound around its arguments
+        Bind        self(s.env, Binder{name, {}});
+        std::string argTy;
+        std::string resTy;
+        std::string body = function(f, typeOf(e), s, &argTy, &resTy);
+        g.term = "(fix " + argTy + " " + resTy + " " + body + ")";
+      } else {
+        g.term = term(e, s);
+      }
+      g.state = Generated::Inside;
+    } catch (Outside& o) {
+      g.state  = Generated::Excluded;
+      g.reason = o.what();
+    }
+  }
+  if (g.state == Generated::Excluded) {
+    throw Outside(g.reason);
+  }
+  *out = g.term;
+  return true;
+}
+
 std::string function(const Fn* f, const MonoTypePtr& fty, Scope& s, std::string* argTy, std::string* resTy) {
   const Func* ft = is<Func>(fty);
   if (ft == nullptr) {
@@ -358,10 +419,12 @@ std::string apply(const App* a, Scope& s) {
       if (args.size() == 2 && modelOperators2().count(name) != 0) {
         return "(op2 " + quote(name) + " " + term(args[0], s) + " " + term(args[1], s) + ")";
       }
-      if (name.compare(0, 5, ".rfn.") == 0) {
-        throw Outside("a function a type class instance stands for");
+      if (generated().count(name) == 0) {
+        if (name.compare(0, 5, ".rfn.") == 0) {
+          throw Outside("a function a type class instance stands for");
+        }
+        throw Outside("the global " + name);
       }
-      throw Outside("the global " + name);
     }
   }
 
@@ -387,8 +450,11 @@ std::string term(const ExprPtr& ae, Scope& s) {
 
   if (const Var* v = is<Var>(e)) {
     std::string ref;
-    if (local(s.env, v->value(), &ref)) {
+    if (local(s.env, v->value(), &ref) || generatedTerm(v->value(), &ref)) {
       return ref;
+    }
+    if (v->value().compare(0, 5, ".rfn.") == 0) {
+      throw Outside("a function a type class instance stands for");
     }
     throw Outside("the global " + v->value());
   }
@@ -612,11 +678,37 @@ int main(int argc, char** argv) {
 
   cc c;
   for (const auto& src : sources) {
+    // while the compiler believes that it is already collecting a batch of
+    // generated definitions, it adds to the batch and leaves compiling it to
+    // whoever started it. that is how their typed trees are read here, before
+    // the compiler is told to go on and compile them
     ExprPtr tree;
+    bool    compiles = true;
+    c.drainingDefs = true;
     try {
       tree = c.unsweetenExpression(c.readExpr(src));
+      for (const auto& d : c.drainDefs) {
+        generated()[d.first].tree = d.second;
+      }
+      c.drainingDefs = false;
+      c.drainUnqualifyDefs(Definitions());
     } catch (std::exception&) {
-      // most often the expression uses something its test binds first
+      // most often the expression uses something its test binds first. leave
+      // the compiler as a failed batch of its own would
+      for (const auto& d : c.drainDefs) {
+        generated().erase(d.first);
+      }
+      c.drainingDefs = false;
+      c.drainDefs.clear();
+      for (const auto& vname : c.drainTypeBindings) {
+        if (c.typeEnv()->hasBinding(vname) && !c.hasValueBinding(vname)) {
+          c.typeEnv()->unbind(vname);
+        }
+      }
+      c.drainTypeBindings.clear();
+      compiles = false;
+    }
+    if (!compiles) {
       std::cout << "(skip " << quote(src) << " " << quote("does not compile on its own") << ")\n";
       continue;
     }

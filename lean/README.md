@@ -140,19 +140,26 @@ Today the tests hold 496 distinct expressions of this form:
 
 | | Expressions |
 |---|---|
-| Agree on type and value | 93 |
+| Agree on type and value | 100 |
 | Agree on type; the result is not a primitive value to compare | 2 |
 | Differ | 0 |
-| Outside the model | 401 |
+| Outside the model | 394 |
 
-Of the 401 outside the model, 223 do not compile on their own, 105 call a
-function that a type class instance stands for, and 63 use another global.
-The rest use a `letrec` of several functions or a type the model does not
-have. Nearly all of the 223 use a storage file or a value their test binds
-from C++, which nothing in the model stands for. Most of the 105 compare
-strings or arrays, or print a value; the compiler writes a function for each
-such instance, and the exporter does not yet follow a call into one. Most of
-the 63 use a compiled regular expression.
+Of the 394 outside the model, 223 do not compile on their own, 116 use a
+global the model has nothing for, and 39 call a function that a type class
+instance stands for. The rest use a `letrec` of several functions or a type
+the model does not have. Nearly all of the 223 use a storage file or a value
+their test binds from C++. Of the 116, 44 use a compiled regular expression,
+and most of the others build an array by writing into it, which the model,
+having no assignment, cannot follow.
+
+The compiler writes a function for each type class instance member that an
+expression uses. The exporter reads those functions as the compiler types
+them and writes a call to one as a call to its definition, so the model
+checks the instance's code along with the expression. It can only read the
+ones written while it is watching: the 39 above call functions that were
+already written when the compiler built its prelude, string comparison among
+them.
 `lake exe difftest <file> --verbose` lists each one with its
 reason.
 
@@ -162,7 +169,8 @@ arguments becomes a function of one record, a literal becomes a chain of
 single extensions, and a variable becomes a count of binders. A `case` with a
 default branch becomes one with that branch at each constructor it does not
 name, and a `switch` becomes its value bound once and a chain of equality
-tests.
+tests. A function the compiler wrote for a type class instance becomes a
+recursive function of the model, written out where it is used.
 
 ### A disagreement the model found
 
