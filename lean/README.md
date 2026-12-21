@@ -162,18 +162,18 @@ nested function has already become a packed pair of code and environment.
 This checks the core rules on real compiler output. It does not check
 constraint resolution itself.
 
-Today the tests compile 2,280 distinct expressions:
+Today the tests compile 2,294 distinct expressions:
 
 | | Expressions |
 |---|---|
-| Agree on type and value | 228 |
+| Agree on type and value | 240 |
 | Agree on type; the result is not a primitive value to compare | 19 |
 | Agree on type; uses names its test binds, so there is nothing to run | 729 |
 | Differ | 0 |
-| Outside the model | 1,304 |
+| Outside the model | 1,306 |
 
-Of the 1,304 outside the model, 694 use a global the model has nothing for
-and 526 a type it does not have. Most of the 694 are `newPrim` (518) and
+Of the 1,306 outside the model, 696 use a global the model has nothing for
+and 526 a type it does not have. Most of the 696 are `newPrim` (518) and
 `newPrimZ` (50), which make a record or other value to be filled in by
 assignment; the model only assigns to array elements. The types are mostly
 ones a test binds from C++ (`<std.string>`, a storage file's type), fixed
@@ -208,7 +208,7 @@ names).
 
 The translation is checked by going the other way. `difftest/export.C` also
 reads a term back as an expression for the compiler (the group
-`LeanRoundTrip`), and `difftest.sh` does that for each of the 228 terms that
+`LeanRoundTrip`), and `difftest.sh` does that for each of the 240 terms that
 have a value, compiles the expression, and has it written again. It has to
 come out with the type and value the first had, and the model has to agree
 with what is written the second time. A translation that dropped or changed
@@ -217,7 +217,7 @@ back, or one that comes back different.
 
 | | Terms |
 |---|---|
-| Come back as the same term | 85 |
+| Come back as the same term | 97 |
 | Come back as another term with the same type and value | 142 |
 | Come back with another type or value | 0 |
 | Do not compile when read back | 1 |
@@ -234,7 +234,7 @@ share would go round unnoticed; what it rules out is a translation that loses
 information.
 
 How much a wrong translation would show is also measured, with
-`lake exe difftest <file> --mutate`. For each of the 228 expressions that
+`lake exe difftest <file> --mutate`. For each of the 240 expressions that
 agree on type and value, it makes every term that differs from the exported
 one in one place: a constant one higher, a variable that is its neighbour,
 `+` for `-` or `<` for `<=`, an operator's arguments or an `if`'s branches the
@@ -245,13 +245,13 @@ exporter's own expansion.
 
 | | Changed terms |
 |---|---|
-| Caught: the model gives it no type, or another | 7,361 |
-| Caught: the model gives it another value, or none | 3,205 |
-| Not caught | 2,792 |
+| Caught: the model gives it no type, or another | 7,367 |
+| Caught: the model gives it another value, or none | 3,222 |
+| Not caught | 2,839 |
 
 So the check notices 79% of them, and `difftest.sh` fails below 70%. It
-catches nearly every wrong variable (7,466 of 7,668), about half the wrong
-constants (1,608 of 3,099) and three in five wrong operators (834 of 1,404).
+catches nearly every wrong variable (7,472 of 7,674), about half the wrong
+constants (1,625 of 3,163) and three in five wrong operators (834 of 1,404).
 The expressions it misses most in are compiled `match`es, which have a
 branch for each row of their table where one test value takes one of them,
 so a change in another branch has nothing to show it. `--mutate --verbose`
@@ -259,6 +259,39 @@ lists each one. This measures the check and
 not the exporter: a translation that is wrong the same way everywhere, or
 wrong about a form the tests do not use, is not something it can show. Nor
 does it cover the expressions that are checked for their type alone.
+
+### Terms the model makes
+
+The test expressions are what people thought to write. `lake exe difftest
+--generate N --seed S` has the model make terms of its own: closed, well
+typed by construction, and evaluated in the model first, so that only terms
+the model runs to a value are kept (about a quarter divide by zero, shift
+too far or read past the end of an array, and are dropped: compiled, they
+would be undefined). `difftest.sh` reads each back as an expression, compiles
+it and runs it. The compiler has to accept every one, at the model's type,
+and the code has to return the model's value. A result that is not a number
+counts as equal to any other.
+
+A term is built from a result type down, with constants at the edges of
+their types and every operator the model has but those on `float`, and uses
+`if`, `let`, records
+and tuples and their members, arrays and their elements and lengths,
+variants and `case`, functions and calls, and recursive functions that count
+down. `difftest.sh` checks 2,000 from one seed on every change, so a failure
+there is one the change made. `.github/workflows/lean-nightly.yml` checks
+50,000 from a new seed each night, and names the seed when it fails.
+
+What the generator does not make yet: a function that uses a variable from
+outside itself. Compiled, that is a closure, a package of code and
+environment, where the model's term has a plain function, so the two would
+not have the same type. Nor does it make existential or recursive types, or
+anything that goes through a type class. Those are where the compiler does
+the most, and the test expressions still cover them better than this does.
+
+The first run found a compiler bug. A record made from a member of a constant
+record, as in `({x={a=1,b=2L}, y=103L}.x, 7L)`, was built from the wrong
+bytes and came out as `({a=1, b=2}, 103)`; where the misread member was a
+function, the compiled code jumped to it (`Structs` in `test/`).
 
 ### A disagreement the model found
 

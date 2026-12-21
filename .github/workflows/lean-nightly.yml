@@ -1,0 +1,47 @@
+name: "Lean model (nightly)"
+
+# The differential test of lean/difftest.sh, with many more terms made by the
+# model than a pull request checks, from a seed that is new each night. A
+# failure names the seed, and
+#
+#   HOBBES_LEAN_SEED=<seed> HOBBES_LEAN_GENERATE=50000 lean/difftest.sh build
+#
+# makes the same terms again.
+on:
+  schedule:
+    - cron: '17 4 * * *'
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: 'Seed for the generated terms (default: the run number)'
+        required: false
+      count:
+        description: 'How many terms to generate'
+        required: false
+        default: '50000'
+
+permissions:
+  contents: read
+
+jobs:
+  generated:
+    # (a schedule runs in forks too, where nobody is waiting for it)
+    if: github.repository == 'morganstanley/hobbes' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            elan cmake clang-18 llvm-18-dev libncurses-dev libreadline-dev zlib1g-dev libzstd-dev
+      - name: Configure
+        run: |
+          CC=clang-18 CXX=clang++-18 cmake -B build -DCMAKE_BUILD_TYPE=Release \
+            -DLLVM_DIR=/usr/lib/llvm-18/lib/cmake/llvm
+      - name: Check the compiler against the model
+        env:
+          HOBBES_LEAN_SEED: ${{ inputs.seed || github.run_number }}
+          HOBBES_LEAN_GENERATE: ${{ inputs.count || '50000' }}
+        run: lean/difftest.sh build
