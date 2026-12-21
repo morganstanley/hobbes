@@ -129,8 +129,8 @@ BOP(crem, CreateSRem, char, char, char);
 BOP(badd, CreateAdd,  unsigned char, unsigned char, unsigned char);
 BOP(bsub, CreateSub,  unsigned char, unsigned char, unsigned char);
 BOP(bmul, CreateMul,  unsigned char, unsigned char, unsigned char);
-BOP(bdiv, CreateSDiv, unsigned char, unsigned char, unsigned char);
-BOP(brem, CreateSRem, unsigned char, unsigned char, unsigned char);
+BOP(bdiv, CreateUDiv, unsigned char, unsigned char, unsigned char); // a byte is unsigned (as its comparisons and conversions have it)
+BOP(brem, CreateURem, unsigned char, unsigned char, unsigned char);
 
 BOP(sadd, CreateAdd,  short, short, short);
 BOP(ssub, CreateSub,  short, short, short);

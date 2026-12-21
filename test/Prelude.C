@@ -20,6 +20,23 @@ TEST(Prelude, AMapping) {
 TEST(Prelude, Arith) {
 }
 
+// a byte is unsigned: it compares that way and converts to int by zero extension, so it has to divide that way too
+// (200/2 was -56/2 = -28, shown as 0Xe4, and 200%3 was -56%3 = -2, shown as 0Xfe)
+TEST(Prelude, ByteDivisionIsUnsigned) {
+  EXPECT_EQ(c().compileFn<unsigned char()>("0Xc8 / 0X02")(), static_cast<unsigned char>(100));
+  EXPECT_EQ(c().compileFn<unsigned char()>("0Xc8 % 0X03")(), static_cast<unsigned char>(2));
+  EXPECT_EQ(c().compileFn<unsigned char()>("0Xff / 0X10")(), static_cast<unsigned char>(15));
+  EXPECT_EQ(c().compileFn<unsigned char()>("0Xff % 0X80")(), static_cast<unsigned char>(127));
+
+  // the same as dividing the numbers the bytes convert to
+  EXPECT_TRUE(c().compileFn<bool()>("(convert(0Xc8 / 0X07) :: int) == (convert(0Xc8) :: int) / 7")());
+  EXPECT_TRUE(c().compileFn<bool()>("(convert(0Xc8 % 0X07) :: int) == (convert(0Xc8) :: int) % 7")());
+
+  // bytes below 128 are as they were
+  EXPECT_EQ(c().compileFn<unsigned char()>("0X64 / 0X03")(), static_cast<unsigned char>(33));
+  EXPECT_EQ(c().compileFn<unsigned char()>("0X64 % 0X03")(), static_cast<unsigned char>(1));
+}
+
 TEST(Prelude, Timespan) {
   EXPECT_EQ(microseconds(c().compileFn<timespanT()>("20us")()), size_t(20));
   EXPECT_EQ(milliseconds(c().compileFn<timespanT()>("20ms")()), size_t(20));
