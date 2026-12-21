@@ -38,6 +38,10 @@
  * as an expression, compiles that, and compares what is written for it with
  * what was written the first time.
  *
+ * The group LeanGenerated does the same with terms the model made for itself
+ * ('difftest --generate'), in the file HOBBES_LEAN_GENERATED names: each has
+ * to compile, and return the value the model gave it.
+ *
  * What this file does is not verified, and the comparison is only as good as
  * the translation here, so it is kept mechanical:
  *
@@ -66,6 +70,7 @@
 #include <functional>
 #include <iostream>
 #include <map>
+#include <memory>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -910,6 +915,7 @@ struct Bound {
   std::string name;     // a variable, if not empty
   str::seq    members;  // else the arguments of a function: the members of the record it binds
   MonoTypes   types;    // and their types, each empty if it has no way back
+  std::vector<bool> used; // and whether the function's body refers to each
 };
 
 struct Back {
@@ -926,7 +932,8 @@ struct Back {
 
   // an argument, at the type its function says it has: nothing else may fix
   // the type, where the function is not called or the argument not used
-  ExprPtr argument(const Bound& b, size_t i) {
+  ExprPtr argument(Bound& b, size_t i) {
+    b.used[i] = true;
     return b.types[i] ? assume(var(b.members[i], la), b.types[i], la) : var(b.members[i], la);
   }
 
@@ -1006,6 +1013,7 @@ struct Back {
         throw NoWayBack("a function of something other than a record of arguments");
       }
       args.members.push_back(name("a"));
+      args.used.push_back(false);
       try {
         args.types.push_back(type(row.items[i].items.at(1)));
       } catch (NoWayBack&) {
@@ -1026,7 +1034,14 @@ struct Back {
       env.pop_back();
       throw;
     }
+    args = env.back();
     env.pop_back();
+    // an argument the body ignores still has the type the function says
+    for (size_t i = 0; i < args.members.size(); ++i) {
+      if (!args.used[i] && args.types[i]) {
+        b = ExprPtr(new Let(name("u"), assume(var(args.members[i], la), args.types[i], la), b, la));
+      }
+    }
     ExprPtr fn(new Fn(args.members, b, la));
     if (result != nullptr) {
       try {
@@ -1104,7 +1119,7 @@ struct Back {
       size_t n = std::stoul(t.items[1].text);
       if (n < env.size() && env[env.size() - 1 - n].name.empty()) {
         // a function's arguments, taken together
-        const Bound&        b = env[env.size() - 1 - n];
+        Bound&              b = env[env.size() - 1 - n];
         MkRecord::FieldDefs fs;
         for (size_t i = 0; i < b.members.size(); ++i) {
           fs.push_back(MkRecord::FieldDef(".f" + std::to_string(i), argument(b, i)));
@@ -1118,7 +1133,7 @@ struct Back {
       if (r.isList("v", 2)) {
         size_t n = std::stoul(r.items[1].text);
         if (n < env.size() && env[env.size() - 1 - n].name.empty()) {
-          const Bound& b = env[env.size() - 1 - n];
+          Bound& b = env[env.size() - 1 - n];
           for (size_t i = 0; i < b.members.size(); ++i) {
             if (t.items[2].text == ".f" + std::to_string(i)) {
               return argument(b, i);
@@ -1433,6 +1448,94 @@ TEST(LeanRoundTrip, Written) {
       }
     } catch (NoWayBack& n) {
       out << "(noway " << src << " " << quote(n.what()) << ")\n";
+    }
+  }
+  EXPECT_EQ(differ, size_t(0));
+}
+
+// whether a value, as written, is a double that is not a number. Which one
+// an operation gives (its sign and payload) is the processor's choice and
+// not the language's, so any is as good as another
+bool isNaN(const std::string& value) {
+  if (value.compare(0, 8, "(double ") != 0) {
+    return false;
+  }
+  uint64_t b = std::stoull(value.substr(8));
+  double   x;
+  std::memcpy(&x, &b, sizeof(x));
+  return x != x;
+}
+
+// every term in the file HOBBES_LEAN_GENERATED names (what 'difftest
+// --generate' wrote: terms the model made, each with the type and value the
+// model gives it), read as an expression, compiled and run. The compiler has
+// to accept each and the code return the model's value. The outcome of each
+// goes to the file HOBBES_LEAN_GENERATED_OUT names:
+//
+//   (agree ...)       the compiler's type and the code's value are the model's
+//   (differ ...)      they are not, which fails the test
+//   (uncompiled ...)  the compiler would not take the expression
+//   (noway ...)       the term has a part with no expression to read it as
+TEST(LeanGenerated, Written) {
+  const char* path = std::getenv("HOBBES_LEAN_GENERATED");
+  const char* dest = std::getenv("HOBBES_LEAN_GENERATED_OUT");
+  if (path == nullptr || *path == '\0' || dest == nullptr || *dest == '\0') {
+    return;
+  }
+  std::ifstream in(path);
+  EXPECT_TRUE(static_cast<bool>(in));
+  std::ofstream out(dest, std::ios::out | std::ios::trunc);
+  EXPECT_TRUE(static_cast<bool>(out));
+
+  // (a compiler keeps all it has compiled, so a long run takes a new one now and then)
+  std::unique_ptr<cc> compiler;
+  size_t              compiled = 0;
+  size_t              differ   = 0;
+  for (std::string line; std::getline(in, line);) {
+    if (line.compare(0, 5, "(gen ") != 0) {
+      continue;
+    }
+    if (compiled++ % 1000 == 0) {
+      compiler.reset(new cc());
+    }
+    cc& c = *compiler;
+    size_t at = 0;
+    Sexp   k  = readSexp(line, &at);
+    if (k.items.size() != 5) {
+      continue;
+    }
+    std::string id = quote(k.items[1].text);
+    // (should the compiler or the compiled code crash, this says on what)
+    std::cout << "    " << k.items[1].text << std::endl;
+    try {
+      Back        back;
+      ExprPtr     e = back.term(k.items[2]);
+      MonoTypePtr ty;
+      void*       code = nullptr;
+      try {
+        ty   = requireMonotype(c.unsweetenExpression(e)->type());
+        code = c.unsafeCompileFn(functy(list(primty("unit")), ty), str::seq(), e);
+      } catch (std::exception& ex) {
+        out << "(uncompiled " << id << " " << quote(ex.what()) << " " << quote(show(e)) << ")" << std::endl;
+        continue;
+      }
+      TyEnv       closed;
+      std::string type  = modelType(ty, closed);
+      std::string value = run(code, ty);
+      if (type != show(k.items[3])) {
+        out << "(differ " << id << " " << quote("the model's type is " + show(k.items[3]) + ", the compiler's " + type) << " " << quote(show(e)) << ")" << std::endl;
+        ++differ;
+      } else if (value != show(k.items[4]) && !(isNaN(value) && isNaN(show(k.items[4])))) {
+        out << "(differ " << id << " " << quote("the model's value is " + show(k.items[4]) + ", the compiled code's " + value) << " " << quote(show(e)) << ")" << std::endl;
+        ++differ;
+      } else {
+        out << "(agree " << id << ")" << std::endl;
+      }
+    } catch (NoWayBack& n) {
+      out << "(noway " << id << " " << quote(n.what()) << ")" << std::endl;
+    } catch (std::exception& ex) {
+      out << "(differ " << id << " " << quote(std::string("the model gives it a value, and the compiled code stops: ") + ex.what()) << ")" << std::endl;
+      ++differ;
     }
   }
   EXPECT_EQ(differ, size_t(0));

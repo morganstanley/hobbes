@@ -15,6 +15,8 @@
 # each exported term in one place and counting the changes it catches.
 # And it reads each term back as an expression, compiles that, and checks it
 # has the type and value the first had.
+# Last, it has the model make terms of its own, and checks that the compiler
+# accepts each and that the code returns the value the model gives it.
 set -eu
 
 if [ $# -ne 1 ]; then
@@ -52,6 +54,16 @@ cmake --build "$build" --target hobbes-lean-export hi mock-proc --parallel "$(ge
 cd "$root/lean"
 lake build difftest
 
+# terms the model makes, each with the type and value the model gives it,
+# for the compiler to compile and run (HOBBES_LEAN_GENERATE of them from the
+# seed HOBBES_LEAN_SEED: the same terms each time unless the seed is changed)
+generate=${HOBBES_LEAN_GENERATE:-2000}
+seed=${HOBBES_LEAN_SEED:-1}
+lake exe difftest --generate "$generate" --seed "$seed" > "$out/generated.sexp"
+(cd "$out" && HOBBES_LEAN_EXPORT="$out/generated-back.sexp" HOBBES_LEAN_GENERATED="$out/generated.sexp" \
+  HOBBES_LEAN_GENERATED_OUT="$out/generated.txt" \
+  "$build/hobbes-lean-export" --tests LeanGenerated > "$out/generated.log" 2>&1) || generated_failed=1
+
 echo "== test expressions"
 # the floor is below the number that agree today; raise it as the model grows
 lake exe difftest "$out/tests.sexp" --min-agree 900
@@ -80,6 +92,22 @@ if [ "$(count uncompiled)" -gt 5 ] || [ $(( $(count same) + $(count alike) )) -l
 fi
 # what was written the second time has to agree with the model as well
 lake exe difftest "$out/roundtrip.sexp" > "$out/roundtrip.check" || { cat "$out/roundtrip.check"; exit 1; }
+
+echo "== generated terms (seed $seed)"
+gcount() { grep -c "^($1 " "$out/generated.txt" || true; }
+echo "  $(gcount agree) compile to the model's type and return the model's value"
+echo "  $(gcount differ) do not"
+echo "  $(gcount uncompiled) the compiler does not take"
+echo "  $(gcount noway) have a part with no expression to read it as"
+grep "^(differ \|^(uncompiled \|^(noway " "$out/generated.txt" || true
+if [ "${generated_failed:-0}" -ne 0 ]; then
+  # (a crash leaves the term it was on as the last line of the log)
+  tail -3 "$out/generated.log"
+fi
+if [ "${generated_failed:-0}" -ne 0 ] || [ "$(gcount agree)" -ne "$generate" ]; then
+  echo "every generated term has to compile and return the model's value (seed $seed)"
+  exit 1
+fi
 
 echo "== known divergences"
 lake exe difftest "$out/divergences.sexp" --expect-differ

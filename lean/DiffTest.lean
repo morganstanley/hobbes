@@ -486,6 +486,332 @@ def mutate (path : String) (lines : Array String) (verbose : Bool) (minCaught : 
     return 1
   return 0
 
+/-! ## Generated terms
+
+The test expressions are what people thought to write. `--generate` makes
+terms nobody wrote: closed, well typed by construction, and evaluated here
+first so that only ones the model runs to a value are kept (a compiled
+division by zero or read past the end of an array is not something to run).
+Each is written with the type and value the model gives it, for
+`difftest/export.C` to read as an expression, compile and run.
+-/
+
+abbrev Gen := StateM UInt64
+
+instance : Inhabited ATerm := ⟨.recNil⟩
+instance : Inhabited Prim := ⟨.unit⟩
+instance : Inhabited Ty := ⟨.prim .unit⟩
+instance : Inhabited Op1 := ⟨.not⟩
+instance : Inhabited Op2 := ⟨.arith .add .int⟩
+
+def nextNat : Gen Nat := do
+  let s := (← get) * 6364136223846793005 + 1442695040888963407
+  set s
+  return (s >>> 33).toNat
+
+/-- A number below `n`, which is not 0. -/
+def below (n : Nat) : Gen Nat := return (← nextNat) % n
+
+def oneOf [Inhabited α] (xs : List α) : Gen α := return xs[(← below xs.length)]!
+
+def primName : Prim → String
+  | .unit => "unit" | .bool => "bool" | .char => "char" | .byte => "byte" | .short => "short"
+  | .int => "int" | .long => "long" | .float => "float" | .double => "double"
+
+partial def showRow : Ty → String
+  | .rowCons l t r => s!" (\"{l}\" {showTy t}){showRow r}"
+  | _ => ""
+where
+  showTy : Ty → String
+    | .prim p => primName p
+    | .var n => s!"(tv {n})"
+    | .fn a b => s!"(fn {showTy a} {showTy b})"
+    | .arr t => s!"(arr {showTy t})"
+    | .record r => s!"(rec{showRow r})"
+    | .variant r => s!"(variant{showRow r})"
+    | .mu t => s!"(mu {showTy t})"
+    | .ex t => s!"(ex {showTy t})"
+    | .rowNil | .rowCons .. => "(row)"
+
+def showTy : Ty → String := showRow.showTy
+
+def showConstS : Const → String
+  | .unit => "(unit)"
+  | .bool b => s!"(bool {b})"
+  | .char c => s!"(char {c.toNat})"
+  | .byte b => s!"(byte {b.toNat})"
+  | .short n => s!"(short {n.toInt})"
+  | .int n => s!"(int {n.toInt})"
+  | .long n => s!"(long {n.toInt})"
+  | .float x => s!"(float {x.toBits.toNat})"
+  | .double x => s!"(double {x.toBits.toNat})"
+
+def primPrefix (p : Prim) : String :=
+  ((opPrims.find? fun (_, q) => q = p).map (·.1)).getD "?"
+
+def op1Name : Op1 → String
+  | .not => "not"
+  | .neg p => primPrefix p ++ "neg"
+  | .conv .b2i => "b2i" | .conv .b2l => "b2l" | .conv .i2d => "i2d" | .conv .i2f => "i2f"
+  | .conv .i2l => "i2l" | .conv .l2d => "l2d" | .conv .l2f => "l2f" | .conv .s2i => "s2i"
+  | .conv .f2d => "f2d" | .conv .tl2i => "tl2i" | .conv .ti2s => "ti2s" | .conv .ti2b => "ti2b"
+  | .conv .tl2b => "tl2b" | .conv .c2l => "c2l"
+
+def op2Name : Op2 → String
+  | .arith o p => primPrefix p ++ (match o with
+    | .add => "add" | .sub => "sub" | .mul => "mul" | .div => "div" | .rem => "rem")
+  | .cmp o p => primPrefix p ++ (match o with
+    | .eq => "eq" | .neq => "neq" | .lt => "lt" | .lte => "lte" | .gt => "gt" | .gte => "gte")
+  | .bit o p => primPrefix p ++ (match o with
+    | .and => "and" | .or => "or" | .xor => "xor" | .shl => "shl" | .lshr => "lshr" | .ashr => "ashr")
+
+/-- A term as `toTerm` reads it. -/
+partial def showTerm : ATerm → String
+  | .var x => s!"(v {x})"
+  | .lit c => showConstS c
+  | .op1 o a => s!"(op1 \"{op1Name o}\" {showTerm a})"
+  | .op2 o a b => s!"(op2 \"{op2Name o}\" {showTerm a} {showTerm b})"
+  | .ite c t e => s!"(if {showTerm c} {showTerm t} {showTerm e})"
+  | .lam A b => s!"(lam {showTy A} {showTerm b})"
+  | .fixfn A B b => s!"(fix {showTy A} {showTy B} {showTerm b})"
+  | .app f a => s!"(app {showTerm f} {showTerm a})"
+  | .let_ e b => s!"(let {showTerm e} {showTerm b})"
+  | .recNil => "(rnil)"
+  | .recCons l e r => s!"(rcons \"{l}\" {showTerm e} {showTerm r})"
+  | .proj e l => s!"(proj {showTerm e} \"{l}\")"
+  | .inj R l e => s!"(inj {showTy (.variant R)} \"{l}\" {showTerm e})"
+  | .vcase e l b r => s!"(vcase {showTerm e} \"{l}\" {showTerm b} {showTerm r})"
+  | .absurd T e => s!"(absurd {showTy T} {showTerm e})"
+  | .arrNil A => s!"(anil {showTy A})"
+  | .arrCons e a => s!"(acons {showTerm e} {showTerm a})"
+  | .aidx a i => s!"(aidx {showTerm a} {showTerm i})"
+  | .alen a => s!"(alen {showTerm a})"
+  | .anew A n => s!"(anew {showTy A} {showTerm n})"
+  | .aset a i v => s!"(aset {showTerm a} {showTerm i} {showTerm v})"
+  | .roll T e => s!"(roll {showTy (.mu T)} {showTerm e})"
+  | .unroll e => s!"(unroll {showTerm e})"
+  | .pack T e => s!"(pack {showTy (.ex T)} {showTerm e})"
+  | .unpack e b => s!"(unpack {showTerm e} {showTerm b})"
+
+def rowOf (fields : List (String × Ty)) : Ty :=
+  fields.foldr (fun (l, t) r => .rowCons l t r) .rowNil
+
+def rowFields : Ty → List (String × Ty)
+  | .rowCons l t r => (l, t) :: rowFields r
+  | _ => []
+
+/-- The members of a tuple, or of a function's arguments. -/
+def tupleRow (ts : List Ty) : Ty :=
+  rowOf (ts.zipIdx.map fun (t, i) => (s!".f{i}", t))
+
+def genPrim : Gen Prim :=
+  oneOf [.int, .int, .int, .long, .long, .bool, .bool, .short, .byte, .char, .double]
+
+/-- A type of values to bind or pass: `d` bounds how deep it nests. -/
+partial def genTy (d : Nat) : Gen Ty := do
+  if d == 0 then return .prim (← genPrim)
+  match ← below 10 with
+  | 0 | 1 =>
+    let n := 1 + (← below 3)
+    let ts ← (List.range n).mapM fun _ => genTy (d - 1)
+    if (← below 2) == 0 then return .record (tupleRow ts)
+    else return .record (rowOf ((["x", "y", "z"].take n).zip ts))
+  | 2 => return .arr (← genTy (d - 1))
+  | 3 =>
+    let n := 2 + (← below 2)
+    let ts ← (List.range n).mapM fun _ => genTy (d - 1)
+    return .variant (rowOf ((["Red", "Green", "Blue"].take n).zip ts))
+  | 4 =>
+    let n := 1 + (← below 2)
+    let ts ← (List.range n).mapM fun _ => genTy 0
+    return .fn (.record (tupleRow ts)) (← genTy (d - 1))
+  | _ => return .prim (← genPrim)
+
+def allOp2 : List Op2 :=
+  let prims := opPrims.map (·.2)
+  prims.flatMap fun p =>
+    ([.add, .sub, .mul, .div, .rem].map fun o => Op2.arith o p)
+      ++ ([.eq, .neq, .lt, .lte, .gt, .gte].map fun o => Op2.cmp o p)
+      ++ ([.and, .or, .xor, .shl, .lshr, .ashr].map fun o => Op2.bit o p)
+
+def allOp1 : List Op1 :=
+  .not :: (opPrims.map fun (_, p) => Op1.neg p)
+    ++ ([.b2i, .b2l, .i2d, .i2l, .l2d, .s2i, .tl2i, .ti2s, .ti2b, .tl2b].map Op1.conv)
+
+/-- The operators that give a `r`, each with the type of its arguments. Nothing with `float`. -/
+def op2sFor (r : Prim) : List (Op2 × Prim) :=
+  allOp2.filterMap fun o =>
+    match o.sig with
+    | some (p, r') => if r' = r ∧ p ≠ .float then some (o, p) else none
+    | none => none
+
+def op1sFor (r : Prim) : List (Op1 × Prim) :=
+  allOp1.filterMap fun o =>
+    match o.sig with
+    | some (p, r') => if r' = r ∧ p ≠ .float then some (o, p) else none
+    | none => none
+
+/-- A constant: often one at the edge of its type, where the operators are interesting. -/
+def genConst (p : Prim) : Gen Const := do
+  let k ← below 12
+  let small : Int := Int.ofNat (← below 9) - 2
+  match p with
+  | .unit => return .unit
+  | .bool => return .bool (k % 2 == 0)
+  | .char =>
+    let any ← below 256
+    return .char (UInt8.ofNat (if k < 9 then 97 + k else any))
+  | .byte =>
+    let any ← below 256
+    return .byte (UInt8.ofNat (if k == 0 then 255 else if k == 1 then 128 else any))
+  | .short => return .short (if k == 0 then Int16.minValue else if k == 1 then Int16.maxValue else Int16.ofInt small)
+  | .int => return .int (if k == 0 then Int32.minValue else if k == 1 then Int32.maxValue else Int32.ofInt small)
+  | .long => return .long (if k == 0 then Int64.minValue else if k == 1 then Int64.maxValue else Int64.ofInt small)
+  | .float => return .float 0
+  | .double => return .double (Float.ofInt small / (if k % 2 == 0 then 1 else 2))
+
+/-- What in the context has type `T`: a variable, or a member of one that is a record. -/
+def fromContext (Γ : List Ty) (T : Ty) : List ATerm :=
+  Γ.zipIdx.flatMap fun (S, i) =>
+    (if S = T then [ATerm.var i] else [])
+      ++ (match S with
+        | .record R => (rowFields R).filterMap fun (l, t) => if t = T then some (.proj (.var i) l) else none
+        | _ => [])
+
+/--
+The context inside a function, which hides everything outside it. A function
+that used a variable from outside would be a closure once compiled, a package
+of code and environment where the model's term has a plain function, and the
+generator does not make those yet.
+-/
+def outside (Γ : List Ty) : List Ty := Γ.map fun _ => .rowNil
+
+mutual
+
+/--
+A term of type `T`. The context may hold `rowNil` where the real one holds
+something the term must not use, which no type asked for ever equals.
+-/
+partial def genTerm (d : Nat) (Γ : List Ty) (T : Ty) : Gen ATerm := do
+  let here := fromContext Γ T
+  if d == 0 then
+    if !here.isEmpty && (← below 3) != 0 then return ← oneOf here
+    return ← genValue 0 Γ T
+  match ← below 14 with
+  | 0 | 1 | 2 => if here.isEmpty then genValue d Γ T else oneOf here
+  | 3 => return .ite (← genTerm (d - 1) Γ (.prim .bool)) (← genTerm (d - 1) Γ T) (← genTerm (d - 1) Γ T)
+  | 4 | 5 =>
+    let S ← genTy 2
+    return .let_ (← genTerm (d - 1) Γ S) (← genTerm (d - 1) (S :: Γ) T)
+  | 6 =>
+    -- a call
+    let n := 1 + (← below 2)
+    let ts ← (List.range n).mapM fun _ => genTy 1
+    let A := Ty.record (tupleRow ts)
+    let f ← genTerm (d - 1) Γ (.fn A T)
+    return .app f (← genValue (d - 1) Γ A)
+  | 7 =>
+    -- a member of a record
+    let n := 1 + (← below 3)
+    let at_ ← below n
+    let ts ← (List.range n).mapM fun i => if i == at_ then pure T else genTy 1
+    let named := (← below 2) == 0
+    let R := if named then rowOf ((["x", "y", "z"].take n).zip ts) else tupleRow ts
+    let l := if named then ["x", "y", "z"][at_]! else s!".f{at_}"
+    return .proj (← genTerm (d - 1) Γ (.record R)) l
+  | 8 =>
+    -- an element of an array, mostly one that is there
+    let n := 1 + (← below 3)
+    let es ← (List.range n).mapM fun _ => genTerm (d - 1) Γ T
+    let a := es.foldr ATerm.arrCons (.arrNil T)
+    if (← below 4) == 0 then return .aidx a (← genTerm (d - 1) Γ (.prim .long))
+    else return .aidx a (.lit (.long (Int64.ofNat (← below n))))
+  | 9 =>
+    -- a case over a variant
+    let n := 2 + (← below 2)
+    let ts ← (List.range n).mapM fun _ => genTy 1
+    let R := rowOf ((["Red", "Green", "Blue"].take n).zip ts)
+    let e ← genTerm (d - 1) Γ (.variant R)
+    return ← genCase (d - 1) Γ T e (rowFields R)
+  | 10 =>
+    -- a recursive function that counts down, called
+    let extra ← genTy 0
+    let A := Ty.record (tupleRow [.prim .long, extra])
+    let count := ATerm.proj (.var 0) ".f0"
+    -- (the function itself is hidden from what is generated inside it)
+    let inside := A :: .rowNil :: outside Γ
+    let base ← genTerm (d - 1) inside T
+    let again := ATerm.app (.var 1)
+      (.recCons ".f0" (.op2 (.arith .sub .long) count (.lit (.long 1)))
+        (.recCons ".f1" (.proj (.var 0) ".f1") .recNil))
+    let step ← genTerm (d - 1) (T :: inside) T
+    let body := ATerm.ite (.op2 (.cmp .lte .long) count (.lit (.long 0))) base (.let_ again step)
+    let start := ATerm.recCons ".f0" (.lit (.long (Int64.ofNat (← below 6))))
+      (.recCons ".f1" (← genTerm (d - 1) Γ extra) .recNil)
+    return .app (.fixfn A T body) start
+  | _ => genValue d Γ T
+
+/-- A chain of tests on a variant, one for each constructor left. -/
+partial def genCase (d : Nat) (Γ : List Ty) (T : Ty) (e : ATerm) : List (String × Ty) → Gen ATerm
+  | [] => return .absurd T e
+  | (l, A) :: rest => do
+    let b ← genTerm d (A :: Γ) T
+    -- (nor may a branch use what is left of the value it tests)
+    return .vcase e l b (← genCase d (.rowNil :: Γ) T (.var 0) rest)
+
+/-- A term of type `T` that makes a value of it, rather than taking one apart. -/
+partial def genValue (d : Nat) (Γ : List Ty) (T : Ty) : Gen ATerm := do
+  match T with
+  | .prim p =>
+    let ops2 := op2sFor p
+    let ops1 := op1sFor p
+    let k ← below 10
+    if d == 0 || k < 2 || p = .unit then return .lit (← genConst p)
+    if k < 7 && !ops2.isEmpty then
+      let (o, q) ← oneOf ops2
+      return .op2 o (← genTerm (d - 1) Γ (.prim q)) (← genTerm (d - 1) Γ (.prim q))
+    if k < 9 && !ops1.isEmpty then
+      let (o, q) ← oneOf ops1
+      return .op1 o (← genTerm (d - 1) Γ (.prim q))
+    if p = .long then return .alen (← genTerm (d - 1) Γ (.arr (← genTy 0)))
+    return .lit (← genConst p)
+  | .record R =>
+    let es ← (rowFields R).mapM fun (l, t) => return (l, ← genTerm (d - 1) Γ t)
+    return es.foldr (fun (l, e) r => .recCons l e r) .recNil
+  | .arr A =>
+    let es ← (List.range (← below 4)).mapM fun _ => genTerm (d - 1) Γ A
+    return es.foldr ATerm.arrCons (.arrNil A)
+  | .fn A B => return .lam A (← genTerm (d - 1) (A :: outside Γ) B)
+  | .variant R =>
+    let (l, A) ← oneOf (rowFields R)
+    return .inj R l (← genTerm (d - 1) Γ A)
+  | _ => return .lit .unit
+
+end
+
+/-- The `--generate` mode: `count` terms from `seed`, each with its type and value. -/
+def generate (count seed : Nat) : IO UInt32 := do
+  let mut state : UInt64 := UInt64.ofNat seed
+  let mut made := 0
+  let mut tried := 0
+  let mut stopped := 0
+  while made < count do
+    tried := tried + 1
+    let ((p, a), state') := (do
+      let p ← oneOf [Prim.int, .int, .long, .long, .bool, .short, .byte, .char, .double]
+      return (p, ← genTerm (3 + (← below 4)) [] (.prim p))).run state
+    state := state'
+    if infer [] a ≠ some (.prim p) then
+      IO.eprintln s!"the generator made a term the model's rules do not give the type {primName p}:\n  {showTerm a}"
+      return 1
+    match run mutantFuel [] a.erase with
+    | (_, .lit c) =>
+      IO.println s!"(gen \"{seed}.{tried}\" {showTerm a} {primName p} {showConstS c})"
+      made := made + 1
+    | _ => stopped := stopped + 1
+  IO.eprintln s!"{made} terms from seed {seed}; {stopped} more were made and not kept, which stop without a value"
+  return 0
+
 /-- Group reasons that differ only in the name or type they mention. -/
 def reasonKind (why : String) : String :=
   let kinds := ["the global ", "the type ", "no operator ",
@@ -503,8 +829,10 @@ def main (args : List String) : IO UInt32 := do
   let verbose := args.contains "--verbose"
   let expectDiffer := args.contains "--expect-differ"
   let minAgree := flagValue "--min-agree" args
+  if args.head? == some "--generate" then
+    return ← generate (flagValue "--generate" args) (flagValue "--seed" args)
   let some path := args.head?
-    | IO.eprintln "usage: difftest cases.sexp [--verbose] [--min-agree N] [--expect-differ] [--mutate [--min-caught PERCENT]]"
+    | IO.eprintln "usage: difftest cases.sexp [--verbose] [--min-agree N] [--expect-differ] [--mutate [--min-caught PERCENT]]\n       difftest --generate COUNT [--seed N]"
       return 2
   let lines := (← IO.FS.lines path).filter (fun l => !l.trim.isEmpty)
   if args.contains "--mutate" then
