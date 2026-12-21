@@ -828,6 +828,24 @@ static void unqualifyLocalUses(const LocalUses& uses) {
 // (This reads the types of terms and not their constraints. Each term repeats the constraints of
 // the terms within it until they are eliminated, which is after inference, so the constraints of
 // a term outside of 'e' mention the hidden type whenever 'e' reads a field of 'x'.)
+//
+// Nor is the size of a hidden value known where 'x' is used. A hidden value is laid out as one
+// char (unpackedType), which is right for all that can be done to it by reference -- it stays
+// where it is in its package, and its address is passed on -- and wrong for anything that copies
+// it or makes room for it, which would copy or make one byte: a record, an array or a variant
+// made with it inside, a function that captures it (and so stores it in a record), an assignment,
+// or a function that it is the argument or the result of, since a function is free to copy what
+// it is given. So a term whose type mentions a hidden type has to be one that only refers to a
+// value where it already is:
+//
+//   * the unpacked variable, or a variable that 'let' binds to such a term
+//   * a field of such a term
+//   * a 'let', an 'unpack' or a type annotation that such a term is the result of
+//
+// The package's own function is a field of the unpacked variable, and the one thing that can be
+// done with it is to apply it: its type mentions the hidden type, so nothing else may take it,
+// and nothing but what the package hides can be passed to it. Which is to say that what this
+// leaves is the use that packages are made for, 'x.0(x.1, ...)'.
 using OpenedPackages = std::map<const Unpack*, MonoTypePtr>;
 using HiddenTypes    = std::set<const MonoType*>; // (a type is identified by its address)
 
@@ -848,6 +866,7 @@ struct hiddenTypeScopeF : public switchExprTyFnM {
 
   std::map<const MonoType*, std::string> made;    // the hidden types of this inference, and the variables they were made for
   HiddenTypes                            inScope; // the ones made for an 'unpack' whose body is being read
+  std::map<std::string, size_t>          refs;    // the variables bound, where this is reading, to a value that is or holds a hidden one
 
   // the hidden types that a type mentions (asked once per type: many terms share a type)
   mutable std::unordered_map<const MonoType*, HiddenTypes> mentions;
@@ -858,7 +877,11 @@ struct hiddenTypeScopeF : public switchExprTyFnM {
     }
   }
 
-  QualTypePtr withTy(const QualTypePtr& qty) const override {
+  const HiddenTypes& hiddenTypesOf(const QualTypePtr& qty) const {
+    static const HiddenTypes none;
+    if (qty == QualTypePtr()) {
+      return none;
+    }
     const MonoTypePtr& ty = qty->monoType();
 
     auto m = this->mentions.find(ty.get());
@@ -866,36 +889,110 @@ struct hiddenTypeScopeF : public switchExprTyFnM {
       m = this->mentions.insert(std::make_pair(ty.get(), HiddenTypes())).first;
       switchOf(ty, hiddenTypesOfF(&m->second));
     }
+    return m->second;
+  }
 
-    for (const MonoType* h : m->second) {
+  bool mentionsHiddenType(const ExprPtr& e) const {
+    return !hiddenTypesOf(e->type()).empty();
+  }
+
+  // a term that may refer to a hidden value: is it where that value means something?
+  void checkScope(const Expr* e) const {
+    for (const MonoType* h : hiddenTypesOf(e->type())) {
       auto v = this->made.find(h);
       if (v != this->made.end() && this->inScope.count(h) == 0) {
         throw std::runtime_error(
-          "The type hidden by the package that 'unpack " + v->second + "' opens can't be used outside of that 'unpack', but is in the type: " + show(ty)
+          "The type hidden by the package that 'unpack " + v->second + "' opens can't be used outside of that 'unpack', but is in the type: " + show(e->type()->monoType())
         );
       }
+    }
+  }
+
+  [[noreturn]] static void failOnCopy(const QualTypePtr& qty) {
+    throw std::runtime_error(
+      "A value of a type that a package hides has no known size, so it can only be passed to that package's own function "
+      "(as in 'unpack x = p in x.0(x.1, ...)'): it can't be copied, stored, captured, returned or passed to anything else, but is in the type: " + show(qty->monoType())
+    );
+  }
+
+  // every other term than the ones below: it may not mention a hidden type at all
+  QualTypePtr withTy(const QualTypePtr& qty) const override {
+    if (!hiddenTypesOf(qty).empty()) {
+      failOnCopy(qty);
     }
     return qty;
   }
 
   using switchExprTyFnM::with;
 
+  void bindRef(const std::string& vn)   { ++this->refs[vn]; }
+  void unbindRef(const std::string& vn) { if (--this->refs[vn] == 0) { this->refs.erase(vn); } }
+
+  UnitV with(Var* v) override {
+    // (a variable that isn't bound to a reference here is a function's argument, or a function
+    // defined elsewhere that would be used at a hidden type)
+    if (!hiddenTypesOf(v->type()).empty() && this->refs.count(v->value()) == 0) {
+      failOnCopy(v->type());
+    }
+    checkScope(v);
+    return unitv;
+  }
+
+  UnitV with(Proj* v) override {
+    switchOf(v->record(), *this);
+    checkScope(v);
+    return unitv;
+  }
+
+  UnitV with(Assump* v) override {
+    switchOf(v->expr(), *this);
+    checkScope(v);
+    return unitv;
+  }
+
+  UnitV with(Let* v) override {
+    switchOf(v->varExpr(), *this);
+
+    bool ref = mentionsHiddenType(v->varExpr());
+    if (ref) { bindRef(v->var()); }
+    switchOf(v->bodyExpr(), *this);
+    if (ref) { unbindRef(v->var()); }
+
+    checkScope(v);
+    return unitv;
+  }
+
   UnitV with(Unpack* v) override {
     switchOf(v->package(), *this);
 
     auto o = this->opened.find(v);
     if (o == this->opened.end()) {
+      // (not opened: the variable is the package itself, which may be one made where a hidden
+      // type is in scope)
+      bool ref = mentionsHiddenType(v->package());
+      if (ref) { bindRef(v->varName()); }
       switchOf(v->expr(), *this);
+      if (ref) { unbindRef(v->varName()); }
     } else {
       this->inScope.insert(o->second.get());
+      bindRef(v->varName());
       switchOf(v->expr(), *this);
+      unbindRef(v->varName());
       this->inScope.erase(o->second.get());
     }
 
     // (the type of the 'unpack' is the type of its body, and is read out of scope here)
-    if (v->type() != QualTypePtr()) {
-      withTy(v->type());
-    }
+    checkScope(v);
+    return unitv;
+  }
+
+  UnitV with(Assign* v) override {
+    switchOf(v->left(), *this);
+    switchOf(v->right(), *this);
+
+    // (an assignment has no type to speak of, but copies a value of the type of its sides)
+    if (mentionsHiddenType(v->left()))  { failOnCopy(v->left()->type()); }
+    if (mentionsHiddenType(v->right())) { failOnCopy(v->right()->type()); }
     return unitv;
   }
 };
