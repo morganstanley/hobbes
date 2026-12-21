@@ -289,7 +289,10 @@ std::string* identifier(const char* b, const char* e) {
 [0-9]+[Ll]             { SAVE_LONG;   return TLONG; }
 [0-9]+S                { SAVE_SHORT;  return TSHORT; }
 [0-9]+                 { SAVE_INT;    return TINT; }
-\"(\\.|[^"])*\"        { SAVE_STR;    return TSTRING; }
+  /* a backslash takes the character after it, whatever that is. Without the backslash in the
+     second set, "a\\" could also be read as a plain backslash and an escaped quote, and the
+     longest match ran on to the next double quote in the source */
+\"(\\(.|\n)|[^"\\])*\" { SAVE_STR;    return TSTRING; }
 
 [0-9]+ms               { SAVE_STR;    return TTIMEINTERVAL; }
 [0-9]+us               { SAVE_STR;    return TTIMEINTERVAL; }
