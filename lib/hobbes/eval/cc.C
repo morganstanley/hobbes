@@ -87,13 +87,17 @@ AbandonedThreadWork abandonThreadWork() {
 }
 
 // the compiler
-cc::cc() :
+cc::cc() : cc(DiscardGeneratedDefinitions) {
+}
+
+cc::cc(GeneratedDefinitions gds) :
   // init local resources
   readModuleFileF(&defReadModuleFile),
   readModuleF(&defReadModule),
   readExprDefnF(&defReadExprDefn),
   readExprF(&defReadExpr),
   drainingDefs(false),
+  keepGeneratedDefs(gds == KeepGeneratedDefinitions),
   unreachableMatchRowsPtr(nullptr),
   genInterpretedMatch(false),
   checkMatchReachability(true),
@@ -336,6 +340,9 @@ void cc::drainUnqualifyDefs(const Definitions& ds) {
       this->jit->compileFunctions(bs);
       compiling = false;
       this->drainsCompiling.pop_back();
+      if (this->keepGeneratedDefs) {
+        this->generatedDefs.insert(this->generatedDefs.end(), bs.begin(), bs.end());
+      }
     }
   } catch (...) {
     if (compiling) {
@@ -391,6 +398,10 @@ void cc::undoDrainedBatch(const str::seq& typed, const str::seq& names) {
       this->tenv->root()->unbind(vname);
     }
   }
+}
+
+const LetRec::Bindings& cc::generatedDefinitions() const {
+  return this->generatedDefs;
 }
 
 void cc::refineFully(const Constraints& cs, MonoTypeUnifier* u) {
