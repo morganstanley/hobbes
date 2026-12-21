@@ -343,7 +343,44 @@ void TClass::insert(const TEnvPtr& tenv, const TCInstancePtr& ip, Definitions* d
     this->tcinstances.push_back(ip);
     this->tcinstdb.insert(ip->types(), ip);
     forgetResolutions();
-    ip->bind(tenv, this, ds);
+
+    // The instance is entered before its members are typed, because typing them can ask for
+    // this very instance (an instance for a recursive type). But if that fails, the instance
+    // must not stay: it would answer for its types from then on with members that were never
+    // made ready -- an expression typed halfway, or still of a qualified type -- and whatever
+    // used it next would be rewritten to those (a null type read by the next pass over the
+    // expression, or "Required monotype but encountered qualified type"). The failure need not
+    // be an error in the instance: an inference that runs out of work while it is nested here
+    // ends this way too.
+    try {
+      ip->bind(tenv, this, ds);
+    } catch (...) {
+      try {
+        withdraw(ip);
+      } catch (...) {
+        // (out of memory rebuilding the table: the failure of the instance is the one to report)
+      }
+      throw;
+    }
+  }
+}
+
+void TClass::withdraw(const TCInstancePtr& ip) {
+  TCInstances keep;
+  for (const auto& inst : this->tcinstances) {
+    if (inst != ip) {
+      keep.push_back(inst);
+    }
+  }
+  if (keep.size() != this->tcinstances.size()) {
+    this->tcinstances.swap(keep);
+    this->tcinstdb.clear();
+    for (const auto& inst : this->tcinstances) {
+      this->tcinstdb.insert(inst->types(), inst);
+    }
+
+    // (what was resolved through it is no longer so)
+    forgetResolutions();
   }
 }
 
@@ -419,6 +456,11 @@ namespace {
 }
 
 void TClass::forgetResolutions() {
+  ++instanceGeneration;
+}
+
+// (for an inference that ran out of work: see inferenceWorkBudget, in typeinf.C)
+void forgetClassResolutions() {
   ++instanceGeneration;
 }
 
@@ -999,6 +1041,8 @@ bool TCInstanceFn::satisfiable(const TEnvPtr& tenv, const MonoTypes& tys, Defini
     }
   } catch (instance_resolution_depth_error&) {
     throw;
+  } catch (inference_work_error&) {
+    throw;
   } catch (std::exception& ex) {
     return false;
   }
@@ -1041,6 +1085,8 @@ void TCInstanceFn::explainSatisfiability(const TEnvPtr& tenv, const MonoTypes& t
       }
     }
   } catch (instance_resolution_depth_error&) {
+    throw;
+  } catch (inference_work_error&) {
     throw;
   } catch (std::exception& ex) {
   }
@@ -1087,6 +1133,8 @@ bool TCInstanceFn::apply(const TEnvPtr& tenv, const MonoTypes& tys, const TClass
       }
     }
   } catch (instance_resolution_depth_error&) {
+    throw;
+  } catch (inference_work_error&) {
     throw;
   } catch (std::exception& ex) {
     return false;

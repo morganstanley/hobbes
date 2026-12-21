@@ -117,6 +117,9 @@ private:
   // both memos are void once an instance is added to any class
   mutable uint64_t memoGeneration = 0;
   void forgetResolutions();
+
+  // take back an instance whose members could not be made ready (see insert)
+  void withdraw(const TCInstancePtr&);
   void refreshResolutions() const;
 };
 using TClassPtr = std::shared_ptr<TClass>;
@@ -190,6 +193,10 @@ public:
 // that turned out not to compile (see cc::drainUnqualifyDefs): an instance is
 // in its class before the functions that its members name are compiled.
 size_t forgetInstancesUsing(const TEnvPtr&, const std::set<std::string>&);
+
+// have every class forget what it has memoized about which types have instances (as
+// defining an instance does): the answers may have come from a failure that was not one
+void forgetClassResolutions();
 
 // utilities for testing satisfiability of arbitrary class constraints
 bool isClassSatisfied(const TEnvPtr&, const std::string&, const MonoTypes&, Definitions*);

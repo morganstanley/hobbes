@@ -115,6 +115,8 @@ PtrAdjustmentPath Objs::adjustment(const std::string& derived, const std::string
           }
           appendPath(&result, suffix);
           return result;
+        } catch (inference_work_error&) {
+          throw;
         } catch (std::exception&) {
           // oh, I guess it wasn't that one
         }

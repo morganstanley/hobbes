@@ -71,6 +71,14 @@ struct MoreDefinedType {
   static const UTypeRec& apply(const UTypeRec&, const UTypeRec&);
 };
 
+// thrown when an inference has refined as many constraints as it may (see inferenceWorkBudget,
+// in typeinf.C). It is not an answer to whatever was being asked when it ran out: code that
+// takes other failures for one (a constraint that "does not apply", a type with "no instance")
+// lets this through.
+struct inference_work_error : public std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+
 class MonoTypeUnifier {
 public:
   MonoTypeUnifier(const TEnvPtr&);

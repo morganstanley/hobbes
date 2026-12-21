@@ -4074,6 +4074,38 @@ TEST(TypeInf, InferenceWhoseConstraintsAccumulateIsBounded) {
   EXPECT_EXCEPTION_MSG(lc.unsweetenExpression(lc.readExpr(chain(10))), std::exception, "Constraint not satisfiable");
   // a long one runs out of inference work first
   EXPECT_EXCEPTION_MSG(lc.unsweetenExpression(lc.readExpr(chain(900))), std::exception, "Type inference refines more than");
+
+  // and the compiler is as good as it was afterwards: nothing that the abandoned inference was
+  // in the middle of deciding is remembered as decided
+  EXPECT_TRUE(!lc.compileFn<bool()>("\"a\" === \"b\"")());
+  EXPECT_EQ(lc.compileFn<short()>("match [(\"zz\",1S)].zz with | |1=x| -> x | _ -> 0S")(), 1);
+  EXPECT_EXCEPTION_MSG(lc.unsweetenExpression(lc.readExpr(chain(10))), std::exception, "Constraint not satisfiable");
+}
+
+// An instance that a generator makes is entered in its class and then its members are type
+// checked. If that check fails the instance must leave the class again: left there, it answers
+// the next use of the class at that type, and the use is rewritten to members that never got
+// their types (here, an int read as an array).
+TEST(TypeInf, InstanceWhoseMembersFailToTypeCheckIsWithdrawn) {
+  hobbes::cc lc;
+  compile(&lc, lc.readModule(
+    "class WdK a where\n"
+    "  wdk :: a\n"
+    "instance WdK int where\n"
+    "  wdk = 7\n"
+    "instance WdK [a] where\n"
+    "  wdk = 42\n"
+  ));
+  EXPECT_EQ(lc.compileFn<int()>("wdk :: int")(), 7);
+
+  // the same failure each time, not a failure and then an accepted expression
+  for (size_t i = 0; i < 3; ++i) {
+    EXPECT_EXCEPTION_MSG(lc.compileFn<void()>("let _ = wdk :: [int] in ()"), std::exception, "Cannot unify types");
+    EXPECT_EXCEPTION_MSG(lc.compileFn<long()>("length(wdk :: [int])"), std::exception, "Cannot unify types");
+  }
+
+  // (and the rest of the class is as it was)
+  EXPECT_EQ(lc.compileFn<int()>("wdk :: int")(), 7);
 }
 
 // The type memo is process-wide, and compacting it frees every type that only
