@@ -107,7 +107,11 @@ void MonoTypeUnifier::bind(const std::string& vn, const MonoTypePtr& t) {
 }
 
 MonoTypePtr MonoTypeUnifier::binding(const std::string& vn) {
-  return this->m.find(MonoTypePtr(TVar::make(vn))).ty;
+  return binding(MonoTypePtr(TVar::make(vn)));
+}
+
+MonoTypePtr MonoTypeUnifier::binding(const MonoTypePtr& tv) {
+  return this->m.find(tv).ty;
 }
 
 // deconstruct a type into generic constructor form
@@ -433,8 +437,12 @@ struct substituteInto : public switchTyFn {
   UTypeRec&        uty;
   substituteInto(MonoTypeUnifier* s, UTypeRec& uty) : s(s), uty(uty) { }
 
-  MonoTypePtr with(const TVar* v) const override {
-    return this->s->binding(v->name());
+  MonoTypePtr with(const TVar*) const override {
+    // the variable is the type being substituted (see substitute(), which is all that
+    // makes one of these): what it is bound to is found by that type as it is, where
+    // finding it by name would intern the name over again, for every variable of every
+    // constraint that inference refines
+    return this->s->binding(this->uty.ty);
   }
 
   MonoTypePtr with(const TApp* v) const override {

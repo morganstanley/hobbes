@@ -42,6 +42,32 @@ TEST(TypeInf, Unification) {
   EXPECT_TRUE(*substitute(&u, t0) == *t5);
 }
 
+// A variable's binding can be asked for by its name or by the variable itself,
+// and substitution asks by the variable: the two must answer alike, for a
+// variable bound to nothing, to another variable, and to a type through others.
+TEST(TypeInf, BindingOfAVariableIsTheBindingOfItsName) {
+  MonoTypeUnifier u(std::make_shared<TEnv>());
+  const char* names[] = { "a", "b", "c", "d", "free" };
+
+  auto agree = [&]() {
+    for (const char* n : names) {
+      EXPECT_TRUE(u.binding(tvar(n)) == u.binding(std::string(n)));
+    }
+  };
+
+  agree();
+  mgu(tvar("a"), tvar("b"), &u);
+  agree();
+  mgu(tvar("c"), tvar("d"), &u);
+  mgu(tvar("b"), tvar("c"), &u);
+  agree();
+  mgu(tvar("d"), arrayty(primty("int")), &u);
+  agree();
+
+  EXPECT_TRUE(*u.binding(tvar("a")) == *arrayty(primty("int")));
+  EXPECT_TRUE(*substitute(&u, tuplety(list(tvar("a"), tvar("free")))) == *tuplety(list(arrayty(primty("int")), tvar("free"))));
+}
+
 TEST(TypeInf, UnificationPreservesDecodedLayoutAttributes) {
   auto rejects = [](const MonoTypePtr& lhs, const MonoTypePtr& rhs) {
     MonoTypeUnifier u(std::make_shared<TEnv>());
