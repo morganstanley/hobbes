@@ -1669,3 +1669,22 @@ TEST(Parse, SequencePatternsFoldedIntoFunctionsCompileAsBefore) {
     "sum([x + y + v7 | (" + vpat + "x) <- [(" + vval + "9)] | y <- [x + v100] | x <- [y + x]])"
   )(), 234);
 }
+
+// In a string literal a backslash takes the character after it. The lexer's
+// rule also let a backslash stand as a plain character, so "a\\" could be
+// read as an 'a', a plain backslash and an escaped quote, and the longest
+// match ran on to the next double quote in the source: a literal ending in a
+// backslash swallowed what followed it.
+TEST(Parse, AStringEndingInABackslashEndsAtItsQuote) {
+  EXPECT_EQ(c().compileFn<long()>("size(\"a\\\\\")")(), 2L);
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char>*()>("\"a\\\\\" ++ \"b\"")()), "a\\b");
+  EXPECT_EQ(c().compileFn<long()>("size([\"a\\\\\", \"b\"])")(), 2L);
+  EXPECT_EQ(c().compileFn<long()>("size(\"\\\\\" ++ \"\\\\\\\\\" ++ \"c\")")(), 4L);
+  EXPECT_EQ(c().compileFn<int()>("match \"a\\\\\" with | \"a\\\\\" -> 1 | \"b\" -> 2 | _ -> 3")(), 1);
+  // what was read as before still is: an escaped quote, and a backslash before a line break
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char>*()>("\"a\\\"b\" ++ \"c\"")()), "a\"bc");
+  EXPECT_EQ(c().compileFn<long()>("size(\"a\\\nb\")")(), 3L);
+  EXPECT_EQ(c().compileFn<long()>("size(\"a\nb\")")(), 3L);
+  // what hobbesStringLiteral writes can be put before another literal
+  EXPECT_TRUE(c().compileFn<bool()>("hobbesStringLiteral(\"a\\\\\") == \"\\\"a\\\\\\\\\\\"\"")());
+}
