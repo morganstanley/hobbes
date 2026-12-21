@@ -19,6 +19,8 @@ const Array* storedAsArray(const MonoTypePtr&);
 
 // is this type stored as a 'darray' (old style arrays stored "up to" size)
 bool storedAsDArray(const MonoTypePtr&);
+// ... and if it is, how much storage does each of its elements take?
+size_t storedDArrayElemSize(const MonoTypePtr&);
 MonoTypePtr darrayty(const MonoTypePtr&);
 
 // can a value of this type be loaded out of a file (is all of it kept in the file, with file references to whatever is stored elsewhere)?
@@ -182,29 +184,42 @@ private:
 
   StoredOffsets     storedOffsets;
   StoredOffsetSizes storedOffElemSizes;
+  StoredOffsetSizes storedOffDElemSizes;
   StoredOffsetSizes storedOffSizes;
 public:
   // to speed up dynamic lookups of top-level variables at runtime
   //  (this allows an external user to skip string matching and type structure analysis)
   inline unsigned int pushOffset(uint64_t offset, const MonoTypePtr& ty) {
     auto r = static_cast<unsigned int>(this->storedOffsets.size());
+    // a recursive type over an array is stored as an array too, and has to be
+    // loaded as one (as the other loaders decide with storedAsArray) for the
+    // length it stores to be checked against the file. It is unrolled first so
+    // that elements that mention the recursive type itself can still be sized.
+    const MonoTypePtr sty   = (is<Recursive>(ty) != nullptr) ? unroll(ty) : ty;
+    const Array*      a     = storedAsArray(sty);
+    const bool        darr  = (a == nullptr) && storedAsDArray(sty);
+
+    // an array of either kind is marked by its element size plus one (its
+    // elements may have no size), anything else is a plain value
+    // (a type may have no size to give, so all are worked out before any is kept)
+    const size_t esz  = (a != nullptr) ? (1 + storageSizeOf(a->type())) : 0;
+    const size_t desz = darr ? (1 + storedDArrayElemSize(sty)) : 0;
+    const size_t sz   = ((a != nullptr) || darr) ? 0 : storageSizeOf(ty);
+
     this->storedOffsets.push_back(offset);
-    if (const Array* a = is<Array>(ty)) {
-      this->storedOffElemSizes.push_back(1 + storageSizeOf(a->type()));
-    } else {
-      this->storedOffElemSizes.push_back(0);
-    }
-    this->storedOffSizes.push_back(((is<Array>(ty) != nullptr)||storedAsDArray(ty)) ? 0 : storageSizeOf(ty));
+    this->storedOffElemSizes.push_back(esz);
+    this->storedOffDElemSizes.push_back(desz);
+    this->storedOffSizes.push_back(sz);
     return r;
   }
 
   inline void* unsafeLoadStoredOffset(unsigned int o) const {
-    if (this->storedOffSizes[o] > 0) {
-      return unsafeLoad(this->storedOffsets[o], this->storedOffSizes[o]);
-    } else if (this->storedOffElemSizes[o] > 0) {
+    if (this->storedOffElemSizes[o] > 0) {
       return unsafeLoadArray(this->storedOffsets[o], this->storedOffElemSizes[o]-1);
+    } else if (this->storedOffDElemSizes[o] > 0) {
+      return unsafeLoadDArray(this->storedOffsets[o], this->storedOffDElemSizes[o]-1);
     } else {
-      return unsafeLoadDArray(this->storedOffsets[o]);
+      return unsafeLoad(this->storedOffsets[o], this->storedOffSizes[o]);
     }
   }
 
@@ -229,7 +244,7 @@ public:
   void* unsafeLoad(const MonoTypePtr&, uint64_t) const;
   void* unsafeLoad(uint64_t,size_t) const;
   void* unsafeLoadArray(uint64_t,size_t) const;
-  void* unsafeLoadDArray(uint64_t) const;
+  void* unsafeLoadDArray(uint64_t,size_t) const;
   void unsafeUnload(void*, size_t);
   void unsafeUnloadDArray(void*);
   void unsafeUnloadArray(void*,size_t);

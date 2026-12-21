@@ -215,6 +215,16 @@ bool storedAsDArray(const MonoTypePtr& ty) {
     return isDArray(ty);
   }
 }
+size_t storedDArrayElemSize(const MonoTypePtr& ty) {
+  if (isDArray(ty)) {
+    return storageSizeOf(is<TApp>(ty)->args()[0]);
+  } else if (storedAsDArray(ty)) {
+    // (unrolled rather than stepped into, so that elements that mention the recursive type can be sized)
+    return storedDArrayElemSize(unroll(ty));
+  } else {
+    throw std::runtime_error("Internal error, expected darray type: " + hobbes::show(ty));
+  }
+}
 
 // A value is loaded out of a file by handing out the bytes at its offset as a
 // value of its type, so that type has to be one whose values are held entirely
@@ -310,7 +320,7 @@ void* reader::unsafeLoad(const MonoTypePtr& ty, uint64_t pos) const {
   } else if (const Array* a = storedAsArray(ty)) {
     return unsafeLoadArray(pos, storageSizeOf(a->type()));
   } else if (storedAsDArray(ty)) {
-    return unsafeLoadDArray(pos);
+    return unsafeLoadDArray(pos, storedDArrayElemSize(ty));
   } else {
     return unsafeLoad(pos, storageSizeOf(ty));
   }
@@ -333,12 +343,45 @@ uint64_t reader::unsafeDArrayCapacity(uint64_t pos) const {
   unmapFileData(this->fdata, cap, sizeof(uint64_t));
   return result;
 }
-void* reader::unsafeLoadDArray(uint64_t pos) const {
+void* reader::unsafeLoadDArray(uint64_t pos, size_t esz) const {
   // if we're loading a darray, we actually have to read the data size first to know how much to map
   auto* cap    = reinterpret_cast<uint64_t*>(mapFileDataInFile(this->fdata, pos, sizeof(uint64_t), "stored array capacity"));
   uint64_t capacity = *cap;
   unmapFileData(this->fdata, cap, sizeof(uint64_t));
-  return mapFileDataInFile(this->fdata, pos+sizeof(uint64_t), capacity, "stored array data");
+
+  // the capacity only decides how much is mapped: what comes back is used as
+  // an ordinary array, whose first word is its length, and that word comes
+  // out of the file as well. The capacity counts itself and the length (see
+  // writer::unsafeStoreDArray), so it has to have room for both, and what is
+  // left of it bounds the length
+  static const uint64_t hdrsz = 2 * sizeof(uint64_t);
+  if (capacity < hdrsz) {
+    throw std::runtime_error(
+      "stored array at offset " + str::from(pos) + " has a capacity of " + str::from(capacity) + " bytes, too small to hold its length"
+    );
+  }
+
+  // (the capacity is counted from its own word, which is not part of what is
+  //  handed out: asking for all of it from the length on refused an array
+  //  that ends where its file does)
+  const uint64_t mapsz = capacity - sizeof(uint64_t);
+  char*    d   = mapFileDataInFile(this->fdata, pos+sizeof(uint64_t), mapsz, "stored array data");
+  uint64_t len = *reinterpret_cast<uint64_t*>(d);
+  try {
+    if (esz == 0) {
+      // (no data behind the count, see ensureCountInFile)
+      ensureCountInFile(this->fdata, pos + hdrsz, 0, len, "stored array");
+    } else if (len > (capacity - hdrsz) / esz) {
+      throw std::runtime_error(
+        "stored array at offset " + str::from(pos) + " claims " + str::from(len) + " elements of " + str::from(esz) +
+        " bytes, past its capacity of " + str::from(capacity) + " bytes"
+      );
+    }
+  } catch (...) {
+    unmapFileData(this->fdata, d, mapsz);
+    throw;
+  }
+  return d;
 }
 
 void* reader::unsafeLoadArray(uint64_t pos, size_t sz) const {

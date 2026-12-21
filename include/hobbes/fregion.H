@@ -889,16 +889,27 @@ inline char* mapFileDataInFile(imagefile* f, size_t fpos, size_t sz, const char*
 // element size: 'n * esz' is what decides how much is mapped and copied, and
 // a count near 2^64 wraps that product to something small that passes any
 // check made after the multiplication
+//
+// elements of no size put no data behind their count to hold it to, but the
+// count is still the trip count of every loop over the sequence, and what the
+// elements are comes out of the file as well. A reader holds such a count to
+// the size of the whole file (the count's own bytes may be the last in it),
+// so that no sequence has more elements than its file has bytes. A file open
+// for writing is left alone: an array stored into it is allocated at its full
+// length and loaded back to be filled, whatever size the file then has.
 inline void ensureCountInFile(imagefile* f, size_t dataPos, size_t esz, size_t n, const char* what) {
-  if (esz == 0) {
-    return; // no data behind the count, so no count is too large
+  if (esz == 0 && !f->readonly) {
+    return;
   }
-  if (dataPos <= f->file_size && n <= (f->file_size - dataPos) / esz) {
+  size_t from = (esz == 0) ? 0 : dataPos;
+  size_t each = (esz == 0) ? 1 : esz;
+
+  if (from <= f->file_size && n <= (f->file_size - from) / each) {
     return;
   }
   // as in ensureDataInFile: the cached size goes stale under a writer that is
   // still appending, so confirm against the file before refusing
-  if (loadFileSize(f) && dataPos <= f->file_size && n <= (f->file_size - dataPos) / esz) {
+  if (loadFileSize(f) && from <= f->file_size && n <= (f->file_size - from) / each) {
     return;
   }
 
