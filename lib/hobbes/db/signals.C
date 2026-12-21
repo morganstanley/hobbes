@@ -1,13 +1,18 @@
 
 #include <atomic>
 #include <cerrno>
+#include <climits>
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
+#include <deque>
 #include <hobbes/db/file.H>
 #include <hobbes/db/signals.H>
 #include <hobbes/events/events.H>
 #include <hobbes/hobbes.H>
 #include <hobbes/util/os.H>
 #include <set>
+#include <utility>
 #include <vector>
 
 #ifdef BUILD_LINUX
@@ -77,7 +82,27 @@ void sweepFileWatch(FileWatch& fw) {
   }
 }
 
-using FileWatches = std::vector<FileWatch>;
+// (a deque: a signal handler that is called while a file is checked may watch
+//  another file, and adding that one must not move the one being checked)
+using FileWatches = std::deque<FileWatch>;
+
+// which watched files have to be checked for an event read from a queue of
+// file change events (the half-open range of their indexes)?
+//
+// The event is the system's account, not ours: the watch that it names has to
+// be one that we have, and it may name none at all.
+std::pair<size_t, size_t> fileWatchesToSweep(long wd, bool overflowed, bool removed, size_t watchCount) {
+  if (overflowed) {
+    // events were dropped, we can't know for which files: check them all
+    // (a check just compares what's stored with what was last seen, so files that haven't changed raise nothing)
+    return std::pair<size_t, size_t>(0, watchCount);
+  } else if (removed || wd < 0 || static_cast<size_t>(wd) >= watchCount) {
+    // the watch is gone, or was never one of ours
+    return std::pair<size_t, size_t>(0, 0);
+  } else {
+    return std::pair<size_t, size_t>(static_cast<size_t>(wd), static_cast<size_t>(wd) + 1);
+  }
+}
 
 #ifdef BUILD_LINUX
 // on Linux, we can use inotify to watch for file updates
@@ -95,17 +120,51 @@ struct SystemWatch {
     (
       fd,
       [](int fd, void* self) {
-        char buf[sizeof(inotify_event) + NAME_MAX + 1];
-        auto* event = reinterpret_cast<inotify_event*>(buf);
-        auto rc = read(fd, event, sizeof(inotify_event));
-        if (rc > 0 && event->len > 0 ) {
-          rc = read(fd, event->name, event->len);
+        // take every event that's ready (at least one whole event always fits here)
+        // only files are watched, so no event should carry a name, but none is assumed to be without one
+        char buf[16 * (sizeof(inotify_event) + NAME_MAX + 1)];
+        ssize_t rc = read(fd, buf, sizeof(buf));
+        if (rc <= 0) {
+          return; // nothing was read, so there's no event to look at
         }
-        sweepFileWatch(reinterpret_cast<SystemWatch*>(self)->fileWatches[event->wd]);
+
+        auto*        w = reinterpret_cast<SystemWatch*>(self);
+        const size_t n = static_cast<size_t>(rc);
+        size_t       i = 0;
+        while (n - i >= sizeof(inotify_event)) {
+          // (copied out of the buffer: it's bytes, with no alignment promised past the first event)
+          int      wd   = -1;
+          uint32_t mask = 0;
+          uint32_t len  = 0;
+          memcpy(&wd,   buf + i + offsetof(inotify_event, wd),   sizeof(wd));
+          memcpy(&mask, buf + i + offsetof(inotify_event, mask), sizeof(mask));
+          memcpy(&len,  buf + i + offsetof(inotify_event, len),  sizeof(len));
+
+          i += sizeof(inotify_event);
+          if (len > n - i) {
+            break; // not a whole event
+          }
+          i += len; // (the name, if there is one)
+
+          w->sweep(wd, (mask & IN_Q_OVERFLOW) != 0, (mask & IN_IGNORED) != 0);
+        }
       },
       this,
       false
     );
+  }
+
+  // check the files that an event is about
+  //  (an event doesn't have to name a file that's watched here: when its
+  //   queue is full the system drops events and reports that with the watch
+  //   descriptor -1, and then any of the files may have changed)
+  void sweep(long wd, bool overflowed, bool removed) {
+    const auto fws = fileWatchesToSweep(wd, overflowed, removed, this->fileWatches.size());
+
+    // (a signal handler may watch another file while these are checked, so the count isn't fixed)
+    for (size_t k = fws.first; k < fws.second && k < this->fileWatches.size(); ++k) {
+      sweepFileWatch(this->fileWatches[k]);
+    }
   }
 
   // return the index of the specified watched file structure

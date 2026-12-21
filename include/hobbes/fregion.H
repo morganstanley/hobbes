@@ -251,11 +251,30 @@ inline off_t filePosition(const imagefile* f) {
   return r;
 }
 
+// grow a file by some pages, or leave it as it was and throw
 inline void allocPages(imagefile* f, size_t pages) {
   off_t dsz = pages * f->page_size;
   int r = ::posix_fallocate(f->fd, f->file_size, dsz);
   if (r != 0) {
-    if (r == ENOSPC) {
+    // posix_fallocate returns its error (where the system has no such call, what stands in for it sets errno)
+    const int err = (r > 0) ? r : errno;
+
+    // some file systems keep part of an extension that failed
+    // give it back: nothing describes those bytes, and a writer that opened
+    // the file later would count them as pages that the page table has
+    // (only if the file's size is one that this extension could have left it
+    //  with: any other is somebody else's doing, and not ours to undo)
+    struct stat sb;
+    if (::fstat(f->fd, &sb) == 0 &&
+        sb.st_size > static_cast<off_t>(f->file_size) &&
+        sb.st_size <= static_cast<off_t>(f->file_size) + dsz) {
+      if (::ftruncate(f->fd, f->file_size) != 0) {
+        // nothing more to do about it here, the failure to grow is what gets reported
+      }
+    }
+
+    errno = err;
+    if (err == ENOSPC) {
       raiseSysError("Can't resize file, no space available", f->path);
     } else {
       raiseSysError("Can't resize file", f->path);
@@ -409,7 +428,12 @@ inline size_t position(const imagefile* f, file_pageindex_t page, uint16_t offse
 
 // the file page for a given TOC page
 inline file_pageindex_t tocPageToFilePage(const imagefile* f, uint64_t tpage) {
-  assert(tpage < f->tocpages.size());
+  if (tpage >= f->tocpages.size()) {
+    throw std::runtime_error(
+      "Not a valid structured data file: page table page (" + hobbes::string::from(tpage) +
+      ") is outside the " + hobbes::string::from(f->tocpages.size()) +
+      " page(s) of the page table: " + f->path);
+  }
   return f->tocpages[tpage];
 }
 
@@ -531,8 +555,38 @@ inline void updateTOCData(imagefile* f, file_pageindex_t page, const pagedata& p
   updatePageSizeIndex(f, page);
 }
 
+// how many pages will the TOC add to itself to describe this many new pages?
+//
+// The TOC starts a new page as soon as it fills the one that it's writing
+// (even if it has nothing more to write just then), and each page that it
+// starts needs an entry of its own, which can fill a page in turn.  A caller
+// that is about to grow the file counts those pages here so that it can ask
+// for them together with its own: if the file can't grow by all of them, then
+// it doesn't grow at all and nothing has been recorded about pages it lacks.
+inline size_t newTOCPageCount(const imagefile* f, size_t newpages) {
+  // the entries left in the TOC page being written, and the entries in each TOC page started after it
+  //  (the last bit of a TOC page links to the next one)
+  const size_t headSlots = (static_cast<size_t>(restInPage(f, f->head_toc_pos)) - sizeof(file_pageindex_t)) / sizeof(pagedata);
+  const size_t pageSlots = (static_cast<size_t>(f->page_size) - sizeof(file_pageindex_t)) / sizeof(pagedata);
+
+  size_t tocpages = 0;
+  while (true) {
+    const size_t slots = newpages + tocpages;
+    const size_t fills = (slots < headSlots) ? 0 : (1 + ((slots - headSlots) / pageSlots));
+
+    if (fills == tocpages) {
+      return tocpages;
+    }
+    tocpages = fills;
+  }
+}
+
 // append a sequence of TOC entries (representing allocated pages)
-inline void appendTOCData(imagefile* f, const pagetable& newpages) {
+//  (the pages that the TOC adds to itself while it writes these entries are
+//   taken in order from 'tocpos', where the caller must already have allocated
+//   as many as 'newTOCPageCount' says -- nothing is allocated here, because by
+//   now the new pages are recorded and a failure would leave them half-described)
+inline void appendTOCData(imagefile* f, const pagetable& newpages, size_t tocpos) {
   // add these new pages to the TOC
   for (const auto& newpage : newpages) {
     f->pages.push_back(newpage);
@@ -546,10 +600,10 @@ inline void appendTOCData(imagefile* f, const pagetable& newpages) {
     }
   }
 
-  // we may allocate new TOC entry pages as we go about writing these entries
+  // we may start new TOC entry pages as we go about writing these entries
   pagetable newtocpages;
 
-  // now let's write the new pages to the TOC, allocating new pages for the TOC as necessary
+  // now let's write the new pages to the TOC, starting new pages for the TOC as necessary
   size_t idx = 0;
   while (idx < newpages.size()) {
     // the write position within this page
@@ -581,10 +635,11 @@ inline void appendTOCData(imagefile* f, const pagetable& newpages) {
     file_pageindex_t nextpage = -1;
 
     if (restInPage(f, f->head_toc_pos) == sizeof(file_pageindex_t)) {
-      // make a new TOC page and move the TOC write head to it
-      f->head_toc_pos = f->file_size;
+      // start a new TOC page (out of those allocated for this) and move the TOC write head to it
+      assert(tocpos + f->page_size <= f->file_size);
+      f->head_toc_pos = tocpos;
+      tocpos += f->page_size;
       newtocpages.push_back(pagedata(pagetype::toc, 0));
-      allocPage(f);
 
       // link this finished TOC page to the new TOC page
       nextpage = f->pages.size() + newtocpages.size() - 1;
@@ -594,7 +649,7 @@ inline void appendTOCData(imagefile* f, const pagetable& newpages) {
 
   // if we added TOC pages while writing the input TOC entries, then TOC entries for those TOC pages need to be added too
   if (!newtocpages.empty()) {
-    appendTOCData(f, newtocpages);
+    appendTOCData(f, newtocpages, tocpos);
   }
 }
 
@@ -634,10 +689,18 @@ inline size_t findSpace(imagefile* f, pagetype::code pt, size_t datalen, size_t 
   } else {
     tocdata.push_back(pagedata(pt, f->page_size - lpallocd));
   }
-  allocPages(f, pages);
+
+  // the TOC may need pages of its own to keep track of these pages
+  // get all of them at once: if there's no space for some of them, then this
+  // throws before anything has changed and the file stays as usable as it was
+  // (taking the TOC's pages later, one at a time, left the data pages recorded
+  // in memory but not in the file when the TOC couldn't get one)
+  const size_t tocpages = newTOCPageCount(f, tocdata.size());
+  allocPages(f, pages + tocpages);
 
   // keep track of these pages that we've added
-  appendTOCData(f, tocdata);
+  //  (the TOC's own pages follow the data, as they did when they were allocated on demand)
+  appendTOCData(f, tocdata, result + (pages * f->page_size));
 
   return result;
 }

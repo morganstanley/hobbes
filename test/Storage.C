@@ -4647,11 +4647,11 @@ TEST(Storage, CorruptStoredLengthsAreRejected) {
 }
 
 // while one of these is alive, this process can't grow a file past the size
-// that the given file has now -- which is how a full disk looks to a writer
-// that wants to allocate pages
+// that the given file has now (plus 'spare' bytes, if some are allowed) --
+// which is how a full disk looks to a writer that wants to allocate pages
 class NoFileGrowth {
 public:
-  NoFileGrowth(const std::string& fname) {
+  NoFileGrowth(const std::string& fname, size_t spare = 0) {
     struct stat st;
     if (stat(fname.c_str(), &st) != 0) {
       throw std::runtime_error("can't stat " + fname);
@@ -4660,7 +4660,7 @@ public:
     getrlimit(RLIMIT_FSIZE, &this->oldLimit);
 
     struct rlimit l = this->oldLimit;
-    l.rlim_cur = st.st_size;
+    l.rlim_cur = static_cast<rlim_t>(st.st_size) + static_cast<rlim_t>(spare);
     setrlimit(RLIMIT_FSIZE, &l);
   }
   ~NoFileGrowth() {
@@ -4671,6 +4671,251 @@ private:
   struct rlimit oldLimit;
   void (*oldSig)(int);
 };
+
+namespace {
+size_t sizeOnDisk(const std::string& path) {
+  struct stat sb;
+  memset(&sb, 0, sizeof(sb));
+  EXPECT_EQ(::stat(path.c_str(), &sb), 0);
+  return static_cast<size_t>(sb.st_size);
+}
+
+// the page table pages that the page table adds to itself to describe some new
+// pages, found the slow way: by writing one entry at a time
+size_t tocPagesByWritingEntries(size_t pageSize, size_t headPos, size_t newPages) {
+  size_t tocPages = 0;
+  size_t pending  = newPages;
+  size_t rel      = headPos % pageSize;
+  while (pending > 0) {
+    rel += sizeof(hobbes::fregion::pagedata);
+    --pending;
+    if (pageSize - rel == sizeof(hobbes::fregion::file_pageindex_t)) {
+      // this page is full: link to a new one, which needs an entry too
+      ++tocPages;
+      ++pending;
+      rel = 0;
+    }
+  }
+  return tocPages;
+}
+}
+
+TEST(Storage, FRegionCountsPageTablePagesForNewPages) {
+  // growing a file is all or nothing only if every page that the page table
+  // will add to itself is counted before the file is grown
+  using namespace hobbes::fregion;
+
+  for (size_t pageSize : {size_t(4096), size_t(16384)}) {
+    imagefile f;
+    f.page_size = static_cast<uint16_t>(pageSize);
+
+    const size_t firstSlots = (pageSize - sizeof(filehead) - sizeof(file_pageindex_t)) / sizeof(pagedata);
+    const size_t pageSlots  = (pageSize - sizeof(file_pageindex_t)) / sizeof(pagedata);
+
+    // a page table at its start, in the middle of its first page, with one
+    // entry left in that page, and somewhere in a later page of the file
+    const size_t heads[] = {
+      sizeof(filehead) + sizeof(pagedata),
+      sizeof(filehead) + (firstSlots / 2) * sizeof(pagedata),
+      sizeof(filehead) + (firstSlots - 1) * sizeof(pagedata),
+      (7 * pageSize),
+      (7 * pageSize) + (pageSlots - 3) * sizeof(pagedata)
+    };
+
+    for (size_t head : heads) {
+      f.head_toc_pos = head;
+      const size_t headSlots = (pageSize - (head % pageSize) - sizeof(file_pageindex_t)) / sizeof(pagedata);
+
+      const size_t counts[] = {
+        1, 2, headSlots - 1, headSlots, headSlots + 1,
+        // (the entry for the first new page table page is the one that fills the second)
+        headSlots + pageSlots - 2, headSlots + pageSlots - 1, headSlots + pageSlots, headSlots + pageSlots + 1,
+        headSlots + (3 * pageSlots) - 3, headSlots + (3 * pageSlots)
+      };
+      for (size_t n : counts) {
+        if (n == 0) { continue; }
+        EXPECT_EQ(newTOCPageCount(&f, n), tocPagesByWritingEntries(pageSize, head, n));
+      }
+
+      EXPECT_EQ(newTOCPageCount(&f, headSlots - 1), size_t(0));
+      EXPECT_EQ(newTOCPageCount(&f, headSlots), size_t(1));
+      EXPECT_EQ(newTOCPageCount(&f, headSlots + pageSlots - 1), size_t(2));
+    }
+  }
+}
+
+TEST(Storage, FRegionGrowsWithItsPageTableOrNotAtAll) {
+  // an allocation that fills the last page of a file's page table needs one
+  // more page than its data, for the page table to carry on in. When the file
+  // could grow by the data but not by that page, the data pages used to be
+  // left recorded in memory with no entries in the file, behind a page table
+  // page that linked nowhere: the writer then failed or wrote in the wrong
+  // place, and readers refused the file. The allocation has to fail as a
+  // whole and leave the file as it was.
+  using namespace hobbes::fregion;
+
+  std::string fname = mkFName();
+  try {
+    imagefile* f = openFile(fname, false);
+
+    const size_t psize     = f->page_size;
+    const size_t headSlots = (restInPage(f, f->head_toc_pos) - sizeof(file_pageindex_t)) / sizeof(pagedata);
+    EXPECT_TRUE(headSlots > 2);
+
+    // leave two entries in the first page of the page table
+    // (nothing is written to these pages)
+    findSpace(f, pagetype::data, (headSlots - 2) * psize, 1);
+    EXPECT_EQ(f->tocpages.size(), size_t(1));
+    EXPECT_EQ(newTOCPageCount(f, 1), size_t(0));
+    EXPECT_EQ(newTOCPageCount(f, 2), size_t(1));
+
+    const size_t fileSize   = f->file_size;
+    const size_t headTOCPos = f->head_toc_pos;
+    const size_t pageCount  = f->pages.size();
+    const size_t datalen    = (2 * psize) - 64;
+    EXPECT_EQ(sizeOnDisk(fname), fileSize);
+
+    // there's room for the two pages of this allocation, but not for the page that the page table needs with them
+    bool failed = false;
+    {
+      NoFileGrowth full(fname, 2 * psize);
+      try {
+        findSpace(f, pagetype::data, datalen, 1);
+      } catch (std::exception&) {
+        failed = true;
+      }
+    }
+    EXPECT_TRUE(failed);
+
+    // nothing has changed, in the writer or in the file
+    EXPECT_EQ(f->file_size, fileSize);
+    EXPECT_EQ(f->head_toc_pos, headTOCPos);
+    EXPECT_EQ(f->pages.size(), pageCount);
+    EXPECT_EQ(f->tocpages.size(), size_t(1));
+    EXPECT_EQ(sizeOnDisk(fname), fileSize);
+
+    // so a reader can still open it
+    {
+      imagefile* rf = openFile(fname, true);
+      EXPECT_EQ(rf->pages.size(), pageCount);
+      EXPECT_EQ(rf->tocpages.size(), size_t(1));
+      closeFile(rf);
+    }
+
+    // and the writer can carry on: in pages that it has already,
+    size_t sloc = findSpace(f, pagetype::data, sizeof(size_t), sizeof(size_t));
+    EXPECT_TRUE(sloc + sizeof(size_t) <= fileSize);
+
+    // and, when there's space again, with the allocation that failed
+    // (its data goes to the end of the file and the page table's new page follows it)
+    size_t dloc = findSpace(f, pagetype::data, datalen, 1);
+    EXPECT_EQ(dloc, fileSize);
+    EXPECT_EQ(f->pages.size(), pageCount + 3);
+    EXPECT_EQ(f->file_size, f->pages.size() * psize);
+    EXPECT_EQ(sizeOnDisk(fname), f->file_size);
+    EXPECT_EQ(f->tocpages.size(), size_t(2));
+    EXPECT_EQ(f->tocpages[1], pageCount + 2);
+    EXPECT_EQ(f->head_toc_pos, ((pageCount + 2) * psize) + sizeof(pagedata));
+
+    const uint64_t mark = 0x0123456789abcdefULL;
+    seekAbs(f, dloc);
+    write(f, mark);
+
+    // entries can be added to the second page of the page table, and updated there
+    size_t eloc = findSpace(f, pagetype::data, psize - 100, 1);
+    EXPECT_EQ(eloc, (pageCount + 3) * psize);
+    updateTOCData(f, pageIndex(f, eloc), pagedata(pagetype::data, 0));
+
+    // a new reader finds the same page table, and what was stored
+    {
+      imagefile* rf = openFile(fname, true);
+      EXPECT_EQ(rf->pages.size(), f->pages.size());
+      for (size_t p = 0; p < f->pages.size() && p < rf->pages.size(); ++p) {
+        EXPECT_EQ(rf->pages[p].ptfd, f->pages[p].ptfd);
+      }
+      EXPECT_TRUE(rf->tocpages == f->tocpages);
+      EXPECT_EQ(rf->head_toc_pos, f->head_toc_pos);
+
+      uint64_t stored = 0;
+      seekAbs(rf, dloc);
+      read(rf, &stored);
+      EXPECT_EQ(stored, mark);
+      closeFile(rf);
+    }
+
+    closeFile(f);
+
+    // and so does a new writer
+    {
+      imagefile* wf = openFile(fname, false);
+      EXPECT_EQ(wf->pages.size(), pageCount + 4);
+      EXPECT_EQ(wf->tocpages.size(), size_t(2));
+      size_t nloc = findSpace(wf, pagetype::data, psize, 1);
+      EXPECT_EQ(nloc, (pageCount + 4) * psize);
+      closeFile(wf);
+    }
+
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
+}
+
+TEST(Storage, FRegionReportsPageTablePageItLacks) {
+  // an entry in a page of the page table that the file doesn't have is an error to report, not an index to use
+  using namespace hobbes::fregion;
+
+  std::string fname = mkFName();
+  try {
+    imagefile* f = openFile(fname, false);
+    try {
+      EXPECT_EQ(f->tocpages.size(), size_t(1));
+      EXPECT_EQ(tocPageToFilePage(f, 0), file_pageindex_t(0));
+      EXPECT_EXCEPTION(tocPageToFilePage(f, 1));
+
+      const size_t firstSlots = (f->page_size - sizeof(filehead) - sizeof(file_pageindex_t)) / sizeof(pagedata);
+      EXPECT_EXCEPTION(pageTOCPosition(f, firstSlots));
+    } catch (...) {
+      closeFile(f);
+      throw;
+    }
+    closeFile(f);
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
+}
+
+TEST(Storage, FileWatchEventsAreCheckedBeforeUse) {
+  // an event read from the system's queue of file changes names a watch, and
+  // the watched files are found by that name -- but the system also reports
+  // events that name no watch (inotify: -1, when its queue overflowed and it
+  // dropped events), and those must not be looked up
+  using Range = std::pair<size_t, size_t>;
+
+  // an ordinary event: just the file that it names
+  EXPECT_TRUE(fileWatchesToSweep(0, false, false, 3) == Range(0, 1));
+  EXPECT_TRUE(fileWatchesToSweep(2, false, false, 3) == Range(2, 3));
+
+  // events were dropped, so any file may have changed: all of them, whatever watch is named
+  EXPECT_TRUE(fileWatchesToSweep(-1, true, false, 3) == Range(0, 3));
+  EXPECT_TRUE(fileWatchesToSweep(1,  true, false, 3) == Range(0, 3));
+  EXPECT_TRUE(fileWatchesToSweep(-1, true, false, 0) == Range(0, 0));
+
+  // no watch is named, or one that isn't ours: none
+  for (long wd : {-1L, 3L, 4L, static_cast<long>(std::numeric_limits<int>::max()), static_cast<long>(std::numeric_limits<int>::min())}) {
+    Range r = fileWatchesToSweep(wd, false, false, 3);
+    EXPECT_EQ(r.first, r.second);
+  }
+  Range none = fileWatchesToSweep(0, false, false, 0);
+  EXPECT_EQ(none.first, none.second);
+
+  // the watch has been removed: none
+  Range gone = fileWatchesToSweep(1, false, true, 3);
+  EXPECT_EQ(gone.first, gone.second);
+}
 
 DEFINE_STRUCT(BatchStepTest,
   (int, x)
