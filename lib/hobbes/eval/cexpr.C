@@ -186,7 +186,12 @@ public:
 
     Values vs = switchOf(v->values(), compileExpF("", this->c));
 
-    if (llvm::Value* cr = compileConstArray(aty->type(), vs)) {
+    bool constants = true;
+    for (auto* ev : vs) {
+      constants = constants && constantMember(ev, aty->type());
+    }
+
+    if (llvm::Value* cr = constants ? compileConstArray(aty->type(), vs) : nullptr) {
       return cr;
     } else {
       bool         isStoredPtr = (is<OpaquePtr>(aty->type()) != nullptr) || (is<Func>(aty->type()) != nullptr); // consistent with ctype.C, store opaque ptrs and functions in arrays as pointers
@@ -308,7 +313,12 @@ public:
       return cvalue(true);
     }
 
-    if (llvm::Value* cr = compileConstRecord(vs, rty)) {
+    bool constants = true;
+    for (const auto& fv : vs) {
+      constants = constants && constantMember(fv.second, rty->member(fv.first));
+    }
+
+    if (llvm::Value* cr = constants ? compileConstRecord(vs, rty) : nullptr) {
       return cr;
     } else {
       llvm::Value* p = compileAllocStmt(sizeOf(mrty), alignment(mrty), toLLVM(mrty, true));
@@ -648,6 +658,23 @@ public:
 private:
   jitcc*      c;
   std::string vname;
+
+  // Whether a compiled member of type 'ty' may go into a constant record or array.
+  //
+  // What makes those constants takes a member that is held by reference (a record, say) from the
+  // initializer of the constant global it points to. That is the member only if the pointer is to a
+  // global of its own. A member of a constant record, or an element of a constant array, is a pointer
+  // into that constant, and as its first member is the constant itself: taken that way, the whole outer
+  // record would be copied in the member's place, or the pointer stored there. Such a member has to be
+  // copied from where it points when the code runs.
+  bool constantMember(llvm::Value* v, const MonoTypePtr& ty) const {
+    if (!isLargeType(ty) || llvm::dyn_cast<llvm::Constant>(v) == nullptr) {
+      return true;
+    }
+    auto* gv = llvm::dyn_cast<llvm::GlobalVariable>(v);
+    return gv != nullptr && gv->isConstant() && gv->hasInitializer() &&
+           this->c->module()->getDataLayout().getTypeAllocSize(gv->getInitializer()->getType()) == sizeOf(ty);
+  }
 
   llvm::Value* compileConstArray(const MonoTypePtr& ty, const Values& vs) const {
     auto *elemTy = is<Func>(ty) != nullptr ? ptrType(toLLVM(ty)) : toLLVM(ty);
