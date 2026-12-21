@@ -77,6 +77,7 @@ rules accept, and the evaluator may stop where the calculus could go on.
 | `HobbesCore/Eval.lean` | An evaluator that runs (`step?`, `run`), proved sound |
 | `HobbesCore/Checked.lean` | The two together |
 | `HobbesCore/Examples.lean` | A few closed terms |
+| `HobbesCore/StringLiteral.lean` | Writing a string as a literal and reading it back; apart from the calculus (see [String literals](#string-literals)) |
 | `docgen/Rules.lean`, `gen-doc.sh` | Generate `doc/en/language/typerules.rst` from the rules |
 | `DiffTest.lean`, `difftest/`, `difftest.sh` | Check the compiler against the model |
 
@@ -217,6 +218,64 @@ The model's `unpack` rule gives each package a fresh type variable, which is
 what keeps `preservation` true, and rejects the expression. The compiler now
 gives each `unpack` a hidden type of its own and rejects it too
 (`Existentials` in `test/`).
+
+## String literals
+
+`HobbesCore/StringLiteral.lean` is separate from the calculus. It is about
+`hobbesStringLiteral`, which writes a string as a double-quoted Hobbes
+literal, and about the parser reading that literal back.
+
+The file transcribes three C++ functions onto lists of bytes:
+
+| Lean | C++ |
+|---|---|
+| `escape`, with `escapeByte`, `hex`, `nyb` | `hobbesStringLiteral` in `lib/hobbes/eval/funcdefs.C`, and `str::hex`, `nyb` in `lib/hobbes/util/str.C` |
+| `trimq` | `str::trimq` in `include/hobbes/util/str.H`, with its default quote character |
+| `unescape`, with `denyb` | `str::unescape` and `denyb` in `lib/hobbes/util/str.C` |
+
+`readLiteral tok` is `unescape (trimq tok)`, which is what each `"stringV"`
+production in `lib/hobbes/read/pgen/hexpr.y` does with a string token.
+`unescape` has every case of `str::unescape`, including the ones
+`hobbesStringLiteral` never writes: `\0`, a backslash before any other
+character, `\x` with fewer than two characters after it, and a backslash at
+the end.
+
+| Theorem | Statement |
+|---|---|
+| `unescape_escapeBody` | For every list of bytes `s`, `unescape (escapeBody s) = s`: undoing the escapes in what `hobbesStringLiteral` writes between the quotes gives `s`. |
+| `readLiteral_escape` | For every `s`, `readLiteral (escape s) = s`: taking the quotes off the whole literal and undoing the escapes gives `s`. |
+| `splitBody_escapeBody` | For every `s` and `r`, `splitBody (escapeBody s ++ '"' :: r) = some (escapeBody s, r)`: reading on from the opening quote, with a backslash taken to escape the one character after it, the first quote outside an escape is the literal's closing quote, whatever text `r` follows. |
+
+The first two depend on `str::hex` always writing two digits. `str::unescape`
+takes the two characters after `\x` as digits whatever they are, so an escape
+of one digit would take the next character of the string with it. The
+lemma `hexByte_nyb` checks all 256 bytes: the two digits written for a byte
+are read back as that byte.
+
+These are proofs about the transcription, not about the C++. What ties the
+two together is `TEST(Str, HobbesStringLiteralRoundTrip)` in `test/Str.C`,
+which runs the C++ on the inputs the proofs turn on: an escaped byte followed
+by hex digits, a backslash followed by `x41`, by `n` and by a quote, strings
+that end in a backslash, quotes in each position, every string of one byte,
+and every string of two bytes. For each it checks what the theorems say:
+`str::unescape(str::trimq(literal))` is the string, and the literal's body
+ends at its closing quote. The named cases, the one-byte strings, and 256
+longer strings that between them put every ordered pair of bytes side by
+side are also compiled as Hobbes expressions and compared with the original
+bytes. Compiling each of the 65536 two-byte strings separately would take
+several minutes, so those are read back with the two functions only.
+
+The transcription leaves out two things. A C++ `char` may be signed, and the
+Lean bytes are not; `denyb`'s comparisons and the sum `str::unescape` stores
+in a `char` come out the same either way. And `splitBody` is not the lexer.
+The lexer's rule for a string token is the regular expression
+`\"(\\.|[^"])*\"` in `lib/hobbes/read/pgen/hexpr.l`, of which flex takes the
+longest match, and `[^"]` matches a backslash too. A literal standing alone
+is its own longest match, which is the case the test compiles.
+`splitBody_escapeBody` says more, for text after the literal, than the lexer
+delivers: a literal whose string ends in a backslash ends in `\\"`, and when
+another quote comes later in the same source text the longest match runs on
+past the closing quote. `"a\\" ++ "b"` does not parse today for this reason.
 
 ## How the model differs from Hobbes
 

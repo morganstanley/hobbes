@@ -208,6 +208,116 @@ TEST(Str, HobbesStringLiteral) {
   EXPECT_TRUE(!matches(makeString(bytes)));
 }
 
+// lean/HobbesCore/StringLiteral.lean proves that reading back what
+// hobbesStringLiteral writes gives the string that was written. The proof is
+// about a transcription of hobbesStringLiteral, str::trimq and str::unescape
+// into Lean, so these cases run the C++ on the inputs the proof turns on.
+
+// the body of a literal up to its first quote outside an escape, where a
+// backslash escapes the one character after it (splitBody in the Lean file);
+// false if no such quote comes
+static bool splitLiteralBody(const std::string& s, std::string* body, std::string* rest) {
+  for (size_t i = 0; i < s.size(); ++i) {
+    if (s[i] == '"') {
+      *body = s.substr(0, i);
+      *rest = s.substr(i + 1);
+      return true;
+    } else if (s[i] == '\\') {
+      ++i;
+    }
+  }
+  return false;
+}
+
+TEST(Str, HobbesStringLiteralRoundTrip) {
+  cc compiler;
+  auto quote = compiler.compileFn<const array<char>*(const array<char>*)>(
+      "value", "hobbesStringLiteral(value)");
+
+  // writes s as a literal, and reads the literal back three ways: as the
+  // parser's action does, as the proof's second theorem does, and by
+  // compiling it
+  auto roundTrips = [&](const std::string& s, bool compile) {
+    const std::string literal = makeStdString(quote(makeString(s)));
+    if (str::unescape(str::trimq(literal)) != s) {
+      return false;
+    }
+    std::string body, rest;
+    if (literal.size() < 2 || literal[0] != '"' ||
+        !splitLiteralBody(literal.substr(1) + "\" tail", &body, &rest) ||
+        body != literal.substr(1, literal.size() - 2) || rest != "\" tail") {
+      return false;
+    }
+    return !compile || makeStdString(compiler.compileFn<const array<char>*()>(literal)()) == s;
+  };
+
+  // an escape is always two hex digits, so hex digits after one stay text
+  EXPECT_EQ(makeStdString(quote(makeString(std::string("\x01" "ab")))), "\"\\x01ab\"");
+  EXPECT_EQ(makeStdString(quote(makeString(std::string("\0" "0", 2)))), "\"\\x000\"");
+
+  const std::string cases[] = {
+    std::string("\x01" "ab"),   // an escaped byte, then hex digits
+    std::string("\x0f" "f"),
+    std::string("\0" "0", 2),   // NUL is written \x00, never \0
+    std::string("\0", 1),
+    "\xff" "ff",
+    "\\x41",                    // a backslash then text that reads as an escape
+    "\\x4",
+    "\\x",
+    "\\n",
+    "\\t",
+    "\\r",
+    "\\0",
+    "\\\"",
+    "\\",                       // ends in a backslash
+    "abc\\",
+    "\\\\",
+    "abc\\\\",
+    "a\"b",                     // a quote in the middle, at each end, alone
+    "\"a",
+    "a\"",
+    "\"",
+    "\"\"",
+    "\\\"\\",
+    "'",
+    "a\nb\rc\td",
+  };
+  for (const auto& s : cases) {
+    EXPECT_TRUE(roundTrips(s, true));
+  }
+
+  // every string of one byte
+  for (int b = 0; b < 256; ++b) {
+    EXPECT_TRUE(roundTrips(std::string(1, static_cast<char>(b)), true));
+  }
+
+  // every string of two bytes, read back by the functions the proof is about
+  size_t failed = 0;
+  for (int b1 = 0; b1 < 256; ++b1) {
+    for (int b2 = 0; b2 < 256; ++b2) {
+      const char s[] = {static_cast<char>(b1), static_cast<char>(b2)};
+      if (!roundTrips(std::string(s, 2), false)) {
+        ++failed;
+      }
+    }
+  }
+  EXPECT_EQ(failed, size_t(0));
+
+  // every pair of bytes through the compiler. Compiling 65536 literals takes
+  // minutes, so each first byte gets one string that holds it before and
+  // after every second byte, which puts each ordered pair next to each other
+  // in a literal the lexer and parser read.
+  for (int b1 = 0; b1 < 256; ++b1) {
+    std::string s;
+    for (int b2 = 0; b2 < 256; ++b2) {
+      s += static_cast<char>(b1);
+      s += static_cast<char>(b2);
+    }
+    s += static_cast<char>(b1);
+    EXPECT_TRUE(roundTrips(s, true));
+  }
+}
+
 // STRFR-433916: expandPath reaches wordexp() with type-checker-controlled
 // text (LoadFile constraints, lib/hobbes/db/bindings.C), so a $(...)/`...`
 // command substitution embedded in the path used to run an arbitrary shell

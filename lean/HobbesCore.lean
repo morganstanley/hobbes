@@ -8,3 +8,4 @@ import HobbesCore.Check
 import HobbesCore.Eval
 import HobbesCore.Checked
 import HobbesCore.Examples
+import HobbesCore.StringLiteral
