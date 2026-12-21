@@ -110,7 +110,7 @@ bool TEnv::hasImmediateBinding(const std::string& vname) const {
 
 void TEnv::bind(const std::string& vname, const PolyTypePtr& pt) {
   if (hasImmediateBinding(vname)) {
-    throw std::runtime_error("Variable already defined: " + vname);
+    throw std::runtime_error("Variable already defined: " + writtenVarName(vname));
   } else {
     this->ptenv[vname] = pt;
   }
@@ -143,9 +143,15 @@ PolyTypePtr TEnv::lookup(const std::string& vname) const {
       return pt;
     } else {
       std::ostringstream ss;
-      ss << "Undefined variable: '" << vname << "'";
+      // (by the names that the program was written with: see hiddenVarName)
+      const std::string wname = writtenVarName(vname);
+      ss << "Undefined variable: '" << wname << "'";
 
-      str::seq suggestions = str::closestMatches(vname, boundVariables(), 3);
+      SymSet bound;
+      for (const auto& bn : boundVariables()) {
+        bound.insert(writtenVarName(bn));
+      }
+      str::seq suggestions = str::closestMatches(wname, bound, 3);
       if (suggestions.size() == 1) {
         ss << " (did you mean '" << suggestions[0] << "'?)";
       } else if (!suggestions.empty()) {
@@ -2245,6 +2251,22 @@ static std::atomic<std::size_t> uidCtr(0); // used to generate fresh symbols
 
 TVName freshName() {
   return ".t" + str::from(uidCtr++);
+}
+
+// (no identifier has a ':' in it, and no name that the compiler makes up does)
+static const char   hiddenVarPrefix[]  = ".local:";
+static const size_t hiddenVarPrefixLen = sizeof(hiddenVarPrefix) - 1;
+
+std::string hiddenVarName(const std::string& vn) {
+  return hiddenVarPrefix + vn;
+}
+
+std::string writtenVarName(const std::string& vn) {
+  return (vn.compare(0, hiddenVarPrefixLen, hiddenVarPrefix) == 0) ? vn.substr(hiddenVarPrefixLen) : vn;
+}
+
+bool isWrittenVarName(const std::string& vn) {
+  return !vn.empty() && vn[0] != '.' && vn != "_";
 }
 
 Names freshNames(int vs) {

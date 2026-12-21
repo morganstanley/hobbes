@@ -1132,6 +1132,19 @@ inline Exprs exprs(const Case::Bindings& bs) {
 using VarMapping = std::map<std::string, ExprPtr>;
 ExprPtr substitute(const VarMapping& vm, const ExprPtr& e, bool* mapped = nullptr);
 
+// compile the local variables of an expression under names that no program can write
+//  (each variable that the expression binds under a name a program could have written, and each of 'argNames' if
+//   given -- variables bound around the expression, which are renamed in place -- has its binding and its uses
+//   renamed; the result is the expression itself if there are none. See the definition for why)
+ExprPtr hideLocalNames(const ExprPtr& e, str::seq* argNames = nullptr);
+
+// the same for an expression that was written inside another one and not compiled with it (a quoted expression):
+//  a name in it that is a local variable where it was written (one that 'tenv' has under its hidden name) is that variable
+ExprPtr hideLocalNames(const TEnvPtr& tenv, const ExprPtr& e);
+
+// an expression as it was written, from one that was compiled with hidden names
+ExprPtr writtenLocalNames(const ExprPtr& e);
+
 // apply a type substitution across an expression
 ExprPtr substitute(const MonoTypeSubst& s, const ExprPtr& e);
 

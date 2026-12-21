@@ -1128,6 +1128,14 @@ TVName        canonicalName(int v);
 // once per name along a run of such names.
 MonoTypeSubst canonicalNameSubst(const NameSet& ns);
 TVName        freshName();
+
+// A local variable is compiled under a name that no program can write (see hideLocalNames in lang/expr.H).
+//   hiddenVarName  : the name that a variable written as 'vn' is compiled under
+//   writtenVarName : the name that a variable was written with (for anything shown to a person)
+//   isWrittenVarName : could a program have written this name? (the compiler's own names start with '.')
+std::string hiddenVarName(const std::string& vn);
+std::string writtenVarName(const std::string& vn);
+bool        isWrittenVarName(const std::string& vn);
 Names         freshNames(int vs);
 MonoTypePtr   freshTypeVar();
 MonoTypes     freshTypeVars(int vs);

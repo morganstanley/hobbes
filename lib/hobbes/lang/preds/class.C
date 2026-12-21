@@ -896,7 +896,8 @@ struct TCUnqualify : public switchExprTyFn {
 // resolve member definitions ahead of time, so that we can just substitute into use-sites
 void TCInstance::bind(const TEnvPtr& tenv, const TClass* c, Definitions* ds) {
   for (auto &mm : this->mmap) {
-    mm.second = unqualifyTypes(tenv, validateType(tenv, assume(mm.second, instantiate(this->itys, c->memberType(mm.first)), mm.second->la()), ds), ds);
+    // (a member that an instance generator makes from something other than a function is first compiled here)
+    mm.second = unqualifyTypes(tenv, validateType(tenv, assume(hideLocalNames(mm.second), instantiate(this->itys, c->memberType(mm.first)), mm.second->la()), ds), ds);
   }
 }
 

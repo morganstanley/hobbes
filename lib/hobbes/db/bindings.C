@@ -113,7 +113,9 @@ FRefT assumeFRefT(const MonoTypePtr& ty, const LexicalAnnotation& la) {
 }
 
 MonoTypePtr injFileReferences(const MonoTypePtr& ty, const ExprPtr& f) {
-  return switchOf(ty, injFileReferencesF(f));
+  // the file's expression is evaluated again at global scope, whatever is in scope here
+  // (jitcc::compileAtGlobalScope), so it's kept as it was written
+  return switchOf(ty, injFileReferencesF(writtenLocalNames(f)));
 }
 
 unsigned int storedOffset(const Record* rty, const std::string& lbl) {

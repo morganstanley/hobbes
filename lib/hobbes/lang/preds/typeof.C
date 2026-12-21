@@ -32,7 +32,9 @@ static bool decideTO(const TEnvPtr& tenv, Definitions* ds, const ConstraintPtr& 
   if (!decodeTO(c, &e, t1)) {
     return false;
   } else if (!e->type()) {
-    e->type(unqualifyTypes(tenv, validateType(tenv, e, ds), ds)->type());
+    // a quoted expression is kept as it was written, and this is the scope it was written in
+    // (its type is noted on the quote itself, as it would be had it been typed directly)
+    e->type(unqualifyTypes(tenv, validateType(tenv, hideLocalNames(tenv, e), ds), ds)->type());
   }
   *t0 = requireMonotype(e->type());
   return true;
