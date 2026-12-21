@@ -419,17 +419,26 @@ theorem Op1.eval_total {o : Op1} {p r : Prim} {c : Const} (hs : o.sig = some (p,
   | conv k =>
     cases k <;> cases c <;> simp_all [Op1.sig, Op1.eval, Conv.sig, Conv.eval, Const.prim]
 
-theorem Op2.eval_total {o : Op2} {p r : Prim} {c1 c2 : Const} (hs : o.sig = some (p, r))
-    (h1 : c1.prim = p) (h2 : c2.prim = p) :
-    ∃ c', o.eval c1 c2 = some c' ∧ c'.prim = r := by
+/--
+An operator of two arguments gives a constant of its result type whenever it
+gives one at all. It gives none where it is undefined (`Fault.op2Undefined`).
+-/
+theorem Op2.eval_typed {o : Op2} {p r : Prim} {c1 c2 c' : Const} (hs : o.sig = some (p, r))
+    (h1 : c1.prim = p) (h2 : c2.prim = p) (he : o.eval c1 c2 = some c') : c'.prim = r := by
   subst h1
   -- the two constants are of the same type, which leaves one case for each type
   cases c1 <;> cases c2 <;> simp [Const.prim] at h2 <;> cases o with
   | arith k q =>
     cases k <;> cases q <;>
-      simp_all [Op2.sig, Op2.eval, Arith.int, Prim.isArith, Const.prim]
+      simp_all [Op2.sig, Op2.eval, Arith.int, Arith.sint, Prim.isArith, Const.prim] <;>
+      (try (obtain ⟨_, _, rfl⟩ := he; rfl)) <;> (try (subst he; rfl)) <;> (try (cases he; rfl))
   | cmp k q =>
-    cases q <;> simp_all [Op2.sig, Op2.eval, Prim.isArith, Const.prim]
+    cases q <;> simp_all [Op2.sig, Op2.eval, Prim.isArith, Const.prim] <;>
+      (try (subst he; rfl)) <;> (try (cases he; rfl))
+  | bit k q =>
+    cases k <;> cases q <;>
+      simp_all [Op2.sig, Op2.eval, Bit.app, Const.prim] <;>
+      (try (obtain ⟨_, _, rfl⟩ := he; rfl)) <;> (try (subst he; rfl)) <;> (try (cases he; rfl))
 
 theorem canon_fn {S Γ : Ctx} {v : Term} {A B : Ty} (hv : Value v)
     (ht : HasType S Γ v (.fn A B)) : (∃ b, v = .lam b) ∨ (∃ b, v = .fixfn b) := by
@@ -579,14 +588,15 @@ theorem progress_aux {S Γ : Ctx} {e : Term} {T : Ty} (ht : HasType S Γ e T) :
       exact .inr (.inl ⟨_, _, .op1Eval he⟩)
     · exact .inr (.inl ⟨_, _, .op1 hs⟩)
     · exact .inr (.inr (.op1 hb))
-  | op2 hsig ha hb iha ihb =>
+  | @op2 _ _ o _ _ _ _ hsig ha hb iha ihb =>
     intro μ hΓ hok
     rcases iha μ hΓ hok with hva | ⟨_, _, hs⟩ | ho
     · rcases ihb μ hΓ hok with hvb | ⟨_, _, hs⟩ | ho
       · obtain ⟨c1, rfl, hc1⟩ := canon_prim hva ha
         obtain ⟨c2, rfl, hc2⟩ := canon_prim hvb hb
-        obtain ⟨_, he, _⟩ := Op2.eval_total hsig hc1 hc2
-        exact .inr (.inl ⟨_, _, .op2Eval he⟩)
+        cases he : o.eval c1 c2 with
+        | some c' => exact .inr (.inl ⟨_, _, .op2Eval he⟩)
+        | none => exact .inr (.inr (.op2Undefined he))
       · exact .inr (.inl ⟨_, _, .op2R hva hs⟩)
       · exact .inr (.inr (.op2R hva ho))
     · exact .inr (.inl ⟨_, _, .op2L hs⟩)
@@ -793,10 +803,7 @@ theorem preservation {μ μ' : Store} {e e' : Term} (hs : Step μ e μ' e') :
       have h2 := lit_inv hb
       injection h1 with h1
       injection h2 with h2
-      obtain ⟨c'', he', hr⟩ := Op2.eval_total hsig h1.symm h2.symm
-      rw [he] at he'
-      cases he'
-      rw [← hr]
+      rw [← Op2.eval_typed hsig h1.symm h2.symm he]
       exact pres_same hok .lit
   | iteTrue =>
     intro S T hok ht

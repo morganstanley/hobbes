@@ -55,9 +55,14 @@ record, array and ``case`` forms you write are nestings of these.
 ``c`` is a constant of a primitive type and ``typeof(c)`` is that type. ``o``
 is a built-in operator on constants: arithmetic and comparison at each of
 ``char``, ``byte``, ``short``, ``int``, ``long``, ``float`` and ``double``
-(division at ``float`` and ``double`` only), negation, ``not``, and the
-conversions between primitive types. ``o : p -> r`` gives an operator's
-argument and result types, and ``o(c) = c'`` what it computes.
+(division at every one of those but ``char`` and ``byte``, and remainder at
+``short``, ``int`` and ``long``), the bitwise operators and shifts at
+``byte``, ``int`` and ``long``, negation, ``not``, and the conversions between
+primitive types. ``o : p -> r`` gives an operator's argument and result types,
+and ``o(c) = c'`` what it computes. An operator is *undefined* at some
+constants: dividing an integer by zero, or the least integer of a type by -1,
+and shifting by a distance that is negative or not less than the width of the
+type.
 
 Typing
 ======
@@ -741,8 +746,9 @@ Failures the types allow
 ========================
 
 A term fails when the next thing it would do is one of these. Hobbes does not
-check for the first three, so what the compiled code does then is not
-defined. It stops a program that asks for an array of negative length.
+check for the first three or for an operator that is undefined at its
+arguments, so what the compiled code does then is not defined. It stops a
+program that asks for an array of negative length.
 
 ``readIndex``
 
@@ -775,6 +781,14 @@ defined. It stops a program that asks for an array of negative length.
    n < 0
    -----------------
    newArray(n) fails
+
+``op2Undefined``
+
+.. code-block:: text
+
+   o(c1, c2) is undefined
+   ----------------------
+   o(c1, c2) fails
 
 ``op1``
 

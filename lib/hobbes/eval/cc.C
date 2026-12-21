@@ -86,6 +86,19 @@ AbandonedThreadWork abandonThreadWork() {
   return was;
 }
 
+// the observer of compiled functions, if one is set (guarded by hlock, as the compilers are)
+static cc::CompiledFunctionObserver& compiledFunctionObserver() {
+  static cc::CompiledFunctionObserver f;
+  return f;
+}
+
+cc::CompiledFunctionObserver cc::observeCompiledFunctions(const CompiledFunctionObserver& f) {
+  hlock _;
+  CompiledFunctionObserver was = compiledFunctionObserver();
+  compiledFunctionObserver() = f;
+  return was;
+}
+
 // the compiler
 cc::cc() : cc(DiscardGeneratedDefinitions) {
 }
@@ -97,7 +110,7 @@ cc::cc(GeneratedDefinitions gds) :
   readExprDefnF(&defReadExprDefn),
   readExprF(&defReadExpr),
   drainingDefs(false),
-  keepGeneratedDefs(gds == KeepGeneratedDefinitions),
+  keepGeneratedDefs(gds == KeepGeneratedDefinitions || compiledFunctionObserver()),
   unreachableMatchRowsPtr(nullptr),
   genInterpretedMatch(false),
   checkMatchReachability(true),
@@ -883,13 +896,24 @@ void* cc::unsafeCompileFn(const MonoTypePtr& retTy, const str::seq& tnames, cons
   // the arguments are local variables of the expression (see hideLocalNames)
   ExprPtr body = hideLocalNames(exp, &names);
 
-  return
-    this->jit->reifyMachineCodeForFn(
-      retTy,
-      names,
-      argTys,
-      unsweetenExpression(allocTEnvFrame(names, argTys, this->tenv), assume(body, retTy, exp->la()))
-    );
+  ExprPtr typed = unsweetenExpression(allocTEnvFrame(names, argTys, this->tenv), assume(body, retTy, exp->la()));
+  void*   code  = this->jit->reifyMachineCodeForFn(retTy, names, argTys, typed);
+
+  if (compiledFunctionObserver()) {
+    // (a copy, so that an observer that compiles something itself, or that
+    // sets another observer, does not change the one being called)
+    CompiledFunctionObserver observe = compiledFunctionObserver();
+    CompiledFunction         cf;
+    cf.compiler   = this;
+    cf.source     = exp;
+    cf.typed      = typed;
+    cf.argNames   = names;
+    cf.argTypes   = argTys;
+    cf.resultType = retTy;
+    cf.code       = code;
+    observe(cf);
+  }
+  return code;
 }
 
 void* cc::unsafeCompileFn(const MonoTypePtr& fnTy, const str::seq& names, const ExprPtr& exp) {

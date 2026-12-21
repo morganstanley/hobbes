@@ -122,7 +122,9 @@ def opPrims : List (String × Prim) :=
 
 /--
 The model's operator for a built-in the compiler binds under `name`
-(lib/hobbes/eval/func.C). Integer division is not in the model.
+(lib/hobbes/eval/func.C). An operator the model does not have at a type
+(division at `char`, say, or a shift at `short`) gets no signature from
+`Op2.sig`, and the model's checker then rejects the term.
 -/
 def toOp2 (name : String) : Option Op2 :=
   opPrims.findSome? fun (pre, p) =>
@@ -131,7 +133,14 @@ def toOp2 (name : String) : Option Op2 :=
       | "add" => some (.arith .add p)
       | "sub" => some (.arith .sub p)
       | "mul" => some (.arith .mul p)
-      | "div" => if p = .float ∨ p = .double then some (.arith .div p) else none
+      | "div" => some (.arith .div p)
+      | "rem" => some (.arith .rem p)
+      | "and" => some (.bit .and p)
+      | "or" => some (.bit .or p)
+      | "xor" => some (.bit .xor p)
+      | "shl" => some (.bit .shl p)
+      | "lshr" => some (.bit .lshr p)
+      | "ashr" => some (.bit .ashr p)
       | "eq" => some (.cmp .eq p)
       | "neq" => some (.cmp .neq p)
       | "lt" => some (.cmp .lt p)
@@ -215,7 +224,8 @@ partial def toTerm (s : Sexp) : Except String ATerm := do
     match ← toTy t with
     | .mu b => return .roll b (← toTerm e)
     | _ => .error "a roll at a type that is not recursive"
-  | .list [.atom "unroll", e] => return .unroll (← toTerm e)
+  -- (the type is the recursive type unrolled, which the model's rule finds for itself)
+  | .list [.atom "unroll", _, e] => return .unroll (← toTerm e)
   | .list [.atom "pack", t, e] =>
     match ← toTy t with
     | .ex b => return .pack b (← toTerm e)
@@ -254,6 +264,9 @@ inductive Outcome where
   | agree
   /-- The model gives the compiler's type; the result is not a constant to compare. -/
   | agreeType
+  /-- The model gives the compiler's type to an expression that uses names its
+  test bound, taking each at the type the compiler has for it. -/
+  | agreeOpen
   /-- The exporter or the model has no counterpart for part of the expression. -/
   | outside (why : String)
   /-- The model and the compiler disagree. -/
@@ -283,12 +296,195 @@ def check (term type value : Sexp) : Outcome :=
             else .differ "the model's evaluation stops before reaching a constant"
         | _ => .agreeType
 
+/--
+An expression with free variables: the names it takes from its test, at the
+types in `globals`. There is nothing to run, so only the type is checked.
+-/
+def checkOpen (globals : List Sexp) (term type : Sexp) : Outcome :=
+  match globals.mapM toTy, toTerm term, toTy type with
+  | .error why, _, _ => .outside why
+  | _, .error why, _ => .outside why
+  | _, _, .error why => .outside why
+  | .ok Γ, .ok a, .ok t =>
+    match infer Γ a with
+    | none => .differ "the compiler typed it, the model's rules do not"
+    | some t' =>
+      if t' ≠ t then .differ s!"the compiler's type is {repr t}, the model's is {repr t'}"
+      else .agreeOpen
+
 def checkLine (line : String) : Except String (String × Outcome) := do
   let (s, _) ← parseSexp line.toList
   match s with
   | .list [.atom "case", .str src, term, type, value] => pure (src, check term type value)
+  | .list [.atom "open", .str src, .list globals, term, type] => pure (src, checkOpen globals term type)
   | .list [.atom "skip", .str src, .str why] => pure (src, .outside why)
-  | _ => .error "expected (case ...) or (skip ...)"
+  | _ => .error "expected (case ...), (open ...) or (skip ...)"
+
+/-! ## Mutants
+
+The check above is only worth something if it notices a wrong translation: an
+exporter that wrote the wrong operator, constant or variable for a compiler
+term. `--mutate` measures that. It takes each expression that agrees on type
+and value, makes every term that differs from the exported one in one place,
+and counts how many of them the check tells apart from the original.
+-/
+
+def bumpConst : Const → Option Const
+  | .unit => none
+  | .bool b => some (.bool !b)
+  | .char c => some (.char (c + 1))
+  | .byte b => some (.byte (b + 1))
+  | .short n => some (.short (n + 1))
+  | .int n => some (.int (n + 1))
+  | .long n => some (.long (n + 1))
+  | .float x => some (.float (x + 1))
+  | .double x => some (.double (x + 1))
+
+/-- Another operator with the same signature. -/
+def swapOp2 : Op2 → Op2
+  | .arith .add p => .arith .sub p
+  | .arith .sub p => .arith .add p
+  | .arith .mul p => .arith .add p
+  | .arith .div p => .arith .mul p
+  | .arith .rem p => .arith .div p
+  | .cmp .eq p => .cmp .neq p
+  | .cmp .neq p => .cmp .eq p
+  | .cmp .lt p => .cmp .lte p
+  | .cmp .lte p => .cmp .lt p
+  | .cmp .gt p => .cmp .gte p
+  | .cmp .gte p => .cmp .gt p
+  | .bit .and p => .bit .or p
+  | .bit .or p => .bit .and p
+  | .bit .xor p => .bit .or p
+  | .bit .shl p => .bit .lshr p
+  | .bit .lshr p => .bit .ashr p
+  | .bit .ashr p => .bit .lshr p
+
+/-- Operators that give the same result with their arguments in the other order. -/
+def commutes : Op2 → Bool
+  | .arith .add _ | .arith .mul _ => true
+  | .cmp .eq _ | .cmp .neq _ => true
+  | .bit .and _ | .bit .or _ | .bit .xor _ => true
+  | _ => false
+
+/--
+Whether a term is what the exporter writes for `packLong`: eight characters,
+each widened, shifted and combined with `or`. That expansion is the exporter's
+own and not a translation of a compiler term, and the strings the tests match
+are short, so most changes to it change nothing. It is left as it is.
+-/
+def isPackLong : ATerm → Bool
+  | .op2 (.bit .or .long) (.op2 (.bit .shl .long) (.op1 (.conv .c2l) _) (.lit _)) _ => true
+  | _ => false
+
+/--
+Every term that differs from the given one in one place, with the kind of
+change. Changes that cannot matter are left out: the arguments of an operator
+that commutes, and the inside of a `packLong`.
+-/
+partial def mutants : ATerm → List (String × ATerm)
+  | .var x =>
+    ("another variable", .var (x + 1)) :: (if x > 0 then [("another variable", .var (x - 1))] else [])
+  | .lit c => (bumpConst c).toList.map fun c' => ("another constant", .lit c')
+  | .op1 o a => ("an operator left out", a) :: sub a (.op1 o ·)
+  | .op2 o a b =>
+    if isPackLong (.op2 o a b) then []
+    else
+      ("another operator", .op2 (swapOp2 o) a b)
+        :: (if commutes o then [] else [("arguments in the other order", .op2 o b a)])
+        ++ sub a (.op2 o · b) ++ sub b (.op2 o a ·)
+  | .ite c t e =>
+    ("branches in the other order", .ite c e t)
+      :: sub c (.ite · t e) ++ sub t (.ite c · e) ++ sub e (.ite c t ·)
+  | .lam A b => sub b (.lam A ·)
+  | .fixfn A B b => sub b (.fixfn A B ·)
+  | .app f a => sub f (.app · a) ++ sub a (.app f ·)
+  | .let_ e b => sub e (.let_ · b) ++ sub b (.let_ e ·)
+  | .recNil => []
+  | .recCons l e r => sub e (.recCons l · r) ++ sub r (.recCons l e ·)
+  | .proj e l => sub e (.proj · l)
+  | .inj R l e => sub e (.inj R l ·)
+  | .vcase e l b r => sub e (.vcase · l b r) ++ sub b (.vcase e l · r) ++ sub r (.vcase e l b ·)
+  | .absurd T e => sub e (.absurd T ·)
+  | .arrNil _ => []
+  | .arrCons e a => sub e (.arrCons · a) ++ sub a (.arrCons e ·)
+  | .aidx a i => sub a (.aidx · i) ++ sub i (.aidx a ·)
+  | .alen a => sub a (.alen ·)
+  | .anew A n => sub n (.anew A ·)
+  | .aset a i v => sub a (.aset · i v) ++ sub i (.aset a · v) ++ sub v (.aset a i ·)
+  | .roll T e => sub e (.roll T ·)
+  | .unroll e => sub e (.unroll ·)
+  | .pack T e => sub e (.pack T ·)
+  | .unpack e b => sub e (.unpack · b) ++ sub b (.unpack e ·)
+where
+  sub (a : ATerm) (wrap : ATerm → ATerm) : List (String × ATerm) :=
+    (mutants a).map fun (kind, a') => (kind, wrap a')
+
+inductive Caught where
+  /-- The model gives the changed term no type, or another type. -/
+  | byType
+  /-- The model evaluates the changed term to another value, or to none. -/
+  | byValue
+  /-- The changed term has the original's type and value. -/
+  | notCaught
+
+/-- Fewer steps than `fuel`: a changed term may well not stop. -/
+def mutantFuel : Nat := 20000
+
+def checkMutant (a : ATerm) (t : Ty) (expected : Const) : Caught :=
+  match infer [] a with
+  | none => .byType
+  | some t' =>
+    if t' ≠ t then .byType
+    else match run mutantFuel [] a.erase with
+      | (_, .lit got) => if sameConst got expected then .notCaught else .byValue
+      | _ => .byValue
+
+structure Tally where
+  byType : Nat := 0
+  byValue : Nat := 0
+  notCaught : Nat := 0
+
+def Tally.total (t : Tally) : Nat := t.byType + t.byValue + t.notCaught
+
+def Tally.add (t : Tally) : Caught → Tally
+  | .byType => { t with byType := t.byType + 1 }
+  | .byValue => { t with byValue := t.byValue + 1 }
+  | .notCaught => { t with notCaught := t.notCaught + 1 }
+
+def percent (n total : Nat) : Nat := if total == 0 then 100 else n * 100 / total
+
+/-- The `--mutate` mode: how many one-place changes to the exported terms the check notices. -/
+def mutate (path : String) (lines : Array String) (verbose : Bool) (minCaught : Nat) : IO UInt32 := do
+  let mut kinds : Std.HashMap String Tally := {}
+  let mut all : Tally := {}
+  let mut sources := 0
+  for line in lines do
+    let .ok (s, _) := parseSexp line.toList
+      | IO.eprintln s!"cannot read a line of {path}\n  {line}"
+        return 2
+    let .list [.atom "case", .str src, term, type, value] := s | continue
+    let (.ok a, .ok t, .ok (some expected)) := (toTerm term, toTy type, toConst value) | continue
+    let .agree := check term type value | continue
+    sources := sources + 1
+    for (kind, a') in mutants a do
+      let caught := checkMutant a' t expected
+      kinds := kinds.insert kind ((kinds.getD kind {}).add caught)
+      all := all.add caught
+      if verbose then
+        if let .notCaught := caught then IO.println s!"not caught  {src}\n              {kind}"
+  IO.println s!"{all.total} changed terms, from {sources} expressions that agree on type and value"
+  IO.println s!"  {all.byType} caught by the type"
+  IO.println s!"  {all.byValue} caught by the value"
+  IO.println s!"  {all.notCaught} not caught"
+  IO.println s!"by the kind of change (caught of all):"
+  for (kind, t) in kinds.toArray.qsort (fun a b => a.1 < b.1) do
+    IO.println s!"  {t.byType + t.byValue} of {t.total}  {kind}"
+  let caught := percent (all.byType + all.byValue) all.total
+  if caught < minCaught then
+    IO.println s!"expected the check to catch at least {minCaught}% of the changed terms, it caught {caught}%"
+    return 1
+  return 0
 
 /-- Group reasons that differ only in the name or type they mention. -/
 def reasonKind (why : String) : String :=
@@ -308,11 +504,14 @@ def main (args : List String) : IO UInt32 := do
   let expectDiffer := args.contains "--expect-differ"
   let minAgree := flagValue "--min-agree" args
   let some path := args.head?
-    | IO.eprintln "usage: difftest cases.sexp [--verbose] [--min-agree N] [--expect-differ]"
+    | IO.eprintln "usage: difftest cases.sexp [--verbose] [--min-agree N] [--expect-differ] [--mutate [--min-caught PERCENT]]"
       return 2
   let lines := (← IO.FS.lines path).filter (fun l => !l.trim.isEmpty)
+  if args.contains "--mutate" then
+    return ← mutate path lines verbose (flagValue "--min-caught" args)
   let mut agree := 0
   let mut agreeType := 0
+  let mut agreeOpen := 0
   let mut differ := 0
   let mut outside : Std.HashMap String Nat := {}
   let mut outsideCount := 0
@@ -327,6 +526,9 @@ def main (args : List String) : IO UInt32 := do
     | .ok (src, .agreeType) =>
       agreeType := agreeType + 1
       if verbose || expectDiffer then IO.println s!"agree(type) {src}"
+    | .ok (src, .agreeOpen) =>
+      agreeOpen := agreeOpen + 1
+      if verbose || expectDiffer then IO.println s!"agree(open) {src}"
     | .ok (src, .outside why) =>
       outsideCount := outsideCount + 1
       outside := outside.insert (reasonKind why) (outside.getD (reasonKind why) 0 + 1)
@@ -337,6 +539,7 @@ def main (args : List String) : IO UInt32 := do
   IO.println s!"{lines.size} expressions"
   IO.println s!"  {agree} agree on type and value"
   IO.println s!"  {agreeType} agree on type (no primitive result to compare)"
+  IO.println s!"  {agreeOpen} agree on type (uses names its test binds, so nothing to run)"
   IO.println s!"  {differ} differ"
   IO.println s!"  {outsideCount} outside the model{if outsideCount == 0 then "" else ":"}"
   for (why, n) in outside.toArray.qsort (fun a b => a.2 > b.2 || (a.2 == b.2 && a.1 < b.1)) do
@@ -347,7 +550,7 @@ def main (args : List String) : IO UInt32 := do
       IO.println "expected every expression here to differ from the model"
       return 1
     return 0
-  if agree + agreeType < minAgree then
+  if agree + agreeType + agreeOpen < minAgree then
     IO.println s!"expected at least {minAgree} expressions inside the model to agree"
     return 1
   return if differ == 0 then 0 else 1

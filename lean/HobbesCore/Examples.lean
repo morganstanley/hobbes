@@ -22,6 +22,23 @@ example (μ : Store) :
     Step μ (.op2 (.arith .add .int) (.lit (.int 1)) (.lit (.int 2))) μ (.lit (.int 3)) :=
   .op2Eval rfl
 
+/-- Integer division rounds toward zero: `-7 / 2` is `-3`. -/
+example (μ : Store) :
+    Step μ (.op2 (.arith .div .int) (.lit (.int (-7))) (.lit (.int 2))) μ (.lit (.int (-3))) :=
+  .op2Eval rfl
+
+/-- `1 / 0` is well typed. -/
+example : HasType [] [] (.op2 (.arith .div .int) (.lit (.int 1)) (.lit (.int 0))) (.prim .int) :=
+  .op2 rfl .lit .lit
+
+/-- It takes no step: it fails, and the types do not rule that out. -/
+example (μ : Store) : Fault μ (.op2 (.arith .div .int) (.lit (.int 1)) (.lit (.int 0))) :=
+  .op2Undefined rfl
+
+/-- So does a shift of an `int` by 32 places. -/
+example (μ : Store) : Fault μ (.op2 (.bit .shl .int) (.lit (.int 1)) (.lit (.int 32))) :=
+  .op2Undefined rfl
+
 /-- Reading the empty array is well typed, at any element type. -/
 example : HasType [] [] (.aidx .arrNil (.lit (.long 0))) (.prim .unit) :=
   .aidx .arrNil .lit
