@@ -140,18 +140,17 @@ Today the tests hold 497 distinct expressions of this form:
 
 | | Expressions |
 |---|---|
-| Agree on type and value | 109 |
+| Agree on type and value | 126 |
 | Agree on type; the result is not a primitive value to compare | 2 |
 | Differ | 0 |
-| Outside the model | 386 |
+| Outside the model | 369 |
 
-Of the 386 outside the model, 223 do not compile on their own and 147 use a
+Of the 369 outside the model, 223 do not compile on their own and 130 use a
 global the model has nothing for. The rest use a `letrec` of several
 functions or a type the model does not have. Nearly all of the 223 use a
-storage file or a value their test binds from C++. Of the 147, 45 use a
-compiled regular expression, 17 compare strings through `packLong`, which
-reads eight characters as one `long`, and most of the others build an array
-by writing into it, which the model, having no assignment, cannot follow.
+storage file or a value their test binds from C++. Of the 130, 45 use a
+compiled regular expression, and most of the others build an array by
+writing into it, which the model, having no assignment, cannot follow.
 
 The compiler writes a function for each type class instance member that an
 expression uses. The exporter makes its compiler with
@@ -170,6 +169,15 @@ default branch becomes one with that branch at each constructor it does not
 name, and a `switch` becomes its value bound once and a chain of equality
 tests. A function the compiler wrote for a type class instance becomes a
 recursive function of the model, written out where it is used.
+
+One translation is not a rewording. A match on a string literal compares
+eight characters at a time through `packLong`, which shifts each character
+into its own byte of a `long` and ors them together. The model has no shifts
+or bitwise operators, so the exporter writes it as multiplying by 256 and
+adding, with each character read as a number from 0 to 255 (the model's
+`c2l`, which is not a Hobbes operator). The two give the same `long` because
+no two characters share a bit, but that argument is made here and not in
+Lean.
 
 ### A disagreement the model found
 
