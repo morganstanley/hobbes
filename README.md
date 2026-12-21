@@ -46,6 +46,8 @@ Changes from earlier releases:
 - FIFOs, devices and directories under a web directory get a 404, and a FIFO there no longer stalls the server.
 - A file that is truncated while it is being sent ends the response early, with a body shorter than its `Content-Length`. It used to stall the server.
 - Static files are sent on macOS and other non-Linux systems, where the body used to be the text `Failure sending file.`
+- A client that stops reading its reply no longer holds the server, and with it everything else the `hi` process serves, for as long as it stays connected. Every HTTP connection (of `hi -w` and of any `installHTTPD` listener) is accepted with a 10 second send timeout, and `hi -w` ends a reply when a send to its client times out: that client gets a truncated response. The timeout applies to each send and not to a whole reply, so a client that keeps reading, however slowly, is still served to the end, with the server waiting on it meanwhile. An `installHTTPD` handler of your own that writes its reply with blocking sends now sees such a send fail with `EAGAIN` and should stop there.
+- The built-in page that `hi -w` serves for `/` when there is no `index.html` no longer leaves memory behind on each request.
 
 ## Building <a name="building"></a>
 

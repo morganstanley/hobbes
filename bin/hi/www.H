@@ -16,7 +16,6 @@
 #include <cerrno>
 
 #include <fcntl.h>
-#include <poll.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -164,32 +163,22 @@ inline FileDescriptor openRegularFileBeneath(const std::string& dir, const std::
 
 #undef HI_WWW_DIR_ACCESS
 
-// Wait until out can take more. The server makes a client's socket blocking
-// before it answers (evalHTTPRequest), so a write to it normally just waits;
-// if one does report EAGAIN (a non-blocking descriptor, or a send timeout)
-// this waits for room instead of calling again in a loop.
-inline bool waitWritable(int out) {
-  struct pollfd pfd;
-  pfd.fd = out;
-  pfd.events = POLLOUT;
-  pfd.revents = 0;
-  for (;;) {
-    const int rc = ::poll(&pfd, 1, -1);
-    if (rc > 0) {
-      return true;
-    }
-    if (rc == 0 || errno != EINTR) {
-      return false;
-    }
-  }
-}
+// Write all of s to fd, in as many writes as that takes. It stops, without an
+// error, when the client will not have the rest: it closed or reset the
+// connection, or the send timed out. The reply is written with blocking
+// sends from inside the event loop (see evalHTTPRequest), and every HTTP
+// connection has a send timeout (lib/hobbes/events/httpd.C), so EAGAIN here
+// means that the client took nothing for that long. It ends the reply: to try
+// again would be to wait on that client again, with everything else the
+// process serves waiting behind it.
+void write(int fd, const char* s, size_t n);
 
 // Copy up to size bytes from the current position of in to out with read and
-// write; returns how many were written. A short write is continued, an
-// interrupted call is repeated, and EAGAIN from out waits for it (waitWritable).
-// It stops early, without an error, when in has no more to give -- the file
-// was truncated after its size was taken -- and when out fails (the client
-// went away).
+// write; returns how many were written. A short write is continued and an
+// interrupted call is repeated. It stops early, without an error, when in has
+// no more to give -- the file was truncated after its size was taken -- and
+// when out fails or will not take more: the client went away, or the send
+// timed out (EAGAIN, as for write above).
 inline off_t copyFileBytes(int out, int in, off_t size) {
   char buf[65536];
   off_t sent = 0;
@@ -212,8 +201,6 @@ inline off_t copyFileBytes(int out, int in, off_t size) {
         o += static_cast<size_t>(w);
       } else if (w < 0 && errno == EINTR) {
         continue;
-      } else if (w < 0 && errno == EAGAIN && waitWritable(out)) {
-        continue;
       } else {
         return sent + static_cast<off_t>(o);
       }
@@ -224,8 +211,10 @@ inline off_t copyFileBytes(int out, int in, off_t size) {
 }
 
 // Send the first size bytes of the regular file in to out; returns how many
-// went. This always ends: every pass either moves bytes, waits for out, or
-// stops. In particular it stops when the file turns out to be shorter than
+// went. This always ends: every pass either moves bytes or stops, and a pass
+// waits for out no longer than its send timeout. A send that times out
+// (EAGAIN) ends it like any other failure, since the client is not reading
+// and nothing else is served while this waits for it. In particular it stops when the file turns out to be shorter than
 // size (it was truncated after the fstat that gave size), which sendfile
 // reports by returning 0 -- taking that for progress made the loop, and with
 // it the whole single-threaded server, spin forever. The caller has already
@@ -256,9 +245,6 @@ inline off_t sendFileBytes(int out, int in, off_t size) {
       break;
     }
     if (errno == EINTR) {
-      continue;
-    }
-    if (errno == EAGAIN && waitWritable(out)) {
       continue;
     }
     if (offset == 0 && (errno == EINVAL || errno == ENOSYS)) {
@@ -418,8 +404,15 @@ public:
             bool allowWebEval = false,
             std::string webEvalSecret = std::string());
   ~WWWServer();
+
+  // the listening socket (to find the port that was bound, if 0 was asked for)
+  int listener() const { return this->httpd; }
+
+  WWWServer(const WWWServer&) = delete;
+  WWWServer& operator=(const WWWServer&) = delete;
 private:
   hobbes::cc* c;
+  int httpd = -1;
   std::vector<std::string> opts;
   bool allowWebEval;
   std::string webEvalSecret;

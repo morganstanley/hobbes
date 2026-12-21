@@ -1016,6 +1016,20 @@ standard applies to the other listeners Hobbes ships:
   server's document roots, are on the near side of the boundary; the
   expressions a query carries are not.
 
+  A reply is written from inside the event loop, with blocking sends, so
+  nothing else in the process is served while it goes out. Each send is
+  bounded by a 10 second send timeout that every HTTP connection is accepted
+  with (``installHTTPD`` listeners included), and ``hi -w`` ends a reply when
+  one times out: a client that stops reading its reply gets it truncated
+  rather than holding the process for as long as it stays connected. The
+  bound is on each send and not on a whole reply. A client that keeps
+  reading, however slowly, is served to the end with everything else waiting
+  on it. A client that stops reading costs a page or a file about twice the
+  timeout (a send that times out part-way reports what went, and the next
+  one ends the reply), and a ``.hxp`` page, which needs the secret, can wait
+  once for each piece it writes. So this is not a defence against a client
+  that sets out to occupy the server.
+
 Defects in any of these are in scope for security reports.
 
 ``option Safe`` is a guard rail, not a sandbox

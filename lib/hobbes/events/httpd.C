@@ -16,6 +16,7 @@
 #include <netinet/in.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <sys/types.h>
 #include <unistd.h>
 
@@ -465,6 +466,22 @@ void evaluatePartialHTTPRequest(int c, void* ud) {
   }
 }
 
+// A ceiling on how long one blocking send of a reply can hold the shared event
+// loop. A request is read without blocking, but a handler is free to put its
+// connection back in blocking mode to write the reply (hi -w does), and a
+// client that sends a request and then never reads would otherwise park the
+// loop in that write for as long as it stays connected, once its receive
+// window and the local send buffer are full. With SO_SNDTIMEO such a send
+// fails with EAGAIN instead (or returns the short count of what did go),
+// which a handler has to take as the end of the reply and not try again.
+//
+// This is the bound that net REPL connections have for their blocking sends
+// (netREPLSendTimeoutSeconds in lib/hobbes/ipc/net.C), with the same limits:
+// it applies to each send, not to a whole reply, so it stops a client that
+// has stopped reading and not one that reads slowly. It has no effect on a
+// connection that is left non-blocking.
+static const time_t httpSendTimeoutSeconds = 10;
+
 int installHTTPD(int port, HTTPRequestHandler f, void* ud) {
   // HTTP handlers can evaluate native code in this process. Keep the
   // convenient port-only API local to this host. The host overload without
@@ -490,6 +507,14 @@ int listenHTTPD(const std::string& host, int port, const HTTPListener& l) {
       int c = accept(s, nullptr, nullptr);
       if (c != -1) {
         auto* listener = reinterpret_cast<const HTTPListener*>(d);
+
+        // best effort: if this cannot be set the connection still works, and
+        // a handler's blocking sends are unbounded as they were
+        struct timeval sndTimeout;
+        sndTimeout.tv_sec  = httpSendTimeoutSeconds;
+        sndTimeout.tv_usec = 0;
+        setsockopt(c, SOL_SOCKET, SO_SNDTIMEO, &sndTimeout, sizeof(sndTimeout));
+
         fcntl(c, F_SETFL, fcntl(c, F_GETFL) | O_NONBLOCK);
         registerEventHandler(c, &evaluatePartialHTTPRequest, reinterpret_cast<void*>(new PartialHTTPRequestState(c, listener)));
       }

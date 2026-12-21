@@ -2,9 +2,12 @@
 
 #include <hobbes/events/events.H>
 #include <hobbes/events/httpd.H>
+#include <hobbes/hobbes.H>
 #include "../bin/hi/www.H"
 
 #include <cerrno>
+#include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <climits>
 #include <cstdint>
@@ -29,6 +32,7 @@
 #include <netinet/in.h>
 #include <poll.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 using namespace hobbes;
@@ -1145,4 +1149,221 @@ TEST(HTTP, ReadsTheBodyNamedByAnyCaseOfContentLength) {
     }
     close(client);
   }
+}
+
+namespace {
+
+void recordSendTimeout(const HTTPRequest &, int fd, void *ud) {
+  socklen_t size = sizeof(timeval);
+  getsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, ud, &size);
+}
+
+// A connected pair of loopback TCP sockets that between them hold little, so
+// that a megabyte sent to a peer that is not reading has to wait for it. The
+// sending side is blocking and has the send timeout given, which is how an
+// HTTP connection reaches the code that writes a reply (with a timeout of
+// seconds, where this one is a fraction of one).
+struct ReplySockets {
+  hi::FileDescriptor sender;
+  hi::FileDescriptor peer;
+};
+std::shared_ptr<ReplySockets> replySockets(int sendTimeoutMS) {
+  const int small = 8192;
+
+  // a receive buffer size is inherited from the listening socket
+  hi::FileDescriptor l(socket(AF_INET, SOCK_STREAM, 0));
+  sockaddr_in address = {};
+  address.sin_family = AF_INET;
+  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  if (!l.valid() ||
+      setsockopt(l.get(), SOL_SOCKET, SO_RCVBUF, &small, sizeof(small)) != 0 ||
+      bind(l.get(), reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0 ||
+      listen(l.get(), 1) != 0) {
+    throw std::runtime_error("Unable to listen on loopback");
+  }
+
+  auto r = std::make_shared<ReplySockets>();
+  r->sender.reset(socket(AF_INET, SOCK_STREAM, 0));
+  timeval timeout = {};
+  timeout.tv_sec  = sendTimeoutMS / 1000;
+  timeout.tv_usec = (sendTimeoutMS % 1000) * 1000;
+  address.sin_port = htons(boundIPv4Port(l.get()));
+  if (!r->sender.valid() ||
+      setsockopt(r->sender.get(), SOL_SOCKET, SO_SNDBUF, &small, sizeof(small)) != 0 ||
+      setsockopt(r->sender.get(), SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) != 0 ||
+      connect(r->sender.get(), reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0) {
+    throw std::runtime_error("Unable to connect over loopback");
+  }
+  r->peer.reset(accept(l.get(), nullptr, nullptr));
+  if (!r->peer.valid()) {
+    throw std::runtime_error("Unable to accept over loopback");
+  }
+  return r;
+}
+
+// the three ways a reply's bytes are written
+off_t writeFileBytes(int out, int in, off_t size) {
+  const std::string bytes = readAll(in);
+  const size_t n = std::min(bytes.size(), static_cast<size_t>(size));
+  hi::write(out, bytes.data(), n);
+  return -1; // (it does not say how much went)
+}
+
+// Send a request to a server on this thread's event loop, and return all that
+// it answers before it closes the connection. The client is on a thread of
+// its own: the server writes a whole reply with blocking sends, and one that
+// does not fit the socket buffers needs somebody reading it meanwhile.
+std::string wholeAnswerTo(int listener, const std::string& request) {
+  const uint16_t port = boundIPv4Port(listener);
+  std::string reply;
+  std::atomic<bool> done{false};
+  std::thread client([&reply, &done, port, &request]() {
+    hi::FileDescriptor s(socket(AF_INET, SOCK_STREAM, 0));
+    sockaddr_in address = {};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_port = htons(port);
+    timeval patience = {};
+    patience.tv_sec = 30; // fail, not hang, if no reply comes
+    setsockopt(s.get(), SOL_SOCKET, SO_RCVTIMEO, &patience, sizeof(patience));
+    if (connect(s.get(), reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0 &&
+        send(s.get(), request.data(), request.size(), 0) == static_cast<ssize_t>(request.size())) {
+      char buf[4096];
+      ssize_t n = 0;
+      while ((n = recv(s.get(), buf, sizeof(buf), 0)) > 0) {
+        reply.append(buf, static_cast<size_t>(n));
+      }
+    }
+    done = true;
+  });
+  while (!done.load()) {
+    stepEventLoop(10, [&done]() { return done.load(); });
+  }
+  client.join();
+  return reply;
+}
+
+// how many fresh type variable names have been handed out so far (this takes
+// one itself)
+size_t freshNamesMade() {
+  const std::string n = freshName(); // ".t<count>"
+  return static_cast<size_t>(std::stoul(n.substr(2)));
+}
+
+}
+
+// A handler may write its reply with blocking sends, which hold the event
+// loop (and everything else the process serves) until they are done. Every
+// connection comes with a limit on how long one such send can wait for a
+// client that is not reading.
+TEST(HTTP, GivesEveryConnectionASendTimeout) {
+  timeval sendTimeout = {};
+  RegisteredHTTPListener listener(installHTTPD(0, &recordSendTimeout, &sendTimeout));
+  int client = connectHTTPClient(listener.get());
+
+  const std::string request = "GET / HTTP/1.0\r\n\r\n";
+  EXPECT_EQ(send(client, request.data(), request.size(), 0), static_cast<ssize_t>(request.size()));
+  for (int i = 0; i < 4 && sendTimeout.tv_sec == 0 && sendTimeout.tv_usec == 0; ++i) {
+    stepEventLoopBriefly();
+  }
+  EXPECT_TRUE(sendTimeout.tv_sec > 0 || sendTimeout.tv_usec > 0);
+  // short enough to be a bound on one stalled send
+  EXPECT_TRUE(sendTimeout.tv_sec <= 60);
+  close(client);
+}
+
+// hi -w writes a reply from inside the event loop. When a send times out,
+// the client having taken nothing for that long, the reply ends there: the
+// writers once took EAGAIN as a reason to try again (or to wait, with no
+// limit, until the client could take more), and so a client that asked for
+// a page and never read it held the whole process for as long as it liked.
+TEST(HTTP, EndsAReplyWhenASendToItsClientTimesOut) {
+  ScratchDir s;
+  std::string big;
+  big.reserve(1024 * 1024);
+  for (size_t i = 0; big.size() < 1024 * 1024; ++i) {
+    big.push_back(static_cast<char>((i * 131 + (i >> 9)) & 0xff));
+  }
+  writeFile(s / "big.bin", big);
+  const std::string path = s / "big.bin";
+  const off_t size = static_cast<off_t>(big.size());
+
+  for (SendFn send : {&hi::sendFileBytes, &hi::copyFileBytes, &writeFileBytes}) {
+    // a client that reads nothing: the send comes back, well short of the end
+    {
+      std::shared_ptr<ReplySockets> c = replySockets(200);
+      auto sent = std::make_shared<off_t>(-2);
+      const bool returned = finishesWithin(15, [c, sent, send, path, size]() {
+        hi::FileDescriptor in(open(path.c_str(), O_RDONLY | O_CLOEXEC));
+        *sent = send(c->sender.get(), in.get(), size);
+        // the reply is over, as when the server closes the connection
+        c->sender.reset();
+      });
+      EXPECT_TRUE(returned);
+      if (returned) {
+        // what did go is the start of the file, and all that was said to go
+        const std::string received = readAll(c->peer.get());
+        EXPECT_TRUE(received.size() < big.size());
+        EXPECT_TRUE(received == big.substr(0, received.size()));
+        if (*sent != -1) {
+          EXPECT_EQ(*sent, static_cast<off_t>(received.size()));
+        }
+      }
+    }
+
+    // a client that does read is sent all of it, timeout or no
+    // (a timeout long enough that a reader held up on a busy machine isn't taken for one that stopped)
+    {
+      std::shared_ptr<ReplySockets> c = replySockets(10000);
+      auto received = std::make_shared<std::string>();
+      const bool returned = finishesWithin(60, [c, received, send, path, size]() {
+        std::thread reader([&c, &received]() { *received = readAll(c->peer.get()); });
+        hi::FileDescriptor in(open(path.c_str(), O_RDONLY | O_CLOEXEC));
+        send(c->sender.get(), in.get(), size);
+        c->sender.reset();
+        reader.join();
+      });
+      EXPECT_TRUE(returned);
+      if (returned) {
+        EXPECT_TRUE(*received == big);
+      }
+    }
+  }
+}
+
+// With no index.html to serve, hi -w answers GET / with the type of every
+// binding, and it needs no secret to ask. Each request once gave every
+// polymorphic binding fresh type variables to be shown with, and left the
+// types built out of them in the process-wide type memo for good: a few
+// thousand entries (more than a megabyte) per request, until the memory ran
+// out. The page now names the variables the same way every time, so that it
+// builds the same types every time, and lets go of them when it is written.
+TEST(HTTP, DefaultPageLeavesNothingInTheTypeMemo) {
+  // somewhere with no www/htdocs/index.html, whatever the tests are run from
+  ScratchDir s;
+  WorkingDirectory in(s.path());
+
+  cc c;
+  hi::WWWServer www(0, &c);
+  const std::string request = "GET / HTTP/1.0\r\n\r\n";
+
+  const std::string first = wholeAnswerTo(www.listener(), request);
+  EXPECT_TRUE(first.find("<title>hi process</title>") != std::string::npos);
+  // polymorphic bindings are shown, with their variables named as before
+  EXPECT_TRUE(first.find("<tr><td><b>id</b></td><td>(a) -&gt; a</td></tr>") != std::string::npos);
+
+  // a type that only the memo holds, as those the page makes are
+  std::weak_ptr<MonoType> memoOnly = TVar::make("HTTP.DefaultPageLeavesNothingInTheTypeMemo");
+  EXPECT_TRUE(!memoOnly.expired());
+
+  const size_t namesBefore = freshNamesMade();
+  for (int i = 0; i < 3; ++i) {
+    EXPECT_TRUE(wholeAnswerTo(www.listener(), request) == first);
+  }
+  // no fresh type variable was made for any of them (one name is the count's own)
+  EXPECT_EQ(freshNamesMade() - namesBefore, static_cast<size_t>(1));
+  // and what the memo alone held was let go of
+  EXPECT_TRUE(memoOnly.expired());
+
+  in.restore();
 }

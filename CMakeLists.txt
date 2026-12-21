@@ -247,7 +247,8 @@ endif()
 
 if(BUILD_TESTING)
   add_executable(mock-proc test/mocks/proc.C)
-  add_executable(hobbes-test ${test_files})
+  # hi's web server is tested in-process (test/HTTP.C)
+  add_executable(hobbes-test ${test_files} bin/hi/www.C)
   target_link_libraries(hobbes-test PRIVATE hobbes hog-core)
   # the tests use std::filesystem, which the libstdc++ of GCC 8 keeps in a
   # library of its own (libstdc++fs), whichever compiler uses it. Where it is
