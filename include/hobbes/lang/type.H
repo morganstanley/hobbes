@@ -689,9 +689,20 @@ private:
 };
 
 // project out of existential types
+//
+// 'unpackedType' is how an opened package is laid out: the hidden type is replaced
+// by a stand-in with the representation that every hidden value has (stored in
+// place, and passed by reference). It says nothing about which package was opened,
+// so it must not be what an 'unpack' is type-checked with: that is 'openedType' at
+// a 'freshHiddenType', an abstract type with the same representation that unifies
+// with nothing but itself.
 MonoTypePtr unpackedType(const Exists* e);
 MonoTypePtr unpackedType(const MonoTypePtr& mty);
 QualTypePtr unpackedType(const QualTypePtr& qty);
+
+MonoTypePtr freshHiddenType(const Exists* e);
+bool        isHiddenType(const Prim* p);
+MonoTypePtr openedType(const Exists* e, const MonoTypePtr& hiddenTy);
 
 // type-level values (the writing is on the wall here -- this is a hack and we are going to need full dependent types)
 class TString : public MonoTypeCase<TString> {

@@ -4,9 +4,12 @@
 #include <hobbes/util/array.H>
 #include <hobbes/util/perf.H>
 #include <atomic>
+#include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
+#include <unordered_map>
 
 namespace hobbes {
 
@@ -810,6 +813,100 @@ static void unqualifyLocalUses(const LocalUses& uses) {
   }
 }
 
+// 'unpack x = p in e' opens a package 'p :: exists E.T': 'x' has the type 'T' in 'e', where 'E'
+// is a type that nothing is known about except that it is the one 'p' hides. So each 'unpack' is
+// typed with a hidden type of its own (freshHiddenType), which unifies only with itself: what one
+// package hides can't be taken for what another hides, nor for a type that can be written.
+//
+// The hidden type means something only where 'x' does. If it were the type of anything outside of
+// 'e' -- of the 'unpack' itself, or of a variable bound around it that 'e' passes a hidden value
+// to -- then a value of it could be kept after 'e' is done, and met again by an 'unpack' of a
+// different package at the same place in the program (the same hidden type, hiding another type).
+// So the packages opened are noted as they are typed, and when inference is done a hidden type
+// may be mentioned only by the types of the terms within the 'e' that it was made for.
+//
+// (This reads the types of terms and not their constraints. Each term repeats the constraints of
+// the terms within it until they are eliminated, which is after inference, so the constraints of
+// a term outside of 'e' mention the hidden type whenever 'e' reads a field of 'x'.)
+using OpenedPackages = std::map<const Unpack*, MonoTypePtr>;
+using HiddenTypes    = std::set<const MonoType*>; // (a type is identified by its address)
+
+struct hiddenTypesOfF : public walkTy {
+  HiddenTypes* out;
+  explicit hiddenTypesOfF(HiddenTypes* out) : out(out) { }
+
+  UnitV with(const Prim* v) const override {
+    if (isHiddenType(v)) {
+      this->out->insert(v);
+    }
+    return unitv;
+  }
+};
+
+struct hiddenTypeScopeF : public switchExprTyFnM {
+  const OpenedPackages& opened;
+
+  std::map<const MonoType*, std::string> made;    // the hidden types of this inference, and the variables they were made for
+  HiddenTypes                            inScope; // the ones made for an 'unpack' whose body is being read
+
+  // the hidden types that a type mentions (asked once per type: many terms share a type)
+  mutable std::unordered_map<const MonoType*, HiddenTypes> mentions;
+
+  explicit hiddenTypeScopeF(const OpenedPackages& opened) : opened(opened) {
+    for (const auto& o : opened) {
+      this->made[o.second.get()] = o.first->varName();
+    }
+  }
+
+  QualTypePtr withTy(const QualTypePtr& qty) const override {
+    const MonoTypePtr& ty = qty->monoType();
+
+    auto m = this->mentions.find(ty.get());
+    if (m == this->mentions.end()) {
+      m = this->mentions.insert(std::make_pair(ty.get(), HiddenTypes())).first;
+      switchOf(ty, hiddenTypesOfF(&m->second));
+    }
+
+    for (const MonoType* h : m->second) {
+      auto v = this->made.find(h);
+      if (v != this->made.end() && this->inScope.count(h) == 0) {
+        throw std::runtime_error(
+          "The type hidden by the package that 'unpack " + v->second + "' opens can't be used outside of that 'unpack', but is in the type: " + show(ty)
+        );
+      }
+    }
+    return qty;
+  }
+
+  using switchExprTyFnM::with;
+
+  UnitV with(Unpack* v) override {
+    switchOf(v->package(), *this);
+
+    auto o = this->opened.find(v);
+    if (o == this->opened.end()) {
+      switchOf(v->expr(), *this);
+    } else {
+      this->inScope.insert(o->second.get());
+      switchOf(v->expr(), *this);
+      this->inScope.erase(o->second.get());
+    }
+
+    // (the type of the 'unpack' is the type of its body, and is read out of scope here)
+    if (v->type() != QualTypePtr()) {
+      withTy(v->type());
+    }
+    return unitv;
+  }
+};
+
+static void checkHiddenTypeScopes(const ExprPtr& e, const OpenedPackages& opened) {
+  if (!opened.empty()) {
+    hiddenTypeScopeF check(opened);
+    switchOf(e, check);
+  }
+}
+
 // type inference
 struct expTypeInfF : public switchExprM<UnitV> {
   const TEnvPtr& tenv;
@@ -821,7 +918,10 @@ struct expTypeInfF : public switchExprM<UnitV> {
   const TEnv* root;
   LocalUses*  localUses;
 
-  expTypeInfF(const TEnvPtr& tenv, MonoTypeUnifier* u, Definitions* ds, const TEnv* root, LocalUses* localUses) : tenv(tenv), u(u), ds(ds), root(root), localUses(localUses) { }
+  // the packages opened since inference started (see checkHiddenTypeScopes)
+  OpenedPackages* opened;
+
+  expTypeInfF(const TEnvPtr& tenv, MonoTypeUnifier* u, Definitions* ds, const TEnv* root, LocalUses* localUses, OpenedPackages* opened) : tenv(tenv), u(u), ds(ds), root(root), localUses(localUses), opened(opened) { }
 
   const QualTypePtr& qt(const QualTypePtr& qty) {
     spendInferenceRefineWork(qty->constraints().size());
@@ -866,7 +966,7 @@ struct expTypeInfF : public switchExprM<UnitV> {
 
   UnitV with(Let* v) override {
     switchOf(v->varExpr(), *this);
-    switchOf(v->bodyExpr(), expTypeInfF(bindFrame(this->tenv, v->var(), v->varExpr()->type()), this->u, this->ds, this->root, this->localUses));
+    switchOf(v->bodyExpr(), expTypeInfF(bindFrame(this->tenv, v->var(), v->varExpr()->type()), this->u, this->ds, this->root, this->localUses, this->opened));
 
     Constraints cs = mergeConstraints(v->varExpr()->type()->constraints(), v->bodyExpr()->type()->constraints());
     v->type(qt(cs, v->bodyExpr()->type()->monoType()));
@@ -887,12 +987,12 @@ struct expTypeInfF : public switchExprM<UnitV> {
 
     Constraints cs;
     for (auto& b : v->bindings()) {
-      switchOf(b.second, expTypeInfF(lrtenv, this->u, this->ds, this->root, this->localUses));
+      switchOf(b.second, expTypeInfF(lrtenv, this->u, this->ds, this->root, this->localUses, this->opened));
       mgu(b.second, lrtenv->lookup(b.first)->instantiate(), this->u);
       mergeConstraints(b.second->type()->constraints(), &cs);
     }
 
-    switchOf(v->bodyExpr(), expTypeInfF(lrtenv, this->u, this->ds, this->root, this->localUses));
+    switchOf(v->bodyExpr(), expTypeInfF(lrtenv, this->u, this->ds, this->root, this->localUses, this->opened));
     mergeConstraints(v->bodyExpr()->type()->constraints(), &cs);
 
     v->type(qt(cs, v->bodyExpr()->type()->monoType()));
@@ -901,7 +1001,7 @@ struct expTypeInfF : public switchExprM<UnitV> {
 
   UnitV with(Fn* v) override {
     MonoTypes argl = freshTypeVars(v->varNames().size());
-    switchOf(v->body(), expTypeInfF(fnFrame(this->tenv, v->varNames(), argl), this->u, this->ds, this->root, this->localUses));
+    switchOf(v->body(), expTypeInfF(fnFrame(this->tenv, v->varNames(), argl), this->u, this->ds, this->root, this->localUses, this->opened));
 
     v->type(qt(v->body()->type()->constraints(), MonoTypePtr(Func::make(tuplety(argl), v->body()->type()->monoType()))));
     return unitv;
@@ -1046,7 +1146,7 @@ struct expTypeInfF : public switchExprM<UnitV> {
 
     for (Case::Bindings::const_iterator b = v->bindings().begin(); b != v->bindings().end(); ++b) {
       MonoTypePtr bty = freshTypeVar();
-      switchOf(b->exp, expTypeInfF(bindFrame(this->tenv, b->vname, bty), this->u, this->ds, this->root, this->localUses));
+      switchOf(b->exp, expTypeInfF(bindFrame(this->tenv, b->vname, bty), this->u, this->ds, this->root, this->localUses, this->opened));
 
       mgu(b->exp, qualtype(rty), this->u);
 
@@ -1082,7 +1182,7 @@ struct expTypeInfF : public switchExprM<UnitV> {
 
     for (auto &b : v->bindings()) {
       MonoTypePtr bty = freshTypeVar();
-      switchOf(b.exp, expTypeInfF(bindFrame(this->tenv, b.vname, bty), this->u, this->ds, this->root, this->localUses));
+      switchOf(b.exp, expTypeInfF(bindFrame(this->tenv, b.vname, bty), this->u, this->ds, this->root, this->localUses, this->opened));
 
       mgu(b.exp, qualtype(rty), this->u);
 
@@ -1201,7 +1301,16 @@ struct expTypeInfF : public switchExprM<UnitV> {
 
   UnitV with(Unpack* v) override {
     switchOf(v->package(), *this);
-    switchOf(v->expr(), expTypeInfF(bindFrame(this->tenv, v->varName(), unpackedType(substitute(this->u, v->package()->type()))), this->u, this->ds, this->root, this->localUses));
+
+    // open the package at a hidden type of its own (if it isn't known to be a package here, the
+    // variable is the unopened value, and nothing can be projected out of it)
+    QualTypePtr pty = substitute(this->u, v->package()->type());
+    if (const Exists* ety = is<Exists>(pty->monoType())) {
+      MonoTypePtr hty = freshHiddenType(ety);
+      (*this->opened)[v] = hty;
+      pty = qualtype(pty->constraints(), openedType(ety, hty));
+    }
+    switchOf(v->expr(), expTypeInfF(bindFrame(this->tenv, v->varName(), pty), this->u, this->ds, this->root, this->localUses, this->opened));
 
     Constraints cs = mergeConstraints(v->package()->type()->constraints(), v->expr()->type()->constraints());
 
@@ -1226,9 +1335,11 @@ ExprPtr validateType(const TEnvPtr& tenv, const ExprPtr& e, Definitions* ds) {
     MonoTypeUnifier u(tenv);
     inferenceWorkBudget work;
     LocalUses localUses;
-    switchOf(e, expTypeInfF(tenv, &u, ds, tenv.get(), &localUses));
+    OpenedPackages opened;
+    switchOf(e, expTypeInfF(tenv, &u, ds, tenv.get(), &localUses, &opened));
     refine(tenv, e, &u, ds);
     switchOf(e, applySubstitutionF(&u));
+    checkHiddenTypeScopes(e, opened);
     unqualifyLocalUses(localUses);
     return e;
   } catch (annotated_error&) {
@@ -1249,8 +1360,10 @@ ExprPtr validateType(const TEnvPtr& tenv, const std::string& vname, const ExprPt
 
     ExprPtr result(new Assump(e, qualtype(defTy), e->la()));
     LocalUses localUses;
-    switchOf(result, expTypeInfF(rtenv, &u, ds, rtenv.get(), &localUses));
+    OpenedPackages opened;
+    switchOf(result, expTypeInfF(rtenv, &u, ds, rtenv.get(), &localUses, &opened));
     switchOf(result, applySubstitutionF(&u));
+    checkHiddenTypeScopes(result, opened);
     unqualifyLocalUses(localUses);
     return result;
   } catch (annotated_error&) {
