@@ -295,3 +295,52 @@ TEST(Structs, eachRecordSuffixSiteUsesItsOwnConstraint) {
           "(recordSuffix::(AppendsTo {p:int} {q:int} {p:int,q:int})=>_)({p=1,q=2})))")()),
     "({a=1, b=2, c=3, d=4}, {q=2})");
 }
+
+// A record or array made of constants is itself made a constant. A member
+// that is a record inside another constant (a member of a constant record,
+// an element of a constant array) reached that as a pointer into the outer
+// constant, and the outer constant (if the member was its first) or the
+// pointer was copied in its place, so what came after was read from the wrong
+// bytes.
+TEST(Structs, AMemberOfAConstantRecordIsCopiedAsItself) {
+  EXPECT_EQ(c().compileFn<long()>("({x={a=1,b=2L}, y=103L}.x, 7L).1")(), 7L);
+  EXPECT_EQ(c().compileFn<long()>("let r = {x={a=1,b=2L}, y=103L} in (5L, r.x, 7L).2")(), 7L);
+  EXPECT_EQ(c().compileFn<long()>("let r = {x={a=1,b=2L}, y=103L} in {p=r.x, q=7L}.q")(), 7L);
+  // not the first member
+  EXPECT_EQ(c().compileFn<int()>("let r = {w=9L, x={a=1,b=2L}, y=103L} in (r.x, 7L).0.a")(), 1);
+  EXPECT_EQ(c().compileFn<long()>("let r = {w=9L, x={a=1,b=2L}, y=103L} in (r.x, 7L).0.b")(), 2L);
+  EXPECT_EQ(c().compileFn<long()>("let r = {w=9L, x={a=1,b=2L}, y=103L} in (r.x, 7L).1")(), 7L);
+  // a member of a member
+  EXPECT_EQ(c().compileFn<int()>("let r = {w=9L, x={a=1,b={c=2L,d=3}}, y=103L} in (r.x.b, 7L).0.d")(), 3);
+  // in a constant array
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char>*()>("let r = {x={a=1,b=2L}, y=103L} in show([r.x, r.x])")()), "[{a=1, b=2}, {a=1, b=2}]");
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char>*()>("let r = {w=9L, x={a=1,b=2L}, y=103L} in show([r.x, r.x])")()), "[{a=1, b=2}, {a=1, b=2}]");
+}
+
+// The same for an element of a constant array, read without the bounds check
+// that 'xs[i]' makes (as the code of a match on an array reads it).
+TEST(Structs, AnElementOfAConstantArrayIsCopiedAsItself) {
+  LexicalAnnotation la;
+  auto rec = [&](int a, long b) {
+    MkRecord::FieldDefs fs;
+    fs.push_back(MkRecord::FieldDef("a", ExprPtr(new Int(a, la))));
+    fs.push_back(MkRecord::FieldDef("b", ExprPtr(new Long(b, la))));
+    return ExprPtr(new MkRecord(fs, la));
+  };
+  auto second = [&](size_t i, const std::string& of) {
+    Exprs es;
+    es.push_back(rec(1, 2L));
+    es.push_back(rec(3, 4L));
+    ExprPtr element(new AIndex(ExprPtr(new MkArray(es, la)), ExprPtr(new Long(static_cast<long>(i), la)), la));
+    MkRecord::FieldDefs fs;
+    fs.push_back(MkRecord::FieldDef(".f0", element));
+    fs.push_back(MkRecord::FieldDef(".f1", ExprPtr(new Long(7L, la))));
+    ExprPtr pair(new MkRecord(fs, la));
+    return of.empty() ? ExprPtr(new Proj(pair, ".f1", la)) : ExprPtr(new Proj(ExprPtr(new Proj(pair, ".f0", la)), of, la));
+  };
+  EXPECT_EQ(c().compileFn<long()>(second(1, ""))(), 7L);
+  EXPECT_EQ(c().compileFn<int()>(second(1, "a"))(), 3);
+  EXPECT_EQ(c().compileFn<long()>(second(1, "b"))(), 4L);
+  EXPECT_EQ(c().compileFn<int()>(second(0, "a"))(), 1);
+  EXPECT_EQ(c().compileFn<long()>(second(0, "b"))(), 2L);
+}
