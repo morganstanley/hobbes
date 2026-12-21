@@ -133,6 +133,31 @@ TEST(Prelude, Int128) {
   EXPECT_EXCEPTION_MSG((makeStdString(c().compileFn<const array<char>*()>("show(-170141183460469231731687303715884105729H)")())), std::exception, "literal 170141183460469231731687303715884105729 is not supported");
 }
 
+TEST(Prelude, ByteDivisionIsUnsigned) {
+  // a byte of 128 or more divides as the number it is, not as a negative one
+  EXPECT_EQ(c().compileFn<unsigned char()>("0Xc8 / 0X02")(), 100);
+  EXPECT_EQ(c().compileFn<unsigned char()>("0Xc8 % 0X03")(), 2);
+  EXPECT_EQ(c().compileFn<unsigned char()>("0Xff / 0X10")(), 15);
+  EXPECT_EQ(c().compileFn<unsigned char()>("0Xff % 0X10")(), 15);
+  EXPECT_EQ(c().compileFn<unsigned char()>("0X07 / 0Xff")(), 0);
+  EXPECT_EQ(c().compileFn<unsigned char()>("0X07 % 0Xff")(), 7);
+
+  // below 128 the signed and unsigned readings agree
+  EXPECT_EQ(c().compileFn<unsigned char()>("0X64 / 0X07")(), 14);
+  EXPECT_EQ(c().compileFn<unsigned char()>("0X64 % 0X07")(), 2);
+
+  // operands that are not constants, so nothing is folded away
+  EXPECT_EQ(c().compileFn<unsigned char(unsigned char, unsigned char)>("x", "y", "x / y")(200, 2), 100);
+  EXPECT_EQ(c().compileFn<unsigned char(unsigned char, unsigned char)>("x", "y", "x % y")(200, 3), 2);
+
+  // 128 by 255 read as signed is -128 / -1, which has no answer in eight bits
+  EXPECT_EQ(c().compileFn<unsigned char(unsigned char, unsigned char)>("x", "y", "x / y")(0x80, 0xff), 0);
+  EXPECT_EQ(c().compileFn<unsigned char(unsigned char, unsigned char)>("x", "y", "x % y")(0x80, 0xff), 0x80);
+
+  // division agrees with the conversion to int, which zero-extends
+  EXPECT_TRUE(c().compileFn<bool()>("(convert(0Xc8 / 0X02) :: int) == (convert(0Xc8) :: int) / 2")());
+}
+
 TEST(Prelude, Short) {
   // SHORT_MAX
   EXPECT_EQ(c().compileFn<short()>("32767S")(), 32767);
