@@ -4840,6 +4840,163 @@ TEST(Storage, StoredCountOfSizelessElementsIsBounded) {
   }
 }
 
+TEST(Storage, SeriesBatchSizeOverflowIsRejected) {
+  // the batch size of a series is part of its type, and a reader takes it from
+  // the type stored in the file. The size of a batch in bytes is a product of
+  // that number, and a product that wraps describes a batch of a few bytes or
+  // of none at all, whatever the count stored in it says.
+  std::string fname = mkFName();
+  std::string bad   = mkFName();
+  try {
+    const size_t batchSize = 1237;
+    {
+      fregion::writer w(fname);
+      auto& s = w.series<int64_t>("s", batchSize);
+      for (int64_t i = 0; i < 3; ++i) { s(100 + i); }
+    }
+    EXPECT_EQ(readSeriesToEnd<int64_t>(fname, "s"), size_t(3));
+
+    // copy the file with another batch size wherever the stored type states it
+    // (a size is encoded as its tag and then its value)
+    auto withBatchSize = [&](uint64_t n) {
+      std::string d;
+      {
+        std::ifstream f(fname.c_str(), std::ios::binary);
+        d.assign((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+      }
+      ty::bytes enc;
+      ty::encode(ty::nat(batchSize), &enc);
+      const std::string from(enc.begin(), enc.end());
+
+      size_t sites = 0;
+      for (size_t o = d.find(from); o != std::string::npos; o = d.find(from, o + from.size())) {
+        memcpy(&d[o + from.size() - sizeof(n)], &n, sizeof(n));
+        ++sites;
+      }
+      // (the size is stated for the batch and again for the series)
+      EXPECT_EQ(sites, size_t(2));
+
+      std::ofstream f(bad.c_str(), std::ios::binary | std::ios::trunc);
+      f.write(d.data(), static_cast<std::streamsize>(d.size()));
+    };
+
+    // 8 + 8*(2^61-1) wraps to 0: nothing held the mapping behind the read
+    // pointers, and the reader read through them after it was released
+    const uint64_t wrapTo0 = (uint64_t(1) << 61) - 1;
+    withBatchSize(wrapTo0);
+    EXPECT_EXCEPTION_MSG(readSeriesToEnd<int64_t>(bad, "s"), std::exception, "overflows");
+
+    // 8 + 8*2^61 wraps to 8: only the count was known to be in the file, and
+    // the count was held to a batch size of 2^61
+    withBatchSize(uint64_t(1) << 61);
+    EXPECT_EXCEPTION_MSG(readSeriesToEnd<int64_t>(bad, "s"), std::exception, "overflows");
+
+    // a batch size that does not wrap is still held to the size of the file
+    withBatchSize(uint64_t(1) << 40);
+    EXPECT_EXCEPTION(readSeriesToEnd<int64_t>(bad, "s"));
+
+    // and a writer asked for a batch it could not lay out refuses as well
+    unlink(bad.c_str());
+    {
+      fregion::writer w(bad);
+      EXPECT_EXCEPTION_MSG(w.series<int64_t>("s", wrapTo0), std::exception, "overflows");
+    }
+
+    unlink(bad.c_str());
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(bad.c_str());
+    unlink(fname.c_str());
+    throw;
+  }
+}
+
+// the offset of the second node of a stored series: its binding says where
+// the offset of the first node is kept, and a node is three words -- a tag,
+// the offset of its batch, and the offset of the next node
+static size_t secondSeriesNode(const std::string& fname, const std::string& sname) {
+  size_t root = 0;
+  {
+    fregion::reader r(fname);
+    root = r.fileData()->bindings.find(sname)->second.offset;
+  }
+  size_t node1 = readWord(fname, root);
+  return readWord(fname, node1 + 2*sizeof(uint64_t));
+}
+
+TEST(Storage, SeriesForgetsItsBatchWhenTheNextIsRejected) {
+  // a series reader releases the batch it has finished before it maps the
+  // next one, and where the next one is comes out of the file. When that
+  // offset was refused the reader kept its pointers into the batch it had
+  // released, so a caller that handled the exception and read again -- as one
+  // following a writer that is still appending would -- read unmapped memory.
+  std::string fname = mkFName();
+  try {
+    {
+      fregion::writer w(fname);
+      auto& s = w.series<int64_t>("s", 3);
+      for (int64_t i = 0; i < 4; ++i) { s(7001 + i); }
+    }
+
+    // put the second batch far outside of the file
+    const size_t   batchRefAt = secondSeriesNode(fname, "s") + sizeof(uint64_t);
+    const uint64_t batchRef   = readWord(fname, batchRefAt);
+    pokeWord(fname, batchRefAt, uint64_t(1) << 40);
+    {
+      fregion::reader r(fname);
+      auto& s = r.series<int64_t>("s");
+      int64_t x = 0;
+      for (int64_t i = 0; i < 3; ++i) {
+        EXPECT_TRUE(s.next(&x));
+        EXPECT_EQ(x, int64_t(7001 + i));
+      }
+
+      // the second batch is refused, and refused again on each later read
+      for (size_t attempt = 0; attempt < 3; ++attempt) {
+        EXPECT_EXCEPTION(s.next(&x));
+      }
+
+      // and read once it is where the file says (as it would be for a reader
+      // that got ahead of what a writer had finished)
+      pokeWord(fname, batchRefAt, batchRef);
+      EXPECT_TRUE(s.next(&x));
+      EXPECT_EQ(x, int64_t(7004));
+      EXPECT_FALSE(s.next(&x));
+    }
+    unlink(fname.c_str());
+
+    // a compressed series steps from batch to batch in the same order. The
+    // reader is left with no batch, and for this reader that is the end of
+    // the series.
+    {
+      fregion::cwriter w(fname);
+      auto& s = w.series<int64_t>("s", 3);
+      for (int64_t i = 0; i < 4; ++i) { s(7001 + i); }
+    }
+
+    pokeWord(fname, secondSeriesNode(fname, "s") + sizeof(uint64_t), uint64_t(1) << 40);
+    {
+      fregion::creader r(fname);
+      auto& s = r.series<int64_t>("s");
+      int64_t x = 0;
+      for (int64_t i = 0; i < 3; ++i) {
+        EXPECT_TRUE(s.next(&x));
+        EXPECT_EQ(x, int64_t(7001 + i));
+      }
+
+      EXPECT_EXCEPTION(s.next(&x));
+      for (size_t attempt = 0; attempt < 3; ++attempt) {
+        EXPECT_FALSE(s.next(&x));
+      }
+    }
+
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
+}
+
 // while one of these is alive, this process can't grow a file past the size
 // that the given file has now (plus 'spare' bytes, if some are allowed) --
 // which is how a full disk looks to a writer that wants to allocate pages
