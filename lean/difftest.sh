@@ -5,11 +5,16 @@
 # usage: lean/difftest.sh <build directory>
 #
 # <build directory> is a CMake build of this repository. The script builds
-# hobbes-lean-export there, has it write out every expression the tests pass
-# to compileFn<T()> as the compiler types it, and has the model check each:
-# the model's rules have to give the compiler's type, and the model's
-# evaluation the compiled code's result. Expressions that use something the
-# model does not cover are counted and skipped.
+# hobbes-lean-export there, which is the test suite with a file linked in
+# that watches what the tests compile. It runs the tests, has every
+# expression they pass to compileFn written out as the compiler types it,
+# and has the model check each: the model's rules have to give the compiler's
+# type, and the model's evaluation the compiled code's result. Expressions
+# that use something the model does not cover are counted and skipped.
+# It then checks that the check would notice a wrong translation, by changing
+# each exported term in one place and counting the changes it catches.
+# And it reads each term back as an expression, compiles that, and checks it
+# has the type and value the first had.
 set -eu
 
 if [ $# -ne 1 ]; then
@@ -19,19 +24,62 @@ fi
 build=$(cd "$1" && pwd)
 root=$(cd "$(dirname "$0")/.." && pwd)
 
-out=$(mktemp -d)
-trap 'rm -rf "$out"' EXIT
+# (set HOBBES_LEAN_KEEP to a directory to have what is written kept there)
+if [ -n "${HOBBES_LEAN_KEEP:-}" ]; then
+  mkdir -p "$HOBBES_LEAN_KEEP"
+  out=$(cd "$HOBBES_LEAN_KEEP" && pwd)
+else
+  out=$(mktemp -d)
+  trap 'rm -rf "$out"' EXIT
+fi
 
-cmake --build "$build" --target hobbes-lean-export --parallel "$(getconf _NPROCESSORS_ONLN)"
-"$build/hobbes-lean-export" "$root"/test/*.C > "$out/tests.sexp"
-"$build/hobbes-lean-export" "$root/lean/difftest/divergences.txt" > "$out/divergences.sexp"
+# (hi and mock-proc are what some of the tests launch)
+cmake --build "$build" --target hobbes-lean-export hi mock-proc --parallel "$(getconf _NPROCESSORS_ONLN)"
+
+# the tests leave files where they run. Whether they pass is the test suite's
+# business and not this script's: what is checked here is what they compiled
+(cd "$out" && HOBBES_LEAN_EXPORT="$out/tests.sexp" "$build/hobbes-lean-export" > "$out/tests.log" 2>&1) ||
+  echo "(some tests failed while their expressions were written: see hobbes-test)"
+(cd "$out" && HOBBES_LEAN_EXPORT="$out/divergences.sexp" HOBBES_LEAN_DIVERGENCES="$root/lean/difftest/divergences.txt" \
+  "$build/hobbes-lean-export" --tests LeanDivergences > "$out/divergences.log" 2>&1)
+
+# read each closed expression's term back as an expression and compile that
+# (the terms it writes go to roundtrip.sexp, for the model to check as well)
+(cd "$out" && HOBBES_LEAN_EXPORT="$out/roundtrip.sexp" HOBBES_LEAN_ROUNDTRIP="$out/tests.sexp" \
+  HOBBES_LEAN_ROUNDTRIP_OUT="$out/roundtrip.txt" \
+  "$build/hobbes-lean-export" --tests LeanRoundTrip > "$out/roundtrip.log" 2>&1) || roundtrip_failed=1
 
 cd "$root/lean"
 lake build difftest
 
 echo "== test expressions"
 # the floor is below the number that agree today; raise it as the model grows
-lake exe difftest "$out/tests.sexp" --min-agree 145
+lake exe difftest "$out/tests.sexp" --min-agree 900
+
+echo "== changed terms"
+# how many one-place changes to the exported terms the check notices, which is
+# what an agreement is worth: see "--mutate" in lean/README.md
+lake exe difftest "$out/tests.sexp" --mutate --min-caught 70
+
+echo "== terms read back and compiled again"
+count() { grep -c "^($1 " "$out/roundtrip.txt" || true; }
+echo "  $(count same) come back as the same term"
+echo "  $(count alike) come back as another term with the same type and value"
+echo "  $(count differ) come back with another type or value"
+echo "  $(count uncompiled) do not compile when read back"
+echo "  $(count noway) have a part with no expression to read it as"
+grep "^(differ " "$out/roundtrip.txt" || true
+if [ "${roundtrip_failed:-0}" -ne 0 ] || [ "$(count differ)" -ne 0 ]; then
+  echo "a term read back as an expression has to keep its type and value"
+  exit 1
+fi
+# as with the floor above: what goes round today, with some room
+if [ "$(count uncompiled)" -gt 5 ] || [ $(( $(count same) + $(count alike) )) -lt 210 ]; then
+  echo "expected at least 210 terms to go round, and at most 5 not to compile"
+  exit 1
+fi
+# what was written the second time has to agree with the model as well
+lake exe difftest "$out/roundtrip.sexp" > "$out/roundtrip.check" || { cat "$out/roundtrip.check"; exit 1; }
 
 echo "== known divergences"
 lake exe difftest "$out/divergences.sexp" --expect-differ

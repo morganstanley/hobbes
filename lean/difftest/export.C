@@ -1,23 +1,42 @@
 /*
- * hobbes-lean-export: hands the compiler's own view of test expressions to
- * the Lean model in lean/.
+ * hobbes-lean-export: hands the compiler's own view of the expressions the
+ * tests compile to the Lean model in lean/.
  *
- * usage: hobbes-lean-export <test source files> > cases.sexp
+ * usage: HOBBES_LEAN_EXPORT=cases.sexp hobbes-lean-export [--tests <group>]
  *
- * Reads the expressions that the tests pass to cc::compileFn<T()>, and for
- * each one asks the compiler for the typed tree it would generate code from
- * (after closure conversion, type inference, constraint resolution and macro
- * expansion). Where that tree stays inside what the model covers, writes it
- * in the model's terms, with the type the compiler gave it and, for a result
- * of primitive type, the value the compiled code returns:
+ * This is the test suite (test/) with this file linked in. With the
+ * environment variable set, it watches every function the tests compile
+ * through cc::compileFn while they run (cc::observeCompiledFunctions), so
+ * each expression is seen where its test compiles it, with the storage
+ * files, definitions and C++ bindings the test has made in place. For each
+ * one it takes the typed tree the code was generated from (after closure
+ * conversion, type inference, constraint resolution and macro expansion).
+ * Where that tree stays inside what the model covers, it writes it in the
+ * model's terms, with the type the compiler gave it and, for a result of
+ * primitive type, the value the compiled code returns:
  *
  *   (case "source" TERM TYPE VALUE)
  *
- * and otherwise says why not:
+ * An expression that uses something its test bound (a C++ function or value,
+ * or a definition) is written with each of those as a free variable of its
+ * type, so the model can check the type and nothing else:
+ *
+ *   (open "source" (GLOBAL-TYPE ...) TERM TYPE)
+ *
+ * and anything else says why not:
  *
  *   (skip "source" "reason")
  *
  * lean/DiffTest.lean reads this and checks each case against the model.
+ *
+ * The group LeanDivergences, defined here, compiles the expressions listed
+ * in the file HOBBES_LEAN_DIVERGENCES names, to have them written the same
+ * way (lean/difftest/divergences.txt).
+ *
+ * The group LeanRoundTrip, also here, checks the translation by going the
+ * other way: it reads each term in the file HOBBES_LEAN_ROUNDTRIP names back
+ * as an expression, compiles that, and compares what is written for it with
+ * what was written the first time.
  *
  * What this file does is not verified, and the comparison is only as good as
  * the translation here, so it is kept mechanical:
@@ -33,14 +52,18 @@
  *     to an array element a write; any other assignment is outside the model;
  *   - a function the compiler wrote for a type class instance becomes a
  *     recursive function, written out at each place that refers to it;
- *   - a variable becomes the number of binders between it and its own.
+ *   - a variable becomes the number of binders between it and its own;
+ *   - a function of arguments (compileFn<int(int)>("x", "x+1")) becomes a
+ *     function of the model, as any other function does.
  */
 #include <hobbes/hobbes.H>
+#include "test.H"
 
 #include <cctype>
 #include <cstdint>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <map>
 #include <set>
@@ -173,10 +196,33 @@ struct Binder {
 };
 using Env = std::vector<Binder>;
 
+// a name the expression refers to that nothing in it binds, with its type
+using Globals = std::vector<std::pair<std::string, std::string>>;
+
 struct Scope {
   Env   env;
   TyEnv tenv;
+  // where the names the expression takes from outside are collected, if it
+  // may take any: each is the variable that many binders beyond the
+  // expression's own
+  Globals* globals = nullptr;
 };
+
+std::string global(const std::string& name, const MonoTypePtr& ty, Scope& s) {
+  if (s.globals == nullptr) {
+    throw Outside("the global " + name);
+  }
+  TyEnv       closed;
+  std::string mty = modelType(ty, closed);
+  size_t      k   = 0;
+  while (k < s.globals->size() && ((*s.globals)[k].first != name || (*s.globals)[k].second != mty)) {
+    ++k;
+  }
+  if (k == s.globals->size()) {
+    s.globals->push_back(std::make_pair(name, mty));
+  }
+  return "(v " + std::to_string(s.env.size() + k) + ")";
+}
 
 // removes a binder when it goes out of scope, however the scope is left
 struct Bind {
@@ -246,7 +292,13 @@ const std::set<std::string>& modelOperators1() {
 
 const std::set<std::string>& modelOperators2() {
   static const std::set<std::string> ops = [] {
-    std::set<std::string> r = {"fdiv", "ddiv"};
+    // (no cdiv, crem, bdiv or brem: the model leaves division out at char and byte)
+    std::set<std::string> r = {"fdiv", "ddiv", "sdiv", "idiv", "ldiv", "srem", "irem", "lrem"};
+    for (const char* p : {"b", "i", "l"}) {
+      for (const char* o : {"and", "or", "xor", "shl", "lshr", "ashr"}) {
+        r.insert(std::string(p) + o);
+      }
+    }
     for (const char* p : {"c", "b", "s", "i", "l", "f", "d"}) {
       for (const char* o : {"add", "sub", "mul", "eq", "neq", "lt", "lte", "gt", "gte"}) {
         r.insert(std::string(p) + o);
@@ -272,9 +324,14 @@ struct Generated {
   std::string term;   // when Inside
   std::string reason; // when Excluded
 };
+// (each compiler numbers the functions it generates for itself, so they are kept apart)
+const cc*& exporting() {
+  static const cc* c = nullptr;
+  return c;
+}
 std::map<std::string, Generated>& generated() {
-  static std::map<std::string, Generated> defs;
-  return defs;
+  static std::map<const cc*, std::map<std::string, Generated>> defs;
+  return defs[exporting()];
 }
 
 bool generatedTerm(const std::string& name, std::string* out) {
@@ -407,7 +464,7 @@ std::string apply(const App* a, Scope& s) {
             return "(roll " + modelType(to, s.tenv) + " " + term(args[0], s) + ")";
           }
           if (is<Recursive>(from) != nullptr && *unroll(from) == *to) {
-            return "(unroll " + term(args[0], s) + ")";
+            return "(unroll " + modelType(from, s.tenv) + " " + term(args[0], s) + ")";
           }
         }
         throw Outside("a cast other than roll or unroll");
@@ -434,12 +491,12 @@ std::string apply(const App* a, Scope& s) {
       }
       if (name == "packLong" && args.size() == 8) {
         // eight characters as the bytes of a long, first character highest:
-        // each is shifted into place and the results are or-ed together. with
-        // every character in bits of its own, that is the same number as
-        // multiplying by 256 and adding, which is what the model has
-        std::string packed = "(op1 \"c2l\" " + term(args[0], s) + ")";
-        for (size_t i = 1; i < args.size(); ++i) {
-          packed = "(op2 \"ladd\" (op2 \"lmul\" " + packed + " (long 256)) (op1 \"c2l\" " + term(args[i], s) + "))";
+        // each is widened, shifted into place and or-ed with the rest, in
+        // the order packLongF (lib/hobbes/eval/func.C) builds them
+        std::string packed = "(op1 \"c2l\" " + term(args[7], s) + ")";
+        for (size_t i = 7; i > 0; --i) {
+          std::string shifted = "(op2 \"lshl\" (op1 \"c2l\" " + term(args[i - 1], s) + ") (long " + std::to_string(8 * (8 - i)) + "))";
+          packed = "(op2 \"lor\" " + shifted + " " + packed + ")";
         }
         return packed;
       }
@@ -448,12 +505,6 @@ std::string apply(const App* a, Scope& s) {
       }
       if (args.size() == 2 && modelOperators2().count(name) != 0) {
         return "(op2 " + quote(name) + " " + term(args[0], s) + " " + term(args[1], s) + ")";
-      }
-      if (generated().count(name) == 0) {
-        if (name.compare(0, 5, ".rfn.") == 0) {
-          throw Outside("a function a type class instance stands for");
-        }
-        throw Outside("the global " + name);
       }
     }
   }
@@ -486,7 +537,7 @@ std::string term(const ExprPtr& ae, Scope& s) {
     if (v->value().compare(0, 5, ".rfn.") == 0) {
       throw Outside("a function a type class instance stands for");
     }
-    throw Outside("the global " + v->value());
+    return global(v->value(), typeOf(e), s);
   }
   if (const Let* l = is<Let>(e)) {
     std::string bound = term(l->varExpr(), s);
@@ -593,21 +644,26 @@ std::string term(const ExprPtr& ae, Scope& s) {
 /*
  * the value the compiled code returns, for results of primitive type
  */
-std::string run(cc& c, const std::string& src, const MonoTypePtr& t) {
+template <typename T>
+T call(void* code) {
+  return reinterpret_cast<T (*)()>(code)();
+}
+
+std::string run(void* code, const MonoTypePtr& t) {
   const Prim* p = is<Prim>(t);
   if (p == nullptr || p->representation()) {
     return "(none)";
   }
   const std::string& n = p->name();
-  if (n == "unit")   { c.compileFn<void()>(src)(); return "(unit)"; }
-  if (n == "bool")   { return std::string("(bool ") + (c.compileFn<bool()>(src)() ? "true" : "false") + ")"; }
-  if (n == "char")   { return "(char " + std::to_string(static_cast<unsigned int>(static_cast<unsigned char>(c.compileFn<char()>(src)()))) + ")"; }
-  if (n == "byte")   { return "(byte " + std::to_string(static_cast<unsigned int>(c.compileFn<unsigned char()>(src)())) + ")"; }
-  if (n == "short")  { return "(short " + std::to_string(c.compileFn<short()>(src)()) + ")"; }
-  if (n == "int")    { return "(int " + std::to_string(c.compileFn<int()>(src)()) + ")"; }
-  if (n == "long")   { return "(long " + std::to_string(c.compileFn<long()>(src)()) + ")"; }
-  if (n == "float")  { return "(float " + bits<float, uint32_t>(c.compileFn<float()>(src)()) + ")"; }
-  if (n == "double") { return "(double " + bits<double, uint64_t>(c.compileFn<double()>(src)()) + ")"; }
+  if (n == "unit")   { call<void>(code); return "(unit)"; }
+  if (n == "bool")   { return std::string("(bool ") + (call<bool>(code) ? "true" : "false") + ")"; }
+  if (n == "char")   { return "(char " + std::to_string(static_cast<unsigned int>(static_cast<unsigned char>(call<char>(code)))) + ")"; }
+  if (n == "byte")   { return "(byte " + std::to_string(static_cast<unsigned int>(call<unsigned char>(code))) + ")"; }
+  if (n == "short")  { return "(short " + std::to_string(call<short>(code)) + ")"; }
+  if (n == "int")    { return "(int " + std::to_string(call<int>(code)) + ")"; }
+  if (n == "long")   { return "(long " + std::to_string(call<long>(code)) + ")"; }
+  if (n == "float")  { return "(float " + bits<float, uint32_t>(call<float>(code)) + ")"; }
+  if (n == "double") { return "(double " + bits<double, uint64_t>(call<double>(code)) + ")"; }
   return "(none)";
 }
 
@@ -687,65 +743,697 @@ std::vector<std::string> testExpressions(const std::string& text) {
   return r;
 }
 
-} // namespace
+/*
+ * one compiled function, written for the model
+ */
+struct Export {
+  std::ofstream                 out;
+  std::set<std::string>         written;
+  std::map<const cc*, size_t>   read; // how many of each compiler's generated definitions have been taken
 
-int main(int argc, char** argv) {
-  if (argc < 2) {
-    std::cerr << "usage: " << argv[0] << " test-source...\n";
-    return 2;
+  // the last closed function written, for the round trip below
+  bool        lastIsCase = false;
+  std::string lastTerm;
+  std::string lastType;
+  std::string lastValue;
+  std::string lastWhy; // why not, where it is not a closed function inside the model
+};
+Export& exported() {
+  static Export e;
+  return e;
+}
+
+void write(const std::string& line) {
+  // (the same expression is often compiled many times over)
+  if (exported().written.insert(line).second) {
+    exported().out << line << std::endl;
+  }
+}
+
+void exportFunction(const cc::CompiledFunction& cf) {
+  exported().lastIsCase = false;
+  exported().lastWhy    = "it uses names from outside it";
+  exporting() = cf.compiler;
+  size_t& read = exported().read[cf.compiler];
+  for (const auto& gds = cf.compiler->generatedDefinitions(); read < gds.size(); ++read) {
+    generated()[gds[read].first].tree = gds[read].second;
   }
 
-  std::vector<std::string> sources;
-  std::set<std::string>    seen;
-  for (int i = 1; i < argc; ++i) {
-    std::ifstream in(argv[i]);
-    if (!in) {
-      std::cerr << argv[i] << ": cannot read\n";
-      return 2;
+  // a function of no arguments is its body, and is run to see what it returns
+  bool        thunk = cf.argTypes.size() == 1 && isUnit(cf.argTypes[0]);
+  std::string src   = show(cf.source);
+  if (!thunk) {
+    src = "\\" + str::cdelim(cf.argNames, " ") + "." + src;
+  }
+
+  try {
+    Globals     globals;
+    Scope       s;
+    s.globals = &globals;
+
+    std::string t;
+    std::string tty;
+    if (thunk) {
+      t   = term(cf.typed, s);
+      tty = modelType(cf.resultType, s.tenv);
+    } else {
+      std::string argTy = argumentRow(cf.argTypes, s.tenv);
+      tty = "(fn " + argTy + " " + modelType(cf.resultType, s.tenv) + ")";
+      Bind args(s.env, Binder{"", cf.argNames});
+      t = "(lam " + argTy + " " + term(cf.typed, s) + ")";
     }
-    std::stringstream text;
-    text << in.rdbuf();
-    for (const auto& src : testExpressions(text.str())) {
-      if (seen.insert(src).second) {
-        sources.push_back(src);
+
+    if (!globals.empty()) {
+      std::string gtys;
+      for (const auto& g : globals) {
+        gtys += (gtys.empty() ? "" : " ") + g.second;
+      }
+      write("(open " + quote(src) + " (" + gtys + ") " + t + " " + tty + ")");
+    } else {
+      // closed, and inside the model, which has no effects outside the
+      // arrays the expression makes for itself: running it changes nothing
+      // for the test that is about to
+      std::string value = thunk ? run(cf.code, cf.resultType) : std::string("(none)");
+      write("(case " + quote(src) + " " + t + " " + tty + " " + value + ")");
+      exported().lastIsCase = true;
+      exported().lastTerm   = t;
+      exported().lastType   = tty;
+      exported().lastValue  = value;
+    }
+  } catch (Outside& o) {
+    exported().lastWhy = o.what();
+    write("(skip " + quote(src) + " " + quote(o.what()) + ")");
+  } catch (std::exception& ex) {
+    exported().lastWhy = std::string("stops with an error when run: ") + ex.what();
+    write("(skip " + quote(src) + " " + quote(std::string("stops with an error when run: ") + ex.what()) + ")");
+  }
+}
+
+/*
+ * the way back: a term of the model as an expression for the compiler
+ *
+ * This is the inverse of the translation above, and what checks it. If a
+ * term that was written for an expression is read back, compiled and written
+ * again, it has to come out with the same type and value, and for the most
+ * part as the same term. A translation that lost or changed something on the
+ * way out shows up as a term that will not compile, or that comes back
+ * different.
+ */
+
+// a model term or type as it is written: an atom, a string or a list
+struct Sexp {
+  enum Kind { Atom, Str, List } kind = List;
+  std::string       text;
+  std::vector<Sexp> items;
+
+  bool isList(const char* head, size_t n) const {
+    return kind == List && items.size() == n && items[0].kind == Atom && items[0].text == head;
+  }
+  bool headed(const char* head) const {
+    return kind == List && !items.empty() && items[0].kind == Atom && items[0].text == head;
+  }
+};
+
+struct NoWayBack : std::runtime_error {
+  explicit NoWayBack(const std::string& what) : std::runtime_error(what) {}
+};
+
+Sexp readSexp(const std::string& s, size_t* i) {
+  while (*i < s.size() && std::isspace(static_cast<unsigned char>(s[*i])) != 0) {
+    ++*i;
+  }
+  if (*i == s.size()) {
+    throw std::runtime_error("a line that ends inside a term");
+  }
+  Sexp r;
+  if (s[*i] == '(') {
+    ++*i;
+    for (;;) {
+      while (*i < s.size() && std::isspace(static_cast<unsigned char>(s[*i])) != 0) {
+        ++*i;
+      }
+      if (*i == s.size()) {
+        throw std::runtime_error("a list that is not closed");
+      }
+      if (s[*i] == ')') {
+        ++*i;
+        return r;
+      }
+      r.items.push_back(readSexp(s, i));
+    }
+  }
+  if (s[*i] == '"') {
+    r.kind = Sexp::Str;
+    for (++*i; *i < s.size() && s[*i] != '"'; ++*i) {
+      if (s[*i] == '\\' && *i + 1 < s.size()) {
+        ++*i;
+      }
+      r.text += s[*i];
+    }
+    if (*i == s.size()) {
+      throw std::runtime_error("a string that is not closed");
+    }
+    ++*i;
+    return r;
+  }
+  r.kind = Sexp::Atom;
+  while (*i < s.size() && std::isspace(static_cast<unsigned char>(s[*i])) == 0 && s[*i] != '(' && s[*i] != ')') {
+    r.text += s[(*i)++];
+  }
+  return r;
+}
+
+std::string show(const Sexp& s);
+
+// what a binder of the model stands for in the expression being built
+struct Bound {
+  std::string name;     // a variable, if not empty
+  str::seq    members;  // else the arguments of a function: the members of the record it binds
+  MonoTypes   types;    // and their types, each empty if it has no way back
+};
+
+struct Back {
+  std::vector<Bound>       env;
+  std::vector<std::string> tenv; // "" for the witness of an unpack, which has no name to write
+  LexicalAnnotation        la;
+
+  // (the compiler names the code of a recursive function after it, so no
+  // two expressions may use one name)
+  std::string name(const char* prefix) {
+    static size_t fresh = 0;
+    return std::string(".") + prefix + std::to_string(fresh++);
+  }
+
+  // an argument, at the type its function says it has: nothing else may fix
+  // the type, where the function is not called or the argument not used
+  ExprPtr argument(const Bound& b, size_t i) {
+    return b.types[i] ? assume(var(b.members[i], la), b.types[i], la) : var(b.members[i], la);
+  }
+
+  MonoTypePtr type(const Sexp& t) {
+    if (t.kind == Sexp::Atom) {
+      return primty(t.text.c_str());
+    }
+    if (t.isList("tv", 2)) {
+      size_t n = std::stoul(t.items[1].text);
+      if (n >= tenv.size() || tenv[tenv.size() - 1 - n].empty()) {
+        throw NoWayBack("a type that names the hidden type of an unpack");
+      }
+      return tvar(tenv[tenv.size() - 1 - n]);
+    }
+    if (t.isList("arr", 2)) {
+      return arrayty(type(t.items[1]));
+    }
+    if (t.isList("fn", 3) && t.items[1].headed("rec")) {
+      MonoTypes ps;
+      for (size_t i = 1; i < t.items[1].items.size(); ++i) {
+        ps.push_back(type(t.items[1].items[i].items.at(1)));
+      }
+      return functy(ps, type(t.items[2]));
+    }
+    if (t.headed("rec")) {
+      Record::Members ms;
+      for (size_t i = 1; i < t.items.size(); ++i) {
+        ms.push_back(Record::Member(t.items[i].items.at(0).text, type(t.items[i].items.at(1))));
+      }
+      if (ms.empty()) {
+        throw NoWayBack("the record type with no members");
+      }
+      return Record::make(ms);
+    }
+    if (t.headed("variant")) {
+      Variant::Members ms;
+      for (size_t i = 1; i < t.items.size(); ++i) {
+        ms.push_back(Variant::Member(t.items[i].items.at(0).text, type(t.items[i].items.at(1)), static_cast<unsigned int>(i - 1)));
+      }
+      return Variant::make(ms);
+    }
+    if (t.isList("mu", 2) || t.isList("ex", 2)) {
+      // the compiler tells such types apart by the names of their variables,
+      // so the same type has to get the same name wherever it is written
+      std::string n = ".t" + std::to_string(std::hash<std::string>()(show(t)));
+      tenv.push_back(n);
+      MonoTypePtr body;
+      try {
+        body = type(t.items[1]);
+      } catch (...) {
+        tenv.pop_back();
+        throw;
+      }
+      tenv.pop_back();
+      return t.items[0].text == "mu" ? Recursive::make(n, body) : Exists::make(n, body);
+    }
+    throw NoWayBack("a type with no way back");
+  }
+
+  ExprPtr variable(size_t n) {
+    if (n >= env.size()) {
+      throw NoWayBack("a variable that nothing binds");
+    }
+    return var(env[env.size() - 1 - n].name, la);
+  }
+
+  ExprPtr call(const std::string& f, const Exprs& args) { return fncall(var(f, la), args, la); }
+
+  // the arguments of a function, from the record type that stands for them
+  Bound arguments(const Sexp& row) {
+    if (!row.headed("rec")) {
+      throw NoWayBack("a function of something other than a record of arguments");
+    }
+    Bound args;
+    for (size_t i = 1; i < row.items.size(); ++i) {
+      if (row.items[i].items.at(0).text != ".f" + std::to_string(i - 1)) {
+        throw NoWayBack("a function of something other than a record of arguments");
+      }
+      args.members.push_back(name("a"));
+      try {
+        args.types.push_back(type(row.items[i].items.at(1)));
+      } catch (NoWayBack&) {
+        args.types.push_back(MonoTypePtr());
       }
     }
+    return args;
   }
 
-  // a compiler that keeps the definitions it generates, the prelude's among
-  // them, so that every one an expression calls can be read
-  cc     c(cc::KeepGeneratedDefinitions);
-  size_t read = 0;
-  for (const auto& src : sources) {
-    ExprPtr tree;
-    bool    compiles = true;
+  // 'result' is the function's result type, where the term gives it
+  ExprPtr function(const Sexp& row, const Sexp& body, const Sexp* result = nullptr) {
+    Bound args = arguments(row);
+    env.push_back(args);
+    ExprPtr b;
     try {
-      tree = c.unsweetenExpression(c.readExpr(src));
-    } catch (std::exception&) {
-      // most often the expression uses something its test binds first
-      compiles = false;
+      b = term(body);
+    } catch (...) {
+      env.pop_back();
+      throw;
     }
-    for (const auto& gds = c.generatedDefinitions(); read < gds.size(); ++read) {
-      generated()[gds[read].first].tree = gds[read].second;
+    env.pop_back();
+    ExprPtr fn(new Fn(args.members, b, la));
+    if (result != nullptr) {
+      try {
+        MonoTypePtr r = type(*result);
+        for (const auto& t : args.types) {
+          if (!t) {
+            return fn;
+          }
+        }
+        return assume(fn, functy(args.types, r), la);
+      } catch (NoWayBack&) {
+      }
     }
-    if (!compiles) {
-      std::cout << "(skip " << quote(src) << " " << quote("does not compile on its own") << ")\n";
+    return fn;
+  }
+
+  ExprPtr under(const std::string& n, const Sexp& body) {
+    Bound b;
+    b.name = n;
+    env.push_back(b);
+    ExprPtr r;
+    try {
+      r = term(body);
+    } catch (...) {
+      env.pop_back();
+      throw;
+    }
+    env.pop_back();
+    return r;
+  }
+
+  // whether a term is what is written for packLong, and of which characters
+  static bool packedLong(const Sexp& t, std::vector<const Sexp*>* cs) {
+    const Sexp* r = &t;
+    for (size_t i = 1; i < 8; ++i) {
+      if (!(r->isList("op2", 4) && r->items[1].text == "lor")) {
+        return false;
+      }
+      const Sexp& sh = r->items[2];
+      if (!(sh.isList("op2", 4) && sh.items[1].text == "lshl" && sh.items[2].isList("op1", 3) && sh.items[2].items[1].text == "c2l" &&
+            sh.items[3].isList("long", 2) && sh.items[3].items[1].text == std::to_string(8 * (8 - i)))) {
+        return false;
+      }
+      cs->push_back(&sh.items[2].items[2]);
+      r = &r->items[3];
+    }
+    if (!(r->isList("op1", 3) && r->items[1].text == "c2l")) {
+      return false;
+    }
+    cs->push_back(&r->items[2]);
+    return true;
+  }
+
+  ExprPtr term(const Sexp& t) {
+    if (t.isList("unit", 1)) { return ExprPtr(new Unit(la)); }
+    if (t.isList("bool", 2)) { return ExprPtr(new Bool(t.items[1].text == "true", la)); }
+    if (t.isList("char", 2)) { return ExprPtr(new Char(static_cast<char>(std::stoul(t.items[1].text)), la)); }
+    if (t.isList("byte", 2)) { return ExprPtr(new Byte(static_cast<unsigned char>(std::stoul(t.items[1].text)), la)); }
+    if (t.isList("short", 2)) { return ExprPtr(new Short(static_cast<short>(std::stol(t.items[1].text)), la)); }
+    if (t.isList("int", 2)) { return ExprPtr(new Int(static_cast<int>(std::stol(t.items[1].text)), la)); }
+    if (t.isList("long", 2)) { return ExprPtr(new Long(std::stol(t.items[1].text), la)); }
+    if (t.isList("float", 2)) {
+      auto  b = static_cast<uint32_t>(std::stoul(t.items[1].text));
+      float x;
+      std::memcpy(&x, &b, sizeof(x));
+      return ExprPtr(new Float(x, la));
+    }
+    if (t.isList("double", 2)) {
+      uint64_t b = std::stoull(t.items[1].text);
+      double   x;
+      std::memcpy(&x, &b, sizeof(x));
+      return ExprPtr(new Double(x, la));
+    }
+    if (t.isList("v", 2)) {
+      size_t n = std::stoul(t.items[1].text);
+      if (n < env.size() && env[env.size() - 1 - n].name.empty()) {
+        // a function's arguments, taken together
+        const Bound&        b = env[env.size() - 1 - n];
+        MkRecord::FieldDefs fs;
+        for (size_t i = 0; i < b.members.size(); ++i) {
+          fs.push_back(MkRecord::FieldDef(".f" + std::to_string(i), argument(b, i)));
+        }
+        return ExprPtr(new MkRecord(fs, la));
+      }
+      return variable(n);
+    }
+    if (t.isList("proj", 3)) {
+      const Sexp& r = t.items[1];
+      if (r.isList("v", 2)) {
+        size_t n = std::stoul(r.items[1].text);
+        if (n < env.size() && env[env.size() - 1 - n].name.empty()) {
+          const Bound& b = env[env.size() - 1 - n];
+          for (size_t i = 0; i < b.members.size(); ++i) {
+            if (t.items[2].text == ".f" + std::to_string(i)) {
+              return argument(b, i);
+            }
+          }
+          throw NoWayBack("an argument the function does not have");
+        }
+      }
+      return ExprPtr(new Proj(term(r), t.items[2].text, la));
+    }
+    if (t.isList("op1", 3)) {
+      if (t.items[1].text == "c2l") {
+        throw NoWayBack("a character widened to a long, which only packLong does");
+      }
+      return call(t.items[1].text, list(term(t.items[2])));
+    }
+    if (t.isList("op2", 4)) {
+      std::vector<const Sexp*> cs;
+      if (packedLong(t, &cs)) {
+        Exprs args;
+        for (const Sexp* c : cs) {
+          args.push_back(term(*c));
+        }
+        return call("packLong", args);
+      }
+      return call(t.items[1].text, list(term(t.items[2]), term(t.items[3])));
+    }
+    if (t.isList("if", 4)) {
+      return call("if", list(term(t.items[1]), term(t.items[2]), term(t.items[3])));
+    }
+    if (t.isList("lam", 3)) {
+      return function(t.items[1], t.items[2]);
+    }
+    if (t.isList("fix", 4)) {
+      std::string f = name("f");
+      Bound       self;
+      self.name = f;
+      env.push_back(self);
+      ExprPtr fn;
+      try {
+        fn = function(t.items[1], t.items[3], &t.items[2]);
+      } catch (...) {
+        env.pop_back();
+        throw;
+      }
+      env.pop_back();
+      LetRec::Bindings bs;
+      bs.push_back(LetRec::Binding(f, fn));
+      return ExprPtr(new LetRec(bs, var(f, la), la));
+    }
+    if (t.isList("app", 3)) {
+      Exprs       args;
+      const Sexp* r = &t.items[2];
+      while (r->isList("rcons", 4) && r->items[1].text == ".f" + std::to_string(args.size())) {
+        args.push_back(term(r->items[2]));
+        r = &r->items[3];
+      }
+      if (!r->isList("rnil", 1)) {
+        throw NoWayBack("a call whose arguments are not written out");
+      }
+      return ExprPtr(new App(term(t.items[1]), args, la));
+    }
+    if (t.isList("let", 3)) {
+      if (t.items[1].isList("fix", 4)) {
+        // a recursive function and the scope it is bound for: a letrec
+        const Sexp& fix = t.items[1];
+        std::string f   = name("f");
+        Bound       self;
+        self.name = f;
+        env.push_back(self);
+        LetRec::Bindings bs;
+        ExprPtr          body;
+        try {
+          bs.push_back(LetRec::Binding(f, function(fix.items[1], fix.items[3], &fix.items[2])));
+          body = term(t.items[2]);
+        } catch (...) {
+          env.pop_back();
+          throw;
+        }
+        env.pop_back();
+        return ExprPtr(new LetRec(bs, body, la));
+      }
+      std::string x = name("x");
+      ExprPtr     e = term(t.items[1]);
+      return ExprPtr(new Let(x, e, under(x, t.items[2]), la));
+    }
+    if (t.isList("rnil", 1)) {
+      throw NoWayBack("the record with no members");
+    }
+    if (t.isList("rcons", 4)) {
+      MkRecord::FieldDefs fs;
+      const Sexp*         r = &t;
+      while (r->isList("rcons", 4)) {
+        fs.push_back(MkRecord::FieldDef(r->items[1].text, term(r->items[2])));
+        r = &r->items[3];
+      }
+      if (!r->isList("rnil", 1)) {
+        throw NoWayBack("a record that extends something other than a record written out");
+      }
+      return ExprPtr(new MkRecord(fs, la));
+    }
+    if (t.isList("inj", 4)) {
+      return assume(ExprPtr(new MkVariant(t.items[2].text, term(t.items[3]), la)), type(t.items[1]), la);
+    }
+    if (t.isList("vcase", 5)) {
+      // a chain of tests on one value, ending where no constructor is left:
+      // a case with a branch for each
+      std::string    v = name("s");
+      ExprPtr        e = term(t.items[1]);
+      Case::Bindings bs;
+      const Sexp*    c = &t;
+      Bound          rest;
+      rest.name = v;
+      size_t pushed = 0;
+      try {
+        for (;;) {
+          std::string x = name("x");
+          bs.push_back(Case::Binding(c->items[2].text, x, under(x, c->items[3])));
+          env.push_back(rest);
+          ++pushed;
+          const Sexp& r = c->items[4];
+          if (r.isList("absurd", 3) && r.items[2].isList("v", 2) && r.items[2].items[1].text == "0") {
+            break;
+          }
+          if (!(r.isList("vcase", 5) && r.items[1].isList("v", 2) && r.items[1].items[1].text == "0")) {
+            throw NoWayBack("a test on a variant that is not part of a chain over all its constructors");
+          }
+          c = &r;
+        }
+      } catch (...) {
+        env.resize(env.size() - pushed);
+        throw;
+      }
+      env.resize(env.size() - pushed);
+      return ExprPtr(new Let(v, e, ExprPtr(new Case(var(v, la), bs, la)), la));
+    }
+    if (t.isList("absurd", 3)) {
+      throw NoWayBack("a value of the variant with no constructors, outside a chain of tests");
+    }
+    if (t.isList("anil", 2) || t.isList("acons", 3)) {
+      Exprs       es;
+      const Sexp* a = &t;
+      while (a->isList("acons", 3)) {
+        es.push_back(term(a->items[1]));
+        a = &a->items[2];
+      }
+      if (!a->isList("anil", 2)) {
+        throw NoWayBack("an array that extends something other than an array written out");
+      }
+      return assume(ExprPtr(new MkArray(es, la)), arrayty(type(a->items[1])), la);
+    }
+    if (t.isList("aidx", 3)) {
+      return ExprPtr(new AIndex(term(t.items[1]), term(t.items[2]), la));
+    }
+    if (t.isList("alen", 2)) {
+      return call("length", list(term(t.items[1])));
+    }
+    if (t.isList("anew", 3)) {
+      return assume(call("newArray", list(term(t.items[2]))), arrayty(type(t.items[1])), la);
+    }
+    if (t.isList("aset", 4)) {
+      ExprPtr cell(new AIndex(term(t.items[1]), term(t.items[2]), la));
+      return ExprPtr(new Assign(cell, term(t.items[3]), la));
+    }
+    if (t.isList("roll", 3)) {
+      return assume(call(".cast", list(term(t.items[2]))), type(t.items[1]), la);
+    }
+    if (t.isList("unroll", 3)) {
+      MonoTypePtr from = type(t.items[1]);
+      return assume(call(".cast", list(assume(term(t.items[2]), from, la))), unroll(from), la);
+    }
+    if (t.isList("pack", 3)) {
+      return assume(ExprPtr(new Pack(term(t.items[2]), la)), type(t.items[1]), la);
+    }
+    if (t.isList("unpack", 3)) {
+      std::string x = name("p");
+      ExprPtr     e = term(t.items[1]);
+      tenv.emplace_back("");
+      ExprPtr b;
+      try {
+        b = under(x, t.items[2]);
+      } catch (...) {
+        tenv.pop_back();
+        throw;
+      }
+      tenv.pop_back();
+      return ExprPtr(new Unpack(x, e, b, la));
+    }
+    throw NoWayBack("a term with no way back");
+  }
+};
+
+std::string show(const Sexp& s) {
+  if (s.kind == Sexp::Atom) {
+    return s.text;
+  }
+  if (s.kind == Sexp::Str) {
+    return quote(s.text);
+  }
+  std::string r = "(";
+  for (size_t i = 0; i < s.items.size(); ++i) {
+    r += (i == 0 ? "" : " ") + show(s.items[i]);
+  }
+  return r + ")";
+}
+
+// start watching, if asked to, before any test makes a compiler
+struct Watch {
+  Watch() {
+    const char* path = std::getenv("HOBBES_LEAN_EXPORT");
+    if (path != nullptr && *path != '\0') {
+      exported().out.open(path, std::ios::out | std::ios::trunc);
+      if (!exported().out) {
+        std::cerr << path << ": cannot write\n";
+        std::exit(2);
+      }
+      cc::observeCompiledFunctions(&exportFunction);
+    }
+  }
+};
+Watch watch;
+
+} // namespace
+
+// the expressions listed in the file HOBBES_LEAN_DIVERGENCES names (one
+// compileFn<T()>("...") each), compiled so that they are written as the
+// tests' are. One that does not compile is written as skipped
+TEST(LeanDivergences, Listed) {
+  const char* path = std::getenv("HOBBES_LEAN_DIVERGENCES");
+  if (path == nullptr || *path == '\0') {
+    return;
+  }
+  std::ifstream in(path);
+  EXPECT_TRUE(static_cast<bool>(in));
+  std::stringstream text;
+  text << in.rdbuf();
+
+  cc c;
+  for (const auto& src : testExpressions(text.str())) {
+    try {
+      ExprPtr     e  = c.readExpr(src);
+      MonoTypePtr ty = requireMonotype(c.unsweetenExpression(e)->type());
+      c.unsafeCompileFn(functy(list(primty("unit")), ty), str::seq(), e);
+    } catch (std::exception& ex) {
+      write("(skip " + quote(src) + " " + quote(std::string("does not compile: ") + ex.what()) + ")");
+    }
+  }
+}
+
+// every closed expression in the file HOBBES_LEAN_ROUNDTRIP names (what a
+// run of the tests wrote) that has a value: its term is read back as an
+// expression, compiled and written again, and has to have the type and value
+// it had. The outcome of each goes to the file HOBBES_LEAN_ROUNDTRIP_OUT names:
+//
+//   (same ...)        it came back as the same term
+//   (alike ...)       as another term with the same type and value
+//   (differ ...)      with another type or value, which fails the test
+//   (uncompiled ...)  read back, the compiler would not take it
+//   (noway ...)       the term has a part with no expression to read it as
+TEST(LeanRoundTrip, Written) {
+  const char* path = std::getenv("HOBBES_LEAN_ROUNDTRIP");
+  const char* dest = std::getenv("HOBBES_LEAN_ROUNDTRIP_OUT");
+  if (path == nullptr || *path == '\0' || dest == nullptr || *dest == '\0') {
+    return;
+  }
+  std::ifstream in(path);
+  EXPECT_TRUE(static_cast<bool>(in));
+  std::ofstream out(dest, std::ios::out | std::ios::trunc);
+  EXPECT_TRUE(static_cast<bool>(out));
+
+  cc     c;
+  size_t differ = 0;
+  for (std::string line; std::getline(in, line);) {
+    if (line.compare(0, 6, "(case ") != 0) {
       continue;
     }
-
+    size_t at = 0;
+    Sexp   k  = readSexp(line, &at);
+    if (k.items.size() != 5 || k.items[4].isList("none", 1)) {
+      continue;
+    }
+    std::string src = quote(k.items[1].text);
     try {
-      Scope       s;
-      std::string t    = term(tree, s);
-      std::string tty  = modelType(typeOf(tree), s.tenv);
-      std::string line = "(case " + quote(src) + " " + t + " " + tty + " ";
-      // only run what is known to be inside the model, which has no effects
-      line += run(c, src, typeOf(tree));
-      std::cout << line << ")\n";
-    } catch (Outside& o) {
-      std::cout << "(skip " << quote(src) << " " << quote(o.what()) << ")\n";
-    } catch (std::exception& ex) {
-      std::cout << "(skip " << quote(src) << " " << quote(std::string("stops with an error when run: ") + ex.what()) << ")\n";
+      Back    back;
+      ExprPtr e = back.term(k.items[2]);
+
+      exported().lastIsCase = false;
+      try {
+        MonoTypePtr ty = requireMonotype(c.unsweetenExpression(e)->type());
+        c.unsafeCompileFn(functy(list(primty("unit")), ty), str::seq(), e);
+      } catch (std::exception& ex) {
+        // the compiler has to infer again what the typed tree had settled,
+        // and the term may not say enough for it to: not a difference, but
+        // not a round trip either (lean/difftest.sh allows only a few)
+        out << "(uncompiled " << src << " " << quote(ex.what()) << " " << quote(show(e)) << ")\n";
+        continue;
+      }
+      const Export& x = exported();
+      if (!x.lastIsCase) {
+        out << "(differ " << src << " " << quote("read back and compiled, it is outside the model: " + x.lastWhy) << ")\n";
+        ++differ;
+      } else if (x.lastType != show(k.items[3])) {
+        out << "(differ " << src << " " << quote("its type was " + show(k.items[3]) + " and is now " + x.lastType) << ")\n";
+        ++differ;
+      } else if (x.lastValue != show(k.items[4])) {
+        out << "(differ " << src << " " << quote("its value was " + show(k.items[4]) + " and is now " + x.lastValue) << ")\n";
+        ++differ;
+      } else if (x.lastTerm == show(k.items[2])) {
+        out << "(same " << src << ")\n";
+      } else {
+        out << "(alike " << src << ")\n";
+      }
+    } catch (NoWayBack& n) {
+      out << "(noway " << src << " " << quote(n.what()) << ")\n";
     }
   }
-  return 0;
+  EXPECT_EQ(differ, size_t(0));
 }

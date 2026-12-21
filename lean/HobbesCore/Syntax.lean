@@ -44,10 +44,25 @@ def Const.prim : Const → Prim
   | .float _ => .float
   | .double _ => .double
 
-/-- Arithmetic. Division is modelled for `float` and `double` only: dividing an
-integer by zero is undefined in Hobbes, and the model has no rule for it. -/
+/--
+Arithmetic. Division and remainder of integers have no result when the
+divisor is zero, or when the quotient does not fit (the least number divided
+by -1): the compiled code is undefined there, and the model gives the term no
+step (see `Fault`). Remainder is for integers only. Division and remainder are
+left out at `char` and `byte`, where Hobbes computes them as if the number were
+signed.
+-/
 inductive Arith where
-  | add | sub | mul | div
+  | add | sub | mul | div | rem
+  deriving DecidableEq, Repr
+
+/--
+Operations on the bits of an integer. A shift has no result unless the
+distance is at least zero and less than the width of the type: the compiled
+code is undefined there. `lshr` fills with zeros and `ashr` with the sign bit.
+-/
+inductive Bit where
+  | and | or | xor | shl | lshr | ashr
   deriving DecidableEq, Repr
 
 inductive Cmp where
@@ -73,6 +88,7 @@ inductive Op1 where
 inductive Op2 where
   | arith (o : Arith) (p : Prim)
   | cmp (o : Cmp) (p : Prim)
+  | bit (o : Bit) (p : Prim)
   deriving DecidableEq, Repr
 
 /-- The primitive types that have arithmetic and comparison. -/
@@ -109,25 +125,63 @@ def Op1.sig : Op1 → Option (Prim × Prim)
 
 /-- The type of both arguments and the result type, if the operator exists at its type. -/
 def Op2.sig : Op2 → Option (Prim × Prim)
+  | .arith .div .short => some (.short, .short)
+  | .arith .div .int => some (.int, .int)
+  | .arith .div .long => some (.long, .long)
   | .arith .div .float => some (.float, .float)
   | .arith .div .double => some (.double, .double)
   | .arith .div _ => none
+  | .arith .rem .short => some (.short, .short)
+  | .arith .rem .int => some (.int, .int)
+  | .arith .rem .long => some (.long, .long)
+  | .arith .rem _ => none
   | .arith _ p => if p.isArith then some (p, p) else none
   | .cmp _ p => if p.isArith then some (p, .bool) else none
+  | .bit _ .byte => some (.byte, .byte)
+  | .bit _ .int => some (.int, .int)
+  | .bit _ .long => some (.long, .long)
+  | .bit _ _ => none
 
-/-- Integer arithmetic, which wraps around. -/
+/-- Integer arithmetic, which wraps around. No division or remainder. -/
 def Arith.int {α : Type} [Add α] [Sub α] [Mul α] : Arith → α → α → Option α
   | .add, a, b => some (a + b)
   | .sub, a, b => some (a - b)
   | .mul, a, b => some (a * b)
   | .div, _, _ => none
+  | .rem, _, _ => none
 
-/-- Floating point arithmetic. -/
+/--
+Arithmetic on a signed integer type whose least number is `least`. Division
+rounds toward zero and the remainder has the sign of the dividend, as the
+machine's do. Neither has a result when the divisor is zero or when the least
+number is divided by -1.
+-/
+def Arith.sint {α : Type} [Add α] [Sub α] [Mul α] [Div α] [Mod α] [Neg α] [OfNat α 0] [OfNat α 1]
+    [BEq α] (least : α) : Arith → α → α → Option α
+  | .div, a, b => if b == 0 || (a == least && b == -1) then none else some (a / b)
+  | .rem, a, b => if b == 0 || (a == least && b == -1) then none else some (a % b)
+  | o, a, b => o.int a b
+
+/-- Floating point arithmetic. (There is no floating point remainder: `sig` has none.) -/
 def Arith.flt {α : Type} [Add α] [Sub α] [Mul α] [Div α] : Arith → α → α → α
   | .add, a, b => a + b
   | .sub, a, b => a - b
   | .mul, a, b => a * b
   | .div, a, b => a / b
+  | .rem, a, _ => a
+
+/--
+A bit operation, given the three shifts of its type. `inRange b` says that
+`b` is a distance the type can be shifted by.
+-/
+def Bit.app {α : Type} [AndOp α] [OrOp α] [Xor α] (inRange : α → Bool) (shl lshr ashr : α → α → α) :
+    Bit → α → α → Option α
+  | .and, a, b => some (a &&& b)
+  | .or, a, b => some (a ||| b)
+  | .xor, a, b => some (a ^^^ b)
+  | .shl, a, b => if inRange b then some (shl a b) else none
+  | .lshr, a, b => if inRange b then some (lshr a b) else none
+  | .ashr, a, b => if inRange b then some (ashr a b) else none
 
 /--
 Comparison. Every case is built from `<` and `==` so that the floating point
@@ -170,12 +224,18 @@ def Op1.eval : Op1 → Const → Option Const
   | .conv c, a => c.eval a
   | _, _ => none
 
+/--
+What an operator computes from two constants. `none` when the constants are
+of the wrong type, and also where the operator is undefined at them: an
+integer division or remainder by zero or of the least number by -1, and a
+shift by a distance outside its type.
+-/
 def Op2.eval : Op2 → Const → Const → Option Const
   | .arith o _, .char a, .char b => (o.int a b).map .char
   | .arith o _, .byte a, .byte b => (o.int a b).map .byte
-  | .arith o _, .short a, .short b => (o.int a b).map .short
-  | .arith o _, .int a, .int b => (o.int a b).map .int
-  | .arith o _, .long a, .long b => (o.int a b).map .long
+  | .arith o _, .short a, .short b => (o.sint Int16.minValue a b).map .short
+  | .arith o _, .int a, .int b => (o.sint Int32.minValue a b).map .int
+  | .arith o _, .long a, .long b => (o.sint Int64.minValue a b).map .long
   | .arith o _, .float a, .float b => some (.float (o.flt a b))
   | .arith o _, .double a, .double b => some (.double (o.flt a b))
   | .cmp o _, .char a, .char b => some (.bool (o.app a b))
@@ -185,6 +245,15 @@ def Op2.eval : Op2 → Const → Const → Option Const
   | .cmp o _, .long a, .long b => some (.bool (o.app a b))
   | .cmp o _, .float a, .float b => some (.bool (o.app a b))
   | .cmp o _, .double a, .double b => some (.bool (o.app a b))
+  | .bit o _, .byte a, .byte b =>
+    (o.app (α := UInt8) (fun n => decide (n < 8)) (· <<< ·) (· >>> ·)
+      (fun x n => (x.toInt8 >>> n.toInt8).toUInt8) a b).map .byte
+  | .bit o _, .int a, .int b =>
+    (o.app (α := Int32) (fun n => decide (0 ≤ n) && decide (n < 32)) (· <<< ·)
+      (fun x n => (x.toUInt32 >>> n.toUInt32).toInt32) (· >>> ·) a b).map .int
+  | .bit o _, .long a, .long b =>
+    (o.app (α := Int64) (fun n => decide (0 ≤ n) && decide (n < 64)) (· <<< ·)
+      (fun x n => (x.toUInt64 >>> n.toUInt64).toInt64) (· >>> ·) a b).map .long
   | _, _, _ => none
 
 /-! ## Types -/

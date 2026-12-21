@@ -266,10 +266,15 @@ if(BUILD_TESTING)
   if(NOT HOBBES_FILESYSTEM_IN_LIBSTDCXX)
     target_link_libraries(hobbes-test PRIVATE stdc++fs)
   endif()
-  # writes the tests' expressions, as the compiler types them, for the Lean
-  # model in lean/ to check (lean/difftest.sh); not part of a normal build
-  add_executable(hobbes-lean-export EXCLUDE_FROM_ALL lean/difftest/export.C)
-  target_link_libraries(hobbes-lean-export PRIVATE hobbes)
+  # the test suite again, with a file that watches what the tests compile and
+  # writes each expression, as the compiler types it, for the Lean model in
+  # lean/ to check (lean/difftest.sh); not part of a normal build
+  add_executable(hobbes-lean-export EXCLUDE_FROM_ALL ${test_files} bin/hi/www.C lean/difftest/export.C)
+  target_include_directories(hobbes-lean-export PRIVATE test)
+  target_link_libraries(hobbes-lean-export PRIVATE hobbes hog-core)
+  if(NOT HOBBES_FILESYSTEM_IN_LIBSTDCXX)
+    target_link_libraries(hobbes-lean-export PRIVATE stdc++fs)
+  endif()
   # One ctest test per test group, each in a process of its own, rather than one
   # test that runs every group in a single process.
   #
@@ -314,6 +319,7 @@ if(BUILD_TESTING)
   find_package(Python COMPONENTS Interpreter)
   message("Python_EXECUTABLE " ${Python_EXECUTABLE})
   set_property(TARGET hobbes-test PROPERTY COMPILE_FLAGS "-DPYTHON_EXECUTABLE=\"${Python_EXECUTABLE}\" -DSCRIPT_DIR=\"${CMAKE_SOURCE_DIR}/scripts/\"")
+  set_property(TARGET hobbes-lean-export PROPERTY COMPILE_FLAGS "-DPYTHON_EXECUTABLE=\"${Python_EXECUTABLE}\" -DSCRIPT_DIR=\"${CMAKE_SOURCE_DIR}/scripts/\"")
   install(TARGETS hobbes-test DESTINATION "bin")
 endif()
 

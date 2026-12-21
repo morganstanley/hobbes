@@ -110,6 +110,29 @@ public:
   // made to keep them)
   const LetRec::Bindings& generatedDefinitions() const;
 
+  // a function as 'compileFn' has just compiled it: the expression as it was
+  // given, its body as typed and with its constraints resolved (what the code
+  // was generated from), its arguments, and the code itself
+  struct CompiledFunction {
+    cc*         compiler;
+    ExprPtr     source;
+    ExprPtr     typed;
+    str::seq    argNames;
+    MonoTypes   argTypes;
+    MonoTypePtr resultType;
+    void*       code;
+  };
+  using CompiledFunctionObserver = std::function<void(const CompiledFunction&)>;
+
+  // have every compiler in this process report each function it compiles
+  // through 'compileFn', for a tool that has to see what a program compiles
+  // as it runs (an empty observer stops the reports). A compiler made while
+  // an observer is set keeps its generated definitions, as one made with
+  // 'KeepGeneratedDefinitions' does, so that the observer can read them.
+  // Returns the observer this one replaces, for a caller that means to put
+  // it back
+  static CompiledFunctionObserver observeCompiledFunctions(const CompiledFunctionObserver&);
+
   // parse expressions
   using readModuleFileFn = ModulePtr (*)(cc *, const std::string &);
   ModulePtr readModuleFile(const std::string &);

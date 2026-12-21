@@ -192,7 +192,46 @@ TEST(Definitions, GeneratedDefinitionsAreKeptOnRequest) {
   EXPECT_TRUE(keeps.compileFn<bool()>("{gdkA=1, gdkB='c'} == {gdkA=1, gdkB='c'}")());
   EXPECT_EQ(keeps.generatedDefinitions().size(), afterFirst);
 
+  // (with no observer of compiled functions set, which would have it keep them: see below)
+  cc::CompiledFunctionObserver was = cc::observeCompiledFunctions(cc::CompiledFunctionObserver());
   cc usual;
+  cc::observeCompiledFunctions(was);
   EXPECT_TRUE(usual.compileFn<bool()>("{gdkA=1, gdkB='c'} == {gdkA=1, gdkB='c'}")());
   EXPECT_EQ(usual.generatedDefinitions().size(), size_t(0));
+}
+
+// an observer set for the process is told of each function 'compileFn' compiles, with the typed expression the
+// code was generated from and the code, and a compiler made while one is set keeps its generated definitions
+TEST(Definitions, CompiledFunctionsAreReportedToAnObserver) {
+  std::vector<cc::CompiledFunction> seen;
+  cc::CompiledFunctionObserver was = cc::observeCompiledFunctions([&seen](const cc::CompiledFunction& cf) { seen.push_back(cf); });
+
+  cc observed;
+  EXPECT_TRUE(observed.generatedDefinitions().size() > 0);
+  EXPECT_EQ(observed.compileFn<int()>("1 + 2")(), 3);
+  EXPECT_EQ(observed.compileFn<int(int)>("x", "x * 2")(21), 42);
+
+  // with none set, nothing is reported
+  cc::observeCompiledFunctions(cc::CompiledFunctionObserver());
+  EXPECT_EQ(observed.compileFn<int()>("7")(), 7);
+  cc unobserved;
+  EXPECT_EQ(unobserved.generatedDefinitions().size(), size_t(0));
+
+  // (whatever was watching before this test goes on watching)
+  cc::observeCompiledFunctions(was);
+
+  EXPECT_EQ(seen.size(), size_t(2));
+  if (seen.size() == 2) {
+    EXPECT_TRUE(seen[0].compiler == &observed);
+    EXPECT_EQ(seen[0].argTypes.size(), size_t(1)); // (a function of no arguments takes unit)
+    EXPECT_TRUE(seen[0].typed->type() != QualTypePtr());
+    EXPECT_TRUE(seen[0].typed->type()->constraints().empty());
+    EXPECT_EQ(show(seen[0].resultType), std::string("int"));
+    // the code reported is the code returned
+    EXPECT_EQ(reinterpret_cast<int (*)()>(seen[0].code)(), 3);
+
+    EXPECT_EQ(seen[1].argNames.size(), size_t(1));
+    EXPECT_EQ(show(seen[1].argTypes[0]), std::string("int"));
+    EXPECT_EQ(reinterpret_cast<int (*)(int)>(seen[1].code)(21), 42);
+  }
 }

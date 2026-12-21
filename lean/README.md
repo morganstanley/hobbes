@@ -50,7 +50,11 @@ ones it leaves (`Fault` in `HobbesCore/Semantics.lean`):
   not check;
 - reading an element of a new array before anything was written to it, which
   Hobbes does not check either: `newArray` hands back memory as it finds it;
-- asking for an array of negative length, which Hobbes stops with an error.
+- asking for an array of negative length, which Hobbes stops with an error;
+- an operator that is undefined at its arguments, which Hobbes does not
+  check: dividing an integer by zero, or the least integer of a type by -1,
+  and shifting by a distance that is negative or not less than the width of
+  the type.
 
 About the two programs that make the model something you can run:
 
@@ -133,16 +137,24 @@ lean/difftest.sh build
 `difftest.sh` ties the model to the implementation by running both on the
 same expressions:
 
-1. `hobbes-lean-export` (`difftest/export.C`) finds every expression the
-   tests pass to `compileFn<T()>`, and asks the compiler for the typed tree it
-   generates code from: after closure conversion, type inference, constraint
-   resolution and macro expansion. If the tree stays inside the model, it
-   writes the tree in the model's terms with the compiler's type, runs the
-   compiled code, and writes the result.
+1. `hobbes-lean-export` is the test suite with `difftest/export.C` linked
+   in. It runs the tests, and watches every function they compile through
+   `compileFn` (`cc::observeCompiledFunctions`), so each expression is seen
+   where its test compiles it, with the storage files, definitions and C++
+   bindings the test has made in place. For each it takes the typed tree the
+   compiler generates code from: after closure conversion, type inference,
+   constraint resolution and macro expansion. If the tree stays inside the
+   model, it writes the tree in the model's terms with the compiler's type,
+   and for a closed expression runs the compiled code and writes the result.
+   An expression that uses a name its test bound (a C++ function or value,
+   or a definition) is written with that name as a free variable of the type
+   the compiler has for it.
 2. `lake exe difftest` (`DiffTest.lean`) checks each one. `infer` has to
-   compute the compiler's type, and `run` has to reach the compiled code's
-   result. By `infer_sound` and `run_steps`, each agreement is a typing
-   derivation and an evaluation in the model.
+   compute the compiler's type, and for a closed expression `run` has to
+   reach the compiled code's result. By `infer_sound` and `run_steps`, each
+   agreement is a typing derivation and an evaluation in the model. An
+   expression with free variables is checked for its type alone: there is
+   nothing the model could run.
 
 Because the tree is taken after constraint resolution, an overloaded name
 has already become a built-in operator (`1 + 2` is `iadd(1, 2)`), and a
@@ -150,23 +162,24 @@ nested function has already become a packed pair of code and environment.
 This checks the core rules on real compiler output. It does not check
 constraint resolution itself.
 
-Today the tests hold 556 distinct expressions of this form:
+Today the tests compile 2,280 distinct expressions:
 
 | | Expressions |
 |---|---|
-| Agree on type and value | 155 |
-| Agree on type; the result is not a primitive value to compare | 4 |
+| Agree on type and value | 228 |
+| Agree on type; the result is not a primitive value to compare | 19 |
+| Agree on type; uses names its test binds, so there is nothing to run | 729 |
 | Differ | 0 |
-| Outside the model | 397 |
+| Outside the model | 1,304 |
 
-Of the 397 outside the model, 247 do not compile on their own and 132 use a
-global the model has nothing for. The rest use a `letrec` of several
-functions or a type the model does not have, and one stops with an error
-when it is run, as it is meant to: it asks for an array of negative length.
-Nearly all of the 247 use a storage file or a value their test binds from
-C++. The 132 are spread thinly: regular expressions with capture groups,
-`int128`, bit vectors, `show`, and the functions that take records and
-variants apart by their types.
+Of the 1,304 outside the model, 694 use a global the model has nothing for
+and 526 a type it does not have. Most of the 694 are `newPrim` (518) and
+`newPrimZ` (50), which make a record or other value to be filled in by
+assignment; the model only assigns to array elements. The types are mostly
+ones a test binds from C++ (`<std.string>`, a storage file's type), fixed
+length arrays and `int128`. The rest use a `letrec` of several functions or
+assign to something other than an array element, and two stop with an error
+when they are run, as they are meant to.
 
 The compiler writes a function for each type class instance member that an
 expression uses. The exporter makes its compiler with
@@ -186,14 +199,66 @@ name, and a `switch` becomes its value bound once and a chain of equality
 tests. A function the compiler wrote for a type class instance becomes a
 recursive function of the model, written out where it is used.
 
-One translation is not a rewording. A match on a string literal compares
-eight characters at a time through `packLong`, which shifts each character
-into its own byte of a `long` and ors them together. The model has no shifts
-or bitwise operators, so the exporter writes it as multiplying by 256 and
-adding, with each character read as a number from 0 to 255 (the model's
-`c2l`, which is not a Hobbes operator). The two give the same `long` because
-no two characters share a bit, but that argument is made here and not in
-Lean.
+A match on a string literal compares eight characters at a time through
+`packLong`, which widens each character to a `long`, shifts it into its own
+byte and ors the eight together. The exporter writes those shifts and ors as
+the compiler builds them, with each character read as a number from 0 to 255
+(the model's `c2l`, which is the widening step and not an operator Hobbes
+names).
+
+The translation is checked by going the other way. `difftest/export.C` also
+reads a term back as an expression for the compiler (the group
+`LeanRoundTrip`), and `difftest.sh` does that for each of the 228 terms that
+have a value, compiles the expression, and has it written again. It has to
+come out with the type and value the first had, and the model has to agree
+with what is written the second time. A translation that dropped or changed
+something on the way out would give a term that does not compile when read
+back, or one that comes back different.
+
+| | Terms |
+|---|---|
+| Come back as the same term | 85 |
+| Come back as another term with the same type and value | 142 |
+| Come back with another type or value | 0 |
+| Do not compile when read back | 1 |
+
+Every one of the 142 has a function the compiler wrote for a type class
+instance or a `case`, and those come back in another shape: the function,
+written out where it is used, comes back as a `letrec` around that use, and
+the value a `case` tests comes back bound by a `let` first. The one that does
+not compile is a comparison of lazy streams, where reading back the type of
+an unpacked closure names a type the compiler keeps hidden. This
+covers the closed expressions only. The two directions are written by the
+same hand in the same file, so a misreading of the compiler's tree that both
+share would go round unnoticed; what it rules out is a translation that loses
+information.
+
+How much a wrong translation would show is also measured, with
+`lake exe difftest <file> --mutate`. For each of the 228 expressions that
+agree on type and value, it makes every term that differs from the exported
+one in one place: a constant one higher, a variable that is its neighbour,
+`+` for `-` or `<` for `<=`, an operator's arguments or an `if`'s branches the
+other way round, a conversion left out. The check has to tell each from the
+original. Changes that cannot matter are not made: the arguments of an
+operator that commutes, and the inside of a `packLong`, which is the
+exporter's own expansion.
+
+| | Changed terms |
+|---|---|
+| Caught: the model gives it no type, or another | 7,361 |
+| Caught: the model gives it another value, or none | 3,205 |
+| Not caught | 2,792 |
+
+So the check notices 79% of them, and `difftest.sh` fails below 70%. It
+catches nearly every wrong variable (7,466 of 7,668), about half the wrong
+constants (1,608 of 3,099) and three in five wrong operators (834 of 1,404).
+The expressions it misses most in are compiled `match`es, which have a
+branch for each row of their table where one test value takes one of them,
+so a change in another branch has nothing to show it. `--mutate --verbose`
+lists each one. This measures the check and
+not the exporter: a translation that is wrong the same way everywhere, or
+wrong about a form the tests do not use, is not something it can show. Nor
+does it cover the expressions that are checked for their type alone.
 
 ### A disagreement the model found
 
@@ -254,8 +319,11 @@ the arrays made on the way.
 - **`case` with a default branch**, `switch` on literals, and pattern
   matching, which Hobbes compiles to these. The differential test writes the
   first two in the model's terms, as above.
-- **Integer division, remainder, shifts and bitwise operators.** Dividing an
-  integer by zero is undefined in Hobbes, and the model has no rule for it.
+- **Division and remainder at `char` and `byte`.** Hobbes computes them as
+  if the number were signed, though it compares and converts both as
+  unsigned (morganstanley/hobbes#816). They stay out until that is settled.
+- **Shifts and bitwise operators at `short`**, which Hobbes does not have
+  either, and `bnot`.
 - **`int128`**, fixed-length arrays, opaque pointers, and type-level numbers,
   strings and functions.
 - **Mutually recursive `letrec`.** The model binds one function.

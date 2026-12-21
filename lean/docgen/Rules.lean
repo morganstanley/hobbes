@@ -238,6 +238,8 @@ partial def judgment (e : Expr) : MetaM String := do
       match_expr rhs with
       | Option.some _ r =>
         return s!"{← fallback o}({← fallback c1}, {← fallback c2}) = {← fallback r}"
+      | Option.none _ =>
+        return s!"{← fallback o}({← fallback c1}, {← fallback c2}) is undefined"
       | _ => fallback e
     | _ => fallback e
   | _ => fallback e
@@ -336,9 +338,14 @@ record, array and ``case`` forms you write are nestings of these.
 ``c`` is a constant of a primitive type and ``typeof(c)`` is that type. ``o``
 is a built-in operator on constants: arithmetic and comparison at each of
 ``char``, ``byte``, ``short``, ``int``, ``long``, ``float`` and ``double``
-(division at ``float`` and ``double`` only), negation, ``not``, and the
-conversions between primitive types. ``o : p -> r`` gives an operator's
-argument and result types, and ``o(c) = c'`` what it computes.
+(division at every one of those but ``char`` and ``byte``, and remainder at
+``short``, ``int`` and ``long``), the bitwise operators and shifts at
+``byte``, ``int`` and ``long``, negation, ``not``, and the conversions between
+primitive types. ``o : p -> r`` gives an operator's argument and result types,
+and ``o(c) = c'`` what it computes. An operator is *undefined* at some
+constants: dividing an integer by zero, or the least integer of a type by -1,
+and shifting by a distance that is negative or not less than the width of the
+type.
 
 " ++ heading "Typing" '=' ++ "\n" ++ (← rules ``HasType) ++ "\n"
     ++ heading "Values" '=' ++ "
@@ -350,8 +357,9 @@ Evaluation is call-by-value and left to right.\n\n"
     ++ (← rules ``Step (fun c => !computes c)) ++ "\n"
     ++ heading "Failures the types allow" '=' ++ "
 A term fails when the next thing it would do is one of these. Hobbes does not
-check for the first three, so what the compiled code does then is not
-defined. It stops a program that asks for an array of negative length.\n\n"
+check for the first three or for an operator that is undefined at its
+arguments, so what the compiled code does then is not defined. It stops a
+program that asks for an array of negative length.\n\n"
     ++ (← rules ``Fault) ++ "\n"
     ++ heading "What is proved" '=' ++ "
 A store *agrees with* ``S`` when it has an array at every address ``S`` gives

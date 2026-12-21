@@ -118,8 +118,11 @@ ways a well-typed program can fail to take a step. Hobbes checks for none of
 the first three: reading or writing an array at an index it does not have,
 and reading an element of a new array before anything was written to it. The
 fourth, asking for an array of negative length, Hobbes stops with an error.
-The first four rules are those; the rest find one at the position that
-evaluates next.
+The fifth is an operator that is undefined at its arguments: an integer
+division or remainder by zero or of the least number by -1, and a shift by a
+distance outside its type. Hobbes checks for none of those either; what the
+compiled code does there is up to the machine. The first five rules are
+those; the rest find one at the position that evaluates next.
 -/
 inductive Fault : Store → Term → Prop
   | readIndex {μ : Store} {l : Nat} {cs : Cells} {n : Int64} :
@@ -133,6 +136,8 @@ inductive Fault : Store → Term → Prop
       Fault μ (.aset (.loc l) (.lit (.long n)) v)
   | newNegative {μ : Store} {n : Int64} :
       n.toInt < 0 → Fault μ (.anew (.lit (.long n)))
+  | op2Undefined {μ : Store} {o : Op2} {c1 c2 : Const} :
+      o.eval c1 c2 = none → Fault μ (.op2 o (.lit c1) (.lit c2))
   | op1 {μ : Store} {o : Op1} {a : Term} : Fault μ a → Fault μ (.op1 o a)
   | op2L {μ : Store} {o : Op2} {a b : Term} : Fault μ a → Fault μ (.op2 o a b)
   | op2R {μ : Store} {o : Op2} {a b : Term} : Value a → Fault μ b → Fault μ (.op2 o a b)
