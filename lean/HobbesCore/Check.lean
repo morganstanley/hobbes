@@ -41,6 +41,9 @@ inductive ATerm where
   | arrCons (e a : ATerm)
   | aidx (a i : ATerm)
   | alen (a : ATerm)
+  /-- A new array, with its element type. -/
+  | anew (A : Ty) (n : ATerm)
+  | aset (a i v : ATerm)
   /-- The result has type `mu T`. -/
   | roll (T : Ty) (e : ATerm)
   | unroll (e : ATerm)
@@ -69,6 +72,8 @@ def ATerm.erase : ATerm → Term
   | .arrCons e a => .arrCons e.erase a.erase
   | .aidx a i => .aidx a.erase i.erase
   | .alen a => .alen a.erase
+  | .anew _ n => .anew n.erase
+  | .aset a i v => .aset a.erase i.erase v.erase
   | .roll _ e => .roll e.erase
   | .unroll e => .unroll e.erase
   | .pack _ e => .pack e.erase
@@ -202,6 +207,15 @@ def infer : Ctx → ATerm → Option Ty
     match infer Γ a with
     | some (.arr _) => some (.prim .long)
     | _ => none
+  | Γ, .anew A n =>
+    match infer Γ n with
+    | some tn => if tn = .prim .long then some (.arr A) else none
+    | none => none
+  | Γ, .aset a i v =>
+    match infer Γ a, infer Γ i, infer Γ v with
+    | some (.arr A), some ti, some tv =>
+      if ti = .prim .long ∧ tv = A then some (.prim .unit) else none
+    | _, _, _ => none
   | Γ, .roll T e =>
     match infer Γ e with
     | some te => if te = T.subst0 (.mu T) then some (.mu T) else none
@@ -224,7 +238,7 @@ def infer : Ctx → ATerm → Option Ty
 
 /-- **The checker is sound.** A type `infer` computes is a type the rules give. -/
 theorem infer_sound (a : ATerm) :
-    ∀ (Γ : Ctx) (T : Ty), infer Γ a = some T → HasType Γ a.erase T := by
+    ∀ (Γ : Ctx) (T : Ty), infer Γ a = some T → HasType [] Γ a.erase T := by
   induction a with
   | var x => intro Γ T h; exact .var h
   | lit c => intro Γ T h; simp only [infer] at h; cases h; exact .lit
@@ -361,6 +375,29 @@ theorem infer_sound (a : ATerm) :
     simp only [infer] at h
     split at h
     · next A ha => cases h; exact .alen (ih _ _ ha)
+    · cases h
+  | anew A n ih =>
+    intro Γ T h
+    simp only [infer] at h
+    split at h
+    · next tn hn =>
+      split at h
+      · next htn => cases h; subst htn; exact .anew (ih _ _ hn)
+      · cases h
+    · cases h
+  | aset a i v iha ihi ihv =>
+    intro Γ T h
+    simp only [infer] at h
+    split at h
+    · next A ti tv ha hi hv =>
+      split at h
+      · next hc =>
+        cases h
+        obtain ⟨hti, htv⟩ := hc
+        subst hti
+        subst htv
+        exact .aset (iha _ _ ha) (ihi _ _ hi) (ihv _ _ hv)
+      · cases h
     · cases h
   | roll T' e ih =>
     intro Γ T h

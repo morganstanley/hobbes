@@ -6,12 +6,13 @@ Typing Rules
 This page states the typing rules for the core of the language, and how the
 terms of that core evaluate. It is generated from the Lean model in ``lean/``,
 where the rules are proved sound: a closed, well-typed term never reaches a
-state the rules give no meaning to. The one failure the types do not rule out
-is reading an array out of bounds, because array indices are not checked.
+state the rules give no meaning to. The failures the types do not rule out
+are listed under "Failures the types allow": they are about arrays, whose
+indices are not checked.
 
 The model covers part of the language. Type classes and every other
-constraint, type inference, assignment, and polymorphic top-level definitions
-are outside it; ``lean/README.md`` lists what is covered and how the model's
+constraint, type inference, assignment to anything but an array element, and
+polymorphic top-level definitions are outside it; ``lean/README.md`` lists what is covered and how the model's
 terms relate to the syntax you write.
 
 The rules describe a program after the compiler has resolved its overloaded
@@ -25,6 +26,17 @@ A rule says that the judgment under the line holds when every judgment over
 it does. ``Γ ⊢ e : T`` reads "in context ``Γ``, the term ``e`` has type
 ``T``"; a context lists the types of the variables in scope, and ``·`` is
 the empty one. ``e ⟶ e'`` reads "``e`` evaluates to ``e'`` in one step".
+
+Arrays can be written to, so they live in a store, ``μ``, and a term refers
+to one by its address, ``#l``. ``μ(#l) = cs`` says that the array at ``#l``
+has the cells ``cs``, and ``cs(n) = v`` that cell ``n`` holds ``v``; a cell of
+a new array is unwritten until something is assigned to it. A step that reads
+or changes the store is written ``μ | e ⟶ μ' | e'``, with the store before and
+after; a step written without one leaves the store as it was. ``μ, cs`` is
+``μ`` with one more array, whose address is ``#next(μ)``, and
+``μ[#l := cs]`` is ``μ`` with the array at ``#l`` replaced. In a typing rule,
+``S`` gives the element type of the array at each address; a program as you
+write it has no addresses in it.
 
 The model has no variable names: a variable is the number of binders between
 it and the one that binds it. The page writes ``x`` for the variable the
@@ -211,6 +223,34 @@ An array's length is a ``long``, whatever its elements are.
    --------------------
    Γ ⊢ length(a) : long
 
+``anew``
+
+A new array can be of any element type; nothing is in it yet.
+
+.. code-block:: text
+
+   Γ ⊢ n : long
+   ---------------------
+   Γ ⊢ newArray(n) : [A]
+
+``aset``
+
+.. code-block:: text
+
+   Γ ⊢ a : [A]     Γ ⊢ i : long     Γ ⊢ v : A
+   ------------------------------------------
+   Γ ⊢ a[i] <- v : ()
+
+``loc``
+
+The store typing ``S`` gives the element type of the array at each address.
+
+.. code-block:: text
+
+   S(l) = A
+   ------------
+   Γ ⊢ #l : [A]
+
 ``roll``
 
 .. code-block:: text
@@ -296,20 +336,12 @@ A value is a term that is fully evaluated.
    ------------------
    |l = e| is a value
 
-``arrNil``
+``loc``
 
 .. code-block:: text
 
    -------------
-   [] is a value
-
-``arrCons``
-
-.. code-block:: text
-
-   e is a value     a is a value
-   -----------------------------
-   [e, ..a] is a value
+   #l is a value
 
 ``roll``
 
@@ -421,38 +453,62 @@ Computation
    ------------------------------------------------------
    case |l' = v| of |l = x| b else x. r  ⟶  r[|l' = v|/x]
 
-``idxHere``
+``mkNil``
+
+The empty array is a new array with no cells.
 
 .. code-block:: text
 
-   n = 0     v is a value     a is a value
-   ---------------------------------------
-   [v, ..a][n]  ⟶  v
+   ---------------------------
+   μ | []  ⟶  μ, [] | #next(μ)
 
-``idxThere``
+``mkCons``
 
-.. code-block:: text
-
-   0 < n     v is a value     a is a value
-   ---------------------------------------
-   [v, ..a][n]  ⟶  a[n - 1]
-
-``lenNil``
+Putting an element in front of an array makes a new array.
 
 .. code-block:: text
 
-   ----------------
-   length([])  ⟶  0
+   v is a value     μ(#l) = cs
+   -----------------------------------------
+   μ | [v, ..#l]  ⟶  μ, [v, ..cs] | #next(μ)
 
-``lenCons``
+``newArray``
 
-An array is one longer than the array after its first element.
+A new array of ``n`` elements has ``n`` cells, none of them written.
 
 .. code-block:: text
 
-   v is a value     a is a value
-   ----------------------------------
-   length([v, ..a])  ⟶  1 + length(a)
+   0 <= n
+   -----------------------------------------------
+   μ | newArray(n)  ⟶  μ, [n unwritten] | #next(μ)
+
+``read``
+
+Reading a cell that has been written gives what was written.
+
+.. code-block:: text
+
+   μ(#l) = cs     0 <= n     cs(n) = v
+   -----------------------------------
+   #l[n]  ⟶  v
+
+``length``
+
+.. code-block:: text
+
+   μ(#l) = cs
+   -------------------------
+   length(#l)  ⟶  length(cs)
+
+``write``
+
+Writing a cell changes the store, and every reference to the array sees it.
+
+.. code-block:: text
+
+   v is a value     μ(#l) = cs     0 <= n     n < length(cs)
+   ---------------------------------------------------------
+   μ | #l[n] <- v  ⟶  μ[#l := cs[n := v]] | ()
 
 ``unrollRoll``
 
@@ -477,382 +533,471 @@ Evaluation inside a term
 
 .. code-block:: text
 
-   a  ⟶  a'
-   --------------
-   o(a)  ⟶  o(a')
+   μ | a  ⟶  μ' | a'
+   -----------------------
+   μ | o(a)  ⟶  μ' | o(a')
 
 ``op2L``
 
 .. code-block:: text
 
-   a  ⟶  a'
-   --------------------
-   o(a, b)  ⟶  o(a', b)
+   μ | a  ⟶  μ' | a'
+   -----------------------------
+   μ | o(a, b)  ⟶  μ' | o(a', b)
 
 ``op2R``
 
 .. code-block:: text
 
-   a is a value     b  ⟶  b'
-   -------------------------
-   o(a, b)  ⟶  o(a, b')
+   a is a value     μ | b  ⟶  μ' | b'
+   ----------------------------------
+   μ | o(a, b)  ⟶  μ' | o(a, b')
 
 ``ite``
 
 .. code-block:: text
 
-   c  ⟶  c'
-   ------------------------------------------
-   if c then t else e  ⟶  if c' then t else e
+   μ | c  ⟶  μ' | c'
+   ---------------------------------------------------
+   μ | if c then t else e  ⟶  μ' | if c' then t else e
 
 ``appL``
 
 .. code-block:: text
 
-   f  ⟶  f'
-   --------------
-   f(a)  ⟶  f'(a)
+   μ | f  ⟶  μ' | f'
+   -----------------------
+   μ | f(a)  ⟶  μ' | f'(a)
 
 ``appR``
 
 .. code-block:: text
 
-   f is a value     a  ⟶  a'
-   -------------------------
-   f(a)  ⟶  f(a')
+   f is a value     μ | a  ⟶  μ' | a'
+   ----------------------------------
+   μ | f(a)  ⟶  μ' | f(a')
 
 ``let_``
 
 .. code-block:: text
 
-   e  ⟶  e'
-   ----------------------------------
-   let x = e in b  ⟶  let x = e' in b
+   μ | e  ⟶  μ' | e'
+   -------------------------------------------
+   μ | let x = e in b  ⟶  μ' | let x = e' in b
 
 ``recConsL``
 
 .. code-block:: text
 
-   e  ⟶  e'
-   ------------------------------
-   {l = e, ..r}  ⟶  {l = e', ..r}
+   μ | e  ⟶  μ' | e'
+   ---------------------------------------
+   μ | {l = e, ..r}  ⟶  μ' | {l = e', ..r}
 
 ``recConsR``
 
 .. code-block:: text
 
-   e is a value     r  ⟶  r'
-   ------------------------------
-   {l = e, ..r}  ⟶  {l = e, ..r'}
+   e is a value     μ | r  ⟶  μ' | r'
+   ---------------------------------------
+   μ | {l = e, ..r}  ⟶  μ' | {l = e, ..r'}
 
 ``proj``
 
 .. code-block:: text
 
-   e  ⟶  e'
-   ------------
-   e.l  ⟶  e'.l
+   μ | e  ⟶  μ' | e'
+   ---------------------
+   μ | e.l  ⟶  μ' | e'.l
 
 ``inj``
 
 .. code-block:: text
 
-   e  ⟶  e'
-   --------------------
-   |l = e|  ⟶  |l = e'|
+   μ | e  ⟶  μ' | e'
+   -----------------------------
+   μ | |l = e|  ⟶  μ' | |l = e'|
 
 ``vcase``
 
 .. code-block:: text
 
-   e  ⟶  e'
-   ----------------------------------------------------------------
-   case e of |l = x| b else x. r  ⟶  case e' of |l = x| b else x. r
+   μ | e  ⟶  μ' | e'
+   -------------------------------------------------------------------------
+   μ | case e of |l = x| b else x. r  ⟶  μ' | case e' of |l = x| b else x. r
 
 ``absurd``
 
 .. code-block:: text
 
-   e  ⟶  e'
-   ----------------------------------------
-   case e of nothing  ⟶  case e' of nothing
+   μ | e  ⟶  μ' | e'
+   -------------------------------------------------
+   μ | case e of nothing  ⟶  μ' | case e' of nothing
 
 ``arrConsL``
 
 .. code-block:: text
 
-   e  ⟶  e'
-   ----------------------
-   [e, ..a]  ⟶  [e', ..a]
+   μ | e  ⟶  μ' | e'
+   -------------------------------
+   μ | [e, ..a]  ⟶  μ' | [e', ..a]
 
 ``arrConsR``
 
 .. code-block:: text
 
-   e is a value     a  ⟶  a'
-   -------------------------
-   [e, ..a]  ⟶  [e, ..a']
+   e is a value     μ | a  ⟶  μ' | a'
+   ----------------------------------
+   μ | [e, ..a]  ⟶  μ' | [e, ..a']
 
 ``aidxL``
 
 .. code-block:: text
 
-   a  ⟶  a'
-   --------------
-   a[i]  ⟶  a'[i]
+   μ | a  ⟶  μ' | a'
+   -----------------------
+   μ | a[i]  ⟶  μ' | a'[i]
 
 ``aidxR``
 
 .. code-block:: text
 
-   a is a value     i  ⟶  i'
-   -------------------------
-   a[i]  ⟶  a[i']
+   a is a value     μ | i  ⟶  μ' | i'
+   ----------------------------------
+   μ | a[i]  ⟶  μ' | a[i']
 
 ``alen``
 
 .. code-block:: text
 
-   a  ⟶  a'
-   ------------------------
-   length(a)  ⟶  length(a')
+   μ | a  ⟶  μ' | a'
+   ---------------------------------
+   μ | length(a)  ⟶  μ' | length(a')
+
+``anew``
+
+.. code-block:: text
+
+   μ | n  ⟶  μ' | n'
+   -------------------------------------
+   μ | newArray(n)  ⟶  μ' | newArray(n')
+
+``asetA``
+
+.. code-block:: text
+
+   μ | a  ⟶  μ' | a'
+   ---------------------------------
+   μ | a[i] <- v  ⟶  μ' | a'[i] <- v
+
+``asetI``
+
+.. code-block:: text
+
+   a is a value     μ | i  ⟶  μ' | i'
+   ----------------------------------
+   μ | a[i] <- v  ⟶  μ' | a[i'] <- v
+
+``asetV``
+
+.. code-block:: text
+
+   a is a value     i is a value     μ | v  ⟶  μ' | v'
+   ---------------------------------------------------
+   μ | a[i] <- v  ⟶  μ' | a[i] <- v'
 
 ``roll``
 
 .. code-block:: text
 
-   e  ⟶  e'
-   --------------------
-   roll(e)  ⟶  roll(e')
+   μ | e  ⟶  μ' | e'
+   -----------------------------
+   μ | roll(e)  ⟶  μ' | roll(e')
 
 ``unroll``
 
 .. code-block:: text
 
-   e  ⟶  e'
-   ------------------------
-   unroll(e)  ⟶  unroll(e')
+   μ | e  ⟶  μ' | e'
+   ---------------------------------
+   μ | unroll(e)  ⟶  μ' | unroll(e')
 
 ``pack``
 
 .. code-block:: text
 
-   e  ⟶  e'
-   ------------------
-   pack e  ⟶  pack e'
+   μ | e  ⟶  μ' | e'
+   ---------------------------
+   μ | pack e  ⟶  μ' | pack e'
 
 ``unpack``
 
 .. code-block:: text
 
-   e  ⟶  e'
-   ----------------------------------------
-   unpack x = e in b  ⟶  unpack x = e' in b
+   μ | e  ⟶  μ' | e'
+   -------------------------------------------------
+   μ | unpack x = e in b  ⟶  μ' | unpack x = e' in b
 
-Out-of-bounds reads
-===================
+Failures the types allow
+========================
 
-A term is out of bounds when the next thing it would do is read an array at
-an index the array does not have.
+A term fails when the next thing it would do is one of these. Hobbes does not
+check for the first three, so what the compiled code does then is not
+defined. It stops a program that asks for an array of negative length.
 
-``nil``
-
-.. code-block:: text
-
-   ----------------------
-   [][n] is out of bounds
-
-``neg``
+``readIndex``
 
 .. code-block:: text
 
-   n < 0     v is a value     a is a value
+   μ(#l) = cs     n < 0 or length(cs) <= n
    ---------------------------------------
-   [v, ..a][n] is out of bounds
+   #l[n] fails
+
+``readUnwritten``
+
+.. code-block:: text
+
+   μ(#l) = cs     0 <= n     cs(n) is unwritten
+   --------------------------------------------
+   #l[n] fails
+
+``writeIndex``
+
+.. code-block:: text
+
+   v is a value     μ(#l) = cs     n < 0 or length(cs) <= n
+   --------------------------------------------------------
+   #l[n] <- v fails
+
+``newNegative``
+
+.. code-block:: text
+
+   n < 0
+   -----------------
+   newArray(n) fails
 
 ``op1``
 
 .. code-block:: text
 
-   a is out of bounds
-   ---------------------
-   o(a) is out of bounds
+   a fails
+   ----------
+   o(a) fails
 
 ``op2L``
 
 .. code-block:: text
 
-   a is out of bounds
-   ------------------------
-   o(a, b) is out of bounds
+   a fails
+   -------------
+   o(a, b) fails
 
 ``op2R``
 
 .. code-block:: text
 
-   a is a value     b is out of bounds
-   -----------------------------------
-   o(a, b) is out of bounds
+   a is a value     b fails
+   ------------------------
+   o(a, b) fails
 
 ``ite``
 
 .. code-block:: text
 
-   c is out of bounds
-   -----------------------------------
-   if c then t else e is out of bounds
+   c fails
+   ------------------------
+   if c then t else e fails
 
 ``appL``
 
 .. code-block:: text
 
-   f is out of bounds
-   ---------------------
-   f(a) is out of bounds
+   f fails
+   ----------
+   f(a) fails
 
 ``appR``
 
 .. code-block:: text
 
-   f is a value     a is out of bounds
-   -----------------------------------
-   f(a) is out of bounds
+   f is a value     a fails
+   ------------------------
+   f(a) fails
 
 ``let_``
 
 .. code-block:: text
 
-   e is out of bounds
-   -------------------------------
-   let x = e in b is out of bounds
+   e fails
+   --------------------
+   let x = e in b fails
 
 ``recConsL``
 
 .. code-block:: text
 
-   e is out of bounds
-   -----------------------------
-   {l = e, ..r} is out of bounds
+   e fails
+   ------------------
+   {l = e, ..r} fails
 
 ``recConsR``
 
 .. code-block:: text
 
-   e is a value     r is out of bounds
-   -----------------------------------
-   {l = e, ..r} is out of bounds
+   e is a value     r fails
+   ------------------------
+   {l = e, ..r} fails
 
 ``proj``
 
 .. code-block:: text
 
-   e is out of bounds
-   --------------------
-   e.l is out of bounds
+   e fails
+   ---------
+   e.l fails
 
 ``inj``
 
 .. code-block:: text
 
-   e is out of bounds
-   ------------------------
-   |l = e| is out of bounds
+   e fails
+   -------------
+   |l = e| fails
 
 ``vcase``
 
 .. code-block:: text
 
-   e is out of bounds
-   ----------------------------------------------
-   case e of |l = x| b else x. r is out of bounds
+   e fails
+   -----------------------------------
+   case e of |l = x| b else x. r fails
 
 ``absurd``
 
 .. code-block:: text
 
-   e is out of bounds
-   ----------------------------------
-   case e of nothing is out of bounds
+   e fails
+   -----------------------
+   case e of nothing fails
 
 ``arrConsL``
 
 .. code-block:: text
 
-   e is out of bounds
-   -------------------------
-   [e, ..a] is out of bounds
+   e fails
+   --------------
+   [e, ..a] fails
 
 ``arrConsR``
 
 .. code-block:: text
 
-   e is a value     a is out of bounds
-   -----------------------------------
-   [e, ..a] is out of bounds
+   e is a value     a fails
+   ------------------------
+   [e, ..a] fails
 
 ``aidxL``
 
 .. code-block:: text
 
-   a is out of bounds
-   ---------------------
-   a[i] is out of bounds
+   a fails
+   ----------
+   a[i] fails
 
 ``aidxR``
 
 .. code-block:: text
 
-   a is a value     i is out of bounds
-   -----------------------------------
-   a[i] is out of bounds
+   a is a value     i fails
+   ------------------------
+   a[i] fails
 
 ``alen``
 
 .. code-block:: text
 
-   a is out of bounds
-   --------------------------
-   length(a) is out of bounds
+   a fails
+   ---------------
+   length(a) fails
+
+``anew``
+
+.. code-block:: text
+
+   n fails
+   -----------------
+   newArray(n) fails
+
+``asetA``
+
+.. code-block:: text
+
+   a fails
+   ---------------
+   a[i] <- v fails
+
+``asetI``
+
+.. code-block:: text
+
+   a is a value     i fails
+   ------------------------
+   a[i] <- v fails
+
+``asetV``
+
+.. code-block:: text
+
+   a is a value     i is a value     v fails
+   -----------------------------------------
+   a[i] <- v fails
 
 ``roll``
 
 .. code-block:: text
 
-   e is out of bounds
-   ------------------------
-   roll(e) is out of bounds
+   e fails
+   -------------
+   roll(e) fails
 
 ``unroll``
 
 .. code-block:: text
 
-   e is out of bounds
-   --------------------------
-   unroll(e) is out of bounds
+   e fails
+   ---------------
+   unroll(e) fails
 
 ``pack``
 
 .. code-block:: text
 
-   e is out of bounds
-   -----------------------
-   pack e is out of bounds
+   e fails
+   ------------
+   pack e fails
 
 ``unpack``
 
 .. code-block:: text
 
-   e is out of bounds
-   ----------------------------------
-   unpack x = e in b is out of bounds
+   e fails
+   -----------------------
+   unpack x = e in b fails
 
 What is proved
 ==============
 
-**Progress.** If ``· ⊢ e : T`` then ``e`` is a value, or ``e ⟶ e'`` for some
-``e'``, or ``e`` is out of bounds.
+A store *agrees with* ``S`` when it has an array at every address ``S`` gives
+a type to, and every cell that has been written holds a value of its array's
+element type.
 
-**Preservation.** If ``Γ ⊢ e : T`` and ``e ⟶ e'`` then ``Γ ⊢ e' : T``.
+**Progress.** If ``· ⊢ e : T`` and the store agrees with ``S``, then ``e`` is
+a value, or takes a step, or fails.
 
-**Type safety.** If ``· ⊢ e : T`` and ``e`` evaluates to ``e'`` in any number
-of steps, then ``e'`` is a value, or takes another step, or is out of bounds.
+**Preservation.** If ``· ⊢ e : T``, the store agrees with ``S``, and ``e``
+takes a step, then the result has type ``T`` and the new store agrees with
+``S`` extended by the types of the arrays the step made.
+
+**Type safety.** If ``· ⊢ e : T`` and ``e``, starting with an empty store,
+evaluates to ``e'`` in any number of steps, then ``e'`` is a value, or takes
+another step, or fails.

@@ -29,6 +29,8 @@
  *     the order of the variant type's constructors, with the default branch,
  *     if there is one, at each constructor the case does not name;
  *   - a switch becomes its value bound once and a chain of equality tests;
+ *   - newArray(n) becomes a new array at its element type, and an assignment
+ *     to an array element a write; any other assignment is outside the model;
  *   - a function the compiler wrote for a type class instance becomes a
  *     recursive function, written out at each place that refers to it;
  *   - a variable becomes the number of binders between it and its own.
@@ -413,6 +415,23 @@ std::string apply(const App* a, Scope& s) {
       if (name == "length" && args.size() == 1 && is<Array>(typeOf(args[0])) != nullptr) {
         return "(alen " + term(args[0], s) + ")";
       }
+      if (name == "newArray" && args.size() == 1) {
+        const Func*  ft = is<Func>(typeOf(fn));
+        const Array* at = (ft == nullptr) ? nullptr : is<Array>(ft->result());
+        if (at == nullptr) {
+          throw Outside("a new array at a type that is not an array type");
+        }
+        return "(anew " + modelType(at->type(), s.tenv) + " " + term(args[0], s) + ")";
+      }
+      if ((name == "newPrim" || name == "newPrimZ") && args.size() == 1) {
+        // a new value of the type with one value is that value
+        const Func* ft = is<Func>(typeOf(fn));
+        const Prim* pt = (ft == nullptr) ? nullptr : is<Prim>(ft->result());
+        if (pt != nullptr && pt->name() == "unit" && !pt->representation()) {
+          return "(let " + term(args[0], s) + " (unit))";
+        }
+        throw Outside("the global " + name);
+      }
       if (name == "packLong" && args.size() == 8) {
         // eight characters as the bytes of a long, first character highest:
         // each is shifted into place and the results are or-ed together. with
@@ -558,7 +577,13 @@ std::string term(const ExprPtr& ae, Scope& s) {
     s.tenv.pop_back();
     return "(unpack " + package + " " + body + ")";
   }
-  if (is<Assign>(e) != nullptr) { throw Outside("assignment"); }
+  if (const Assign* as = is<Assign>(e)) {
+    const AIndex* cell = is<AIndex>(stripAssumptions(as->left()));
+    if (cell == nullptr) {
+      throw Outside("assignment to something other than an array element");
+    }
+    return "(aset " + term(cell->array(), s) + " " + term(cell->index(), s) + " " + term(as->right(), s) + ")";
+  }
   if (const Switch* sw = is<Switch>(e)) {
     return switchChain(sw, s);
   }
@@ -719,7 +744,7 @@ int main(int argc, char** argv) {
     } catch (Outside& o) {
       std::cout << "(skip " << quote(src) << " " << quote(o.what()) << ")\n";
     } catch (std::exception& ex) {
-      std::cout << "(skip " << quote(src) << " " << quote(std::string("failed to compile: ") + ex.what()) << ")\n";
+      std::cout << "(skip " << quote(src) << " " << quote(std::string("stops with an error when run: ") + ex.what()) << ")\n";
     }
   }
   return 0;

@@ -209,6 +209,8 @@ partial def toTerm (s : Sexp) : Except String ATerm := do
   | .list [.atom "acons", e, a] => return .arrCons (← toTerm e) (← toTerm a)
   | .list [.atom "aidx", a, i] => return .aidx (← toTerm a) (← toTerm i)
   | .list [.atom "alen", a] => return .alen (← toTerm a)
+  | .list [.atom "anew", t, n] => return .anew (← toTy t) (← toTerm n)
+  | .list [.atom "aset", a, i, v] => return .aset (← toTerm a) (← toTerm i) (← toTerm v)
   | .list [.atom "roll", t, e] =>
     match ← toTy t with
     | .mu b => return .roll b (← toTerm e)
@@ -272,12 +274,12 @@ def check (term type value : Sexp) : Outcome :=
       else
         match toConst value with
         | .ok (some expected) =>
-          match run fuel a.erase with
-          | .lit got =>
+          match run fuel [] a.erase with
+          | (_, .lit got) =>
             if sameConst got expected then .agree
             else .differ s!"the compiled code returned {showConst expected}, the model {showConst got}"
-          | stopped =>
-            if (step? stopped).isSome then .differ "the model did not finish evaluating it"
+          | (store, stopped) =>
+            if (step? store stopped).isSome then .differ "the model did not finish evaluating it"
             else .differ "the model's evaluation stops before reaching a constant"
         | _ => .agreeType
 

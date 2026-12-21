@@ -6,37 +6,46 @@ import HobbesCore.Soundness
 namespace HobbesCore
 
 /-- `(\x.x) ()` has type `unit`. -/
-example : HasType [] (.app (.lam (.var 0)) (.lit .unit)) (.prim .unit) :=
+example : HasType [] [] (.app (.lam (.var 0)) (.lit .unit)) (.prim .unit) :=
   .app (.lam (.var rfl)) .lit
 
-/-- It evaluates to `()` in one step. -/
-example : Step (.app (.lam (.var 0)) (.lit .unit)) (.lit .unit) :=
+/-- It evaluates to `()` in one step, and leaves the store as it was. -/
+example (μ : Store) : Step μ (.app (.lam (.var 0)) (.lit .unit)) μ (.lit .unit) :=
   .beta .lit
 
 /-- `{x = 1}.x` has type `long`. -/
-example : HasType [] (.proj (.recCons "x" (.lit (.long 1)) .recNil) "x") (.prim .long) :=
+example : HasType [] [] (.proj (.recCons "x" (.lit (.long 1)) .recNil) "x") (.prim .long) :=
   .proj (.recCons .lit .recNil) (Ty.field?_cons_eq _ _ _)
 
-/-- Reading the empty array is well typed, at any element type. -/
-example : HasType [] (.aidx .arrNil (.lit (.long 0))) (.prim .unit) :=
-  .aidx .arrNil .lit
-
-/-- It is the failure that `progress` allows for. -/
-example : OutOfBounds (.aidx .arrNil (.lit (.long 0))) :=
-  .nil
-
 /-- `1 + 2` on `int` evaluates to `3`. -/
-example : Step (.op2 (.arith .add .int) (.lit (.int 1)) (.lit (.int 2))) (.lit (.int 3)) :=
+example (μ : Store) :
+    Step μ (.op2 (.arith .add .int) (.lit (.int 1)) (.lit (.int 2))) μ (.lit (.int 3)) :=
   .op2Eval rfl
 
-/-- The length of an array of `int` is a `long`. -/
-example : HasType [] (.alen (.arrCons (.lit (.int 7)) .arrNil)) (.prim .long) :=
-  .alen (.arrCons .lit .arrNil)
+/-- Reading the empty array is well typed, at any element type. -/
+example : HasType [] [] (.aidx .arrNil (.lit (.long 0))) (.prim .unit) :=
+  .aidx .arrNil .lit
 
-/-- It is one more than the length of the rest. -/
+/-- The empty array is made first: it is the array at the store's next address. -/
+example : Step [] .arrNil [[]] (.loc 0) :=
+  .mkNil
+
+/-- Reading it then is one of the failures that `progress` allows for. -/
+example : Fault [[]] (.aidx (.loc 0) (.lit (.long 0))) :=
+  .readIndex (cs := []) rfl (.inr (Nat.le_refl 0))
+
+/-- So is reading an element of a new array before anything is written to it. -/
+example : Fault [[none]] (.aidx (.loc 0) (.lit (.long 0))) :=
+  .readUnwritten (cs := [none]) rfl (by decide) rfl
+
+/-- A write is seen through every reference to the array. -/
 example :
-    Step (.alen (.arrCons (.lit (.int 7)) .arrNil))
-      (.op2 (.arith .add .long) (.lit (.long 1)) (.alen .arrNil)) :=
-  .lenCons .lit .arrNil
+    Step [[none]] (.aset (.loc 0) (.lit (.long 0)) (.lit (.int 7))) [[some (.lit (.int 7))]]
+      (.lit .unit) :=
+  .write (cs := [none]) .lit rfl (by decide) (by decide)
+
+/-- The length of an array is a `long`, whatever its elements are. -/
+example : HasType [] [] (.alen (.arrCons (.lit (.int 7)) .arrNil)) (.prim .long) :=
+  .alen (.arrCons .lit .arrNil)
 
 end HobbesCore

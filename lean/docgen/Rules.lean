@@ -21,12 +21,21 @@ def binderNames : Array String := #["x", "f"]
 def atom (s : String) : String :=
   let closed := (s.startsWith "(" && s.endsWith ")") || (s.startsWith "[" && s.endsWith "]")
     || (s.startsWith "{" && s.endsWith "}") || (s.startsWith "|" && s.endsWith "|")
-  if closed || s.all (fun c => c.isAlphanum || c == '\'' || c == '_') then s else s!"({s})"
+  if closed || s.all (fun c => c.isAlphanum || c == '\'' || c == '_' || c == '#') then s else s!"({s})"
 
 /-- Text for anything the page has no notation for. -/
 def fallback (e : Expr) : MetaM String := do
   -- an index is a 64-bit integer in the model and `toInt` its value as a number
   return ((← ppExpr e).pretty).replace ".toInt" ""
+
+/-- A number: an index, a length or an address. -/
+partial def num (e : Expr) : MetaM String := do
+  match_expr e with
+  | Int64.ofNat k => num k
+  | Int64.toInt n => num n
+  | Int.toNat i => num i
+  | List.length _ xs => return s!"length({← fallback xs})"
+  | _ => fallback e
 
 /-- A primitive type. -/
 def prim (e : Expr) : MetaM String := do
@@ -105,7 +114,7 @@ partial def term (e : Expr) : MetaM String := do
       | Bool.true => return "true"
       | Bool.false => return "false"
       | _ => fallback b
-    | Const.long n => fallback n
+    | Const.long n => num n
     | _ => fallback c
   | Term.op1 o a => return s!"{← fallback o}({← term a})"
   | Term.op2 o a b =>
@@ -133,6 +142,13 @@ partial def term (e : Expr) : MetaM String := do
   | Term.arrCons a r => return s!"[{← term a}, ..{← term r}]"
   | Term.aidx a i => return s!"{atom (← term a)}[{← term i}]"
   | Term.alen a => return s!"length({← term a})"
+  | Term.anew n => return s!"newArray({← term n})"
+  | Term.aset a i v => return s!"{atom (← term a)}[{← term i}] <- {← term v}"
+  | Term.loc l =>
+    -- the address a new array gets is the number of arrays there were
+    match_expr l with
+    | List.length _ m => return s!"#next({← fallback m})"
+    | _ => return s!"#{← fallback l}"
   | Term.roll a => return s!"roll({← term a})"
   | Term.unroll a => return s!"unroll({← term a})"
   | Term.pack a => return s!"pack {← term a}"
@@ -144,15 +160,54 @@ partial def term (e : Expr) : MetaM String := do
     | _ => fallback e
   | _ => fallback e
 
-/-- One premise or conclusion. -/
-def judgment (e : Expr) : MetaM String := do
+/-- The cells of an array. -/
+partial def cells (e : Expr) : MetaM String := do
   match_expr e with
-  | HasType g a t => return s!"{← ctx g} ⊢ {← term a} : {← ty t}"
-  | Step a b => return s!"{← term a}  ⟶  {← term b}"
+  | List.nil _ => return "[]"
+  | List.cons _ c cs =>
+    match_expr c with
+    | Option.some _ v => return s!"[{← term v}, ..{← cells cs}]"
+    | _ => fallback e
+  | List.replicate _ k _ => return s!"[{← num k} unwritten]"
+  | setNth _ cs k c =>
+    match_expr c with
+    | Option.some _ v => return s!"{← cells cs}[{← num k} := {← term v}]"
+    | _ => fallback e
+  | _ => fallback e
+
+/-- A store. -/
+partial def store (e : Expr) : MetaM String := do
+  match_expr e with
+  | HAppend.hAppend _ _ _ _ m x =>
+    match_expr x with
+    | List.cons _ cs _ => return s!"{← store m}, {← cells cs}"
+    | _ => fallback e
+  | setNth _ m l cs => return s!"{← store m}[#{← fallback l} := {← cells cs}]"
+  | _ => fallback e
+
+/-- One premise or conclusion. -/
+partial def judgment (e : Expr) : MetaM String := do
+  match_expr e with
+  | HasType _ g a t => return s!"{← ctx g} ⊢ {← term a} : {← ty t}"
+  | Step m a m' b =>
+    -- a step that leaves the store alone is written without it
+    if m == m' then return s!"{← term a}  ⟶  {← term b}"
+    else return s!"{← store m} | {← term a}  ⟶  {← store m'} | {← term b}"
   | Value a => return s!"{← term a} is a value"
-  | OutOfBounds a => return s!"{← term a} is out of bounds"
+  | Fault _ a => return s!"{← term a} fails"
+  | LE.le _ _ a b => return s!"{← num a} <= {← num b}"
+  | LT.lt _ _ a b => return s!"{← num a} < {← num b}"
+  | Or a b => return s!"{← judgment a} or {← judgment b}"
   | Eq _ lhs rhs =>
     match_expr lhs with
+    | nth? _ xs k =>
+      match_expr rhs with
+      | Option.some _ r =>
+        match_expr r with
+        | Option.some _ v => return s!"{← fallback xs}({← num k}) = {← term v}"
+        | Option.none _ => return s!"{← fallback xs}({← num k}) is unwritten"
+        | _ => return s!"{← fallback xs}(#{← num k}) = {← fallback r}"
+      | _ => fallback e
     | lookup g x =>
       match_expr rhs with
       | Option.some _ a => return s!"{← fallback g}({← fallback x}) = {← ty a}"
@@ -224,8 +279,8 @@ def heading (title : String) (underline : Char) : String :=
 /-- The constructors of `Step` that compute; the rest evaluate inside a term. -/
 def computes (ctor : Name) : Bool :=
   [``Step.op1Eval, ``Step.op2Eval, ``Step.iteTrue, ``Step.iteFalse, ``Step.beta, ``Step.betaFix, ``Step.letV, ``Step.projHere,
-   ``Step.projThere, ``Step.caseHere, ``Step.caseThere, ``Step.idxHere, ``Step.idxThere,
-   ``Step.lenNil, ``Step.lenCons,
+   ``Step.projThere, ``Step.caseHere, ``Step.caseThere, ``Step.mkNil, ``Step.mkCons,
+   ``Step.newArray, ``Step.read, ``Step.length, ``Step.write,
    ``Step.unrollRoll, ``Step.unpackPack].contains ctor
 
 def page : MetaM String := do
@@ -234,12 +289,13 @@ def page : MetaM String := do
 This page states the typing rules for the core of the language, and how the
 terms of that core evaluate. It is generated from the Lean model in ``lean/``,
 where the rules are proved sound: a closed, well-typed term never reaches a
-state the rules give no meaning to. The one failure the types do not rule out
-is reading an array out of bounds, because array indices are not checked.
+state the rules give no meaning to. The failures the types do not rule out
+are listed under \"Failures the types allow\": they are about arrays, whose
+indices are not checked.
 
 The model covers part of the language. Type classes and every other
-constraint, type inference, assignment, and polymorphic top-level definitions
-are outside it; ``lean/README.md`` lists what is covered and how the model's
+constraint, type inference, assignment to anything but an array element, and
+polymorphic top-level definitions are outside it; ``lean/README.md`` lists what is covered and how the model's
 terms relate to the syntax you write.
 
 The rules describe a program after the compiler has resolved its overloaded
@@ -251,6 +307,17 @@ A rule says that the judgment under the line holds when every judgment over
 it does. ``Γ ⊢ e : T`` reads \"in context ``Γ``, the term ``e`` has type
 ``T``\"; a context lists the types of the variables in scope, and ``·`` is
 the empty one. ``e ⟶ e'`` reads \"``e`` evaluates to ``e'`` in one step\".
+
+Arrays can be written to, so they live in a store, ``μ``, and a term refers
+to one by its address, ``#l``. ``μ(#l) = cs`` says that the array at ``#l``
+has the cells ``cs``, and ``cs(n) = v`` that cell ``n`` holds ``v``; a cell of
+a new array is unwritten until something is assigned to it. A step that reads
+or changes the store is written ``μ | e ⟶ μ' | e'``, with the store before and
+after; a step written without one leaves the store as it was. ``μ, cs`` is
+``μ`` with one more array, whose address is ``#next(μ)``, and
+``μ[#l := cs]`` is ``μ`` with the array at ``#l`` replaced. In a typing rule,
+``S`` gives the element type of the array at each address; a program as you
+write it has no addresses in it.
 
 The model has no variable names: a variable is the number of binders between
 it and the one that binds it. The page writes ``x`` for the variable the
@@ -281,17 +348,26 @@ Evaluation is call-by-value and left to right.\n\n"
     ++ heading "Computation" '-' ++ "\n" ++ (← rules ``Step computes) ++ "\n"
     ++ heading "Evaluation inside a term" '-' ++ "\n"
     ++ (← rules ``Step (fun c => !computes c)) ++ "\n"
-    ++ heading "Out-of-bounds reads" '=' ++ "
-A term is out of bounds when the next thing it would do is read an array at
-an index the array does not have.\n\n" ++ (← rules ``OutOfBounds) ++ "\n"
+    ++ heading "Failures the types allow" '=' ++ "
+A term fails when the next thing it would do is one of these. Hobbes does not
+check for the first three, so what the compiled code does then is not
+defined. It stops a program that asks for an array of negative length.\n\n"
+    ++ (← rules ``Fault) ++ "\n"
     ++ heading "What is proved" '=' ++ "
-**Progress.** If ``· ⊢ e : T`` then ``e`` is a value, or ``e ⟶ e'`` for some
-``e'``, or ``e`` is out of bounds.
+A store *agrees with* ``S`` when it has an array at every address ``S`` gives
+a type to, and every cell that has been written holds a value of its array's
+element type.
 
-**Preservation.** If ``Γ ⊢ e : T`` and ``e ⟶ e'`` then ``Γ ⊢ e' : T``.
+**Progress.** If ``· ⊢ e : T`` and the store agrees with ``S``, then ``e`` is
+a value, or takes a step, or fails.
 
-**Type safety.** If ``· ⊢ e : T`` and ``e`` evaluates to ``e'`` in any number
-of steps, then ``e'`` is a value, or takes another step, or is out of bounds.
+**Preservation.** If ``· ⊢ e : T``, the store agrees with ``S``, and ``e``
+takes a step, then the result has type ``T`` and the new store agrees with
+``S`` extended by the types of the arrays the step made.
+
+**Type safety.** If ``· ⊢ e : T`` and ``e``, starting with an empty store,
+evaluates to ``e'`` in any number of steps, then ``e'`` is a value, or takes
+another step, or fails.
 "
   return out
 
