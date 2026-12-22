@@ -3482,3 +3482,39 @@ TEST(Matching, rowVariablesReboundInResults) {
   EXPECT_EQ(c().compileFn<int()>("match 1 2 with | x y -> (case (|a=10|::|a:int,b:int|) of |a:x=(case (|a=20|::|a:int,b:int|) of |a:x=x,b:x=x|)+x+y,b:x=x|)+x")(), 33);
   EXPECT_EQ(c().compileFn<int()>("match 1 2 with | x y where (\\x.x==10)(10) and x==1 -> y | _ _ -> 0")(), 2);
 }
+
+// A state of a match that several others lead to is a function of the variables it uses, made
+// as the match is read, when a variable named like a global can't be told from the global: it
+// is left out of the function's parameters. Where the name is a local variable, the function
+// is given it as a parameter when closures are made, which is where local variables are known.
+// (It was made a closure instead, which the match can't call: each of these was a type error
+// but the first two, which compiled only for as long as an argument of a compiled function was
+// not captured by the functions inside it.)
+TEST(Matching, StatesUseLocalVariablesNamedLikeGlobals) {
+  cc mc;
+  mc.define("price", "3");
+
+  const char* m = "match x size with | 1 1 -> size | 2 1 -> size+2 | _ _ -> size+6";
+  auto check = [&](int (*f)(int, int)) {
+    EXPECT_EQ(f(1, 1), 1);
+    EXPECT_EQ(f(2, 1), 3);
+    EXPECT_EQ(f(5, 1), 7);
+    EXPECT_EQ(f(1, 2), 8);
+  };
+
+  // an argument of a compiled function
+  check(mc.compileFn<int(int,int)>("x", "size", m));
+  check(mc.compileFn<int(int,int)>("x", "price", "match x price with | 1 1 -> price | 2 1 -> price+2 | _ _ -> price+6"));
+
+  // a variable of a 'let', and an argument of a function
+  check(mc.compileFn<int(int,int)>("x", "y", std::string("let size = y in ") + m));
+  check(mc.compileFn<int(int,int)>("a", "b", std::string("(\\x size.") + m + ")(a, b)"));
+
+  // a match inside a state names its states as the match around it does
+  check(mc.compileFn<int(int,int)>("x", "size",
+    "match x size with | 1 1 -> (match size x with | 1 1 -> size | 2 1 -> size+2 | _ _ -> size+6) | 2 1 -> size+2 | _ _ -> size+6"));
+
+  // and where the name is the global, it still is
+  EXPECT_EQ(mc.compileFn<int(int,int)>("x", "y", "match x y with | 1 1 -> price | 2 1 -> price+2 | _ _ -> price+6")(2, 1), 5);
+  EXPECT_EQ(mc.compileFn<long(int,int)>("x", "y", "match x y with | 1 1 -> size(\"a\") | 2 1 -> size(\"ab\")+2 | _ _ -> size(\"abc\")+6")(2, 1), 4L);
+}
