@@ -92,6 +92,7 @@ public:
   // read/write a var-name/type association
   void bind(const std::string&, const MonoTypePtr&);
   MonoTypePtr binding(const std::string&);
+  MonoTypePtr binding(const MonoTypePtr& tvar); // (the same, of the variable itself)
 
   // specify that two types should be equal
   void unify(const MonoTypePtr&, const MonoTypePtr&);
