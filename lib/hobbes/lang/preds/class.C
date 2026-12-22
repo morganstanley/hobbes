@@ -134,6 +134,9 @@ namespace {
   // in a search would have the rest of it done again as well)
   thread_local std::set<ClassQuestion> typesAssumed;
 
+  // (counts each change to the types assumed, for classResolutionKnowledge)
+  thread_local uint64_t typesAssumedChanges = 0;
+
   uint64_t whatIsKnown() {
     return instanceGeneration.load() + typesAssumed.size(); // (neither goes down until the questions are forgotten)
   }
@@ -142,6 +145,7 @@ namespace {
     if (questionsInProgress == 0 && resolutionsInProgress == 0) {
       questionsAsked.clear();
       typesAssumed.clear();
+      ++typesAssumedChanges;
     }
   }
 
@@ -227,7 +231,9 @@ namespace {
       // (the count goes up last: if either of these runs out of memory there's no
       // destructor to bring it down again)
       if (!hasFreeVariables(mts)) {
-        typesAssumed.insert(ClassQuestion(&memo, mts));
+        if (typesAssumed.insert(ClassQuestion(&memo, mts)).second) {
+          ++typesAssumedChanges;
+        }
       }
       memo.insert(mts, true);
       ++resolutionsInProgress;
@@ -470,6 +476,14 @@ void TClass::insert(const TCInstanceFnPtr& ifp) {
 // added in one compiler clears the memos of another's classes, which costs a
 // rederivation of what was memoized and nothing else, and is not a change
 // from before for the common case of one compiler per process.
+// what the classes can answer from, on this thread: the instances that there are and the
+// types assumed to have one (see whatIsKnown, above -- but this tells any two states apart,
+// where that only has to tell that something was added). No type is assumed to have one
+// except while a class is being asked, so between questions it is the instances alone.
+ClassKnowledge classResolutionKnowledge() {
+  return ClassKnowledge(instanceGeneration.load(), typesAssumed.empty() ? 0 : (typesAssumedChanges + 1));
+}
+
 // (instanceGeneration is above, with what else uses it)
 namespace {
   thread_local uint64_t requestGeneration = 0;
@@ -503,6 +517,7 @@ void abandonInstanceResolution(AbandonedThreadWork* was) {
   questionsInProgress           = 0;
   questionsAsked.clear();
   typesAssumed.clear();
+  ++typesAssumedChanges;
   ++instanceGeneration;
 }
 

@@ -39,14 +39,22 @@ const UTypeRec& MoreDefinedType::apply(const UTypeRec& lhs, const UTypeRec& rhs)
   }
 }
 
-MonoTypeUnifier::MonoTypeUnifier(const TEnvPtr& tenv) : tenv(tenv), bcount(0) {
+static std::atomic<uint64_t> unifierIdCtr(1);
+
+MonoTypeUnifier::MonoTypeUnifier(const TEnvPtr& tenv) : uid(unifierIdCtr++), tenv(tenv), bcount(0) {
 }
 
-MonoTypeUnifier::MonoTypeUnifier(const MonoTypeUnifier& u) : tenv(u.tenv), bcount(u.bcount) {
+MonoTypeUnifier::MonoTypeUnifier(const MonoTypeUnifier& u) : uid(unifierIdCtr++), tenv(u.tenv), bcount(u.bcount) {
   this->merge(u);
 }
 
 MonoTypeUnifier& MonoTypeUnifier::operator=(const MonoTypeUnifier& u) {
+  // (another unifier from here on, as far as anything that remembers this one can tell)
+  this->uid            = unifierIdCtr++;
+  this->localTypes      = LocalTypesWatched();
+  this->wholeExpression = false;
+  this->rebound.clear();
+
   this->tenv   = u.tenv;
   this->bcount = u.bcount;
   this->m      = M();
@@ -422,13 +430,70 @@ void MonoTypeUnifier::unify(const MonoTypePtr& lhs, const MonoTypePtr& rhs) {
         unsuppress(ignvs);
         throw;
       }
+
+      // Two types of the same form that differ in more than what their constituents are (or
+      // that have the same constituents and yet are not the same type) are written
+      // differently in some way that the form doesn't tell: a record's offsets, what a named
+      // type stands for, the name that a type binds. Whichever is kept, a type that had the
+      // other in it is not as it would be substituted now.
+      bool reform = lhsts.empty();
+      if (!reform) {
+        reform = true;
+        for (size_t i = 0; i < lhsts.size() && reform; ++i) {
+          reform = lhsts[i] == rhsts[i];
+        }
+      }
+      if (!reform) {
+        if (const Record* lr = is<Record>(lhsv)) {
+          if (const Record* rr = is<Record>(rhsv)) {
+            for (size_t i = 0; i < lr->members().size() && i < rr->members().size() && !reform; ++i) {
+              reform = lr->members()[i].offset != rr->members()[i].offset;
+            }
+          }
+        } else if (const Exists* le = is<Exists>(lhsv)) {
+          if (const Exists* re = is<Exists>(rhsv)) {
+            reform = le->absTypeName() != re->absTypeName();
+          }
+        } else if (const Recursive* lc = is<Recursive>(lhsv)) {
+          if (const Recursive* rc = is<Recursive>(rhsv)) {
+            reform = lc->recTypeName() != rc->recTypeName();
+          }
+        } else if (is<Prim>(lhsv) != nullptr || is<OpaquePtr>(lhsv) != nullptr || is<TAbs>(lhsv) != nullptr) {
+          reform = true;
+        }
+      }
+      if (this->wholeExpression) {
+        // (and so it is where the constituents were not all made equal: one of them is a
+        // variable that the other type binds, or that something has unification leave alone)
+        for (size_t i = 0; i < lhsts.size() && !reform; ++i) {
+          reform = this->m.find(lhsts[i]).ty != this->m.find(rhsts[i]).ty;
+        }
+        if (reform) {
+          this->rebound.push_back(lhsv);
+        }
+      }
+
+      // and the types themselves are the same
+      this->m.join(lhsv, rhsv);
     } else {
       // one of the values is a variable -- let's increase our binding count
       ++this->bcount;
-    }
 
-    // and the types themselves are the same
-    this->m.join(lhsv, rhsv);
+      // and the types themselves are the same
+      // (which may be the end of one variable or the other standing for itself)
+      const MonoTypePtr lhsk = lhsv;
+      const MonoTypePtr rhsk = rhsv;
+      this->m.join(lhsv, rhsv);
+
+      if (this->wholeExpression) {
+        if (is<TVar>(lhsk) != nullptr && this->m.find(lhsk).ty != lhsk) {
+          this->rebound.push_back(lhsk);
+        }
+        if (is<TVar>(rhsk) != nullptr && this->m.find(rhsk).ty != rhsk) {
+          this->rebound.push_back(rhsk);
+        }
+      }
+    }
   }
 }
 
@@ -541,6 +606,109 @@ MonoTypePtr MonoTypeUnifier::substitute(const MonoTypePtr& ty) {
   }
 }
 
+namespace {
+struct typeVariablesF : public walkTy {
+  std::vector<const MonoType*>* out;
+  typeVariablesF(std::vector<const MonoType*>* out) : out(out) { }
+  UnitV with(const TVar* v) const override {
+    this->out->push_back(v);
+    return unitv;
+  }
+};
+}
+
+void MonoTypeUnifier::watchLocalType(uint64_t scope, const MonoTypePtr& ty) {
+  // (a type that can't be substituted is an error for whoever needs the type, at the place
+  // that needs it: not for this, which only wants to know when it changes)
+  std::vector<const MonoType*> tvs;
+  try {
+    switchOf(substitute(ty), typeVariablesF(&tvs));
+  } catch (std::exception&) {
+    this->localTypes.unknown = true;
+    return;
+  }
+  for (const MonoType* tv : tvs) {
+    std::vector<uint64_t>& scopes = this->localTypes.tvars[tv];
+    if (std::find(scopes.begin(), scopes.end(), scope) == scopes.end()) {
+      scopes.push_back(scope);
+    }
+  }
+}
+
+uint64_t MonoTypeUnifier::localTypesKnown(const TEnvPtr& tenv) {
+  if (!tenv->local()) {
+    return 0;
+  }
+  LocalTypesWatched& w = this->localTypes;
+  if (w.unknown) {
+    // (never the same answer twice)
+    return static_cast<uint64_t>(1) << 62 | ++w.changes;
+  }
+
+  // what has been learned since the last time, and of which scopes' variables
+  for (; w.rebindingsSeen < this->rebound.size(); ++w.rebindingsSeen) {
+    const MonoTypePtr tv = this->rebound[w.rebindingsSeen];
+    if (!tv) {
+      // (anything, of any of them: look at them all again as they come up)
+      for (auto& scope : w.scopes) {
+        ++scope.second.learned;
+        scope.second.binds = static_cast<uint64_t>(-1);
+      }
+      ++w.changes;
+    } else if (is<TVar>(tv) == nullptr) {
+      // (a type changed form, and might be in any of them: the type variables are as they were)
+      for (auto& scope : w.scopes) {
+        ++scope.second.learned;
+      }
+      ++w.changes;
+    } else {
+      auto wtv = w.tvars.find(tv.get());
+      if (wtv != w.tvars.end()) {
+        std::vector<uint64_t> scopes;
+        scopes.swap(wtv->second);
+        w.tvars.erase(wtv);
+        for (uint64_t scope : scopes) {
+          ++w.scopes[scope].learned;
+          // (and what it stands for now is what there is to learn about next)
+          watchLocalType(scope, tv);
+        }
+        ++w.changes;
+      }
+    }
+  }
+
+  const uint64_t envChanges = localEnvChanges();
+  if (w.tenv == tenv->id() && w.envChanges == envChanges && w.atChanges == w.changes) {
+    return w.known;
+  }
+
+  uint64_t known = 1;
+  for (const TEnv* e = tenv.get(); e != nullptr && e->local(); e = e->outer()) {
+    LocalTypesWatched::Scope& scope = w.scopes[e->id()];
+    if (scope.learned == 0 || scope.binds != e->bindCount()) {
+      scope.binds = e->bindCount();
+      ++scope.learned;
+
+      MonoTypes tys;
+      e->ownTypes(&tys);
+      for (const auto& ty : tys) {
+        watchLocalType(e->id(), ty);
+      }
+    }
+    known += scope.learned;
+  }
+
+  if (w.unknown) {
+    return static_cast<uint64_t>(1) << 62 | ++w.changes;
+  }
+
+  w.tenv       = tenv->id();
+  w.envChanges = envChanges;
+  w.atChanges  = w.changes;
+  w.known      = known;
+  return known;
+}
+
 MonoTypes MonoTypeUnifier::substitute(const MonoTypes& ts) {
   MonoTypes result;
   for (const auto &t : ts) {
@@ -550,6 +718,10 @@ MonoTypes MonoTypeUnifier::substitute(const MonoTypes& ts) {
 }
 
 size_t MonoTypeUnifier::merge(const MonoTypeUnifier& u) {
+  // (joined without a record of what each join does)
+  if (this->wholeExpression) {
+    this->rebound.push_back(MonoTypePtr());
+  }
   return this->m.merge(u.m);
 }
 
@@ -677,10 +849,43 @@ bool refine(const TEnvPtr& tenv, const ConstraintPtr& c, MonoTypeUnifier* s, Def
     }
 
     c->update(s);
+    if (!s->isForWholeExpression()) {
+      if (tenv->lookupUnqualifier(c)->refine(tenv, c, s, ds)) {
+        c->update(s);
+        return true;
+      }
+      return false;
+    }
+
+    // Refining a constraint that was refined before to no effect can only have one now if
+    // there is something else to go on: its arguments (which is to say, something learned
+    // about a type variable in them), the scope or the types of the local variables in it,
+    // what is defined outside of any scope, or what the classes know. Inference refines
+    // every unresolved constraint beneath a node at each node, so without this an expression
+    // that leaves many unresolved does all of that work over at every node (OSS-Fuzz issue
+    // 598735857).
+    Constraint::Unrefined& was = c->unrefined;
+
+    Constraint::Unrefined now;
+    now.unifier = s->id();
+    now.tenv    = tenv->id();
+    now.roots   = rootEnvChanges();
+    now.classes = classResolutionKnowledge();
+    now.locals  = s->localTypesKnown(tenv);
+
+    if (was.unifier == now.unifier && was.tenv == now.tenv && was.roots == now.roots && was.locals == now.locals && was.classes == now.classes && was.args == c->arguments()) {
+      return false;
+    }
+
+    // (as things are before it is refined: what refining it learns may be what the next try needs)
+    now.args = c->arguments();
+
     if (tenv->lookupUnqualifier(c)->refine(tenv, c, s, ds)) {
       c->update(s);
+      was = Constraint::Unrefined();
       return true;
     } else {
+      was = std::move(now);
       return false;
     }
   }
@@ -1483,6 +1688,7 @@ ExprPtr validateType(const TEnvPtr& tenv, const ExprPtr& e, Definitions* ds) {
   inferenceWorkBudget work;
   try {
     MonoTypeUnifier u(tenv);
+    u.forWholeExpression();
     LocalUses localUses;
     OpenedPackages opened;
     switchOf(e, expTypeInfF(tenv, &u, ds, tenv.get(), &localUses, &opened));
@@ -1509,6 +1715,7 @@ ExprPtr validateType(const TEnvPtr& tenv, const std::string& vname, const ExprPt
   inferenceWorkBudget work;
   try {
     MonoTypeUnifier u(tenv);
+    u.forWholeExpression();
 
     TEnvPtr rtenv(new TEnv(tenv));
     MonoTypePtr defTy = freshTypeVar();
