@@ -138,6 +138,11 @@ static char          negChar ()  { return static_cast<char>(0xfe); }
 static unsigned char highByte()  { return 0xfe; }
 static short         negShort()  { return -2; }
 
+// an unsigned short is a hobbes short, and only the C++ function says which
+static int            widenUShort(unsigned short x)          { return x; }
+static int            widenMixed (short x, unsigned short y) { return (x * 100000) + y; }
+static unsigned short highUShort ()                          { return 0xfffe; }
+
 TEST(Codegen, SubWordValuesCrossToCPP) {
   cc xc;
   xc.bind("widenChar",  &widenChar);
@@ -147,6 +152,9 @@ TEST(Codegen, SubWordValuesCrossToCPP) {
   xc.bind("negChar",    &negChar);
   xc.bind("highByte",   &highByte);
   xc.bind("negShort",   &negShort);
+  xc.bind("widenUShort", &widenUShort);
+  xc.bind("widenMixed",  &widenMixed);
+  xc.bind("highUShort",  &highUShort);
 
   array<short>* negShorts = makeArray<short>(1);
   negShorts->data[0] = -2;
@@ -170,6 +178,15 @@ TEST(Codegen, SubWordValuesCrossToCPP) {
   EXPECT_EQ(xc.compileFn<int(short,short)>("x","y","widenShort(ssub(x,y))")(1, 3), -2);
   EXPECT_EQ(xc.compileFn<int(const array<short>*)>("xs", "widenShort(xs[0])")(negShorts), -2);
   EXPECT_EQ(xc.compileFn<int(int)>("x", "widenBool(x == 3)")(3), 1);
+
+  // passed to a C++ function that takes an unsigned short
+  EXPECT_EQ(xc.compileFn<int(short,short)>("x","y","widenUShort(ssub(x,y))")(1, 3), 0xfffe);
+  EXPECT_EQ(xc.compileFn<int(const array<short>*)>("xs", "widenUShort(xs[0])")(negShorts), 0xfffe);
+  EXPECT_EQ(xc.compileFn<int()>("widenUShort(highUShort())")(), 0xfffe);
+  EXPECT_EQ(xc.compileFn<int(short,short)>("x","y","widenMixed(ssub(x,y), ssub(x,y))")(1, 3), -200000 + 0xfffe);
+  EXPECT_EQ(xc.compileFn<int(short,short)>("x","y","let f = widenUShort in f(ssub(x,y))")(1, 3), 0xfffe);
+  // (a local function of the same name is not the C++ function)
+  EXPECT_EQ(xc.compileFn<int(short,short)>("x","y","let widenUShort = widenShort in widenUShort(ssub(x,y))")(1, 3), -2);
 
   // returned from C++ and back again
   EXPECT_EQ(static_cast<int>(xc.compileFn<char()>("negChar()")()), static_cast<int>(static_cast<char>(0xfe)));

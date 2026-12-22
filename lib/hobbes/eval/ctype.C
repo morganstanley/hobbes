@@ -61,6 +61,22 @@ IntExtension intExtension(const MonoTypePtr& ty) {
   }
 }
 
+IntExtensions argumentExtensions(const MonoTypes& argtys, const std::vector<bool>& unsignedShortArgs) {
+  IntExtensions r;
+  for (size_t i = 0; i < argtys.size(); ++i) {
+    // unit arguments are not passed
+    if (isUnit(argtys[i])) {
+      continue;
+    }
+    IntExtension x = intExtension(argtys[i]);
+    if (x == IntExtension::Sign && i < unsignedShortArgs.size() && unsignedShortArgs[i]) {
+      x = IntExtension::Zero;
+    }
+    r.push_back(x);
+  }
+  return r;
+}
+
 #if LLVM_VERSION_MAJOR >= 8
 static llvm::Attribute::AttrKind extensionAttr(IntExtension x) {
   return x == IntExtension::Sign ? llvm::Attribute::SExt : llvm::Attribute::ZExt;
@@ -78,33 +94,47 @@ void extendReturnValue(llvm::Function* f, const MonoTypePtr& rty) {
 #endif
 }
 
+void extendParameters(llvm::Function* f, const IntExtensions& xs) {
+  if (xs.size() != f->arg_size()) {
+    return;
+  }
+  for (unsigned i = 0; i < xs.size(); ++i) {
+    if (xs[i] != IntExtension::None) {
+      f->addParamAttr(i, extensionAttr(xs[i]));
+    }
+  }
+}
+
 void extendCallArguments(llvm::Value* call, const MonoTypes& argtys) {
   auto* ci = llvm::dyn_cast<llvm::CallInst>(call);
   if (ci == nullptr) {
     return;
   }
 
-  // unit arguments are not passed
-  unsigned n = 0;
-  for (const auto& aty : argtys) {
-    if (!isUnit(aty)) { ++n; }
+  IntExtensions xs = argumentExtensions(argtys);
+  if (xs.size() != ci->arg_size()) {
+    return;
   }
-  if (n != ci->arg_size()) { return; }
 
-  unsigned i = 0;
-  for (const auto& aty : argtys) {
-    if (isUnit(aty)) {
+  // a function bound from C++ knows more than the types of its arguments do
+  const llvm::Function* f = ci->getCalledFunction();
+  if (f != nullptr && f->arg_size() != xs.size()) {
+    f = nullptr;
+  }
+
+  for (unsigned i = 0; i < xs.size(); ++i) {
+    if (xs[i] == IntExtension::None) {
       continue;
     }
-    IntExtension x = intExtension(aty);
-    if (x != IntExtension::None) {
-      ci->addParamAttr(i, extensionAttr(x));
+    if (f != nullptr && (f->hasParamAttribute(i, llvm::Attribute::SExt) || f->hasParamAttribute(i, llvm::Attribute::ZExt))) {
+      continue;
     }
-    ++i;
+    ci->addParamAttr(i, extensionAttr(xs[i]));
   }
 }
 #else
 void extendReturnValue(llvm::Function*, const MonoTypePtr&) { }
+void extendParameters(llvm::Function*, const IntExtensions&) { }
 void extendCallArguments(llvm::Value*, const MonoTypes&) { }
 #endif
 

@@ -65,7 +65,9 @@ public:
   void defineGlobal(const std::string& vname, const ExprPtr& unsweetExp);
 
   // define a global on some existing memory
-  void bindGlobal(const std::string& vn, const MonoTypePtr& ty, void* x);
+  // (for a C++ function, 'unsignedShortArgs' says which of its arguments are
+  //  'unsigned short', which the hobbes type 'short' does not tell from 'short')
+  void bindGlobal(const std::string& vn, const MonoTypePtr& ty, void* x, const std::vector<bool>& unsignedShortArgs = std::vector<bool>());
 
   // is there a definition of the named symbol?
   bool isDefined(const std::string&) const;

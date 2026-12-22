@@ -859,9 +859,13 @@ void cc::bindLLFunc(const std::string& fname, op* f) {
 }
 
 void cc::bindExternFunction(const std::string& fname, const MonoTypePtr& fty, void* fn) {
+  bindExternFunction(fname, fty, fn, std::vector<bool>());
+}
+
+void cc::bindExternFunction(const std::string& fname, const MonoTypePtr& fty, void* fn, const std::vector<bool>& unsignedShortArgs) {
   hlock _;
   this->tenv->bind(fname, generalize(fty));
-  this->jit->bindGlobal(fname, fty, fn);
+  this->jit->bindGlobal(fname, fty, fn, unsignedShortArgs);
 }
 
 void* cc::memalloc(size_t sz, size_t asz) {
