@@ -238,10 +238,26 @@ using UnqualifierPtr = std::shared_ptr<Unqualifier>;
 class UnqualifierSet;
 using UnqualifierSetPtr = std::shared_ptr<UnqualifierSet>;
 
+// counts the changes to any outermost type environment (a variable or a predicate bound or
+// unbound), and to the local variables of any other
+uint64_t rootEnvChanges();
+uint64_t localEnvChanges();
+
 class TEnv {
 public:
   TEnv(const TEnvPtr& parent);
   TEnv();
+
+  // a number that no other type environment has had (where an address may be used again)
+  uint64_t id() const { return this->uid; }
+
+  // is this a scope within the outermost one?  and if so, the scope that it is in, the
+  // types of the variables bound in it (as they are bound, with whatever type variables
+  // they have) and how many times one has been bound or unbound
+  bool local() const { return this->parent != nullptr; }
+  const TEnv* outer() const { return this->parent.get(); }
+  void ownTypes(MonoTypes*) const;
+  uint64_t bindCount() const { return this->binds; }
 
   bool hasBinding(const std::string& vname) const;
   bool hasImmediateBinding(const std::string& vname) const;
@@ -271,6 +287,10 @@ public:
   using Unqualifiers = std::map<std::string, UnqualifierPtr>;
   const Unqualifiers& unqualifiers() const;
 private:
+  uint64_t          uid;
+  uint64_t          binds = 0;
+  void              changed();
+
   TEnvPtr           parent;
   UnqualifierSetPtr unquals; // non-empty iff parent==0
   PolyTypeEnv       ptenv;
@@ -400,6 +420,20 @@ private:
 public:
   // avoid unnecessary satisfied/satisfiable checks
   enum { Unresolved, Satisfied, Unsatisfiable } state;
+
+  // what refining this constraint last came to nothing with (see refine, in typeinf.C):
+  // the unifier, the type environment, what the classes and the outermost environments
+  // knew, the constraint's arguments and what was known of the types of the local variables
+  // in scope
+  struct Unrefined {
+    uint64_t unifier = 0; // (no unifier has this id)
+    uint64_t tenv    = 0;
+    uint64_t roots   = 0;
+    uint64_t locals  = 0;
+    std::pair<uint64_t, uint64_t> classes;
+    MonoTypes args;
+  };
+  Unrefined unrefined;
 };
 
 inline std::ostream& operator<<(std::ostream& out, const ConstraintPtr& t) {

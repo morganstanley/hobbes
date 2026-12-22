@@ -4234,6 +4234,176 @@ TEST(TypeInf, InferenceBudgetSpentMakingAnInstanceIsNotAnAnswer) {
   }
 }
 
+// What inference keeps from one node of an expression to the next (OSS-Fuzz issue 598735857:
+// it used to reduce and refine every unresolved constraint beneath a node again at each
+// node) has to come to what doing it all again would.
+TEST(TypeInf, ManyUnresolvedConstraintsResolveAsFewDo) {
+  hobbes::cc lc;
+
+  // the field selections are unresolved until the function is applied
+  {
+    std::ostringstream fn, rec;
+    long sum = 0;
+    fn << "(\\x.x.f0";
+    rec << "{f0=0L";
+    for (long i = 1; i < 60; ++i) {
+      fn  << "+x.f" << i;
+      rec << ", f" << i << "=" << i << "L";
+      sum += i;
+    }
+    fn  << ")";
+    rec << "}";
+    EXPECT_EQ(lc.compileFn<long()>(fn.str() + "(" + rec.str() + ")")(), sum);
+  }
+
+  // the same selection many times is one constraint, and others are made equal to it as
+  // more is learned (the fields selected through 'y' are those of 'x' once the two are)
+  {
+    std::ostringstream fn;
+    fn << "(\\x y.(x.a";
+    for (size_t i = 0; i < 20; ++i) {
+      fn << "+x.a+y.a+x.b+y.b";
+    }
+    fn << ", [x,y]).0)";
+    EXPECT_EQ(lc.compileFn<long()>(fn.str() + "({a=1L,b=2L}, {a=3L,b=4L})")(), 1L + 20L*(1L+3L+2L+4L));
+  }
+
+  // constraints that are resolved part way up (each sum is of known types as soon as its
+  // operands are), among ones that are not until the end
+  {
+    std::ostringstream fn;
+    fn << "(\\x.(x.f0";
+    for (size_t i = 1; i < 30; ++i) {
+      fn << "+(convert(" << i << ")::long)*x.f" << (i % 3);
+    }
+    fn << "))";
+    long expect = 1;
+    for (long i = 1; i < 30; ++i) {
+      expect += i * ((i % 3) + 1);
+    }
+    EXPECT_EQ(lc.compileFn<long()>(fn.str() + "({f0=1L,f1=2L,f2=3L})")(), expect);
+  }
+
+  // the selections are made inside functions of their own, of an argument whose type is
+  // learned in the enclosing scope
+  {
+    std::ostringstream fn;
+    fn << "(\\x.(\\r.r.f0)(x)";
+    for (size_t i = 1; i < 40; ++i) {
+      fn << "+(\\r.r.f" << (i % 4) << ")(x)";
+    }
+    fn << ")";
+    EXPECT_EQ(lc.compileFn<long()>(fn.str() + "({f0=1L,f1=2L,f2=3L,f3=4L})")(), 1L + 10L*(1L+2L+3L+4L) - 1L);
+  }
+
+  // Two selections of the same field are of the same type once the records are known to be
+  // the same record, however many other constraints there are with them. (That is found
+  // when the later of the two is put with the earlier as it is written by then, which is a
+  // node after the one that makes the records equal.)
+  {
+    std::ostringstream sels;
+    for (size_t i = 0; i < 16; ++i) {
+      sels << "p.a" << i << ", ";
+    }
+    EXPECT_EXCEPTION_MSG(
+      lc.unsweetenExpression(lc.readExpr("\\x y p.(not(x.f), y.f ++ \"a\", " + sels.str() + "if true then x else y)")),
+      std::exception,
+      "Cannot unify types"
+    );
+
+    ExprPtr e = lc.unsweetenExpression(lc.readExpr("\\x y p.(x.f, y.f, " + sels.str() + "if true then x else y)"));
+    const Func* fty = is<Func>(e->type()->monoType());
+    EXPECT_TRUE(fty != nullptr);
+    const Record* rty = is<Record>(fty->result());
+    EXPECT_TRUE(rty != nullptr && rty->members().size() == 19);
+    EXPECT_TRUE(*rty->members()[0].type == *rty->members()[1].type);
+  }
+
+  // the same, where the two selections are in different members and the records are made
+  // equal between them, and at the end of a chain of selections
+  {
+    std::ostringstream sels;
+    for (size_t i = 0; i < 16; ++i) {
+      sels << ", p.a" << i;
+    }
+    EXPECT_EXCEPTION_MSG(
+      lc.unsweetenExpression(lc.readExpr("\\x y p.(not(y.f.g.h.i.j.k.l), (if true then x else y, x.f.g.h.i.j.k.l ++ \"a\"" + sels.str() + "))")),
+      std::exception,
+      "[char] != bool"
+    );
+    EXPECT_EXCEPTION_MSG(
+      lc.unsweetenExpression(lc.readExpr("\\x y p.((not(y.f), (if true then x else y, x.f ++ \"a\"" + sels.str() + ")) :: int)")),
+      std::exception,
+      "[char] != bool"
+    );
+
+    // a field that is written is not the same constraint as that field read, though the
+    // one was made out of the other
+    ExprPtr e = lc.unsweetenExpression(lc.readExpr("\\p v q.(not(q.x), (let u = (p.a0" + sels.str() + ") in q).x <- v, v ++ \"a\")"));
+    EXPECT_TRUE(e->type()->constraints().size() >= 2);
+  }
+
+  // an error in one place is reported there, though the types of the variables in scope
+  // are looked at on the way to it
+  EXPECT_EXCEPTION_MSG(
+    lc.unsweetenExpression(lc.readExpr("\\x3 x1.((if true then x3 else (2, x3)), x1.g, not(3))")),
+    std::exception,
+    "bool != int"
+  );
+
+  // and where one stays unresolved, it is still the reason given
+  {
+    std::ostringstream fn;
+    fn << "(\\x.x.f0";
+    for (size_t i = 1; i < 40; ++i) {
+      fn << "+x.f" << i;
+    }
+    fn << ")({f0=1L})";
+    EXPECT_EXCEPTION_MSG(lc.compileFn<long()>(fn.str()), std::exception, "unresolved type constraint");
+  }
+}
+
+// A type is substituted as its variables are bound, one after another, and the unifier of
+// an inference over a whole expression keeps a record of the variables that have stopped
+// standing for themselves.
+TEST(TypeInf, VariablesThatStopStandingForThemselvesAreOnRecord) {
+  hobbes::cc lc;
+  MonoTypeUnifier u(lc.typeEnv());
+
+  MonoTypePtr a = tvar("sfa"), b = tvar("sfb"), c = tvar("sfc"), d = tvar("sfd");
+  MonoTypePtr ab = functy(list(a), b);
+
+  EXPECT_TRUE(*u.substitute(ab) == *ab);
+
+  // (a variable of another type is bound: this one is as it was)
+  u.unify(c, primty("int"));
+  EXPECT_TRUE(*u.substitute(ab) == *ab);
+  EXPECT_TRUE(*u.substitute(arrayty(c)) == *arrayty(primty("int")));
+
+  // one of its own is bound, to a type with a variable in it
+  u.unify(a, arrayty(d));
+  EXPECT_TRUE(*u.substitute(ab) == *functy(list(arrayty(d)), b));
+
+  // and then that one is, and the other is made equal to a third
+  u.unify(d, primty("long"));
+  EXPECT_TRUE(*u.substitute(ab) == *functy(list(arrayty(primty("long"))), b));
+  u.unify(b, tvar("sfe"));
+  u.unify(tvar("sfe"), primty("bool"));
+  EXPECT_TRUE(*u.substitute(ab) == *functy(list(arrayty(primty("long"))), primty("bool")));
+
+  // the variables that stopped standing for themselves are on record only for an inference
+  // over a whole expression
+  EXPECT_EQ(u.rebindings(), size_t(0));
+  MonoTypeUnifier w(lc.typeEnv());
+  w.forWholeExpression();
+  w.unify(tvar("sfx"), tvar("sfy"));
+  EXPECT_EQ(w.rebindings(), size_t(1));
+  w.unify(tvar("sfx"), primty("int"));
+  EXPECT_EQ(w.rebindings(), size_t(2));
+  w.unify(tvar("sfy"), primty("int"));
+  EXPECT_EQ(w.rebindings(), size_t(2));
+}
+
 // The type memo is process-wide, and compacting it frees every type that only
 // the memo still holds. Type inference holds plain pointers and references
 // into types it has not (yet) taken a reference to, so a compaction from

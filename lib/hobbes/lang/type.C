@@ -92,10 +92,36 @@ str::seq showNoSimpl(const Constraints& cs) {
 }
 
 // type environments
-TEnv::TEnv(const TEnvPtr& parent) : parent(parent), dbgCstRefine(false) {
+static std::atomic<uint64_t> tenvIdCtr(1);
+static std::atomic<uint64_t> rootEnvChangeCtr(1);
+static std::atomic<uint64_t> localEnvChangeCtr(1);
+
+uint64_t rootEnvChanges()  { return rootEnvChangeCtr.load(); }
+uint64_t localEnvChanges() { return localEnvChangeCtr.load(); }
+
+TEnv::TEnv(const TEnvPtr& parent) : uid(tenvIdCtr++), parent(parent), dbgCstRefine(false) {
 }
 
-TEnv::TEnv() :  unquals(new UnqualifierSet()), dbgCstRefine(false)  {
+TEnv::TEnv() : uid(tenvIdCtr++), unquals(new UnqualifierSet()), dbgCstRefine(false)  {
+}
+
+void TEnv::changed() {
+  ++this->binds;
+  if (this->parent) {
+    ++localEnvChangeCtr;
+  } else {
+    ++rootEnvChangeCtr;
+  }
+}
+
+void TEnv::ownTypes(MonoTypes* out) const {
+  for (const auto& b : this->ptenv) {
+    const QualTypePtr& qt = b.second->qualtype();
+    out->push_back(qt->monoType());
+    for (const auto& c : qt->constraints()) {
+      out->insert(out->end(), c->arguments().begin(), c->arguments().end());
+    }
+  }
 }
 bool TEnv::debugConstraintRefine() const { return this->dbgCstRefine || (parent && parent->debugConstraintRefine()); }
 void TEnv::debugConstraintRefine(bool f) { this->dbgCstRefine = f; }
@@ -113,6 +139,7 @@ void TEnv::bind(const std::string& vname, const PolyTypePtr& pt) {
     throw std::runtime_error("Variable already defined: " + writtenVarName(vname));
   } else {
     this->ptenv[vname] = pt;
+    changed();
   }
 }
 
@@ -128,6 +155,7 @@ void TEnv::unbind(const std::string& vname) {
   auto b = this->ptenv.find(vname);
   if (b != this->ptenv.end()) {
     this->ptenv.erase(b);
+    changed();
   }
 }
 
@@ -179,6 +207,7 @@ void TEnv::bind(const std::string& predName, const UnqualifierPtr& uq) {
     }
 
     this->unquals->add(predName, uq);
+    changed();
   }
 }
 

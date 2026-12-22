@@ -198,6 +198,11 @@ size_t forgetInstancesUsing(const TEnvPtr&, const std::set<std::string>&);
 // defining an instance does): the answers may have come from a failure that was not one
 void forgetClassResolutions();
 
+// identifies what the classes can answer from on this thread (it is different whenever an
+// instance has been added or taken away, or the types assumed to have one are not the same)
+using ClassKnowledge = std::pair<uint64_t, uint64_t>;
+ClassKnowledge classResolutionKnowledge();
+
 // utilities for testing satisfiability of arbitrary class constraints
 bool isClassSatisfied(const TEnvPtr&, const std::string&, const MonoTypes&, Definitions*);
 bool isClassSatisfiable(const TEnvPtr&, const std::string&, const MonoTypes&, Definitions*);

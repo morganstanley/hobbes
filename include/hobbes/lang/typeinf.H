@@ -6,6 +6,7 @@
 #include <hobbes/lang/expr.H>
 #include <hobbes/util/unionfind.H>
 #include <cstddef>
+#include <unordered_map>
 #include <map>
 #include <memory>
 #include <set>
@@ -125,7 +126,62 @@ public:
 
   // represent this unification set as a type substitution
   MonoTypeSubst substitution();
+
+  // a number that no other unifier has (a copy is another unifier)
+  uint64_t id() const { return this->uid; }
+
+  // Is this the unifier of an inference over a whole expression?  Refining constraints
+  // with one that is remembers what came of it, for the next node of the expression that
+  // has the same constraints (see refine, in typeinf.C). That is not worth the keeping for
+  // a unifier that tries one thing and is thrown away (and a copy is not one of these).
+  void forWholeExpression() { this->wholeExpression = true; }
+  bool isForWholeExpression() const { return this->wholeExpression; }
+
+  // A number for what this unifier knows of the types of the local variables in scope in a
+  // type environment (0 if it has none): it is the same when asked again of the same scope
+  // only if none of the type variables in those types has stopped standing for itself, and
+  // the same variables are in scope.
+  uint64_t localTypesKnown(const TEnvPtr&);
+
+  // The type variables that have stopped standing for themselves, in the order that they
+  // did: each was given a type or made equal to another variable that stands for both now.
+  // A type that was substituted before then, with that variable in it, would be substituted
+  // differently now, and no other type would be. (But an entry that is not a type variable
+  // is a type made equal to one written differently: any type with that in it would be substituted
+  // differently. And a null entry says that any type at all might be.)
+  size_t rebindings() const { return this->rebound.size(); }
+  const MonoTypePtr& rebinding(size_t i) const { return this->rebound[i]; }
 private:
+  uint64_t uid;
+  bool     wholeExpression = false;
+
+  std::vector<MonoTypePtr> rebound;
+
+  // (for localTypesKnown: each scope asked about with how many times it had been bound in
+  // and a count of what has been learned about its variables' types, the scopes that each
+  // type variable in those types matters to, how much of 'rebound' has been taken account
+  // of, and the last answer with what it was an answer to)
+  struct LocalTypesWatched {
+    struct Scope {
+      uint64_t binds   = 0;
+      uint64_t learned = 0;
+    };
+    std::unordered_map<uint64_t, Scope> scopes;
+    std::unordered_map<const MonoType*, std::vector<uint64_t>> tvars;
+    size_t   rebindingsSeen = 0;
+    uint64_t changes        = 1;
+
+    uint64_t tenv       = 0;
+    uint64_t envChanges = 0;
+    uint64_t atChanges  = 0;
+    uint64_t known      = 0;
+
+    // (a type of theirs could not be substituted: nothing is known from here on)
+    bool     unknown    = false;
+  };
+  LocalTypesWatched localTypes;
+  void watchLocalType(uint64_t scope, const MonoTypePtr&);
+
   TEnvPtr tenv;
   size_t bcount;
 
