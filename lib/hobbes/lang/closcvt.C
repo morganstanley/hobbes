@@ -1,4 +1,5 @@
 
+#include <hobbes/lang/closcvt.H>
 #include <hobbes/lang/type.H>
 #include <hobbes/lang/expr.H>
 #include <hobbes/util/array.H>
@@ -163,7 +164,17 @@ ExprPtr closureConvert(const TEnvPtr& rootTEnv, const ExprPtr& e) {
 }
 
 ExprPtr closureConvert(const TEnvPtr& rootTEnv, const std::string& vn, const ExprPtr& e) {
-  TEnvPtr rectenv = bindFrame(rootTEnv, vn, tgen(0));
+  return closureConvert(rootTEnv, rootTEnv, vn, e);
+}
+
+// A variable is left out of a closure only if it is global, which is to say
+// bound in 'rootTEnv' or above it (or bound nowhere, to be reported by type
+// inference). The frames between 'localTEnv' and 'rootTEnv' hold variables
+// that are local to the function that 'e' is the body of (its arguments):
+// a nested function that uses one has to capture it, as it would a variable
+// bound inside 'e'.
+ExprPtr closureConvert(const TEnvPtr& rootTEnv, const TEnvPtr& localTEnv, const std::string& vn, const ExprPtr& e) {
+  TEnvPtr rectenv = bindFrame(localTEnv, vn, tgen(0));
   return switchOf(e, ClosureConvertF(rectenv, set(rootTEnv, rectenv)));
 }
 

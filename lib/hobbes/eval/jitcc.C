@@ -1348,6 +1348,28 @@ void* jitcc::memalloc(size_t sz, size_t asz) {
   return result;
 }
 
+// A local variable is a value of the function that bound it (an argument, or
+// the result of an instruction), and means nothing in another function. A
+// nested function is given the variables of the function around it through its
+// closure, so it should never look one up. If one does, say so: the code
+// generator would otherwise be handed a function that uses a value from
+// outside of itself, which it crashes on.
+static llvm::Value* localValue(const std::string& vn, llvm::Value* v, llvm::BasicBlock* at) {
+  const llvm::Function* owner = nullptr;
+  if (const auto* a = llvm::dyn_cast<llvm::Argument>(v)) {
+    owner = a->getParent();
+  } else if (const auto* i = llvm::dyn_cast<llvm::Instruction>(v)) {
+    owner = i->getParent() != nullptr ? i->getParent()->getParent() : nullptr;
+  } else {
+    return v;
+  }
+
+  if (at != nullptr && owner != nullptr && at->getParent() != nullptr && owner != at->getParent()) {
+    throw std::runtime_error("Internal compiler error, the local variable '" + writtenVarName(vn) + "' is used in a function that did not capture it");
+  }
+  return v;
+}
+
 llvm::Value* jitcc::lookupVar(const std::string& vn, const MonoTypePtr& vty) {
   // all units are the same
   if (isUnit(vty)) {
@@ -1359,7 +1381,7 @@ llvm::Value* jitcc::lookupVar(const std::string& vn, const MonoTypePtr& vty) {
   if (!this->ignoreLocalScope) {
     if (auto* fn =
             withContext([&](auto&) { return this->vtenv->getOrCreateDecl(vn, *this->module()); })) {
-      return fn;
+      return withContext([&](auto&) { return localValue(vn, fn, this->builder()->GetInsertBlock()); });
     }
   }
 #else
@@ -1368,7 +1390,7 @@ llvm::Value* jitcc::lookupVar(const std::string& vn, const MonoTypePtr& vty) {
       const VarBindings& vbs = this->vtenv[this->vtenv.size() - (i + 1)];
       auto vb = vbs.find(vn);
       if (vb != vbs.end()) {
-        return maybeRefGlobalV(vb->second);
+        return localValue(vn, maybeRefGlobalV(vb->second), this->builder()->GetInsertBlock());
       }
     }
   }

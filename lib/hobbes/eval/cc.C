@@ -295,13 +295,31 @@ bool cc::hasValueBinding(const std::string& vname) {
 // and we need to accumulate the "big set" of definitions before compiling them in one
 // big mutually-recursive set.
 //
+
+// The scope to closure-convert an expression in, that is typed in 'te' by a
+// compiler whose globals are in 'root'
+//
+// A function compiled with arguments (cc::unsafeCompileFn) types its body in a
+// frame on top of the globals, that binds the arguments. They are local
+// variables: a function nested in the body that uses one must capture it. When
+// closure conversion saw the globals alone, it took an argument for a global
+// (a name bound nowhere is left to type inference to report) and left the
+// nested function open, to be compiled as a function of its own that read an
+// argument of the function around it, which is no value in it at all.
+static TEnvPtr closureScope(const TEnvPtr& te, const TEnvPtr& root) {
+  for (TEnvPtr t = te; t; t = t->parentTypeEnv()) {
+    if (t == root) { return te; }
+  }
+  return root; // (not a scope of this compiler's globals, as before)
+}
+
 ExprPtr cc::unsweetenExpression(const TEnvPtr& te, const std::string& vname, const ExprPtr& e) {
   hlock _;
   Definitions ds;
 
   ExprPtr result;
   try {
-    result = macroExpand(unqualifyTypes(te, validateType(te, vname, closureConvert(this->tenv, vname, hideLocalNames(e)), &ds), &ds));
+    result = macroExpand(unqualifyTypes(te, validateType(te, vname, closureConvert(this->tenv, closureScope(te, this->tenv), vname, hideLocalNames(e)), &ds), &ds));
   } catch (std::exception& ex) {
     // the residual definitions are half-resolved and the drain will usually
     // fail on them too; that failure must not replace the one being reported
