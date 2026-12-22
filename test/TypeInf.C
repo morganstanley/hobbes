@@ -4108,6 +4108,66 @@ TEST(TypeInf, InstanceWhoseMembersFailToTypeCheckIsWithdrawn) {
   EXPECT_EQ(lc.compileFn<int()>("wdk :: int")(), 7);
 }
 
+// The inference budget is shared with the inferences nested in one, and with it running out
+// there the error passes through code that takes a failure for an answer. Two places where it
+// used to be taken for one:
+//  * an instance being made while an expression is inferred (a class with a functional
+//    dependency makes its instances then): the instance stayed in the class with its members
+//    typed halfway, and the next use of it crashed;
+//  * an instance being made after the expression is inferred, where its generator "did not
+//    apply" and a more general instance was quietly used in its place.
+TEST(TypeInf, InferenceBudgetSpentMakingAnInstanceIsNotAnAnswer) {
+  // (as in the test above: about a second of inference at 500, out of work at 900)
+  auto sums = [](size_t n) {
+    std::ostringstream ss;
+    ss << "(\\x.(\\a b c d.a)(";
+    for (size_t k = 0; k < 2; ++k) {
+      ss << "x";
+      for (size_t i = 1; i < n; ++i) {
+        ss << "+x";
+      }
+      ss << ", ";
+    }
+    ss << "x, x))(1L)";
+    return ss.str();
+  };
+
+  {
+    hobbes::cc lc;
+    compile(&lc, lc.readModule(
+      "class WbF a b | a -> b where\n"
+      "  wbfv :: a -> b\n"
+      "instance WbF int long where\n"
+      "  wbfv x = 1L\n"
+      "instance WbF [a] long where\n"
+      "  wbfv = let n = " + sums(900) + " in \\x.n\n"
+    ));
+    for (size_t i = 0; i < 2; ++i) {
+      EXPECT_EXCEPTION_MSG(lc.compileFn<long()>("wbfv([1])"), std::exception, "Type inference refines more than");
+    }
+    EXPECT_EQ(lc.compileFn<long()>("wbfv(1)")(), 1L);
+    EXPECT_TRUE(!lc.compileFn<bool()>("\"a\" === \"b\"")());
+  }
+
+  {
+    hobbes::cc lc;
+    compile(&lc, lc.readModule(
+      "class WbInner a where\n"
+      "  wbinner :: long\n"
+      "instance WbInner [a] where\n"
+      "  wbinner = " + sums(900) + "\n"
+      "class WbOuter a where\n"
+      "  wbouter :: a -> int\n"
+      "instance (WbInner [a]) => WbOuter [a] where\n"
+      "  wbouter x = 1\n"
+      "instance WbOuter a where\n"
+      "  wbouter x = 2\n"
+    ));
+    EXPECT_EXCEPTION_MSG(lc.compileFn<int()>("wbouter([1])"), std::exception, "Type inference refines more than");
+    EXPECT_EQ(lc.compileFn<int()>("wbouter(1)")(), 2);
+  }
+}
+
 // The type memo is process-wide, and compacting it frees every type that only
 // the memo still holds. Type inference holds plain pointers and references
 // into types it has not (yet) taken a reference to, so a compaction from

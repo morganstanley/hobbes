@@ -761,9 +761,6 @@ public:
   }
   inferenceWorkBudget(const inferenceWorkBudget&) = delete;
   inferenceWorkBudget& operator=(const inferenceWorkBudget&) = delete;
-
-  // is this the inference that the budget was made for?  (and not one nested in it)
-  bool isOutermost() const { return this->outermost; }
 private:
   InferenceWork work;
   bool          outermost;
@@ -785,7 +782,10 @@ void abandonInferenceWork(AbandonedThreadWork* was) {
 // "no" if finding out throws, and remembers that; an instance generator gives up
 // on the instance and leaves the definitions it had started). So
 //  * the error is a type of its own, which those places let through as they do
-//    the limit on instance resolution;
+//    the limit on instance resolution -- and it stays that type out of the
+//    outermost inference too, since an instance that an expression needs may be
+//    made after the expression is inferred (with an inference of its own, beneath
+//    the same kind of code);
 //  * once the budget has run out it stays that way, and whoever refines for
 //    inference asks afterwards whether it did -- in case some place did take the
 //    error for an answer;
@@ -1479,14 +1479,14 @@ ExprPtr validateType(const TEnvPtr& tenv, const ExprPtr& e, Definitions* ds) {
     checkHiddenTypeScopes(e, opened);
     unqualifyLocalUses(localUses);
     return e;
-  } catch (annotated_error&) {
-    throw;
   } catch (inference_work_error& ex) {
-    // (a nested inference lets it through as it is, for the places above it that tell it by its type)
-    if (!work.isOutermost()) {
+    // (it stays the error that it is, for the places above that tell it by its type)
+    if (ex.placed()) {
       throw;
     }
-    throw annotated_error(*e, ex.what());
+    throw inference_work_error(*e, ex.message());
+  } catch (annotated_error&) {
+    throw;
   } catch (std::exception& ex) {
     throw annotated_error(*e, ex.what());
   }
@@ -1509,14 +1509,14 @@ ExprPtr validateType(const TEnvPtr& tenv, const std::string& vname, const ExprPt
     checkHiddenTypeScopes(result, opened);
     unqualifyLocalUses(localUses);
     return result;
-  } catch (annotated_error&) {
-    throw;
   } catch (inference_work_error& ex) {
-    // (a nested inference lets it through as it is, for the places above it that tell it by its type)
-    if (!work.isOutermost()) {
+    // (it stays the error that it is, for the places above that tell it by its type)
+    if (ex.placed()) {
       throw;
     }
-    throw annotated_error(*e, ex.what());
+    throw inference_work_error(*e, ex.message());
+  } catch (annotated_error&) {
+    throw;
   } catch (std::exception& ex) {
     throw annotated_error(*e, ex.what());
   }
