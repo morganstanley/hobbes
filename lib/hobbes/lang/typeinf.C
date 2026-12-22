@@ -437,12 +437,16 @@ struct substituteInto : public switchTyFn {
   UTypeRec&        uty;
   substituteInto(MonoTypeUnifier* s, UTypeRec& uty) : s(s), uty(uty) { }
 
-  MonoTypePtr with(const TVar*) const override {
-    // the variable is the type being substituted (see substitute(), which is all that
-    // makes one of these): what it is bound to is found by that type as it is, where
-    // finding it by name would intern the name over again, for every variable of every
-    // constraint that inference refines
-    return this->s->binding(this->uty.ty);
+  MonoTypePtr with(const TVar* v) const override {
+    // the variable is nearly always the type being substituted (see substitute(), which
+    // is all that makes one of these): what it is bound to is then found by that type as
+    // it is, where finding it by name would intern the name over again, for every variable
+    // of every constraint that inference refines. It is not where the type substituted is
+    // a type abstraction, whose body is gone into with this same function.
+    if (v == this->uty.ty.get()) {
+      return this->s->binding(this->uty.ty);
+    }
+    return this->s->binding(v->name());
   }
 
   MonoTypePtr with(const TApp* v) const override {

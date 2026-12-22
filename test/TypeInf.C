@@ -66,6 +66,17 @@ TEST(TypeInf, BindingOfAVariableIsTheBindingOfItsName) {
 
   EXPECT_TRUE(*u.binding(tvar("a")) == *arrayty(primty("int")));
   EXPECT_TRUE(*substitute(&u, tuplety(list(tvar("a"), tvar("free")))) == *tuplety(list(arrayty(primty("int")), tvar("free"))));
+
+  // a type abstraction is substituted into as it stands, and its body is the variables
+  // that it is written with: not the abstraction over again
+  MonoTypeUnifier w(std::make_shared<TEnv>());
+  MonoTypePtr fn = tabs(str::strings("x"), tvar("tb"));
+  mgu(tvar("ta"), fn, &w);
+  EXPECT_TRUE(*substitute(&w, tvar("ta")) == *fn);
+  mgu(tvar("tb"), primty("int"), &w);
+  EXPECT_TRUE(*substitute(&w, tvar("ta")) == *tabs(str::strings("x"), primty("int")));
+  mgu(tvar("tc"), primty("int"), &w);
+  EXPECT_TRUE(*substitute(&w, arrayty(tvar("ta"))) == *arrayty(tabs(str::strings("x"), primty("int"))));
 }
 
 TEST(TypeInf, UnificationPreservesDecodedLayoutAttributes) {
