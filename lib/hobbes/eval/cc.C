@@ -934,6 +934,18 @@ void* cc::unsafeCompileFn(const MonoTypePtr& retTy, const str::seq& tnames, cons
   return code;
 }
 
+std::string cc::verifyCodeForFn(const str::seq& tnames, const MonoTypes& argTys, const ExprPtr& e) {
+  hlock _;
+  if (tnames.size() != argTys.size()) {
+    throw annotated_error(*e, "Function parameter name list and parameter type list have inconsistent lengths.");
+  }
+
+  // (as cc::unsafeCompileFn prepares the body of a function)
+  str::seq names = tnames;
+  ExprPtr  body  = hideLocalNames(e, &names);
+  return this->jit->verifyCodeForFn(names, argTys, unsweetenExpression(allocTEnvFrame(names, argTys, this->tenv), body));
+}
+
 void* cc::unsafeCompileFn(const MonoTypePtr& fnTy, const str::seq& names, const ExprPtr& exp) {
   if (const Func* fty = is<Func>(fnTy)) {
     return unsafeCompileFn(fty->result(), names, fty->parameters(), exp);

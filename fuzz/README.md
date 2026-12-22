@@ -9,7 +9,7 @@ harness here:
 | `fuzz-type-decode`   | binary type descriptions (`hobbes::decode`, used by the RPC layer on peer-supplied bytes) |
 | `fuzz-fregion-reader`| structured data file images (`hobbes::fregion::reader`: header, page table, environment records) |
 | `fuzz-parse-expr`    | source text through the lexer/LALR parser (`cc::readExpr`; parse only, nothing is evaluated) |
-| `fuzz-typecheck-expr`| source text on through type inference, constraint resolution, match compilation and lowering to LLVM IR (`cc::verifyCodeForExpr`; nothing is evaluated, and no machine code is made) |
+| `fuzz-typecheck-expr`| source text on through type inference, constraint resolution, match compilation and lowering to LLVM IR (`cc::verifyCodeForExpr`, or `cc::verifyCodeForFn` for an input that uses one of the function arguments the harness offers; nothing is evaluated, and no machine code is made) |
 | `fuzz-hog-session`   | `hog`'s live transaction stream (`storage::Transaction`, read by the JIT-compiled `HStoreRead` instances in `bin/hog/boot/read.hob`) |
 
 For all of them, throwing an exception on malformed input is the expected
@@ -173,6 +173,16 @@ Notes per harness:
   rejected before it gets that far -- about a quarter of a grown corpus
   type checks -- so in a campaign the back end is a smaller share than
   that, but it is a share spent on code this project does not own.
+
+  An expression compiled as the body of a function with arguments
+  (`compileFn` with argument names) has local variables that no source text
+  can bind, so the harness offers a few: `x`, `y`, `d`, `s`, `xs`, `p`, `r`
+  and `v`, of the types listed in `fnArgs` in the harness. An input that uses
+  one of them as a free variable is compiled as the body of a function of all
+  of them (`cc::verifyCodeForFn`); any other input is compiled alone, as it
+  would compile to the same thing either way. The seeds that
+  `extract-seeds.py` takes from the test suite's `compileFn` calls with
+  arguments reach the type checker this way where the argument's type agrees.
 
   Type checking is not linear in the input the way parsing is, and a fuzzer
   chasing coverage finds the expensive corners (large matches, regexes that

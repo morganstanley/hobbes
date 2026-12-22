@@ -161,6 +161,41 @@ TEST(Codegen, VerifyCodeForExpr) {
   EXPECT_EQ(vc.compileFn<int()>("let f = (\\x.if (x > 0) then x else 0) in f(3)")(), 3);
 }
 
+// verifyCodeForFn does the same for the body of a function with arguments, as compileFn
+// compiles one (the type-checker fuzzer runs it on an input that uses one of the arguments
+// that it offers)
+TEST(Codegen, VerifyCodeForFn) {
+  cc vc;
+  str::seq  names = {"x", "y", "s"};
+  MonoTypes tys   = {vc.readMonoType("int"), vc.readMonoType("short"), vc.readMonoType("[char]")};
+
+  const char* exprs[] = {
+    "x + 1",
+    "s2i(y) + size(s)",
+    "apply(\\v.v+x, 1)",                   // an argument captured by a closure
+    "sum(mapC(\\v.v+x+s2i(y), [1,2,3]))",
+    "apply(\\q.apply(\\r.q+r+x+size(s), 1), 2)",
+    "match x s with | 1 \"a\" -> y | _ _ -> 0S",
+    "(\\x.x+1)(2)",                        // and one hidden by a variable of the body
+    "42",
+  };
+  for (const char* e : exprs) {
+    ExprPtr x = vc.readExpr(e);
+    EXPECT_EQ(vc.verifyCodeForFn(names, tys, x), std::string()); // (and leave any residual definitions behind before counting)
+    size_t before = vc.module()->size();
+    EXPECT_EQ(vc.verifyCodeForFn(names, tys, x), std::string());
+    EXPECT_TRUE(vc.module()->size() <= before + 1);
+  }
+
+  // an expression that does not type check throws as it would from compileFn
+  EXPECT_EXCEPTION(vc.verifyCodeForFn(names, tys, vc.readExpr("x + s")));
+  EXPECT_EXCEPTION(vc.verifyCodeForFn(names, tys, vc.readExpr("(\\f.f(x))(\\z.3)")));
+  EXPECT_EXCEPTION(vc.verifyCodeForFn(names, MonoTypes(), vc.readExpr("x")));
+
+  // and the compiler still works afterwards
+  EXPECT_EQ(vc.compileFn<int(int)>("x", "apply(\\v.v+x, 1)")(41), 42);
+}
+
 // Translating a type to LLVM recurs into the types it holds and into what its
 // type-level applications reduce to. A type built (or decoded from an untrusted
 // description) to nest without bound, or an application that reduces to

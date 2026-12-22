@@ -148,6 +148,9 @@ public:
   // (returns the verifier's complaints, empty if the IR is well-formed)
   std::string verifyCodeForExpr(const ExprPtr&);
 
+  // the same, for the body of a function of the named arguments
+  std::string verifyCodeForFn(const str::seq& names, const MonoTypes& tys, const ExprPtr& exp);
+
   // inline all global definitions within an expression
   ExprPtr inlineGlobals(const ExprPtr&);
 
