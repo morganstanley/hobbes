@@ -1124,6 +1124,15 @@ interchange format for data from arbitrary sources.
   segment's header, indices and per-page byte counts. An out-of-bounds read
   or write, an unbounded allocation, or a loop that does not terminate,
   triggered by a corrupt or crafted file or segment, is a defect — report it.
+* A stored array's length is held to what the file has behind it (for a
+  ``darray``, to its stored capacity, and that to the file). An array whose
+  elements take no storage (such as ``[()]``) has nothing behind its length, so
+  a file opened for reading may give such an array at most as many elements
+  as the file has bytes, and a longer one is refused when it is loaded,
+  including one that an earlier version wrote and read back. A file open for
+  writing is not held to this. A ``carray``'s stored count is held to the
+  capacity in its type, and that capacity, like a fixed-length array's
+  length, is not bounded by the file.
 
 A type description can hold an expression (a type-level expression, as the
 type of a file reference names its file), and a decoded description is

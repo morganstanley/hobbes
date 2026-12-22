@@ -178,8 +178,8 @@ char* dbloadv(long db, long offset, long sz) {
   return reinterpret_cast<char*>(reinterpret_cast<reader*>(db)->unsafeLoad(offset, sz));
 }
 
-char* dbloaddarr(long db, long offset) {
-  return reinterpret_cast<char*>(reinterpret_cast<reader*>(db)->unsafeLoadDArray(offset));
+char* dbloaddarr(long db, long offset, long esz) {
+  return reinterpret_cast<char*>(reinterpret_cast<reader*>(db)->unsafeLoadDArray(offset, esz));
 }
 
 // (a StoreErrors is in scope while a value is being stored, and then this loads an array to write it into)
@@ -313,7 +313,7 @@ struct dbloadF : public op {
         llvm::Function* f = c->lookupFunction(".dbloaddarr");
         if (!f) { throw std::runtime_error("Expected 'dbloaddarr' function as call"); }
 
-        return c->builder()->CreateBitCast(fncall(c->builder(), f, f->getFunctionType(), list<llvm::Value*>(db, off)), toLLVM(rty, true));
+        return c->builder()->CreateBitCast(fncall(c->builder(), f, f->getFunctionType(), list<llvm::Value*>(db, off, cvalue(static_cast<long>(storedDArrayElemSize(rty))))), toLLVM(rty, true));
       } else if (const Array* t = storedAsArray(rty)) {
         llvm::Function* f = c->lookupFunction(".dbloadarr");
         if (!f) { throw std::runtime_error("Expected 'dbloadarr' function as call"); }
@@ -367,7 +367,7 @@ struct dbloadPF : public op {
         llvm::Function* f = c->lookupFunction(".dbloaddarr");
         if (!f) { throw std::runtime_error("Expected 'dbloaddarr' function as call"); }
 
-        return c->builder()->CreateBitCast(fncall(c->builder(), f, f->getFunctionType(), list<llvm::Value*>(db, off)), toLLVM(rty, true));
+        return c->builder()->CreateBitCast(fncall(c->builder(), f, f->getFunctionType(), list<llvm::Value*>(db, off, cvalue(static_cast<long>(storedDArrayElemSize(rty))))), toLLVM(rty, true));
       } else if (const Array* a = storedAsArray(rty)) {
         llvm::Function* f = c->lookupFunction(".dbloadarr");
         if (!f) { throw std::runtime_error("Expected 'dbloadarr' function as call"); }
@@ -644,7 +644,12 @@ struct dballocArrPF : public op {
 
 // get the allocated capacity of a stored array
 long dbdarrcapacity(long db, long elemsz, long arrref) {
-  return (reinterpret_cast<reader*>(db)->unsafeDArrayCapacity(arrref) - 16) / elemsz;
+  // (the capacity is stored, and counts its own word and the array's length)
+  uint64_t cap = reinterpret_cast<reader*>(db)->unsafeDArrayCapacity(arrref);
+  if (cap < 16) {
+    throw std::runtime_error("stored array at offset " + str::from(arrref) + " has a capacity of " + str::from(cap) + " bytes, too small to hold its length");
+  }
+  return (elemsz <= 0) ? 0 : static_cast<long>((cap - 16) / static_cast<uint64_t>(elemsz));
 }
 
 struct dbarrCapacityF : public op {

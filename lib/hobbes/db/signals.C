@@ -1,4 +1,5 @@
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <climits>
@@ -282,14 +283,21 @@ const array<FileWatchData>* fileWatchData() {
 void addFileSignal(long file, long off, long sz, uint8_t offType, ChangeSignal f) {
   FileWatch& fw = watcher()->fileWatch(reinterpret_cast<reader*>(file));
 
-  ByteRangeWatch& brw = fw.byteRangeWatches[off];
-
-  brw.offType = static_cast<BROffsetType>(offType);
-  if (brw.offType == BROffsetType::DArray) {
-    brw.mappedm = reinterpret_cast<const volatile size_t*>(reinterpret_cast<reader*>(file)->unsafeLoadDArray(off-sizeof(size_t)));
+  // (loaded before the watch is recorded: a load that is refused must not
+  //  leave a watch with nothing mapped for the next sweep to read through)
+  const auto ot = static_cast<BROffsetType>(offType);
+  const volatile size_t* mappedm = nullptr;
+  if (ot == BROffsetType::DArray) {
+    // only the array's length is read through this mapping (whoever is signalled loads the elements, with their size)
+    mappedm = reinterpret_cast<const volatile size_t*>(reinterpret_cast<reader*>(file)->unsafeLoadDArray(off-sizeof(size_t), 0));
   } else {
-    brw.mappedm = reinterpret_cast<const volatile size_t*>(reinterpret_cast<reader*>(file)->unsafeLoad(off, sz));
+    // (a word is read through this mapping whatever is watched, and an array's size is given as 0)
+    mappedm = reinterpret_cast<const volatile size_t*>(reinterpret_cast<reader*>(file)->unsafeLoad(off, std::max<size_t>(sz, sizeof(size_t))));
   }
+
+  ByteRangeWatch& brw = fw.byteRangeWatches[off];
+  brw.offType = ot;
+  brw.mappedm = mappedm;
   brw.fs.insert(f);
   brw.oldValue = *brw.mappedm;
 }

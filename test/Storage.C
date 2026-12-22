@@ -4646,6 +4646,200 @@ TEST(Storage, CorruptStoredLengthsAreRejected) {
   }
 }
 
+TEST(Storage, DArrayLengthIsBoundedByItsCapacity) {
+  // a 'darray' (every array in a file written before version 2) is stored as
+  // its capacity in bytes, then its length, then its elements. The capacity
+  // decides how much is mapped but the length is what a reader goes by, so a
+  // length that the capacity has no room for must be refused.
+  std::string fname = mkFName();
+  try {
+    MonoTypePtr ety = primty("long");
+    MonoTypePtr dty = darrayty(ety);
+    uint64_t    off = 0, roff = 0;
+    {
+      writer w(fname);
+      auto* xs = reinterpret_cast<array<long>*>(w.unsafeDefineDArray("xs", ety, 4));
+      xs->size = 3;
+      for (long i = 0; i < 4; ++i) { xs->data[i] = 101 + i; }
+      off = w.unsafeLookupOffset("xs", dty);
+
+      // and one that is only reached through a reference
+      auto* ys = reinterpret_cast<array<long>*>(w.unsafeStoreDArray(sizeof(long), 4));
+      ys->size = 4;
+      for (long i = 0; i < 4; ++i) { ys->data[i] = 201 + i; }
+      roff = w.unsafeOffsetOfVal(true, ys);
+      *reinterpret_cast<uint64_t*>(w.unsafeDefine("ys", fileRefTy(dty))) = roff;
+    }
+    const size_t capOff = off, lenOff = off + sizeof(uint64_t);
+    EXPECT_EQ(readWord(fname, capOff), uint64_t((2 + 4) * sizeof(uint64_t)));
+    EXPECT_EQ(readWord(fname, roff),   uint64_t((2 + 4) * sizeof(uint64_t)));
+
+    auto storedLength = [&]() {
+      reader r(fname);
+      return static_cast<long>(reinterpret_cast<array<long>*>(r.unsafeLookup("xs", dty))->size);
+    };
+    auto storedOffsetLength = [&]() {
+      reader r(fname);
+      return static_cast<long>(reinterpret_cast<array<long>*>(r.unsafeLoadStoredOffset(r.pushOffset(off, dty)))->size);
+    };
+
+    // as written, and filled to capacity, the array reads back
+    EXPECT_EQ(storedLength(), 3L);
+    EXPECT_EQ(storedOffsetLength(), 3L);
+    pokeWord(fname, lenOff, 4);
+    EXPECT_EQ(storedLength(), 4L);
+    EXPECT_EQ(storedOffsetLength(), 4L);
+
+    // one element more than was allocated
+    pokeWord(fname, lenOff, 5);
+    EXPECT_EXCEPTION(storedLength());
+    EXPECT_EXCEPTION(storedOffsetLength());
+
+    // a length whose product with the element size wraps
+    pokeWord(fname, lenOff, (uint64_t(1) << 61) + 1);
+    EXPECT_EXCEPTION(storedLength());
+    EXPECT_EXCEPTION(storedOffsetLength());
+
+    // a capacity with no room for the length at all
+    pokeWord(fname, lenOff, 0);
+    pokeWord(fname, capOff, sizeof(uint64_t));
+    EXPECT_EXCEPTION(storedLength());
+    EXPECT_EXCEPTION(storedOffsetLength());
+
+    // and the same through the loads that compiled code makes
+    pokeWord(fname, capOff, (2 + 4) * sizeof(uint64_t));
+    pokeWord(fname, lenOff, 4);
+
+    cc rc;
+    rc.define("f", "inputFile :: (LoadFile \"" + fname + "\" w) => w");
+    auto sumXs = rc.compileFn<long()>("sum(darr(f.xs))");
+    auto sumYs = rc.compileFn<long()>("sum(darr(load(f.ys)))");
+    EXPECT_EQ(sumXs(), 101L + 102L + 103L + 104L);
+    EXPECT_EQ(sumYs(), 201L + 202L + 203L + 204L);
+
+    pokeWord(fname, lenOff, 5);
+    pokeWord(fname, roff + sizeof(uint64_t), 5);
+    {
+      // (what 'load' of the reference calls, with the size of a long)
+      reader r(fname);
+      EXPECT_EXCEPTION(r.unsafeLoadDArray(roff, sizeof(long)));
+      EXPECT_EXCEPTION(r.unsafeLoad(dty, roff));
+    }
+#if !defined(__APPLE__)
+    // (on macOS an exception can't be thrown through compiled code)
+    // (compiled above, so that what is refused is the load)
+    EXPECT_EXCEPTION(sumXs());
+    EXPECT_EXCEPTION(sumYs());
+#endif
+
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
+}
+
+TEST(Storage, RecursiveArrayLengthIsChecked) {
+  // a top-level variable whose type is a recursive type over an array is
+  // stored as an array, so its stored length has to be checked against the
+  // file just as it is for a plain array (and as it is for the same type
+  // behind a file reference)
+  std::string fname = mkFName();
+  try {
+    MonoTypePtr aty = arrayty(primty("int"));
+    MonoTypePtr rty = Recursive::make("x", aty);
+
+    uint64_t xsLoc = 0;
+    {
+      hobbes::writer w(fname);
+      auto* xs = w.define<int>("xs", 3);
+      for (int i = 0; i < 3; ++i) { xs->data[i] = i + 1; }
+      xs->size = 3;
+      w.unmap(xs);
+      xsLoc = w.unsafeLookupOffset("xs", aty);
+    }
+
+    // as written, it reads back whichever way the array is declared
+    {
+      hobbes::reader r(fname);
+      auto* xs = reinterpret_cast<array<int>*>(r.unsafeLoadStoredOffset(r.pushOffset(xsLoc, rty)));
+      EXPECT_EQ(static_cast<long>(xs->size), 3L);
+      EXPECT_EQ(xs->data[2], 3);
+
+      // (a variable loaded as an array has no size of its own to report)
+      uint64_t o = 0; size_t sz = 1;
+      r.storedOffsetDetails(r.pushOffset(xsLoc, rty), &o, &sz);
+      EXPECT_EQ(o, xsLoc);
+      EXPECT_EQ(sz, size_t(0));
+
+      // elements that mention the recursive type itself can still be sized
+      r.pushOffset(xsLoc, Recursive::make("x", arrayty(tvar("x"))));
+    }
+
+    // a length that the file cannot hold is refused when the variable is
+    // loaded, before compiled code gets to use it as the bound of the array
+    pokeWord(fname, xsLoc, uint64_t(1) << 28);
+    {
+      hobbes::reader r(fname);
+      EXPECT_EXCEPTION(r.unsafeLoadStoredOffset(r.pushOffset(xsLoc, aty)));
+      EXPECT_EXCEPTION(r.unsafeLoadStoredOffset(r.pushOffset(xsLoc, rty)));
+      EXPECT_EXCEPTION(r.unsafeLoadStoredOffset(r.pushOffset(xsLoc, Recursive::make("y", rty))));
+    }
+
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
+}
+
+TEST(Storage, StoredCountOfSizelessElementsIsBounded) {
+  // an array of units has no data behind its length, so the length can't run
+  // past the end of the file -- but it is still how often every loop over the
+  // array turns, and a file says for itself what its elements are. A reader
+  // holds such a length to the size of the file.
+  std::string fname = mkFName();
+  try {
+    MonoTypePtr unit = primty("unit");
+    const uint64_t many = uint64_t(1) << 24;
+
+    // the writer itself loads back what it allocates, at whatever length
+    uint64_t off = 0, doff = 0;
+    {
+      writer w(fname);
+      w.unsafeDefineArray("marks", unit, 3);
+      w.unsafeDefineArray("many", unit, many);
+      EXPECT_TRUE(many > w.size());
+      EXPECT_EQ(*reinterpret_cast<uint64_t*>(w.unsafeLoadArray(w.unsafeLookupOffset("many", arrayty(unit)), 0)), many);
+
+      // (and the old kind of array, which keeps its length after its capacity)
+      auto* ds = reinterpret_cast<array<char>*>(w.unsafeDefineDArray("dmarks", unit, 3));
+      ds->size = 3;
+      doff = w.unsafeLookupOffset("dmarks", darrayty(unit));
+    }
+
+    {
+      reader r(fname);
+      off = r.unsafeLookupOffset("marks", arrayty(unit));
+      EXPECT_EQ(*reinterpret_cast<uint64_t*>(r.unsafeLoadArray(off, 0)), uint64_t(3));
+      EXPECT_EQ(*reinterpret_cast<uint64_t*>(r.unsafeLoadDArray(doff, 0)), uint64_t(3));
+    }
+
+    pokeWord(fname, off, uint64_t(1) << 60);
+    pokeWord(fname, doff + sizeof(uint64_t), uint64_t(1) << 60);
+    {
+      reader r(fname);
+      EXPECT_EXCEPTION(r.unsafeLoadArray(off, 0));
+      EXPECT_EXCEPTION(r.unsafeLoadDArray(doff, 0));
+    }
+
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
+}
+
 // while one of these is alive, this process can't grow a file past the size
 // that the given file has now (plus 'spare' bytes, if some are allowed) --
 // which is how a full disk looks to a writer that wants to allocate pages
