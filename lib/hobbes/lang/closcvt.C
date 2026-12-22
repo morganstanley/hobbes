@@ -2,6 +2,7 @@
 #include <hobbes/lang/closcvt.H>
 #include <hobbes/lang/type.H>
 #include <hobbes/lang/expr.H>
+#include <hobbes/lang/pat/dfa.H>
 #include <hobbes/util/array.H>
 
 namespace hobbes {
@@ -91,16 +92,45 @@ static bool hasRootBinding(const std::string& vn, const TEnvPtr& tenv, const TEn
 // that it uses (and those of the states that it calls) are made parameters of
 // it, and every call of it passes them. They are in scope at each call, which
 // is inside the match and so inside whatever bound them.
+//
+// (A table of the match that is interpreted is bound with the states, as
+// '.pm.gen.N': a function of its own parameters alone, called the same way.)
+//
+// The match compiler charges each variable that a state is passed to the
+// budget of its match, where it is written out as a parameter or as an
+// argument of a call (chargePassedVars in pat/dfa.C, which says why: states x
+// variables is a product that the size of the match does not bound). The ones
+// added here are written out the same way and are charged the same way. What
+// the match was charged for is not known here, so the budget is counted again
+// from what can be seen: every parameter of the states and every argument of a
+// call to one, those that the match compiler wrote and those added, at the
+// weight and up to the limit that it uses. That leaves out the cells of the
+// match's tables, which this adds nothing to. A match that needs nothing
+// added is not counted at all: the match compiler has charged all there is.
 static bool isMatchStateFn(const std::string& vn) {
-  return vn.compare(0, 7, ".patfs.") == 0;
+  return vn.compare(0, 7, ".patfs.") == 0 || vn.compare(0, 8, ".pm.gen.") == 0;
 }
+
+struct PassedVarBudget {
+  const LexicalAnnotation* la;
+  size_t                   charged = 0;
+
+  void charge(size_t vars) {
+    if (this->charged > maxMatchTableCells || vars > (maxMatchTableCells - this->charged) / matchPassedVarCells) {
+      throw annotated_error(*this->la, "match expression is too complex to compile (needs more than " + str::from(maxMatchTableCells) + " pattern table cells, counting the local variables that its shared states have to be passed; use fewer different variables in the results and guards of its rows, or split it into several smaller matches)");
+    }
+    this->charged += vars * matchPassedVarCells;
+  }
+};
 
 using LiftedVars = std::map<std::string, str::seq>;
 
 struct PassLiftedVarsF : public switchExprTyFn {
   const LiftedVars* lifted;
+  const VarSet*     states; // every state bound with them (a call to any is charged)
+  PassedVarBudget*  budget;
   bool*             escapes;
-  PassLiftedVarsF(const LiftedVars* lifted, bool* escapes) : lifted(lifted), escapes(escapes) { }
+  PassLiftedVarsF(const LiftedVars* lifted, const VarSet* states, PassedVarBudget* budget, bool* escapes) : lifted(lifted), states(states), budget(budget), escapes(escapes) { }
 
   ExprPtr with(const Var* v) const override {
     // (a use that is not a call can't be given the variables)
@@ -112,6 +142,9 @@ struct PassLiftedVarsF : public switchExprTyFn {
     Exprs args = switchOf(v->args(), *this);
     if (const Var* f = is<Var>(v->fn())) {
       auto lf = this->lifted->find(f->value());
+      if (this->states->count(f->value()) != 0) {
+        this->budget->charge(args.size() + (lf != this->lifted->end() ? lf->second.size() : 0));
+      }
       if (lf != this->lifted->end()) {
         for (const auto& vn : lf->second) {
           args.push_back(var(vn, v->la()));
@@ -124,15 +157,17 @@ struct PassLiftedVarsF : public switchExprTyFn {
 
   ExprPtr with(const LetRec* v) const override {
     // a match inside this one names its states as this one does
-    LiftedVars inner = *this->lifted;
+    LiftedVars inner       = *this->lifted;
+    VarSet     innerStates = *this->states;
     for (const auto& b : v->bindings()) {
       inner.erase(b.first);
+      innerStates.erase(b.first);
     }
     if (inner.empty()) {
       return ExprPtr(v->clone());
     }
 
-    PassLiftedVarsF innerF(&inner, this->escapes);
+    PassLiftedVarsF innerF(&inner, &innerStates, this->budget, this->escapes);
     LetRec::Bindings bs;
     for (const auto& b : v->bindings()) {
       bs.push_back(LetRec::Binding(b.first, switchOf(b.second, innerF)));
@@ -239,17 +274,27 @@ struct ClosureConvertF : public switchExprTyFn {
     for (size_t i = 0; i < sfs.size(); ++i) {
       idx[v->bindings()[i].first] = i;
     }
-    bool any = false;
-    for (bool changed = true; changed;) {
+    // (each variable that a state is given is a parameter of it and an
+    // argument of at least one call, which is refused here, before any of it
+    // is written, if that alone is more than a match may pass)
+    PassedVarBudget added{&v->la()};
+    bool            any = false;
+    for (const auto& sf : sfs) {
+      added.charge(2 * sf.locals.size());
+      any = any || !sf.locals.empty();
+    }
+    for (bool changed = any; changed;) {
       changed = false;
       for (auto& sf : sfs) {
         VarSet params = toSet(sf.f->varNames());
         for (const auto& c : sf.calls) {
           for (const auto& l : sfs[idx[c]].locals) {
-            if (params.count(l) == 0 && sf.locals.insert(l).second) { changed = true; }
+            if (params.count(l) == 0 && sf.locals.insert(l).second) {
+              added.charge(2);
+              changed = true;
+            }
           }
         }
-        any = any || !sf.locals.empty();
       }
     }
     if (!any) {
@@ -268,8 +313,9 @@ struct ClosureConvertF : public switchExprTyFn {
       }
     }
 
+    PassedVarBudget  budget{&v->la()};
     bool             escapes = false;
-    PassLiftedVarsF  passF(&lifted, &escapes);
+    PassLiftedVarsF  passF(&lifted, &names, &budget, &escapes);
     LetRec::Bindings bs;
     for (size_t i = 0; i < sfs.size(); ++i) {
       str::seq params = sfs[i].f->varNames();
@@ -277,6 +323,7 @@ struct ClosureConvertF : public switchExprTyFn {
       if (lf != lifted.end()) {
         params.insert(params.end(), lf->second.begin(), lf->second.end());
       }
+      budget.charge(params.size());
       bs.push_back(LetRec::Binding(v->bindings()[i].first, ExprPtr(new Fn(params, switchOf(sfs[i].body, passF), sfs[i].f->la()))));
     }
     ExprPtr body = switchOf(switchOf(v->bodyExpr(), recF), passF);
