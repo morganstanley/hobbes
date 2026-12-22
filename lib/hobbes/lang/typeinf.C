@@ -792,6 +792,8 @@ void abandonInferenceWork(AbandonedThreadWork* was) {
 //  * what the classes remember is forgotten, since an answer memoized on the way
 //    out may be one that the error gave.
 [[noreturn]] static void inferenceRefineWorkSpent() {
+  // (whatever the classes were asked while this unwinds, and since it first did, is no answer)
+  forgetClassResolutions();
   throw inference_work_error(
     "Type inference refines more than " + str::from(maxInferenceRefineWork) + " constraints, "
     "with the inferences it is nested in (an expression whose unresolved constraints accumulate at every node?)"
@@ -807,7 +809,6 @@ static void spendInferenceRefineWork(size_t n) {
   }
   if (n > inferenceRefineWork->left) {
     inferenceRefineWork->spent = true;
-    forgetClassResolutions();
     inferenceRefineWorkSpent();
   }
   inferenceRefineWork->left -= n;

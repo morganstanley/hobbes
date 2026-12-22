@@ -4166,6 +4166,35 @@ TEST(TypeInf, InferenceBudgetSpentMakingAnInstanceIsNotAnAnswer) {
     EXPECT_EXCEPTION_MSG(lc.compileFn<int()>("wbouter([1])"), std::exception, "Type inference refines more than");
     EXPECT_EQ(lc.compileFn<int()>("wbouter(1)")(), 2);
   }
+
+  // an instance of another class, made and finished while the members of one that then fails
+  // were typed, was resolved through that one: it goes as well
+  for (size_t k = 0; k < 3; ++k) {
+    const std::string kb2 = k == 0 ? "let n = 5L in \\x.n" : k == 1 ? "let n = \"no\" in \\x.n" : "let n = " + sums(900) + " in \\x.n";
+    hobbes::cc lc;
+    compile(&lc, lc.readModule(
+      "class WbKA a where\n"
+      "  wbka :: a -> long\n"
+      "class WbKB a where\n"
+      "  wbkb1 :: a -> long\n"
+      "  wbkb2 :: a -> long\n"
+      "instance WbKB [a] where\n"
+      "  wbkb1 = let g = (\\x.wbka(x)) in g\n"
+      "  wbkb2 = " + kb2 + "\n"
+      "instance (WbKB [a]) => WbKA [a] where\n"
+      "  wbka = let h = (\\x.wbkb2(x)) in h\n"
+    ));
+    if (k == 0) {
+      EXPECT_EQ(lc.compileFn<long()>("wbkb1([1])")(), 5L);
+      EXPECT_EQ(lc.compileFn<long()>("wbka([1])")(), 5L);
+    } else {
+      // (where the member is ill-typed, the instance asked for through the other is just not there)
+      EXPECT_EXCEPTION_MSG(lc.compileFn<long()>("wbkb1([1])"), std::exception, k == 1 ? "Cannot unify types" : "Type inference refines more than");
+      for (size_t i = 0; i < (k == 1 ? 2 : 1); ++i) {
+        EXPECT_EXCEPTION_MSG(lc.compileFn<long()>("wbka([1])"), std::exception, k == 1 ? "unresolved type constraint" : "Type inference refines more than");
+      }
+    }
+  }
 }
 
 // The type memo is process-wide, and compacting it frees every type that only
