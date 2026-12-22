@@ -295,6 +295,9 @@ public:
   }
 
   size_t currentInitModel() const {
+    if (this->readState.buffer == nullptr) {
+      throw std::runtime_error("compressed series has no batch to take a model from");
+    }
     return this->readState.buffer->initModel;
   }
 private:
@@ -324,18 +327,32 @@ private:
   }
 
   bool loadNextNode() {
-    if (this->readState.buffer != nullptr) {
-      unmapFileData(this->readState.file, reinterpret_cast<const void*>(this->readState.buffer), sizeof(cbatch));
-    }
+    // forget the current batch as it is released: mapping the next one can
+    // fail, and the reader must not be left holding the one just unmapped
+    releaseBatch();
 
     if (this->batches.empty()) {
-      this->readState.finish();
       return false;
     } else {
       // load this compressed data segment (the caller will then need to init from `this->readState.buffer->initModel`)
-      this->readState.reset(mapCBatch(this->readState.file, this->batches.front()));
+      // (a batch whose bits are refused is released too, so that it isn't read with what was left of the one before it)
+      try {
+        this->readState.reset(mapCBatch(this->readState.file, this->batches.front()));
+      } catch (...) {
+        releaseBatch();
+        throw;
+      }
       this->batches.pop();
       return true;
+    }
+  }
+
+  // (leaves the bit stream as it is at the end of a series, see crbitstream::finish)
+  void releaseBatch() {
+    const cbatch* batch = this->readState.buffer;
+    this->readState.finish();
+    if (batch != nullptr) {
+      unmapFileData(this->readState.file, reinterpret_cast<const void*>(batch), sizeof(cbatch));
     }
   }
 };

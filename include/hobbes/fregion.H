@@ -2133,9 +2133,21 @@ struct seriesi {
 };
 
 // how much space does a stored array batch use?
+//
+// a reader takes the batch size out of the series type stored in the file, so
+// it has to be bounded before it is multiplied by the element size: a product
+// that wraps gives a batch of a few bytes (or none at all) that passes every
+// check made on the result. The bound leaves room for the count word and for
+// the padding up to the next word, so the sum cannot wrap either.
 template <typename T>
   inline size_t batchByteCount(size_t batchSize) {
-    return sizeof(size_t) + align<size_t>(store<T>::size()*batchSize, sizeof(size_t));
+    const size_t esz = store<T>::size();
+    if (esz != 0 && batchSize > (std::numeric_limits<size_t>::max() - 2*sizeof(size_t)) / esz) {
+      throw std::runtime_error(
+        "series batch size (" + hobbes::string::from(batchSize) + ") overflows with values of " + hobbes::string::from(esz) + " bytes"
+      );
+    }
+    return sizeof(size_t) + align<size_t>(esz*batchSize, sizeof(size_t));
   }
 
 // interface to incrementally write into a stored series
@@ -2143,6 +2155,9 @@ template <typename T>
   class wseries : public seriesi {
   public:
     wseries(imagefile* f, const std::string& seqname, size_t batchSize, const ty::desc& tdef = store<T>::storeType()) : tdef(tdef), f(f), seqname(seqname), batchSize(batchSize), writeCB([](uint64_t){}) {
+      // (a batch that can't be laid out is refused before anything is allocated for it)
+      batchByteCount<T>(this->batchSize);
+
       // determine sequence types
       this->stdef = storedSeqType(this->tdef, this->batchSize);
 
@@ -2722,9 +2737,18 @@ template <typename T>
 
     void loadReadState(uint64_t n) {
       // unload the current batch if necessary
+      //
+      // the node and the batch loaded below are at offsets read out of the
+      // file, and either can be refused with an exception. So the batch is
+      // forgotten as it is released: a caller that handles the exception and
+      // reads again then finds no batch, reloads this node and is refused
+      // again, where it used to read on through the batch just unmapped.
       auto bsz = batchByteCount<T>(this->batchSize);
       if (this->headLen) {
-        unmapFileData(this->f, this->headLen, bsz);
+        const uint64_t* batch = this->headLen;
+        this->headLen = nullptr;
+        this->head    = nullptr;
+        unmapFileData(this->f, batch, bsz);
       }
 
       // reset the read position to 0 for this batch

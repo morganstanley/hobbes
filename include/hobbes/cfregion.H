@@ -1838,25 +1838,41 @@ template <typename T>
     }
 
     bool loadNextNode() {
-      if (this->readState.buffer) {
-        unmapFileData(this->f, reinterpret_cast<const void*>(this->readState.buffer), sizeof(cbatch));
-      }
+      // forget the current batch as it is released: mapping the next one can
+      // fail, and the reader must not be left holding the one just unmapped
+      releaseBatch();
 
       if (this->batches.size() == 0) {
-        this->readState.finish();
         return false;
       } else {
-        // load this compressed data segment
-        this->readState.reset(mapCBatch(this->f, this->batches.front()));
+        // the batch and its model are at offsets read out of the file, and
+        // either can be refused: the reader is then left with no batch rather
+        // than with this one and the model of the one before it
+        try {
+          // load this compressed data segment
+          this->readState.reset(mapCBatch(this->f, this->batches.front()));
 
-        // initialize the model for this batch
-        const auto* modelState = reinterpret_cast<const uint8_t*>(mapFileDataInFile(this->f, this->readState.buffer->initModel, sizeof(PModel), "compressed series model"));
-        memcpy(reinterpret_cast<void*>(&this->scratchModel), modelState, sizeof(PModel));
-        unmapFileData(this->f, reinterpret_cast<const void*>(modelState), sizeof(PModel));
-        compress<T>::init(this->scratchModel, &this->scratchModelState);
+          // initialize the model for this batch
+          const auto* modelState = reinterpret_cast<const uint8_t*>(mapFileDataInFile(this->f, this->readState.buffer->initModel, sizeof(PModel), "compressed series model"));
+          memcpy(reinterpret_cast<void*>(&this->scratchModel), modelState, sizeof(PModel));
+          unmapFileData(this->f, reinterpret_cast<const void*>(modelState), sizeof(PModel));
+          compress<T>::init(this->scratchModel, &this->scratchModelState);
+        } catch (...) {
+          releaseBatch();
+          throw;
+        }
 
         this->batches.pop();
         return true;
+      }
+    }
+
+    // (leaves the bit stream as it is at the end of a series, see crbitstream::finish)
+    void releaseBatch() {
+      const cbatch* batch = this->readState.buffer;
+      this->readState.finish();
+      if (batch != nullptr) {
+        unmapFileData(this->f, reinterpret_cast<const void*>(batch), sizeof(cbatch));
       }
     }
   };
