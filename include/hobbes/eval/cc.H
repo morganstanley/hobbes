@@ -368,7 +368,9 @@ public:
   template <typename R, typename... Args>
   void bind(const std::string &fn, R (*pfn)(Args...)) {
     hlock _;
-    bindExternFunction(fn, lift<R(Args...)>::type(*this), rcast<void *>(pfn));
+    // (an 'unsigned short' is a hobbes 'short', so say which arguments are unsigned)
+    bindExternFunction(fn, lift<R(Args...)>::type(*this), rcast<void *>(pfn),
+                       std::vector<bool>{std::is_same<typename std::remove_cv<Args>::type, unsigned short>::value...});
   }
 
 private:
@@ -545,6 +547,8 @@ public:
   // bind external functions
   void bindExternFunction(const std::string &fname, const MonoTypePtr &fty,
                           void *fn);
+  void bindExternFunction(const std::string &fname, const MonoTypePtr &fty,
+                          void *fn, const std::vector<bool> &unsignedShortArgs);
 
   // allocate global data
   void *memalloc(size_t, size_t);

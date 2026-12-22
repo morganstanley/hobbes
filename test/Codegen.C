@@ -126,6 +126,77 @@ TEST(Codegen, SubWordTypes) {
   EXPECT_EQ(c().compileFn<char()>("'\\n'")(), '\n');
 }
 
+// Where the caller relies on the callee to extend a value narrower than a
+// register (Apple arm64), a value returned to C++ has to be extended the way its
+// C++ type says, and so does an argument passed to a C++ function. char and byte
+// are both 8 bits wide and differ only in this.
+static int  widenChar (char x)          { return x; }
+static int  widenByte (unsigned char x) { return x; }
+static int  widenShort(short x)         { return x; }
+static int  widenBool (bool x)          { return x; }
+static char          negChar ()  { return static_cast<char>(0xfe); }
+static unsigned char highByte()  { return 0xfe; }
+static short         negShort()  { return -2; }
+
+// an unsigned short is a hobbes short, and only the C++ function says which
+static int            widenUShort(unsigned short x)          { return x; }
+static int            widenMixed (short x, unsigned short y) { return (x * 100000) + y; }
+static unsigned short highUShort ()                          { return 0xfffe; }
+
+TEST(Codegen, SubWordValuesCrossToCPP) {
+  cc xc;
+  xc.bind("widenChar",  &widenChar);
+  xc.bind("widenByte",  &widenByte);
+  xc.bind("widenShort", &widenShort);
+  xc.bind("widenBool",  &widenBool);
+  xc.bind("negChar",    &negChar);
+  xc.bind("highByte",   &highByte);
+  xc.bind("negShort",   &negShort);
+  xc.bind("widenUShort", &widenUShort);
+  xc.bind("widenMixed",  &widenMixed);
+  xc.bind("highUShort",  &highUShort);
+
+  array<short>* negShorts = makeArray<short>(1);
+  negShorts->data[0] = -2;
+
+  // returned to C++
+  EXPECT_EQ(static_cast<int>(xc.compileFn<char()>("csub('a','c')")()), static_cast<int>(static_cast<char>(0xfe)));
+  EXPECT_EQ(static_cast<int>(xc.compileFn<char()>("\"\\xc8\"[0] % \"\\x09\"[0]")()), static_cast<int>(static_cast<char>(0xfe)));
+  EXPECT_EQ(static_cast<int>(xc.compileFn<char(const array<char>*)>("xs", "xs[0]")(makeString("\xfe"))), static_cast<int>(static_cast<char>(0xfe)));
+  EXPECT_EQ(static_cast<int>(xc.compileFn<unsigned char()>("badd(0Xff,0Xff)")()), 0xfe);
+  EXPECT_EQ(static_cast<int>(xc.compileFn<unsigned char(const array<char>*)>("xs", "unsafeCast(xs[0])::byte")(makeString("\xfe"))), 0xfe);
+  EXPECT_EQ(static_cast<int>(xc.compileFn<short()>("ssub(1S,3S)")()), -2);
+  EXPECT_EQ(static_cast<int>(xc.compileFn<short(short,short)>("x","y","ssub(x,y)")(1, 3)), -2);
+  EXPECT_EQ(static_cast<int>(xc.compileFn<short(const array<short>*)>("xs", "xs[0]")(negShorts)), -2);
+  EXPECT_EQ(static_cast<int>(xc.compileFn<bool(int)>("x", "x == 3")(3)), 1);
+
+  // passed to C++
+  EXPECT_EQ(xc.compileFn<int()>("widenChar(csub('a','c'))")(), static_cast<int>(static_cast<char>(0xfe)));
+  EXPECT_EQ(xc.compileFn<int(const array<char>*)>("xs", "widenChar(xs[0])")(makeString("\xfe")), static_cast<int>(static_cast<char>(0xfe)));
+  EXPECT_EQ(xc.compileFn<int()>("widenByte(badd(0Xff,0Xff))")(), 0xfe);
+  EXPECT_EQ(xc.compileFn<int(unsigned char, unsigned char)>("x","y","widenByte(badd(x,y))")(0xff, 0xff), 0xfe);
+  EXPECT_EQ(xc.compileFn<int(short,short)>("x","y","widenShort(ssub(x,y))")(1, 3), -2);
+  EXPECT_EQ(xc.compileFn<int(const array<short>*)>("xs", "widenShort(xs[0])")(negShorts), -2);
+  EXPECT_EQ(xc.compileFn<int(int)>("x", "widenBool(x == 3)")(3), 1);
+
+  // passed to a C++ function that takes an unsigned short
+  EXPECT_EQ(xc.compileFn<int(short,short)>("x","y","widenUShort(ssub(x,y))")(1, 3), 0xfffe);
+  EXPECT_EQ(xc.compileFn<int(const array<short>*)>("xs", "widenUShort(xs[0])")(negShorts), 0xfffe);
+  EXPECT_EQ(xc.compileFn<int()>("widenUShort(highUShort())")(), 0xfffe);
+  EXPECT_EQ(xc.compileFn<int(short,short)>("x","y","widenMixed(ssub(x,y), ssub(x,y))")(1, 3), -200000 + 0xfffe);
+  EXPECT_EQ(xc.compileFn<int(short,short)>("x","y","let f = widenUShort in f(ssub(x,y))")(1, 3), 0xfffe);
+  // (a local function of the same name is not the C++ function)
+  EXPECT_EQ(xc.compileFn<int(short,short)>("x","y","let widenUShort = widenShort in widenUShort(ssub(x,y))")(1, 3), -2);
+
+  // returned from C++ and back again
+  EXPECT_EQ(static_cast<int>(xc.compileFn<char()>("negChar()")()), static_cast<int>(static_cast<char>(0xfe)));
+  EXPECT_EQ(static_cast<int>(xc.compileFn<unsigned char()>("highByte()")()), 0xfe);
+  EXPECT_EQ(static_cast<int>(xc.compileFn<short()>("negShort()")()), -2);
+  EXPECT_EQ(xc.compileFn<int()>("widenChar(negChar())")(), static_cast<int>(static_cast<char>(0xfe)));
+  EXPECT_EQ(xc.compileFn<int()>("widenByte(highByte())")(), 0xfe);
+  EXPECT_EQ(xc.compileFn<int()>("widenShort(negShort())")(), -2);
+}
+
 // type conversions exercise cast operations in func.C
 TEST(Codegen, TypeConversions) {
   EXPECT_TRUE(c().compileFn<bool()>("i2d(42) > 41.9")());

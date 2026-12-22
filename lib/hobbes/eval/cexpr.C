@@ -148,10 +148,15 @@ public:
 
     // it's a standard function call, invoke it in the standard way
     return withContext([this, v](auto&) {
-      return fncall(builder(),
-                    compile(v->fn()),
-                    toLLVM(requireMonotype(this->c->typeEnv(), v->fn())),
-                    compileArgs(this->c, v->args()));
+      llvm::Value* r = fncall(builder(),
+                              compile(v->fn()),
+                              toLLVM(requireMonotype(this->c->typeEnv(), v->fn())),
+                              compileArgs(this->c, v->args()));
+
+      // the function called may be a C++ function, which may rely on its caller
+      // to have widened the arguments that are narrower than a register
+      extendCallArguments(r, requireMonotype(this->c->typeEnv(), v->args()));
+      return r;
     });
   }
 
