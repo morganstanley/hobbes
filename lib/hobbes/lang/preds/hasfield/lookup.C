@@ -43,6 +43,8 @@ static bool mightRewriteToLookup(const TEnvPtr& tenv, const MonoTypePtr& rty, co
 
     refine(tenv, cst, &s, ds);
     return satisfiable(tenv, cst, ds);
+  } catch (inference_work_error&) {
+    throw;
   } catch (std::exception& ex) {
     return false;
   }
@@ -59,6 +61,8 @@ static MonoTypePtr rewritesToLookup(const TEnvPtr& tenv, const MonoTypePtr& rty,
     } else {
       return MonoTypePtr();
     }
+  } catch (inference_work_error&) {
+    throw;
   } catch (std::exception& ex) {
     return MonoTypePtr();
   }

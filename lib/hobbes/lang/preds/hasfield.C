@@ -75,6 +75,8 @@ bool FieldVerifier::refine(const TEnvPtr& tenv, const ConstraintPtr& cst, MonoTy
         if (hfe->satisfiable(tenv, hf, ds) && hfe->refine(tenv, hf, s, ds)) {
           return true;
         }
+      } catch (inference_work_error&) {
+        throw;
       } catch (std::exception&) { }
     }
   }
@@ -90,6 +92,8 @@ bool FieldVerifier::satisfied(const TEnvPtr& tenv, const ConstraintPtr& cst, Def
         if (hfe->satisfied(tenv, hf, ds)) {
           return true;
         }
+      } catch (inference_work_error&) {
+        throw;
       } catch (std::exception&) { }
     }
   }
@@ -104,6 +108,8 @@ bool FieldVerifier::satisfiable(const TEnvPtr& tenv, const ConstraintPtr& cst, D
         if (hfe->satisfiable(tenv, hf, ds)) {
           return true;
         }
+      } catch (inference_work_error&) {
+        throw;
       } catch (std::exception& ex) {
       }
     }
@@ -199,6 +205,8 @@ ExprPtr FieldVerifier::unqualify(const TEnvPtr& tenv, const ConstraintPtr& cst, 
           rewrite.add(cst, hf);
           return hfe->unqualify(tenv, cst, switchOf(e, rewrite), ds);
         }
+      } catch (inference_work_error&) {
+        throw;
       } catch (std::exception& exn) {
       }
     }
@@ -211,6 +219,8 @@ bool FieldVerifier::batchable(const TEnvPtr& tenv, const ConstraintPtr& cst, Def
   if (dec(cst, &hf)) {
     try {
       return this->records->satisfied(tenv, hf, ds);
+    } catch (inference_work_error&) {
+      throw;
     } catch (std::exception&) {
     }
   }

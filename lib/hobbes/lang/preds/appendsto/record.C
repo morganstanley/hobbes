@@ -196,6 +196,8 @@ bool ATRecordEliminator::satisfiable(const TEnvPtr& tenv, const MonoTypePtr& lhs
   try {
     tryRefine(tenv, lhs, rhs, result, &s);
     return true;
+  } catch (inference_work_error&) {
+    throw;
   } catch (std::exception&) {
     return false;
   }
@@ -207,6 +209,8 @@ bool ATRecordEliminator::refine(const TEnvPtr& tenv, const MonoTypePtr& lhs, con
   try {
     tryRefine(tenv, lhs, rhs, result, s);
     return uc != s->size();
+  } catch (inference_work_error&) {
+    throw;
   } catch (std::exception&) {
     return false;
   }

@@ -48,6 +48,8 @@ bool TypeofP::refine(const TEnvPtr& tenv, const ConstraintPtr& cst, MonoTypeUnif
     if (decideTO(tenv, ds, cst, &t0, &t1) && hasFreeVariables(t1)) {
       mgu(t0, t1, u);
     }
+  } catch (inference_work_error&) {
+    throw;
   } catch (std::exception&) {
     return false;
   }

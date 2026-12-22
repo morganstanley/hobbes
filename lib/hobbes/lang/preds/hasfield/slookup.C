@@ -35,6 +35,8 @@ bool mightRewriteToSLookup(const TEnvPtr& tenv, const MonoTypePtr& rty, const Mo
 
     refine(tenv, cst, &s, ds);
     return satisfiable(tenv, cst, ds);
+  } catch (inference_work_error&) {
+    throw;
   } catch (std::exception& ex) {
     return false;
   }
@@ -51,6 +53,8 @@ MonoTypePtr rewritesToSLookup(const TEnvPtr& tenv, const MonoTypePtr& rty, const
     } else {
       return MonoTypePtr();
     }
+  } catch (inference_work_error&) {
+    throw;
   } catch (std::exception& ex) {
     return MonoTypePtr();
   }

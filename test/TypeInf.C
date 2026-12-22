@@ -4111,6 +4111,127 @@ TEST(TypeInf, InferenceWhoseConstraintsAccumulateIsBounded) {
   EXPECT_EXCEPTION_MSG(lc.unsweetenExpression(lc.readExpr(chain(10))), std::exception, "Constraint not satisfiable");
   // a long one runs out of inference work first
   EXPECT_EXCEPTION_MSG(lc.unsweetenExpression(lc.readExpr(chain(900))), std::exception, "Type inference refines more than");
+
+  // and the compiler is as good as it was afterwards: nothing that the abandoned inference was
+  // in the middle of deciding is remembered as decided
+  EXPECT_TRUE(!lc.compileFn<bool()>("\"a\" === \"b\"")());
+  EXPECT_EQ(lc.compileFn<short()>("match [(\"zz\",1S)].zz with | |1=x| -> x | _ -> 0S")(), 1);
+  EXPECT_EXCEPTION_MSG(lc.unsweetenExpression(lc.readExpr(chain(10))), std::exception, "Constraint not satisfiable");
+}
+
+// An instance that a generator makes is entered in its class and then its members are type
+// checked. If that check fails the instance must leave the class again: left there, it answers
+// the next use of the class at that type, and the use is rewritten to members that never got
+// their types (here, an int read as an array).
+TEST(TypeInf, InstanceWhoseMembersFailToTypeCheckIsWithdrawn) {
+  hobbes::cc lc;
+  compile(&lc, lc.readModule(
+    "class WdK a where\n"
+    "  wdk :: a\n"
+    "instance WdK int where\n"
+    "  wdk = 7\n"
+    "instance WdK [a] where\n"
+    "  wdk = 42\n"
+  ));
+  EXPECT_EQ(lc.compileFn<int()>("wdk :: int")(), 7);
+
+  // the same failure each time, not a failure and then an accepted expression
+  for (size_t i = 0; i < 3; ++i) {
+    EXPECT_EXCEPTION_MSG(lc.compileFn<void()>("let _ = wdk :: [int] in ()"), std::exception, "Cannot unify types");
+    EXPECT_EXCEPTION_MSG(lc.compileFn<long()>("length(wdk :: [int])"), std::exception, "Cannot unify types");
+  }
+
+  // (and the rest of the class is as it was)
+  EXPECT_EQ(lc.compileFn<int()>("wdk :: int")(), 7);
+}
+
+// The inference budget is shared with the inferences nested in one, and with it running out
+// there the error passes through code that takes a failure for an answer. Two places where it
+// used to be taken for one:
+//  * an instance being made while an expression is inferred (a class with a functional
+//    dependency makes its instances then): the instance stayed in the class with its members
+//    typed halfway, and the next use of it crashed;
+//  * an instance being made after the expression is inferred, where its generator "did not
+//    apply" and a more general instance was quietly used in its place.
+TEST(TypeInf, InferenceBudgetSpentMakingAnInstanceIsNotAnAnswer) {
+  // (as in the test above: about a second of inference at 500, out of work at 900)
+  auto sums = [](size_t n) {
+    std::ostringstream ss;
+    ss << "(\\x.(\\a b c d.a)(";
+    for (size_t k = 0; k < 2; ++k) {
+      ss << "x";
+      for (size_t i = 1; i < n; ++i) {
+        ss << "+x";
+      }
+      ss << ", ";
+    }
+    ss << "x, x))(1L)";
+    return ss.str();
+  };
+
+  {
+    hobbes::cc lc;
+    compile(&lc, lc.readModule(
+      "class WbF a b | a -> b where\n"
+      "  wbfv :: a -> b\n"
+      "instance WbF int long where\n"
+      "  wbfv x = 1L\n"
+      "instance WbF [a] long where\n"
+      "  wbfv = let n = " + sums(900) + " in \\x.n\n"
+    ));
+    for (size_t i = 0; i < 2; ++i) {
+      EXPECT_EXCEPTION_MSG(lc.compileFn<long()>("wbfv([1])"), std::exception, "Type inference refines more than");
+    }
+    EXPECT_EQ(lc.compileFn<long()>("wbfv(1)")(), 1L);
+    EXPECT_TRUE(!lc.compileFn<bool()>("\"a\" === \"b\"")());
+  }
+
+  {
+    hobbes::cc lc;
+    compile(&lc, lc.readModule(
+      "class WbInner a where\n"
+      "  wbinner :: long\n"
+      "instance WbInner [a] where\n"
+      "  wbinner = " + sums(900) + "\n"
+      "class WbOuter a where\n"
+      "  wbouter :: a -> int\n"
+      "instance (WbInner [a]) => WbOuter [a] where\n"
+      "  wbouter x = 1\n"
+      "instance WbOuter a where\n"
+      "  wbouter x = 2\n"
+    ));
+    EXPECT_EXCEPTION_MSG(lc.compileFn<int()>("wbouter([1])"), std::exception, "Type inference refines more than");
+    EXPECT_EQ(lc.compileFn<int()>("wbouter(1)")(), 2);
+  }
+
+  // an instance of another class, made and finished while the members of one that then fails
+  // were typed, was resolved through that one: it goes as well
+  for (size_t k = 0; k < 3; ++k) {
+    const std::string kb2 = k == 0 ? "let n = 5L in \\x.n" : k == 1 ? "let n = \"no\" in \\x.n" : "let n = " + sums(900) + " in \\x.n";
+    hobbes::cc lc;
+    compile(&lc, lc.readModule(
+      "class WbKA a where\n"
+      "  wbka :: a -> long\n"
+      "class WbKB a where\n"
+      "  wbkb1 :: a -> long\n"
+      "  wbkb2 :: a -> long\n"
+      "instance WbKB [a] where\n"
+      "  wbkb1 = let g = (\\x.wbka(x)) in g\n"
+      "  wbkb2 = " + kb2 + "\n"
+      "instance (WbKB [a]) => WbKA [a] where\n"
+      "  wbka = let h = (\\x.wbkb2(x)) in h\n"
+    ));
+    if (k == 0) {
+      EXPECT_EQ(lc.compileFn<long()>("wbkb1([1])")(), 5L);
+      EXPECT_EQ(lc.compileFn<long()>("wbka([1])")(), 5L);
+    } else {
+      // (where the member is ill-typed, the instance asked for through the other is just not there)
+      EXPECT_EXCEPTION_MSG(lc.compileFn<long()>("wbkb1([1])"), std::exception, k == 1 ? "Cannot unify types" : "Type inference refines more than");
+      for (size_t i = 0; i < (k == 1 ? 2 : 1); ++i) {
+        EXPECT_EXCEPTION_MSG(lc.compileFn<long()>("wbka([1])"), std::exception, k == 1 ? "unresolved type constraint" : "Type inference refines more than");
+      }
+    }
+  }
 }
 
 // The type memo is process-wide, and compacting it frees every type that only

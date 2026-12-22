@@ -71,6 +71,25 @@ struct MoreDefinedType {
   static const UTypeRec& apply(const UTypeRec&, const UTypeRec&);
 };
 
+// thrown when an inference has refined as many constraints as it may (see inferenceWorkBudget,
+// in typeinf.C). It is not an answer to whatever was being asked when it ran out: code that
+// takes other failures for one (a constraint that "does not apply", a type with "no instance")
+// lets this through, whether it is met inside the inference or after it (when the instances
+// that an expression needs are made, each with inferences of its own).
+//
+// It is raised without a place in the source, and the innermost inference that it leaves
+// gives it one (the expression that it was inferring).
+class inference_work_error : public annotated_error {
+public:
+  explicit inference_work_error(const std::string& m) : annotated_error(annmsgs()), msg(m) { }
+  inference_work_error(const LexicallyAnnotated& la, const std::string& m) : annotated_error(la, m), msg(m) { }
+
+  bool placed() const { return !messages().empty(); }
+  const std::string& message() const { return this->msg; }
+private:
+  std::string msg;
+};
+
 class MonoTypeUnifier {
 public:
   MonoTypeUnifier(const TEnvPtr&);

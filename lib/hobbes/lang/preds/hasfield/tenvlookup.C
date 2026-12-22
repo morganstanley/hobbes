@@ -42,6 +42,8 @@ QualTypePtr underlyingFnType(const TEnvPtr& tenv, const MonoTypePtr& rty, const 
     MonoTypePtr ifty(Func::make(tuplety(trCons(rty, ffty->parameters())), ffty->result()));
     mgu(qualtype(ifty), vfty, s);
     return substitute(s, vfty);
+  } catch (inference_work_error&) {
+    throw;
   } catch (std::exception&) {
     return QualTypePtr();
   }

@@ -334,6 +334,10 @@ const FunDeps& TClass::deps() const {
   return this->fundeps;
 }
 
+// the instances whose members are being typed on this thread, and those made and finished
+// beneath them, in the order that they were entered (see insert, below)
+static thread_local std::vector<std::pair<TClass*, TCInstancePtr>> instancesBeingMade;
+
 void TClass::insert(const TEnvPtr& tenv, const TCInstancePtr& ip, Definitions* ds) {
   if (ip->arity() != this->tvs) {
     std::ostringstream ss;
@@ -343,7 +347,60 @@ void TClass::insert(const TEnvPtr& tenv, const TCInstancePtr& ip, Definitions* d
     this->tcinstances.push_back(ip);
     this->tcinstdb.insert(ip->types(), ip);
     forgetResolutions();
-    ip->bind(tenv, this, ds);
+
+    const size_t made = instancesBeingMade.size();
+    instancesBeingMade.push_back(std::make_pair(this, ip));
+
+    // The instance is entered before its members are typed, because typing them can ask for
+    // this very instance (an instance for a recursive type). But if that fails, the instance
+    // must not stay: it would answer for its types from then on with members that were never
+    // made ready -- an expression typed halfway, or still of a qualified type -- and whatever
+    // used it next would be rewritten to those (a null type read by the next pass over the
+    // expression, or "Required monotype but encountered qualified type"). The failure need not
+    // be an error in the instance: an inference that runs out of work while it is nested here
+    // ends this way too.
+    //
+    // And an instance of another class that was made while this one's members were typed may
+    // have been resolved through this one, with these members as they stood written into its
+    // own. It was made and finished, but out of something that is now gone, so every instance
+    // made since this one began goes with it (one that had nothing to do with this one is made
+    // again when it is next asked for).
+    try {
+      ip->bind(tenv, this, ds);
+    } catch (...) {
+      while (instancesBeingMade.size() > made) {
+        const std::pair<TClass*, TCInstancePtr> m = instancesBeingMade.back();
+        instancesBeingMade.pop_back();
+        try {
+          m.first->withdraw(m.second);
+        } catch (...) {
+          // (out of memory rebuilding the table: the failure of the instance is the one to report)
+        }
+      }
+      throw;
+    }
+    if (made == 0) {
+      instancesBeingMade.clear();
+    }
+  }
+}
+
+void TClass::withdraw(const TCInstancePtr& ip) {
+  TCInstances keep;
+  for (const auto& inst : this->tcinstances) {
+    if (inst != ip) {
+      keep.push_back(inst);
+    }
+  }
+  if (keep.size() != this->tcinstances.size()) {
+    this->tcinstances.swap(keep);
+    this->tcinstdb.clear();
+    for (const auto& inst : this->tcinstances) {
+      this->tcinstdb.insert(inst->types(), inst);
+    }
+
+    // (what was resolved through it is no longer so)
+    forgetResolutions();
   }
 }
 
@@ -419,6 +476,11 @@ namespace {
 }
 
 void TClass::forgetResolutions() {
+  ++instanceGeneration;
+}
+
+// (for an inference that ran out of work: see inferenceWorkBudget, in typeinf.C)
+void forgetClassResolutions() {
   ++instanceGeneration;
 }
 
@@ -999,6 +1061,8 @@ bool TCInstanceFn::satisfiable(const TEnvPtr& tenv, const MonoTypes& tys, Defini
     }
   } catch (instance_resolution_depth_error&) {
     throw;
+  } catch (inference_work_error&) {
+    throw;
   } catch (std::exception& ex) {
     return false;
   }
@@ -1041,6 +1105,8 @@ void TCInstanceFn::explainSatisfiability(const TEnvPtr& tenv, const MonoTypes& t
       }
     }
   } catch (instance_resolution_depth_error&) {
+    throw;
+  } catch (inference_work_error&) {
     throw;
   } catch (std::exception& ex) {
   }
@@ -1087,6 +1153,8 @@ bool TCInstanceFn::apply(const TEnvPtr& tenv, const MonoTypes& tys, const TClass
       }
     }
   } catch (instance_resolution_depth_error&) {
+    throw;
+  } catch (inference_work_error&) {
     throw;
   } catch (std::exception& ex) {
     return false;

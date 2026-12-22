@@ -1,6 +1,7 @@
 #include <hobbes/lang/constraints.H>
 #include <hobbes/lang/typeinf.H>
 #include <hobbes/lang/typepreds.H>
+#include <hobbes/lang/preds/class.H>
 #include <hobbes/util/array.H>
 #include <hobbes/util/perf.H>
 #include <atomic>
@@ -747,13 +748,20 @@ bool refine(const TEnvPtr& tenv, const ExprPtr& e, MonoTypeUnifier* s, Definitio
 // in an optimized build.
 static const size_t maxInferenceRefineWork = 1000000;
 
-static thread_local size_t* inferenceRefineWork = nullptr;
+// what is left of the budget, and whether it has run out (which it does once, and for good)
+namespace {
+struct InferenceWork {
+  size_t left;
+  bool   spent;
+};
+}
+static thread_local InferenceWork* inferenceRefineWork = nullptr;
 
 // the work budget of the outermost inference on this thread, while it runs
 namespace {
 class inferenceWorkBudget {
 public:
-  inferenceWorkBudget() : work(maxInferenceRefineWork), outermost(inferenceRefineWork == nullptr) {
+  inferenceWorkBudget() : work{maxInferenceRefineWork, false}, outermost(inferenceRefineWork == nullptr) {
     if (this->outermost) {
       inferenceRefineWork = &this->work;
     }
@@ -766,8 +774,8 @@ public:
   inferenceWorkBudget(const inferenceWorkBudget&) = delete;
   inferenceWorkBudget& operator=(const inferenceWorkBudget&) = delete;
 private:
-  size_t work;
-  bool   outermost;
+  InferenceWork work;
+  bool          outermost;
 };
 }
 
@@ -780,17 +788,48 @@ void abandonInferenceWork(AbandonedThreadWork* was) {
   inferenceDepth      = 0;
 }
 
+// An inference that runs out of work has to fail, and all of it: the budget is
+// shared with the inferences nested in it, and those run beneath code that takes
+// a failure for an answer (a class asked whether a type has an instance answers
+// "no" if finding out throws, and remembers that; an instance generator gives up
+// on the instance and leaves the definitions it had started). So
+//  * the error is a type of its own, which those places let through as they do
+//    the limit on instance resolution -- and it stays that type out of the
+//    outermost inference too, since an instance that an expression needs may be
+//    made after the expression is inferred (with an inference of its own, beneath
+//    the same kind of code);
+//  * once the budget has run out it stays that way, and whoever refines for
+//    inference asks afterwards whether it did -- in case some place did take the
+//    error for an answer;
+//  * what the classes remember is forgotten, since an answer memoized on the way
+//    out may be one that the error gave.
+[[noreturn]] static void inferenceRefineWorkSpent() {
+  // (whatever the classes were asked while this unwinds, and since it first did, is no answer)
+  forgetClassResolutions();
+  throw inference_work_error(
+    "Type inference refines more than " + str::from(maxInferenceRefineWork) + " constraints, "
+    "with the inferences it is nested in (an expression whose unresolved constraints accumulate at every node?)"
+  );
+}
+
 static void spendInferenceRefineWork(size_t n) {
   if (inferenceRefineWork == nullptr) {
     return;
   }
-  if (n > *inferenceRefineWork) {
-    throw std::runtime_error(
-      "Type inference refines more than " + str::from(maxInferenceRefineWork) + " constraints, "
-      "with the inferences it is nested in (an expression whose unresolved constraints accumulate at every node?)"
-    );
+  if (inferenceRefineWork->spent) {
+    inferenceRefineWorkSpent();
   }
-  *inferenceRefineWork -= n;
+  if (n > inferenceRefineWork->left) {
+    inferenceRefineWork->spent = true;
+    inferenceRefineWorkSpent();
+  }
+  inferenceRefineWork->left -= n;
+}
+
+static void checkInferenceRefineWork() {
+  if (inferenceRefineWork != nullptr && inferenceRefineWork->spent) {
+    inferenceRefineWorkSpent();
+  }
 }
 
 // utilities for working with some basic types
@@ -1035,6 +1074,7 @@ struct expTypeInfF : public switchExprM<UnitV> {
   const QualTypePtr& qt(const QualTypePtr& qty) {
     spendInferenceRefineWork(qty->constraints().size());
     refine(this->tenv, qty, this->u, this->ds);
+    checkInferenceRefineWork();
     return qty;
   }
 
@@ -1440,17 +1480,24 @@ struct applySubstitutionF : public switchExprTyFnM {
 
 // perform type inference, explicit annotation and substitution
 ExprPtr validateType(const TEnvPtr& tenv, const ExprPtr& e, Definitions* ds) {
+  inferenceWorkBudget work;
   try {
     MonoTypeUnifier u(tenv);
-    inferenceWorkBudget work;
     LocalUses localUses;
     OpenedPackages opened;
     switchOf(e, expTypeInfF(tenv, &u, ds, tenv.get(), &localUses, &opened));
     refine(tenv, e, &u, ds);
+    checkInferenceRefineWork();
     switchOf(e, applySubstitutionF(&u));
     checkHiddenTypeScopes(e, opened);
     unqualifyLocalUses(localUses);
     return e;
+  } catch (inference_work_error& ex) {
+    // (it stays the error that it is, for the places above that tell it by its type)
+    if (ex.placed()) {
+      throw;
+    }
+    throw inference_work_error(*e, ex.message());
   } catch (annotated_error&) {
     throw;
   } catch (std::exception& ex) {
@@ -1459,9 +1506,9 @@ ExprPtr validateType(const TEnvPtr& tenv, const ExprPtr& e, Definitions* ds) {
 }
 
 ExprPtr validateType(const TEnvPtr& tenv, const std::string& vname, const ExprPtr& e, Definitions* ds) {
+  inferenceWorkBudget work;
   try {
     MonoTypeUnifier u(tenv);
-    inferenceWorkBudget work;
 
     TEnvPtr rtenv(new TEnv(tenv));
     MonoTypePtr defTy = freshTypeVar();
@@ -1475,6 +1522,12 @@ ExprPtr validateType(const TEnvPtr& tenv, const std::string& vname, const ExprPt
     checkHiddenTypeScopes(result, opened);
     unqualifyLocalUses(localUses);
     return result;
+  } catch (inference_work_error& ex) {
+    // (it stays the error that it is, for the places above that tell it by its type)
+    if (ex.placed()) {
+      throw;
+    }
+    throw inference_work_error(*e, ex.message());
   } catch (annotated_error&) {
     throw;
   } catch (std::exception& ex) {
