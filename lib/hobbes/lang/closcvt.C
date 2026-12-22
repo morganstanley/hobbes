@@ -74,6 +74,73 @@ static bool hasRootBinding(const std::string& vn, const TEnvPtr& tenv, const TEn
   }
 }
 
+// The state functions of a compiled match
+//
+// A match with states that several others lead to binds each of those states
+// as a function ('.patfs.N', in a letrec around the match), and gives it for
+// parameters the variables that it uses. The match is compiled as it is read,
+// before anything knows which names are local variables, so a variable named
+// like a global ('size', or a definition of the program's) is taken for the
+// global and left out of the parameters (liftDFAExpr in pat/dfa.C). Where it
+// is a local variable after all, the state function has a free local variable:
+// as a closure it could not be called the way the match calls it, and every
+// such match was a type error.
+//
+// Here the local variables are known. A state function is only ever called,
+// by name, from the match and from the other states, so the local variables
+// that it uses (and those of the states that it calls) are made parameters of
+// it, and every call of it passes them. They are in scope at each call, which
+// is inside the match and so inside whatever bound them.
+static bool isMatchStateFn(const std::string& vn) {
+  return vn.compare(0, 7, ".patfs.") == 0;
+}
+
+using LiftedVars = std::map<std::string, str::seq>;
+
+struct PassLiftedVarsF : public switchExprTyFn {
+  const LiftedVars* lifted;
+  bool*             escapes;
+  PassLiftedVarsF(const LiftedVars* lifted, bool* escapes) : lifted(lifted), escapes(escapes) { }
+
+  ExprPtr with(const Var* v) const override {
+    // (a use that is not a call can't be given the variables)
+    if (this->lifted->count(v->value()) != 0) { *this->escapes = true; }
+    return ExprPtr(v->clone());
+  }
+
+  ExprPtr with(const App* v) const override {
+    Exprs args = switchOf(v->args(), *this);
+    if (const Var* f = is<Var>(v->fn())) {
+      auto lf = this->lifted->find(f->value());
+      if (lf != this->lifted->end()) {
+        for (const auto& vn : lf->second) {
+          args.push_back(var(vn, v->la()));
+        }
+        return ExprPtr(new App(ExprPtr(f->clone()), args, v->la()));
+      }
+    }
+    return ExprPtr(new App(switchOf(v->fn(), *this), args, v->la()));
+  }
+
+  ExprPtr with(const LetRec* v) const override {
+    // a match inside this one names its states as this one does
+    LiftedVars inner = *this->lifted;
+    for (const auto& b : v->bindings()) {
+      inner.erase(b.first);
+    }
+    if (inner.empty()) {
+      return ExprPtr(v->clone());
+    }
+
+    PassLiftedVarsF innerF(&inner, this->escapes);
+    LetRec::Bindings bs;
+    for (const auto& b : v->bindings()) {
+      bs.push_back(LetRec::Binding(b.first, switchOf(b.second, innerF)));
+    }
+    return ExprPtr(new LetRec(bs, switchOf(v->bodyExpr(), innerF), v->la()));
+  }
+};
+
 struct ClosureConvertF : public switchExprTyFn {
   TEnvPtr tenv;
   TEnvs   roots;
@@ -133,11 +200,99 @@ struct ClosureConvertF : public switchExprTyFn {
     return r;
   }
 
+  // the state functions of a match, with the local variables that they use
+  // for parameters (null if these are not the state functions of a match, or
+  // one that uses a local variable is used other than by a call)
+  ExprPtr liftMatchStateFns(const LetRec* v, const ClosureConvertF& recF) const {
+    struct StateFn {
+      const Fn* f;
+      ExprPtr   body;
+      VarSet    locals; // the local variables that it needs passed to it
+      VarSet    calls;  // the states that it calls
+    };
+    std::vector<StateFn> sfs;
+    VarSet               names = toSet(v->varNames());
+
+    for (const auto& b : v->bindings()) {
+      if (is<Fn>(b.second) == nullptr || !isMatchStateFn(b.first)) {
+        return ExprPtr();
+      }
+    }
+
+    for (const auto& b : v->bindings()) {
+      const Fn* f = is<Fn>(b.second);
+      StateFn sf;
+      sf.f    = f;
+      sf.body = switchOf(f->body(), ClosureConvertF(fnFrame(recF.tenv, f->varNames()), recF.roots));
+
+      VarSet fvs = setDifference(freeVars(sf.body), toSet(f->varNames()));
+      sf.locals  = recF.excludeRootVars(fvs);
+      for (const auto& fv : fvs) {
+        if (names.count(fv) != 0) { sf.calls.insert(fv); }
+      }
+      sfs.push_back(sf);
+    }
+
+    // a state passes on what the states that it calls need
+    // (but for what is a parameter of its own, which it has to pass already)
+    std::map<std::string, size_t> idx;
+    for (size_t i = 0; i < sfs.size(); ++i) {
+      idx[v->bindings()[i].first] = i;
+    }
+    bool any = false;
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (auto& sf : sfs) {
+        VarSet params = toSet(sf.f->varNames());
+        for (const auto& c : sf.calls) {
+          for (const auto& l : sfs[idx[c]].locals) {
+            if (params.count(l) == 0 && sf.locals.insert(l).second) { changed = true; }
+          }
+        }
+        any = any || !sf.locals.empty();
+      }
+    }
+    if (!any) {
+      // (the usual case, and what there was to do before this was done)
+      LetRec::Bindings bs;
+      for (size_t i = 0; i < sfs.size(); ++i) {
+        bs.push_back(LetRec::Binding(v->bindings()[i].first, ExprPtr(new Fn(sfs[i].f->varNames(), sfs[i].body, sfs[i].f->la()))));
+      }
+      return ExprPtr(new LetRec(bs, switchOf(v->bodyExpr(), recF), v->la()));
+    }
+
+    LiftedVars lifted;
+    for (size_t i = 0; i < sfs.size(); ++i) {
+      if (!sfs[i].locals.empty()) {
+        lifted[v->bindings()[i].first] = str::seq(sfs[i].locals.begin(), sfs[i].locals.end());
+      }
+    }
+
+    bool             escapes = false;
+    PassLiftedVarsF  passF(&lifted, &escapes);
+    LetRec::Bindings bs;
+    for (size_t i = 0; i < sfs.size(); ++i) {
+      str::seq params = sfs[i].f->varNames();
+      auto     lf     = lifted.find(v->bindings()[i].first);
+      if (lf != lifted.end()) {
+        params.insert(params.end(), lf->second.begin(), lf->second.end());
+      }
+      bs.push_back(LetRec::Binding(v->bindings()[i].first, ExprPtr(new Fn(params, switchOf(sfs[i].body, passF), sfs[i].f->la()))));
+    }
+    ExprPtr body = switchOf(switchOf(v->bodyExpr(), recF), passF);
+
+    return escapes ? ExprPtr() : ExprPtr(new LetRec(bs, body, v->la()));
+  }
+
   ExprPtr with(const LetRec* v) const override {
     TEnvPtr lrtenv = letRecFrame(this->tenv, v->bindings());
     TEnvs   recRVS = this->roots;
     recRVS.insert(lrtenv);
     ClosureConvertF recF(lrtenv, recRVS);
+
+    if (ExprPtr lifted = liftMatchStateFns(v, recF)) {
+      return lifted;
+    }
 
     LetRec::Bindings bs;
     for (const auto& b : v->bindings()) {
