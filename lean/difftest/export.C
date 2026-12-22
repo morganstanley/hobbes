@@ -297,7 +297,7 @@ const std::set<std::string>& modelOperators1() {
 
 const std::set<std::string>& modelOperators2() {
   static const std::set<std::string> ops = [] {
-    // (no cdiv, crem, bdiv or brem: the model leaves division out at char and byte)
+    // (no crem, bdiv or brem: the model has no division at char and byte yet)
     std::set<std::string> r = {"fdiv", "ddiv", "sdiv", "idiv", "ldiv", "srem", "irem", "lrem"};
     for (const char* p : {"b", "i", "l"}) {
       for (const char* o : {"and", "or", "xor", "shl", "lshr", "ashr"}) {

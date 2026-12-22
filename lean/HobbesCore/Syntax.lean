@@ -19,7 +19,9 @@ inductive Prim where
 
 /--
 Constants of the primitive types, at the width Hobbes stores them. `char` and
-`byte` are both eight bits and compare as unsigned numbers.
+`byte` are both eight bits and compare as unsigned numbers. (Hobbes takes the
+remainder of a `char` as a signed number; the model has no division at eight
+bits.)
 -/
 inductive Const where
   | unit

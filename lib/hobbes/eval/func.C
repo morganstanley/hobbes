@@ -99,6 +99,8 @@ IOP(i16neg, CreateNeg,  int128_t, int128_t);
 IOP(fneg,   CreateFNeg, float,    float);
 IOP(dneg,   CreateFNeg, double,   double);
 
+// char is ordered by the value of its byte (0 to 255), which is the order
+// std::string, strcmp and memcmp give, so [char] sorts as a C++ string does
 BOP(ceq,  CreateICmpEQ,  char, char, bool);
 BOP(cneq, CreateICmpNE,  char, char, bool);
 BOP(clt,  CreateICmpULT, char, char, bool);
@@ -120,6 +122,8 @@ BOP(band,  CreateAnd,  unsigned char, unsigned char, unsigned char);
 BOP(bor,   CreateOr,   unsigned char, unsigned char, unsigned char);
 BOP(bxor,  CreateXor,  unsigned char, unsigned char, unsigned char);
 
+// char arithmetic is signed, as C++ char arithmetic is on x86-64 and on Apple
+// arm64, though char is ordered as unsigned above; this is intended (#829)
 BOP(cadd, CreateAdd,  char, char, char);
 BOP(csub, CreateSub,  char, char, char);
 BOP(cmul, CreateMul,  char, char, char);
