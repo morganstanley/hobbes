@@ -3,6 +3,7 @@
 #include <hobbes/util/llvm.H>
 #include <hobbes/eval/func.H>
 #include <algorithm>
+#include <limits>
 #include <stdexcept>
 #include <unordered_map>
 #include <vector>
@@ -37,6 +38,75 @@ llvm::Type* llvmPrim(const std::string& name) {
     throw std::runtime_error("Can't convert type to LLVM, unknown primitive type: " + name);
   }
 }
+
+IntExtension intExtension(const MonoTypePtr& ty) {
+  const Prim* p = is<Prim>(ty);
+  while (p != nullptr && p->representation().get() != nullptr) {
+    p = is<Prim>(p->representation());
+  }
+  if (p == nullptr) {
+    return IntExtension::None;
+  }
+
+  const std::string& n = p->name();
+  if (n == "bool" || n == "byte") {
+    return IntExtension::Zero;
+  } else if (n == "char") {
+    // a C++ 'char', which is signed on some platforms and not on others
+    return std::numeric_limits<char>::is_signed ? IntExtension::Sign : IntExtension::Zero;
+  } else if (n == "short") {
+    return IntExtension::Sign;
+  } else {
+    return IntExtension::None;
+  }
+}
+
+#if LLVM_VERSION_MAJOR >= 8
+static llvm::Attribute::AttrKind extensionAttr(IntExtension x) {
+  return x == IntExtension::Sign ? llvm::Attribute::SExt : llvm::Attribute::ZExt;
+}
+
+void extendReturnValue(llvm::Function* f, const MonoTypePtr& rty) {
+  IntExtension x = intExtension(rty);
+  if (x == IntExtension::None) {
+    return;
+  }
+#if LLVM_VERSION_MAJOR < 16
+  f->addAttribute(llvm::AttributeList::ReturnIndex, extensionAttr(x));
+#else
+  f->addRetAttr(extensionAttr(x));
+#endif
+}
+
+void extendCallArguments(llvm::Value* call, const MonoTypes& argtys) {
+  auto* ci = llvm::dyn_cast<llvm::CallInst>(call);
+  if (ci == nullptr) {
+    return;
+  }
+
+  // unit arguments are not passed
+  unsigned n = 0;
+  for (const auto& aty : argtys) {
+    if (!isUnit(aty)) { ++n; }
+  }
+  if (n != ci->arg_size()) { return; }
+
+  unsigned i = 0;
+  for (const auto& aty : argtys) {
+    if (isUnit(aty)) {
+      continue;
+    }
+    IntExtension x = intExtension(aty);
+    if (x != IntExtension::None) {
+      ci->addParamAttr(i, extensionAttr(x));
+    }
+    ++i;
+  }
+}
+#else
+void extendReturnValue(llvm::Function*, const MonoTypePtr&) { }
+void extendCallArguments(llvm::Value*, const MonoTypes&) { }
+#endif
 
 // an array with unknown length is stored as a record holding the length plus the array contents
 llvm::Type* llvmVarArrType(llvm::Type* elemty, int size) {

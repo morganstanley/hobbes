@@ -1791,19 +1791,8 @@ llvm::Function* jitcc::allocFunction(const std::string& fname, const MonoTypes& 
     // callee extends the value in the return register per the platform ABI.
     // Without this, the upper bits may contain garbage on ARM64.
     // See also: https://bugs.llvm.org/show_bug.cgi?id=51163 (bool case)
-    if (retType == boolType() || retType == byteType()) {
-#if LLVM_VERSION_MAJOR < 16
-      f->addAttribute(llvm::AttributeList::ReturnIndex, llvm::Attribute::ZExt);
-#else
-      f->addRetAttr(llvm::Attribute::ZExt);
-#endif
-    } else if (retType == charType() || retType == shortType()) {
-#if LLVM_VERSION_MAJOR < 16
-      f->addAttribute(llvm::AttributeList::ReturnIndex, llvm::Attribute::SExt);
-#else
-      f->addRetAttr(llvm::Attribute::SExt);
-#endif
-    }
+    // (decided by the hobbes type: char and byte are the same LLVM type)
+    extendReturnValue(f, rty);
     return f;
   };
   llvm::Function* ret = withContext([&](auto&) { return f(*this->module()); });
@@ -1821,13 +1810,15 @@ llvm::Function* jitcc::allocFunction(const std::string& fname, const MonoTypes& 
 }
 #else
 llvm::Function* jitcc::allocFunction(const std::string& fname, const MonoTypes& argl, const MonoTypePtr& rty) {
-  return
+  llvm::Function* f =
     llvm::Function::Create(
       llvm::FunctionType::get(toLLVM(rty, true), toLLVM(argl, true), false),
       llvm::Function::ExternalLinkage,
       fname,
       module()
     );
+  extendReturnValue(f, rty);
+  return f;
 }
 #endif
 
