@@ -449,17 +449,18 @@ char readCharDef(const std::string& x) {
     return 0;
   } else if (x[0] != '\'') {
     return x[0]; // ?
-  } else if (x.size() > 2 && x[1] == '\\') {
-    switch (x[2]) {
-    case '0':  return 0;
-    case 'r':  return '\r';
-    case 'n':  return '\n';
-    case 't':  return '\t';
-    case '\\': return '\\';
-    default:   return x[2];
-    }
   } else {
-    return x[1];
+    // the text between the quotes is read as the text of a string literal
+    // is, so that '\x41' is the same char as "\x41"[0]
+    std::string body = x.substr(1);
+    if (body.size() >= 2 && body.back() == '\'') {
+      body.pop_back();
+    }
+    const std::string cs = unescape(body);
+    if (!cs.empty()) {
+      return cs[0];
+    }
+    return x.size() > 2 ? x[2] : 0;
   }
 }
 
