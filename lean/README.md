@@ -411,9 +411,11 @@ the arrays made on the way.
 - **`case` with a default branch**, `switch` on literals, and pattern
   matching, which Hobbes compiles to these. The differential test writes the
   first two in the model's terms, as above.
-- **Division and remainder at `char` and `byte`.** Hobbes computes them as
-  if the number were signed, though it compares and converts both as
-  unsigned (morganstanley/hobbes#816). They stay out until that is settled.
+- **Division and remainder at `char` and `byte`.** Hobbes compares both as
+  unsigned numbers, and the model does too. It divides a `byte` as an
+  unsigned number, and takes the remainder of a `char` as a signed one, as
+  C++ does with `char` on the machines Hobbes runs on
+  (morganstanley/hobbes#829). The model has neither yet.
 - **Shifts and bitwise operators at `short`**, which Hobbes does not have
   either, and `bnot`.
 - **`int128`**, fixed-length arrays, opaque pointers, and type-level numbers,

@@ -133,6 +133,28 @@ TEST(Prelude, Int128) {
   EXPECT_EXCEPTION_MSG((makeStdString(c().compileFn<const array<char>*()>("show(-170141183460469231731687303715884105729H)")())), std::exception, "literal 170141183460469231731687303715884105729 is not supported");
 }
 
+TEST(Prelude, CharOrdersUnsignedAndTakesSignedRemainders) {
+  // a char is ordered by the value of its byte, as std::string orders it
+  EXPECT_TRUE(c().compileFn<bool()>("\"\\xc8\"[0] > 'a'")());
+  EXPECT_TRUE(c().compileFn<bool()>("\"\\xff\"[0] >= \"\\x7f\"[0]")());
+  EXPECT_TRUE(c().compileFn<bool()>("'a' < \"\\x80\"[0]")());
+  EXPECT_TRUE(c().compileFn<bool()>("\"\\xc8\" > \"a\"")());
+  EXPECT_TRUE(std::string("\xc8") > std::string("a"));
+
+  // its remainder is the signed one: 0xc8 is -56, and -56 % 9 is -2
+  // (compared in Hobbes, so the test does not depend on how a negative char is returned to C++)
+  EXPECT_TRUE(c().compileFn<bool()>("(\"\\xc8\"[0] % \"\\x09\"[0]) == \"\\xfe\"[0]")());
+  EXPECT_TRUE(c().compileFn<bool()>("(\"\\xc8\"[0] % \"\\x07\"[0]) == \"\\0\"[0]")());
+  EXPECT_TRUE(c().compileFn<bool()>("('d' % \"\\x07\"[0]) == \"\\x02\"[0]")());
+
+  // operands that are not constants, so nothing is folded away
+  EXPECT_TRUE(c().compileFn<bool(char, char)>("x", "y", "(x % y) == \"\\xfe\"[0]")(static_cast<char>(0xc8), 9));
+  EXPECT_TRUE(c().compileFn<bool(char, char)>("x", "y", "x > y")(static_cast<char>(0xc8), 'a'));
+
+  // where a byte of the same bits gives the unsigned one: 200 % 9
+  EXPECT_EQ(c().compileFn<unsigned char()>("0Xc8 % 0X09")(), 200 % 9);
+}
+
 TEST(Prelude, ByteDivisionIsUnsigned) {
   // a byte of 128 or more divides as the number it is, not as a negative one
   EXPECT_EQ(c().compileFn<unsigned char()>("0Xc8 / 0X02")(), 100);

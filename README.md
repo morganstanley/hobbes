@@ -215,6 +215,25 @@ In total, these are the set of supported primitive types/constants:
 |float |`42.0f`|a 4-byte floating point value                       |
 |double|`42.0` |an 8-byte floating point value                      |
 
+`char` is the C++ `char`, and `byte` is the C++ `unsigned char`. Both are
+compared by the value of the byte, from 0 to 255, so `[char]` values are
+ordered as `std::string` and `strcmp` order them. Arithmetic on `char` is
+signed, as C++ `char` arithmetic is on x86-64 and on Apple arm64: a `char`
+above 127 is a negative number to `%`. Arithmetic on `byte` is unsigned.
+Below, `cadd('d', 'd')` is the `char` 200, which `%` reads as -56, and
+`csub('a', 'c')` is -2.
+
+```
+> cadd('d', 'd') > 'a'
+true
+> "\xc8" > "a"
+true
+> (cadd('d', 'd') % '\t') == csub('a', 'c')
+true
+> 0Xc8 % 0X09
+0X02
+```
+
 These primitives can be combined with arrays:
 
 ```
