@@ -1688,3 +1688,34 @@ TEST(Parse, AStringEndingInABackslashEndsAtItsQuote) {
   // what hobbesStringLiteral writes can be put before another literal
   EXPECT_TRUE(c().compileFn<bool()>("hobbesStringLiteral(\"a\\\\\") == \"\\\"a\\\\\\\\\\\"\"")());
 }
+
+// A char literal read only the character after a backslash, so '\x41' was
+// the char 'x' and its digits were dropped. It is now read as the same text
+// in a string literal is.
+TEST(Parse, ACharLiteralReadsAHexEscape) {
+  EXPECT_TRUE(c().compileFn<bool()>("'\\x41' == 'A'")());
+  EXPECT_TRUE(c().compileFn<bool()>("'\\x09' == '\\t'")());
+  EXPECT_TRUE(c().compileFn<bool()>("'\\x00' == '\\0'")());
+  EXPECT_TRUE(c().compileFn<bool()>("'\\xc8' == \"\\xc8\"[0]")());
+  EXPECT_TRUE(c().compileFn<bool()>("'\\xff' == \"\\xff\"[0]")());
+  EXPECT_TRUE(c().compileFn<bool()>("'\\xc8' > 'a'")());
+  EXPECT_EQ(c().compileFn<int()>("match \"A\"[0] with | '\\x42' -> 1 | '\\x41' -> 2 | _ -> 3")(), 2);
+  EXPECT_EQ(c().compileFn<int(char)>("x", "match x with | '\\x09' -> 1 | _ -> 2")('\t'), 1);
+
+  // what was read as before still is
+  EXPECT_TRUE(c().compileFn<bool()>("'\\n' == \"\\n\"[0]")());
+  EXPECT_TRUE(c().compileFn<bool()>("'\\r' == \"\\r\"[0]")());
+  EXPECT_TRUE(c().compileFn<bool()>("'\\\\' == \"\\\\\"[0]")());
+  EXPECT_TRUE(c().compileFn<bool()>("'\\'' == \"'\"[0]")());
+  EXPECT_TRUE(c().compileFn<bool()>("'\"' == \"\\\"\"[0]")());
+  EXPECT_TRUE(c().compileFn<bool()>("'x' == \"x\"[0]")());
+
+  EXPECT_EQ(hobbes::str::readCharDef("'\\x41'"), 'A');
+  EXPECT_EQ(hobbes::str::readCharDef("'\\xc8'"), static_cast<char>(0xc8));
+  EXPECT_EQ(hobbes::str::readCharDef("'\\q'"), 'q');
+  EXPECT_EQ(hobbes::str::readCharDef("'a'"), 'a');
+  EXPECT_EQ(hobbes::str::readCharDef("'\\''"), '\'');
+  EXPECT_EQ(hobbes::str::readCharDef("'\\'"), '\'');
+  EXPECT_EQ(hobbes::str::readCharDef("a"), 'a');
+  EXPECT_EQ(hobbes::str::readCharDef(""), '\0');
+}
