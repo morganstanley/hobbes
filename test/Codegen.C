@@ -192,6 +192,9 @@ TEST(Codegen, VerifyCodeForFn) {
   EXPECT_EXCEPTION(vc.verifyCodeForFn(names, tys, vc.readExpr("(\\f.f(x))(\\z.3)")));
   EXPECT_EXCEPTION(vc.verifyCodeForFn(names, MonoTypes(), vc.readExpr("x")));
 
+  // a function of unit needs no name for its argument, as for compileFn
+  EXPECT_EQ(vc.verifyCodeForFn(str::seq(), MonoTypes{vc.readMonoType("()")}, vc.readExpr("42")), std::string());
+
   // and the compiler still works afterwards
   EXPECT_EQ(vc.compileFn<int(int)>("x", "apply(\\v.v+x, 1)")(41), 42);
 }
