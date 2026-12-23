@@ -3583,6 +3583,11 @@ TEST(Matching, localVariablesPassedToStatesAreCharged) {
   EXPECT_EXCEPTION_MSG(compile(plain, 1200, 900),    std::exception, "counting the variables that its shared states pass to each other");
   EXPECT_EXCEPTION_MSG(compile(shadowed, 1200, 900), std::exception, "counting the local variables that its shared states have to be passed");
 
+  // That one is refused before anything is added, by what must be added at the least (a
+  // parameter and one argument for each variable of each state). Fewer states pass that, and
+  // are refused by the count of what is written: the calls of a state are more than one.
+  EXPECT_EXCEPTION_MSG(compile(shadowed, 800, 900), std::exception, "counting the local variables that its shared states have to be passed");
+
   // and both compilers still work
   EXPECT_EQ(compile(shadowed, 40, 20)(7, 3), 60);
   EXPECT_EQ(compile(plain, 40, 20)(7, 3), 60);
