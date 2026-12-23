@@ -7,12 +7,14 @@
 #include "../bin/hog/hstore_bridge.H"
 #include "../bin/hog/netconnection.H"
 #include "../bin/hog/network.H"
+#include "../bin/hog/grouphost.H"
 #include "../bin/hog/queuesession.H"
 #include "../bin/hog/session.H"
 #include "../bin/hog/stat.H"
 #include "../bin/hog/typecost.H"
 
 #include <hobbes/eval/hlock.H>
+#include <hobbes/events/events.H>
 
 #include <algorithm>
 #include <atomic>
@@ -38,6 +40,7 @@
 #include <fcntl.h>
 #include <pthread.h>
 #include <sys/file.h>
+#include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -777,6 +780,280 @@ TEST(Hog, UndecidedPageEndsItsSessionWhenItsProducerDisconnects) {
 
   sessions.reset();
   EXPECT_TRUE(storedValues(tmpDir.str()) == valuesUpTo(30));
+}
+
+TEST(Hog, QueueSegmentHasOneReader) {
+  // a queue has one read index and its reader has one file to keep its
+  // transaction in, so a segment that is being read can't be claimed again
+  TestProducer p("hogtclaim", hobbes::ty::prim("int"));
+  TestProducer q("hogtclaim", hobbes::ty::prim("int"));
+  // (a claim is made with the descriptor of a connection, which readers aren't given)
+  auto withDescriptor = [](const TestProducer& of, const std::function<void(const hobbes::storage::QueueConnection&)>& f) {
+    auto qc = of.connect();
+    const hog::HeldQueue held(qc);
+    f(qc);
+  };
+
+  withDescriptor(p, [&](const hobbes::storage::QueueConnection& pc) {
+    withDescriptor(p, [&](const hobbes::storage::QueueConnection& pc2) {
+      withDescriptor(q, [&](const hobbes::storage::QueueConnection& qc) {
+        {
+          hog::QueueClaim a(pc);
+          EXPECT_TRUE(a.held());
+
+          // the same segment, through another mapping of it
+          hog::QueueClaim b(pc2);
+          EXPECT_FALSE(b.held());
+
+          // another producer's
+          hog::QueueClaim c(qc);
+          EXPECT_TRUE(c.held());
+
+          // a claim that isn't held has nothing to give up
+          b.release();
+          hog::QueueClaim d(pc2);
+          EXPECT_FALSE(d.held());
+
+          // until the reader that has the segment ends
+          a.release();
+          EXPECT_FALSE(a.held());
+          hog::QueueClaim e(pc2);
+          EXPECT_TRUE(e.held());
+        }
+
+        // (a claim is given up with the object, too)
+        hog::QueueClaim again(pc);
+        EXPECT_TRUE(again.held());
+      });
+    });
+  });
+}
+
+TEST(Hog, SessionLetsGoOfItsQueueSegment) {
+  // Nothing else unmaps a segment, and one that stays mapped keeps its pages
+  // in the collector after its producer has exited and unlinked it.
+  TestProducer p("hogtheld", hobbes::ty::prim("int"));
+  auto qc = p.connect();
+
+  std::atomic<bool> conn{false};
+  bool ran = false;
+  hog::runQueueSession(p.group, qc, hobbes::storage::Platform, conn, [&](const hobbes::storage::QueueConnection& sqc) {
+    ran = true;
+    EXPECT_EQ(sqc.shfd, -1);
+    EXPECT_EQ(::msync(sqc.data, sqc.pagesz, MS_ASYNC), 0);
+  });
+  EXPECT_TRUE(ran);
+
+  // (as long as nothing else in the process has been given the number or the address since)
+  EXPECT_EQ(::fcntl(qc.shfd, F_GETFD), -1);
+  EXPECT_EQ(::msync(qc.data, qc.pagesz, MS_ASYNC), -1);
+}
+
+namespace {
+
+// a group's socket as hog serves it, on the event loop of this thread
+class TestGroupHost {
+public:
+  explicit TestGroupHost(const std::string& group) : group(group), base("/tmp/hobbes-hog-host-XXXXXX"), out("/tmp/hobbes-hog-hostout-XXXXXX"), sessions(hog::makeSessionGroup(false), &hog::destroySessionGroup) {
+    useOwnStatFile();
+
+    this->mode.t              = hog::RunMode::local;
+    this->mode.dir            = this->out.str() + "/";
+    this->mode.groupServerDir = this->base.str();
+    this->mode.consolidate    = false;
+    this->mode.skipRecovery   = true;
+    this->mode.storageMode    = hobbes::StoredSeries::Raw;
+
+    hog::watchRetiredReaders(this->retired);
+    this->host = hog::hostGroup(this->sessions.get(), 0, group, this->mode, this->connections, this->retired);
+  }
+
+  ~TestGroupHost() {
+    hobbes::unregisterEventHandler(this->host);
+    ::close(this->host);
+    while (!this->connections.empty()) {
+      hog::teardownGroupHostConn(this->connections.begin()->first, this->connections, this->retired);
+    }
+
+    // (the readers use what is destroyed after this)
+    if (!until([this]() { return this->retired.readers.empty(); })) {
+      std::cerr << "a queue reader of group '" << this->group << "' has not ended, and can't be left running" << std::endl;
+      std::abort();
+    }
+    hobbes::unregisterEventHandler(this->retired.wake[0]);
+    ::close(this->retired.wake[0]);
+    ::close(this->retired.wake[1]);
+  }
+
+  // run the event loop until 'done' says so, and say whether it did before long
+  bool until(const std::function<bool()>& done) {
+    // (longer than it takes to set up a session, even in a slow sanitizer build)
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::minutes(3);
+    while (!done()) {
+      if (std::chrono::steady_clock::now() > deadline) {
+        return false;
+      }
+      hobbes::stepEventLoop(10);
+    }
+    return true;
+  }
+
+  // how many readers the connections that are open have
+  size_t readers() const {
+    size_t n = 0;
+    for (const auto& c : this->connections) {
+      n += c.second.readers.size();
+    }
+    return n;
+  }
+
+  // how many of them read the queue of a producer
+  size_t readersOf(const TestProducer& p) const {
+    size_t n = 0;
+    for (const auto& c : this->connections) {
+      for (const auto& r : c.second.readers) {
+        if (r.queue == p.shmname) { ++n; }
+      }
+    }
+    return n;
+  }
+
+  std::string           group;
+  TempDir               base, out;
+  hog::RunMode          mode;
+  hog::GroupConnections connections;
+  hog::RetiredReaders   retired;
+private:
+  std::unique_ptr<hog::SessionGroup, void (*)(hog::SessionGroup*)> sessions;
+  int host = -1;
+};
+
+// a producer's connection to a group's socket
+class TestRegistrar {
+public:
+  // (connecting sends the version that the host expects first)
+  explicit TestRegistrar(const TestGroupHost& h) : fd(hobbes::storage::connectGroupHost(h.group, h.base.str())) { }
+  ~TestRegistrar() { disconnect(); }
+
+  // what registerSHMAlloc sends for a queue
+  void registerQueue(const TestProducer& p) {
+    uint8_t msg[1 + sizeof(hobbes::storage::ProcThread)] = {0};
+    msg[0] = static_cast<uint8_t>(static_cast<uint8_t>(hobbes::storage::Platform) << 1);
+    memcpy(msg + 1, &p.id, sizeof(p.id));
+    sendAll(msg, sizeof(msg));
+  }
+
+  void disconnect() {
+    if (this->fd >= 0) {
+      ::close(this->fd);
+      this->fd = -1;
+    }
+  }
+private:
+  int fd;
+
+  void sendAll(const void* d, size_t n) {
+    if (::send(this->fd, d, n, 0) != static_cast<ssize_t>(n)) {
+      throw std::runtime_error("failed to send to a group host");
+    }
+  }
+};
+
+}
+
+TEST(Hog, QueueRegisteredTwiceGetsOneReader) {
+  // A reader used to be started for every registration, and two readers of a
+  // queue take pages from each other and write over each other's transaction.
+  TestProducer p("hogttwice", hobbes::ty::prim("int"));
+  TestProducer q("hogttwice", hobbes::ty::prim("int"));
+  TestProducer r("hogttwice", hobbes::ty::prim("int"));
+  TestGroupHost h("hogttwice");
+
+  TestRegistrar c(h);
+  c.registerQueue(p);
+  EXPECT_TRUE(h.until([&]() { return h.readers() == 1; }));
+
+  // again on the same connection and on another one, each followed by a queue
+  // that has no reader, whose reader says that the one before has been handled
+  TestRegistrar d(h);
+  c.registerQueue(p);
+  c.registerQueue(q);
+  d.registerQueue(p);
+  d.registerQueue(r);
+  EXPECT_TRUE(h.until([&]() { return h.readersOf(q) == 1 && h.readersOf(r) == 1; }));
+  EXPECT_EQ(h.readersOf(p), size_t{1});
+  EXPECT_EQ(h.readers(), size_t{3});
+  EXPECT_EQ(h.connections.size(), size_t{2});
+
+  // the one reader of the queue goes on reading it
+  EXPECT_TRUE(p.log(20 * TestProducer::queueSize));
+
+  // once its connection has closed and its reader has ended, the queue can be registered
+  c.disconnect();
+  EXPECT_TRUE(h.until([&]() { return h.connections.size() == 1 && h.retired.readers.empty(); }));
+  d.registerQueue(p);
+  EXPECT_TRUE(h.until([&]() { return h.readers() == 2; }));
+  EXPECT_TRUE(p.log(20 * TestProducer::queueSize));
+}
+
+TEST(Hog, ClosedConnectionDoesNotHoldUpItsGroupHost) {
+  // The readers of a connection were joined on the event loop when it closed.
+  // A reader ends when it finds its queue empty, so one whose producer went on
+  // logging kept every group waiting.
+  TestProducer p("hogtbusy", hobbes::ty::prim("int"));
+  TestProducer q("hogtbusy", hobbes::ty::prim("int"));
+  TestGroupHost h("hogtbusy");
+
+  TestRegistrar c(h);
+  c.registerQueue(p);
+  EXPECT_TRUE(h.until([&]() { return h.readers() == 1; }));
+
+  // (stopped when this scope is left, however it is left: a check that fails throws)
+  struct Busy {
+    std::atomic<bool> stop{false};
+    std::atomic<bool> logged{true};
+    std::thread       thread;
+    void end() {
+      this->stop = true;
+      if (this->thread.joinable()) { this->thread.join(); }
+    }
+    ~Busy() { end(); }
+  } busy;
+  busy.thread = std::thread([&]() {
+    while (!busy.stop) {
+      if (!p.log(1)) { busy.logged = false; }
+    }
+  });
+
+  // the connection is closed with its reader still reading
+  c.disconnect();
+  EXPECT_TRUE(h.until([&]() { return h.connections.empty(); }));
+  EXPECT_EQ(h.retired.readers.size(), size_t{1});
+
+  // and others are served meanwhile
+  TestRegistrar d(h);
+  d.registerQueue(q);
+  EXPECT_TRUE(h.until([&]() { return h.readers() == 1; }));
+  EXPECT_TRUE(q.log(20 * TestProducer::queueSize));
+
+  // the producer registers its queue again, on two connections: it gets no
+  // second reader while the first has it
+  TestRegistrar e(h), f(h);
+  e.registerQueue(p);
+  f.registerQueue(p);
+  EXPECT_TRUE(h.until([&]() { return h.retired.deferred.size() == 2; }));
+  EXPECT_EQ(h.readers(), size_t{1});
+  EXPECT_EQ(h.retired.readers.size(), size_t{1});
+
+  // (a registration is not kept for a connection that has closed)
+  f.disconnect();
+  EXPECT_TRUE(h.until([&]() { return h.retired.deferred.size() == 1; }));
+
+  // when the producer stops, the reader ends and the queue is given its next one
+  busy.end();
+  EXPECT_TRUE(busy.logged.load());
+  EXPECT_TRUE(h.until([&]() { return h.retired.readers.empty() && h.retired.deferred.empty() && h.readers() == 2; }));
+  EXPECT_TRUE(p.log(20 * TestProducer::queueSize));
 }
 
 TEST(Hog, QueueThatCannotBeReadEndsItsSessionAlone) {

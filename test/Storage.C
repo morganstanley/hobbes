@@ -6746,6 +6746,55 @@ TEST(Storage, TransactionBlocksStayInsideTheFile) {
   }
 }
 
+TEST(Storage, TransactionBoundIsNotShared) {
+  // A queue's reader keeps the transaction that it is putting together in a
+  // file named for the queue, with the size of the transaction in the file's
+  // first word, so a second Transaction made for the same queue maps the same
+  // word. Reads used to be held to that word: when hog gave one queue two
+  // readers and one of them cleared its transaction, the other was left with
+  // a size below its read position, and 'size - position' wrapped to let any
+  // length through. Each Transaction now holds reads to its own count of the
+  // bytes that it has read in.
+  const std::string name    = "/hobbes-unittest-txnb." + str::from(getpid());
+  const std::string txnFile = "._" + name.substr(1) + ".txn";
+  const size_t pageSize = 60;
+  unlink(txnFile.c_str());
+
+  storage::writer w(storage::bytes(), name, pageSize + sizeof(uint32_t), 4, storage::WaitPolicy::Spin);
+  storage::reader rd(storage::consumeQueue(name), storage::WaitPolicy::Spin);
+  storage::rpipe  p(&rd);
+
+  // one committed transaction of 24 bytes in the queue
+  const size_t n = 24;
+  uint8_t* page = w.next();
+  memset(page, 'x', n);
+  const uint32_t end = (static_cast<uint32_t>(PRIV_HSTORE_PAGE_STATE_COMMIT) << 24) | static_cast<uint32_t>(n);
+  memcpy(page + pageSize, &end, sizeof(end));
+  w.push();
+
+  // two transactions for that queue, over the one file
+  storage::Transaction a(name);
+  storage::Transaction b(name);
+  unlink(txnFile.c_str());
+
+  // a is part of the way through what it read in when b clears its own
+  EXPECT_TRUE(a.readToCompletion(p, 0, []{}));
+  a.skip(8);
+  b.clear();
+
+  EXPECT_EQ(a.size(), n);
+  EXPECT_TRUE(a.canRead(n - 8));
+  EXPECT_TRUE(!a.canRead(n - 8 + 1));
+  EXPECT_TRUE(!a.canRead(size_t(1) << 61));
+
+  // and a transaction over given bytes is held to those
+  const uint8_t bytes[16] = {0};
+  storage::Transaction c(bytes, sizeof(bytes));
+  EXPECT_EQ(c.size(), sizeof(bytes));
+  EXPECT_TRUE(c.canRead(sizeof(bytes)));
+  EXPECT_TRUE(!c.canRead(sizeof(bytes) + 1));
+}
+
 // A queue's segment has a predictable name in a namespace that every account
 // on the host shares, so its mode is all that decides who can read what a
 // producer logs and who can write the queue's indices. The writer makes it for

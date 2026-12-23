@@ -1138,6 +1138,17 @@ interchange format for data from arbitrary sources.
   register one, and a segment that its producer makes shorter while it is
   being read, or one read when shared memory is full, still ends ``hog``
   with a bus error.
+* ``hog`` gives a queue segment one reader. A registration that names a
+  segment which is being read is ignored and not tried again, whichever
+  connection it arrives on, and the connection stays open. When a producer's
+  connection closes, its queues are read until they are empty by readers that
+  ``hog`` no longer waits for, so a producer that keeps logging after it has
+  disconnected keeps its own reader busy and nobody else's. If the producer
+  registers such a queue again, the registration takes effect when that
+  reader has ended, if the connection that it arrived on is still open.
+  ``hog`` does not limit how many such readers there are. A segment is
+  unmapped when its reader ends, and so is the file that the reader kept its
+  transaction in.
 * A stored array's length is held to what the file has behind it (for a
   ``darray``, to its stored capacity, and that to the file). An array whose
   elements take no storage (such as ``[()]``) has nothing behind its length, so
