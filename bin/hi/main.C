@@ -633,7 +633,7 @@ using namespace hi;
 void printUsage() {
   std::cout << "hi : an interactive interpreter for hobbes" << std::endl
             << std::endl
-            << "usage: hi [-p port --netrepl-secret-file path] [--netrepl-client-secret-file host:port=path] [-w port] [--allow-web-eval --web-eval-secret-file path] [-e expr] [-s] [-x] [-o opt] [-a name=val]* [file+]" << std::endl
+            << "usage: hi [-p port --netrepl-secret-file path] [--netrepl-client-secret-file host:port=path] [-w port] [--allow-web-eval --web-eval-secret-file path] [-e expr] [-s] [-x] [-n | --check] [-o opt] [-a name=val]* [file+]" << std::endl
             << std::endl
             << "    -p          : run an authenticated loopback REPL server on <port>"                      << std::endl
             << "    --netrepl-secret-file path : require clients to send the secret read from path"         << std::endl
@@ -644,7 +644,7 @@ void printUsage() {
             << "    -e          : evaluate <expr>"                                                          << std::endl
             << "    -s          : run in 'silent' mode without normal formatting"                           << std::endl
             << "    -x          : exit after input scripts are evaluated"                                   << std::endl
-            << "    -n          : just check that input scripts parse; compile and evaluate nothing"        << std::endl
+            << "    -n, --check : just check that input scripts parse; compile and evaluate nothing"        << std::endl
             << "    -o opt      : enable language option 'opt'"                                             << std::endl
             << "    -a name=val : add a name/val pair to the set of arguments passed to subsequent scripts" << std::endl
             << "    files       : hobbes script files to evaluate"                                          << std::endl
