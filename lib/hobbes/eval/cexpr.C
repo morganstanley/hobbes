@@ -354,6 +354,7 @@ public:
     MonoTypePtr  aity = requireMonotype(v->type());
     llvm::Value* ar   = compile(v->array());
     llvm::Value* ir   = compile(v->index());
+    checkArrayIndex(v->la(), ar, ir);
     if (isUnit(aity)) {
       return with(rcast<const Unit*>(0));
     }
@@ -383,6 +384,48 @@ public:
 #endif
       }
 #endif
+    });
+  }
+
+  // an index is compared with the length the array carries before it is used
+  // to read or write an element, unless the compiler has been told not to
+  // (cc::checkArrayBounds). One unsigned comparison refuses a negative index
+  // and one past the end, and it is made here and not in a function that is
+  // called, so that LLVM can drop it where it can show the index is in range.
+  // An index that is refused raises an error (funcdefs.C, failArrayIndex).
+  void checkArrayIndex(const LexicalAnnotation& la, llvm::Value* ar, llvm::Value* ir) const {
+    if (!this->c->checkArrayBounds()) {
+      return;
+    }
+
+    llvm::Function* f = this->c->lookupFunction(".failArrayIndex");
+    if (f == nullptr) { throw std::runtime_error("Internal compiler error -- no array index failure handler defined."); }
+
+    withContext([&](llvm::LLVMContext& ctx) {
+      llvm::Function* thisFn = builder()->GetInsertBlock()->getParent();
+
+#if LLVM_VERSION_MAJOR >= 18
+      llvm::Value* len = builder()->CreateLoad(longType(), structOffset(builder(), varArrayType(boolType()), ar, 0), false, "alen");
+#elif LLVM_VERSION_MAJOR >= 16
+      llvm::Value* len = builder()->CreateLoad(longType(), structOffset(builder(), ar, 0), false, "alen");
+#else
+      llvm::Value* len = builder()->CreateLoad(structOffset(builder(), ar, 0), false, "alen");
+#endif
+
+      llvm::BasicBlock* failBlock = llvm::BasicBlock::Create(ctx, "badindex", thisFn);
+      llvm::BasicBlock* okBlock   = llvm::BasicBlock::Create(ctx, "index", thisFn);
+      builder()->CreateCondBr(builder()->CreateICmpULT(ir, len), okBlock, failBlock);
+
+      builder()->SetInsertPoint(failBlock);
+      fncall(builder(), f, f->getFunctionType(), list<llvm::Value*>(
+        this->c->internConstString(la.filename()),
+        cvalue(scast<long>(la.p0.first)),
+        ir,
+        len
+      ));
+      builder()->CreateUnreachable();
+
+      builder()->SetInsertPoint(okBlock);
     });
   }
 
@@ -773,6 +816,7 @@ private:
       MonoTypePtr  aity = requireMonotype(ai->type());
       llvm::Value* ar   = compile(ai->array());
       llvm::Value* ir   = compile(ai->index());
+      checkArrayIndex(ai->la(), ar, ir);
 
 #if LLVM_VERSION_MAJOR >= 18
       bool isElemPtr = (is<OpaquePtr>(aity) != nullptr) || (is<Func>(aity) != nullptr);

@@ -237,6 +237,97 @@ TEST(Arrays, newArrayRefusesALengthItCannotAllocate) {
 #endif
 }
 
+// xs[i] and xs[i] <- v compare i with the length of xs in the code compiled
+// for them, and an index that is not one of the array's raises an error in
+// place of the read or write. The error is raised by failArrayIndex
+// (funcdefs.C), which is not in a header.
+namespace hobbes { [[noreturn]] void failArrayIndex(const array<char>* file, long line, long i, long len); }
+
+TEST(Arrays, AnIndexOutsideAnArrayIsRefused) {
+  // four cells, of which the array claims three: what is done to the fourth
+  // can be seen without touching memory that is not the test's
+  array<int>* xs = makeArray<int>(4);
+  for (int i = 0; i < 4; ++i) { xs->data[i] = 10 + i; }
+  xs->size = 3;
+
+  auto rd = c().compileFn<int(const array<int>*, long)>("xs", "i", "xs[i]");
+  auto wr = c().compileFn<int(array<int>*, long)>("xs", "i", "do { xs[i] <- 99; return 0 }");
+  EXPECT_TRUE(c().checkArrayBounds());
+
+  // an index the array has reads and writes as before
+  EXPECT_EQ(rd(xs, 0), 10);
+  EXPECT_EQ(rd(xs, 2), 12);
+  EXPECT_EQ(wr(xs, 1), 0);
+  EXPECT_EQ(xs->data[1], 99);
+  EXPECT_EQ(c().compileFn<int()>("[1, 2, 3][2]")(), 3);
+  EXPECT_EQ(c().compileFn<int()>("let a = newArray(3L) :: [int] in do { a[2] <- 7; return a[2] }")(), 7);
+
+  // what an index the array does not have is told
+  EXPECT_EXCEPTION_MSG(failArrayIndex(makeString("f.hob"), 4, 3, 3), std::runtime_error,
+                       "Array index out of range: 3 in an array of length 3 at f.hob:4");
+  EXPECT_EXCEPTION_MSG(failArrayIndex(makeString(""), 0, -1, 3), std::runtime_error,
+                       "Array index out of range: -1 in an array of length 3");
+
+#if !defined(__APPLE__)
+  // and it reaches the caller as an exception. Not on macOS, where a throw
+  // from a function that JIT-compiled code calls ends the process (see
+  // newArrayRefusesALengthItCannotAllocate): there the read or write is
+  // still not made.
+  EXPECT_EXCEPTION_MSG(rd(xs, 3), std::runtime_error, "Array index out of range: 3 in an array of length 3");
+  EXPECT_EXCEPTION_MSG(rd(xs, -1), std::runtime_error, "Array index out of range: -1");
+  EXPECT_EXCEPTION(rd(xs, std::numeric_limits<long>::max()));
+  EXPECT_EXCEPTION(rd(xs, std::numeric_limits<long>::min()));
+
+  EXPECT_EXCEPTION_MSG(wr(xs, 3), std::runtime_error, "Array index out of range: 3 in an array of length 3");
+  EXPECT_EQ(xs->data[3], 13);
+  EXPECT_EXCEPTION(wr(xs, -1));
+
+  EXPECT_EXCEPTION(c().compileFn<int()>("([] :: [int])[0]")());
+  EXPECT_EXCEPTION(c().compileFn<int()>("[1, 2, 3][3]")());
+  EXPECT_EXCEPTION(c().compileFn<int()>("let a = newArray(3L) :: [int] in do { a[3] <- 7; return 0 }")());
+  // an index that is computed, and one into an array of arrays
+  EXPECT_EXCEPTION(c().compileFn<int()>("let a = [1, 2, 3] in a[length(a)]")());
+  EXPECT_EXCEPTION(c().compileFn<int()>("[[1, 2], [3]][1][1]")());
+  EXPECT_EQ(c().compileFn<int()>("[[1, 2], [3]][0][1]")(), 2);
+#endif
+}
+
+TEST(Arrays, ACompilerCanBeToldNotToCheckIndexes) {
+  array<int>* xs = makeArray<int>(4);
+  for (int i = 0; i < 4; ++i) { xs->data[i] = 10 + i; }
+  xs->size = 3;
+
+  cc u;
+  EXPECT_TRUE(u.checkArrayBounds());
+  auto checked = u.compileFn<int(const array<int>*, long)>("xs", "i", "xs[i]");
+
+  u.checkArrayBounds(false);
+  EXPECT_FALSE(u.checkArrayBounds());
+  auto rd = u.compileFn<int(const array<int>*, long)>("xs", "i", "xs[i]");
+  auto wr = u.compileFn<int(array<int>*, long)>("xs", "i", "do { xs[i] <- 99; return 0 }");
+
+  // the index is not compared with the length: the cell past the three the
+  // array claims is read and written (it is the test's own memory)
+  EXPECT_EQ(rd(xs, 2), 12);
+  EXPECT_EQ(rd(xs, 3), 13);
+  EXPECT_EQ(wr(xs, 3), 0);
+  EXPECT_EQ(xs->data[3], 99);
+
+  // what was compiled before the compiler was told still checks
+  EXPECT_EQ(checked(xs, 2), 12);
+#if !defined(__APPLE__)
+  EXPECT_EXCEPTION(checked(xs, 3));
+#endif
+
+  // and it can be told to check again
+  u.checkArrayBounds(true);
+  auto again = u.compileFn<int(const array<int>*, long)>("xs", "i", "xs[i]");
+  EXPECT_EQ(again(xs, 2), 12);
+#if !defined(__APPLE__)
+  EXPECT_EXCEPTION(again(xs, 3));
+#endif
+}
+
 TEST(Arrays, newBitvecRefusesANegativeLength) {
   // a filter sizes its bit vector from the size its source reports, which for
   // a stored sequence is a count out of a file. Rounded to whole bytes, -1

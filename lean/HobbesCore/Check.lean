@@ -39,11 +39,11 @@ inductive ATerm where
   /-- `A` is the element type. -/
   | arrNil (A : Ty)
   | arrCons (e a : ATerm)
-  | aidx (a i : ATerm)
+  | aidx (k : Bounds) (a i : ATerm)
   | alen (a : ATerm)
   /-- A new array, with its element type. -/
   | anew (A : Ty) (n : ATerm)
-  | aset (a i v : ATerm)
+  | aset (k : Bounds) (a i v : ATerm)
   /-- The result has type `mu T`. -/
   | roll (T : Ty) (e : ATerm)
   | unroll (e : ATerm)
@@ -70,10 +70,10 @@ def ATerm.erase : ATerm → Term
   | .absurd _ e => .absurd e.erase
   | .arrNil _ => .arrNil
   | .arrCons e a => .arrCons e.erase a.erase
-  | .aidx a i => .aidx a.erase i.erase
+  | .aidx k a i => .aidx k a.erase i.erase
   | .alen a => .alen a.erase
   | .anew _ n => .anew n.erase
-  | .aset a i v => .aset a.erase i.erase v.erase
+  | .aset k a i v => .aset k a.erase i.erase v.erase
   | .roll _ e => .roll e.erase
   | .unroll e => .unroll e.erase
   | .pack _ e => .pack e.erase
@@ -199,7 +199,7 @@ def infer : Ctx → ATerm → Option Ty
     match infer Γ e, infer Γ a with
     | some A, some ta => if ta = .arr A then some (.arr A) else none
     | _, _ => none
-  | Γ, .aidx a i =>
+  | Γ, .aidx _ a i =>
     match infer Γ a, infer Γ i with
     | some (.arr A), some ti => if ti = .prim .long then some A else none
     | _, _ => none
@@ -211,7 +211,7 @@ def infer : Ctx → ATerm → Option Ty
     match infer Γ n with
     | some tn => if tn = .prim .long then some (.arr A) else none
     | none => none
-  | Γ, .aset a i v =>
+  | Γ, .aset _ a i v =>
     match infer Γ a, infer Γ i, infer Γ v with
     | some (.arr A), some ti, some tv =>
       if ti = .prim .long ∧ tv = A then some (.prim .unit) else none
@@ -361,7 +361,7 @@ theorem infer_sound (a : ATerm) :
       · next hta => cases h; subst hta; exact .arrCons (ihe _ _ he) (iha _ _ ha)
       · cases h
     · cases h
-  | aidx a i iha ihi =>
+  | aidx k a i iha ihi =>
     intro Γ T h
     simp only [infer] at h
     split at h
@@ -385,7 +385,7 @@ theorem infer_sound (a : ATerm) :
       · next htn => cases h; subst htn; exact .anew (ih _ _ hn)
       · cases h
     · cases h
-  | aset a i v iha ihi ihv =>
+  | aset k a i v iha ihi ihv =>
     intro Γ T h
     simp only [infer] at h
     split at h

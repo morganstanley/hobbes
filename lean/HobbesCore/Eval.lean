@@ -103,7 +103,7 @@ def step? (μ : Store) : Term → Option (Store × Term)
         | _ => none
       else inside (.arrCons e) (step? μ a)
     else inside (fun e' => .arrCons e' a) (step? μ e)
-  | .aidx a i =>
+  | .aidx k a i =>
     if a.isValue then
       match i with
       | .lit (.long n) =>
@@ -118,8 +118,8 @@ def step? (μ : Store) : Term → Option (Store × Term)
             else none
           | none => none
         | _ => none
-      | _ => inside (.aidx a) (step? μ i)
-    else inside (fun a' => .aidx a' i) (step? μ a)
+      | _ => inside (.aidx k a) (step? μ i)
+    else inside (fun a' => .aidx k a' i) (step? μ a)
   | .alen a =>
     if a.isValue then
       match a with
@@ -135,7 +135,7 @@ def step? (μ : Store) : Term → Option (Store × Term)
       if 0 ≤ k.toInt then some (μ ++ [List.replicate k.toInt.toNat none], .loc μ.length)
       else none
     | _ => inside .anew (step? μ n)
-  | .aset a i v =>
+  | .aset k a i v =>
     if a.isValue then
       if i.isValue then
         if v.isValue then
@@ -148,9 +148,9 @@ def step? (μ : Store) : Term → Option (Store × Term)
               else none
             | none => none
           | _, _ => none
-        else inside (.aset a i) (step? μ v)
-      else inside (fun i' => .aset a i' v) (step? μ i)
-    else inside (fun a' => .aset a' i v) (step? μ a)
+        else inside (.aset k a i) (step? μ v)
+      else inside (fun i' => .aset k a i' v) (step? μ i)
+    else inside (fun a' => .aset k a' i v) (step? μ a)
   | .roll e => inside .roll (step? μ e)
   | .unroll e =>
     if e.isValue then
@@ -297,7 +297,7 @@ theorem step?_sound (e : Term) :
         exact .arrConsR (isValue_sound _ hve) (iha _ _ hx)
     · obtain ⟨x, hx, rfl⟩ := inside_some h
       exact .arrConsL (ihe _ _ hx)
-  | aidx a i iha ihi =>
+  | aidx k a i iha ihi =>
     intro μ r h
     simp only [step?] at h
     split at h
@@ -338,7 +338,7 @@ theorem step?_sound (e : Term) :
       · cases h
     · obtain ⟨x, hx, rfl⟩ := inside_some h
       exact .anew (ih _ _ hx)
-  | aset a i v iha ihi ihv =>
+  | aset k a i v iha ihi ihv =>
     intro μ r h
     simp only [step?] at h
     split at h

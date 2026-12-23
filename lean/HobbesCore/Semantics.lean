@@ -56,16 +56,16 @@ inductive Step : Store → Term → Store → Term → Prop
       0 ≤ n.toInt →
       Step μ (.anew (.lit (.long n))) (μ ++ [List.replicate n.toInt.toNat none]) (.loc μ.length)
   /-- Reading a cell that has been written gives what was written. -/
-  | read {μ : Store} {l : Nat} {cs : Cells} {n : Int64} {v : Term} :
+  | read {μ : Store} {k : Bounds} {l : Nat} {cs : Cells} {n : Int64} {v : Term} :
       nth? μ l = some cs → 0 ≤ n.toInt → nth? cs n.toInt.toNat = some (some v) →
-      Step μ (.aidx (.loc l) (.lit (.long n))) μ v
+      Step μ (.aidx k (.loc l) (.lit (.long n))) μ v
   | length {μ : Store} {l : Nat} {cs : Cells} :
       nth? μ l = some cs →
       Step μ (.alen (.loc l)) μ (.lit (.long (Int64.ofNat cs.length)))
   /-- Writing a cell changes the store, and every reference to the array sees it. -/
-  | write {μ : Store} {l : Nat} {cs : Cells} {n : Int64} {v : Term} :
+  | write {μ : Store} {k : Bounds} {l : Nat} {cs : Cells} {n : Int64} {v : Term} :
       Value v → nth? μ l = some cs → 0 ≤ n.toInt → n.toInt.toNat < cs.length →
-      Step μ (.aset (.loc l) (.lit (.long n)) v)
+      Step μ (.aset k (.loc l) (.lit (.long n)) v)
         (setNth μ l (setNth cs n.toInt.toNat (some v))) (.lit .unit)
   | unrollRoll {μ : Store} {v : Term} : Value v → Step μ (.unroll (.roll v)) μ v
   | unpackPack {μ : Store} {v b : Term} : Value v → Step μ (.unpack (.pack v) b) μ (b.subst0 v)
@@ -90,16 +90,16 @@ inductive Step : Store → Term → Store → Term → Prop
   | arrConsL {μ μ' : Store} {e e' a : Term} : Step μ e μ' e' → Step μ (.arrCons e a) μ' (.arrCons e' a)
   | arrConsR {μ μ' : Store} {e a a' : Term} :
       Value e → Step μ a μ' a' → Step μ (.arrCons e a) μ' (.arrCons e a')
-  | aidxL {μ μ' : Store} {a a' i : Term} : Step μ a μ' a' → Step μ (.aidx a i) μ' (.aidx a' i)
-  | aidxR {μ μ' : Store} {a i i' : Term} : Value a → Step μ i μ' i' → Step μ (.aidx a i) μ' (.aidx a i')
+  | aidxL {μ μ' : Store} {k : Bounds} {a a' i : Term} : Step μ a μ' a' → Step μ (.aidx k a i) μ' (.aidx k a' i)
+  | aidxR {μ μ' : Store} {k : Bounds} {a i i' : Term} : Value a → Step μ i μ' i' → Step μ (.aidx k a i) μ' (.aidx k a i')
   | alen {μ μ' : Store} {a a' : Term} : Step μ a μ' a' → Step μ (.alen a) μ' (.alen a')
   | anew {μ μ' : Store} {n n' : Term} : Step μ n μ' n' → Step μ (.anew n) μ' (.anew n')
-  | asetA {μ μ' : Store} {a a' i v : Term} :
-      Step μ a μ' a' → Step μ (.aset a i v) μ' (.aset a' i v)
-  | asetI {μ μ' : Store} {a i i' v : Term} :
-      Value a → Step μ i μ' i' → Step μ (.aset a i v) μ' (.aset a i' v)
-  | asetV {μ μ' : Store} {a i v v' : Term} :
-      Value a → Value i → Step μ v μ' v' → Step μ (.aset a i v) μ' (.aset a i v')
+  | asetA {μ μ' : Store} {k : Bounds} {a a' i v : Term} :
+      Step μ a μ' a' → Step μ (.aset k a i v) μ' (.aset k a' i v)
+  | asetI {μ μ' : Store} {k : Bounds} {a i i' v : Term} :
+      Value a → Step μ i μ' i' → Step μ (.aset k a i v) μ' (.aset k a i' v)
+  | asetV {μ μ' : Store} {k : Bounds} {a i v v' : Term} :
+      Value a → Value i → Step μ v μ' v' → Step μ (.aset k a i v) μ' (.aset k a i v')
   | roll {μ μ' : Store} {e e' : Term} : Step μ e μ' e' → Step μ (.roll e) μ' (.roll e')
   | unroll {μ μ' : Store} {e e' : Term} : Step μ e μ' e' → Step μ (.unroll e) μ' (.unroll e')
   | pack {μ μ' : Store} {e e' : Term} : Step μ e μ' e' → Step μ (.pack e) μ' (.pack e')
@@ -111,61 +111,89 @@ inductive Steps : Store → Term → Store → Term → Prop
   | step {μ μ' μ'' : Store} {e e' e'' : Term} :
       Step μ e μ' e' → Steps μ' e' μ'' e'' → Steps μ e μ'' e''
 
+/-- The ways a well-typed program can fail to take a step. -/
+inductive FaultKind where
+  /-- Hobbes stops the program with an error. -/
+  | error
+  /-- An array is read or written at an index it does not have: the compiled
+  code reads or writes memory that is not the array's. -/
+  | outOfBounds
+  /-- An element of a new array is read before anything was written to it. -/
+  | unwritten
+  /-- An operator is used where it is undefined: what the compiled code does
+  is up to the machine. -/
+  | undefinedOp
+  deriving DecidableEq, Repr
+
 /--
-`Fault μ e`: the next thing `e` would do, with the store `μ`, is something
-the types do not rule out and the rules give no result for. These are the
-ways a well-typed program can fail to take a step. Hobbes checks for none of
-the first three: reading or writing an array at an index it does not have,
-and reading an element of a new array before anything was written to it. The
-fourth, asking for an array of negative length, Hobbes stops with an error.
-The fifth is an operator that is undefined at its arguments: an integer
-division or remainder by zero or of the least number by -1, and a shift by a
-distance outside its type. Hobbes checks for none of those either; what the
-compiled code does there is up to the machine. The first five rules are
-those; the rest find one at the position that evaluates next.
+What happens when an array is read or written at an index it does not have.
+A checked index is compared with the length of the array first, and Hobbes
+stops with an error. An unchecked one is not, and the read or write goes
+ahead.
 -/
-inductive Fault : Store → Term → Prop
-  | readIndex {μ : Store} {l : Nat} {cs : Cells} {n : Int64} :
+def Bounds.fault : Bounds → FaultKind
+  | .checked => .error
+  | .unchecked => .outOfBounds
+
+/--
+`Fault q μ e`: the next thing `e` would do, with the store `μ`, is something
+the types do not rule out and the rules give no result for, and `q` says
+which. These are the ways a well-typed program can fail to take a step.
+
+Reading or writing an array at an index it does not have is the first.
+Hobbes compares the index with the length of the array and stops with an
+error, unless the compiler was told to leave the comparison out
+(`cc::checkArrayBounds`); then nothing is checked. The second is reading an
+element of a new array before anything was written to it, which Hobbes does
+not check for. The third, asking for an array of negative length, Hobbes
+stops with an error. The fourth is an operator that is undefined at its
+arguments: an integer division or remainder by zero or of the least number by
+-1, and a shift by a distance outside its type. Hobbes checks for none of
+those; what the compiled code does there is up to the machine. The first
+five rules are those; the rest find one at the position that evaluates next.
+-/
+inductive Fault : FaultKind → Store → Term → Prop
+  | readIndex {μ : Store} {k : Bounds} {l : Nat} {cs : Cells} {n : Int64} :
       nth? μ l = some cs → n.toInt < 0 ∨ cs.length ≤ n.toInt.toNat →
-      Fault μ (.aidx (.loc l) (.lit (.long n)))
-  | readUnwritten {μ : Store} {l : Nat} {cs : Cells} {n : Int64} :
+      Fault k.fault μ (.aidx k (.loc l) (.lit (.long n)))
+  | readUnwritten {μ : Store} {k : Bounds} {l : Nat} {cs : Cells} {n : Int64} :
       nth? μ l = some cs → 0 ≤ n.toInt → nth? cs n.toInt.toNat = some none →
-      Fault μ (.aidx (.loc l) (.lit (.long n)))
-  | writeIndex {μ : Store} {l : Nat} {cs : Cells} {n : Int64} {v : Term} :
+      Fault .unwritten μ (.aidx k (.loc l) (.lit (.long n)))
+  | writeIndex {μ : Store} {k : Bounds} {l : Nat} {cs : Cells} {n : Int64} {v : Term} :
       Value v → nth? μ l = some cs → n.toInt < 0 ∨ cs.length ≤ n.toInt.toNat →
-      Fault μ (.aset (.loc l) (.lit (.long n)) v)
+      Fault k.fault μ (.aset k (.loc l) (.lit (.long n)) v)
   | newNegative {μ : Store} {n : Int64} :
-      n.toInt < 0 → Fault μ (.anew (.lit (.long n)))
+      n.toInt < 0 → Fault .error μ (.anew (.lit (.long n)))
   | op2Undefined {μ : Store} {o : Op2} {c1 c2 : Const} :
-      o.eval c1 c2 = none → Fault μ (.op2 o (.lit c1) (.lit c2))
-  | op1 {μ : Store} {o : Op1} {a : Term} : Fault μ a → Fault μ (.op1 o a)
-  | op2L {μ : Store} {o : Op2} {a b : Term} : Fault μ a → Fault μ (.op2 o a b)
-  | op2R {μ : Store} {o : Op2} {a b : Term} : Value a → Fault μ b → Fault μ (.op2 o a b)
-  | ite {μ : Store} {c t e : Term} : Fault μ c → Fault μ (.ite c t e)
-  | appL {μ : Store} {f a : Term} : Fault μ f → Fault μ (.app f a)
-  | appR {μ : Store} {f a : Term} : Value f → Fault μ a → Fault μ (.app f a)
-  | let_ {μ : Store} {e b : Term} : Fault μ e → Fault μ (.let_ e b)
-  | recConsL {μ : Store} {l : String} {e r : Term} : Fault μ e → Fault μ (.recCons l e r)
-  | recConsR {μ : Store} {l : String} {e r : Term} :
-      Value e → Fault μ r → Fault μ (.recCons l e r)
-  | proj {μ : Store} {e : Term} {l : String} : Fault μ e → Fault μ (.proj e l)
-  | inj {μ : Store} {l : String} {e : Term} : Fault μ e → Fault μ (.inj l e)
-  | vcase {μ : Store} {e : Term} {l : String} {b r : Term} :
-      Fault μ e → Fault μ (.vcase e l b r)
-  | absurd {μ : Store} {e : Term} : Fault μ e → Fault μ (.absurd e)
-  | arrConsL {μ : Store} {e a : Term} : Fault μ e → Fault μ (.arrCons e a)
-  | arrConsR {μ : Store} {e a : Term} : Value e → Fault μ a → Fault μ (.arrCons e a)
-  | aidxL {μ : Store} {a i : Term} : Fault μ a → Fault μ (.aidx a i)
-  | aidxR {μ : Store} {a i : Term} : Value a → Fault μ i → Fault μ (.aidx a i)
-  | alen {μ : Store} {a : Term} : Fault μ a → Fault μ (.alen a)
-  | anew {μ : Store} {n : Term} : Fault μ n → Fault μ (.anew n)
-  | asetA {μ : Store} {a i v : Term} : Fault μ a → Fault μ (.aset a i v)
-  | asetI {μ : Store} {a i v : Term} : Value a → Fault μ i → Fault μ (.aset a i v)
-  | asetV {μ : Store} {a i v : Term} :
-      Value a → Value i → Fault μ v → Fault μ (.aset a i v)
-  | roll {μ : Store} {e : Term} : Fault μ e → Fault μ (.roll e)
-  | unroll {μ : Store} {e : Term} : Fault μ e → Fault μ (.unroll e)
-  | pack {μ : Store} {e : Term} : Fault μ e → Fault μ (.pack e)
-  | unpack {μ : Store} {e b : Term} : Fault μ e → Fault μ (.unpack e b)
+      o.eval c1 c2 = none → Fault .undefinedOp μ (.op2 o (.lit c1) (.lit c2))
+  | op1 {q : FaultKind} {μ : Store} {o : Op1} {a : Term} : Fault q μ a → Fault q μ (.op1 o a)
+  | op2L {q : FaultKind} {μ : Store} {o : Op2} {a b : Term} : Fault q μ a → Fault q μ (.op2 o a b)
+  | op2R {q : FaultKind} {μ : Store} {o : Op2} {a b : Term} : Value a → Fault q μ b → Fault q μ (.op2 o a b)
+  | ite {q : FaultKind} {μ : Store} {c t e : Term} : Fault q μ c → Fault q μ (.ite c t e)
+  | appL {q : FaultKind} {μ : Store} {f a : Term} : Fault q μ f → Fault q μ (.app f a)
+  | appR {q : FaultKind} {μ : Store} {f a : Term} : Value f → Fault q μ a → Fault q μ (.app f a)
+  | let_ {q : FaultKind} {μ : Store} {e b : Term} : Fault q μ e → Fault q μ (.let_ e b)
+  | recConsL {q : FaultKind} {μ : Store} {l : String} {e r : Term} : Fault q μ e → Fault q μ (.recCons l e r)
+  | recConsR {q : FaultKind} {μ : Store} {l : String} {e r : Term} :
+      Value e → Fault q μ r → Fault q μ (.recCons l e r)
+  | proj {q : FaultKind} {μ : Store} {e : Term} {l : String} : Fault q μ e → Fault q μ (.proj e l)
+  | inj {q : FaultKind} {μ : Store} {l : String} {e : Term} : Fault q μ e → Fault q μ (.inj l e)
+  | vcase {q : FaultKind} {μ : Store} {e : Term} {l : String} {b r : Term} :
+      Fault q μ e → Fault q μ (.vcase e l b r)
+  | absurd {q : FaultKind} {μ : Store} {e : Term} : Fault q μ e → Fault q μ (.absurd e)
+  | arrConsL {q : FaultKind} {μ : Store} {e a : Term} : Fault q μ e → Fault q μ (.arrCons e a)
+  | arrConsR {q : FaultKind} {μ : Store} {e a : Term} : Value e → Fault q μ a → Fault q μ (.arrCons e a)
+  | aidxL {q : FaultKind} {μ : Store} {k : Bounds} {a i : Term} : Fault q μ a → Fault q μ (.aidx k a i)
+  | aidxR {q : FaultKind} {μ : Store} {k : Bounds} {a i : Term} : Value a → Fault q μ i → Fault q μ (.aidx k a i)
+  | alen {q : FaultKind} {μ : Store} {a : Term} : Fault q μ a → Fault q μ (.alen a)
+  | anew {q : FaultKind} {μ : Store} {n : Term} : Fault q μ n → Fault q μ (.anew n)
+  | asetA {q : FaultKind} {μ : Store} {k : Bounds} {a i v : Term} : Fault q μ a → Fault q μ (.aset k a i v)
+  | asetI {q : FaultKind} {μ : Store} {k : Bounds} {a i v : Term} : Value a → Fault q μ i → Fault q μ (.aset k a i v)
+  | asetV {q : FaultKind} {μ : Store} {k : Bounds} {a i v : Term} :
+      Value a → Value i → Fault q μ v → Fault q μ (.aset k a i v)
+  | roll {q : FaultKind} {μ : Store} {e : Term} : Fault q μ e → Fault q μ (.roll e)
+  | unroll {q : FaultKind} {μ : Store} {e : Term} : Fault q μ e → Fault q μ (.unroll e)
+  | pack {q : FaultKind} {μ : Store} {e : Term} : Fault q μ e → Fault q μ (.pack e)
+  | unpack {q : FaultKind} {μ : Store} {e b : Term} : Fault q μ e → Fault q μ (.unpack e b)
 
 end HobbesCore

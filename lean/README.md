@@ -46,15 +46,36 @@ of references.
 The type system does not rule out every failure, and the theorems name the
 ones it leaves (`Fault` in `HobbesCore/Semantics.lean`):
 
-- reading or writing an array at an index it does not have, which Hobbes does
-  not check;
+- reading or writing an array at an index it does not have. Hobbes compares
+  the index with the length of the array and stops with an error, unless the
+  compiler was told to leave the comparison out (`cc::checkArrayBounds`);
+  then the compiled code reads or writes memory that is not the array's;
 - reading an element of a new array before anything was written to it, which
-  Hobbes does not check either: `newArray` hands back memory as it finds it;
+  Hobbes does not check: `newArray` hands back memory as it finds it;
 - asking for an array of negative length, which Hobbes stops with an error;
 - an operator that is undefined at its arguments, which Hobbes does not
   check: dividing an integer by zero, or the least integer of a type by -1,
   and shifting by a distance that is negative or not less than the width of
   the type.
+
+Each failure has a kind (`FaultKind`): Hobbes stops the program with an
+error, or the program reads or writes outside an array, reads what was never
+written, or uses an operator where it is undefined. An index is marked as
+checked or unchecked (`Bounds`), and the two differ only in the kind of
+failure an index outside the array is.
+
+About checked indexes (`HobbesCore/BoundsChecked.lean`):
+
+| Theorem | Statement |
+|---|---|
+| `checked_never_outOfBounds` | However long a program whose indexes are all checked runs, starting with an empty store, it is never about to read or write an array at an index the array does not have. This holds of every such program, typed or not. |
+| `checked_type_safety` | A closed, well-typed program whose indexes are all checked is a value, or takes another step, or fails in one of the other ways: Hobbes stops it with an error, or it reads what was never written, or it uses an operator where it is undefined. |
+
+What that rests on is that the compiled code makes the comparison the model
+says a checked index makes. `test/Arrays.C` tests that it does; Lean does not
+prove it. It is about `a[i]` and `a[i] <- v` for an array of type `[a]`, the
+only indexes the model has: fixed-length arrays, `<std.string>`, C strings
+and pointers are read through other functions, which are not checked.
 
 About the two programs that make the model something you can run:
 
@@ -102,10 +123,10 @@ Each typing rule is the declarative reading of one case of `expTypeInfF` in
 | `inj` | `\|l=e\|` | `with(MkVariant*)` and the constructor constraint |
 | `vcase`, `absurd` | `case e of ...` with no default | `with(Case*)` |
 | `arrNil`, `arrCons` | `[e, ...]` | `with(MkArray*)` |
-| `aidx` | `a[i]` | `with(AIndex*)` |
+| `aidx` | `a[i]`, checked or not | `with(AIndex*)` |
 | `alen` | `length(a)` | the type of the built-in `length` |
 | `anew` | `newArray(n)` | the type of the built-in `newArray` |
-| `aset` | `a[i] <- v` | `with(Assign*)`, where the left side is an array element |
+| `aset` | `a[i] <- v`, checked or not | `with(Assign*)`, where the left side is an array element |
 | `roll`, `unroll` | `roll`, `unroll` | the constraint in `preds/recty.C` |
 | `pack`, `unpack` | `pack`, `unpack` | `with(Pack*)`, `with(Unpack*)` |
 | `ite` | `if c then t else e` | none: an application of the built-in function `if` |
@@ -267,8 +288,9 @@ The test expressions are what people thought to write. `lake exe difftest
 --generate N --seed S` has the model make terms of its own: closed, well
 typed by construction, and evaluated in the model first, so that only terms
 the model runs to a value are kept (about a quarter divide by zero, shift
-too far or read past the end of an array, and are dropped: compiled, they
-would be undefined). `difftest.sh` reads each back as an expression, compiles
+too far or read past the end of an array, and are dropped: compiled, the
+first two would be undefined, and the third would stop with an error, which
+this does not compare yet). `difftest.sh` reads each back as an expression, compiles
 it and runs it. The compiler has to accept every one, at the model's type,
 and the code has to return the model's value. A result that is not a number
 counts as equal to any other.

@@ -618,6 +618,19 @@ long checkedArrayConcatByteSize(long c0, long c1, long esz) {
   return checkedArrayByteSize(c0 + c1, esz);
 }
 
+// xs[i] and xs[i] <- v compare i with the length of xs in the code compiled
+// for them (cexpr.C, checkArrayIndex), and come here when i is not an index
+// of xs, so that the read or write that would have followed does not happen
+[[noreturn]] void failArrayIndex(const array<char>* file, long line, long i, long len) {
+  std::ostringstream ss;
+  ss << "Array index out of range: " << i << " in an array of length " << len;
+  const std::string f = makeStdString(file);
+  if (!f.empty()) {
+    ss << " at " << f << ":" << line;
+  }
+  throw std::runtime_error(ss.str());
+}
+
 void dbglog(const std::string&);
 [[noreturn]] void failvarmatch(const array<char>* file, size_t line, const array<char>* txt, char* addr) {
   std::ostringstream ss;
@@ -1047,6 +1060,9 @@ void initStdFuncDefs(cc& ctx) {
 
   // this should never be called, it's only here to do something in the event of variant tag match failure
   ctx.bind(".failvarmatch", &failvarmatch);
+
+  // where an array index that is outside its array goes
+  ctx.bind(".failArrayIndex", &failArrayIndex);
 
   // bounds the length newArray was handed before it becomes an allocation
   ctx.bind(".checkedArrayByteSize", &checkedArrayByteSize);

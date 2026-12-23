@@ -340,6 +340,16 @@ def Ty.field? : Ty → String → Option Ty
 /-! ## Terms -/
 
 /--
+Whether an array index is compared with the length of the array before it is
+used. Hobbes compiles `a[i]` and `a[i] <- v` with the comparison unless the
+compiler was told to leave it out (`cc::checkArrayBounds`).
+-/
+inductive Bounds where
+  | checked
+  | unchecked
+  deriving DecidableEq, Repr
+
+/--
 Terms of the core calculus. They carry no type annotations: `roll`, `unroll`,
 `pack` and `unpack` mark where a recursive or existential type is introduced
 or eliminated, and the typing rules pick the type.
@@ -384,14 +394,15 @@ inductive Term where
   | arrNil
   /-- The array `a` with element `e` put in front. -/
   | arrCons (e a : Term)
-  /-- `a[i]`. -/
-  | aidx (a i : Term)
+  /-- `a[i]`. `k` says whether `i` is compared with the length of `a` first. -/
+  | aidx (k : Bounds) (a i : Term)
   /-- The number of elements of an array. -/
   | alen (a : Term)
   /-- A new array of `n` elements, none of them written yet. -/
   | anew (n : Term)
-  /-- Write `v` as element `i` of the array `a`. -/
-  | aset (a i v : Term)
+  /-- Write `v` as element `i` of the array `a`. `k` says whether `i` is
+  compared with the length of `a` first. -/
+  | aset (k : Bounds) (a i v : Term)
   /-- The array at address `l` of the store. No program is written with one;
   they appear as a program runs. -/
   | loc (l : Nat)
@@ -420,10 +431,10 @@ def Term.rename : Term → (Nat → Nat) → Term
   | .absurd e, ξ => .absurd (e.rename ξ)
   | .arrNil, _ => .arrNil
   | .arrCons e a, ξ => .arrCons (e.rename ξ) (a.rename ξ)
-  | .aidx a i, ξ => .aidx (a.rename ξ) (i.rename ξ)
+  | .aidx k a i, ξ => .aidx k (a.rename ξ) (i.rename ξ)
   | .alen a, ξ => .alen (a.rename ξ)
   | .anew n, ξ => .anew (n.rename ξ)
-  | .aset a i v, ξ => .aset (a.rename ξ) (i.rename ξ) (v.rename ξ)
+  | .aset k a i v, ξ => .aset k (a.rename ξ) (i.rename ξ) (v.rename ξ)
   | .loc l, _ => .loc l
   | .roll e, ξ => .roll (e.rename ξ)
   | .unroll e, ξ => .unroll (e.rename ξ)
@@ -454,10 +465,10 @@ def Term.subst : Term → (Nat → Term) → Term
   | .absurd e, σ => .absurd (e.subst σ)
   | .arrNil, _ => .arrNil
   | .arrCons e a, σ => .arrCons (e.subst σ) (a.subst σ)
-  | .aidx a i, σ => .aidx (a.subst σ) (i.subst σ)
+  | .aidx k a i, σ => .aidx k (a.subst σ) (i.subst σ)
   | .alen a, σ => .alen (a.subst σ)
   | .anew n, σ => .anew (n.subst σ)
-  | .aset a i v, σ => .aset (a.subst σ) (i.subst σ) (v.subst σ)
+  | .aset k a i v, σ => .aset k (a.subst σ) (i.subst σ) (v.subst σ)
   | .loc l, _ => .loc l
   | .roll e, σ => .roll (e.subst σ)
   | .unroll e, σ => .unroll (e.subst σ)
