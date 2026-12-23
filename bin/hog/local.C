@@ -17,7 +17,9 @@ void recordLocalData(SessionGroup* sg, const hobbes::storage::QueueConnection& q
   using namespace hobbes;
 
   auto timeoutF = [&qc,&conn](const storage::reader& reader) {
-    if (!conn && *reader.config().wstate == PRIV_HSTORE_STATE_READER_WAITING) {
+    // the producer has gone and nothing more can be read: the queue is
+    // drained, or its next page was never given a state
+    if (!conn && (*reader.config().wstate == PRIV_HSTORE_STATE_READER_WAITING || reader.pageUndecided())) {
       throw ShutdownException("SHM reader shutting down, name: " + qc.shmname);
     }
   };

@@ -1124,6 +1124,20 @@ interchange format for data from arbitrary sources.
   segment's header, indices and per-page byte counts. An out-of-bounds read
   or write, an unbounded allocation, or a loop that does not terminate,
   triggered by a corrupt or crafted file or segment, is a defect — report it.
+* A producer shares its queue segment with ``hog`` for as long as it is
+  registered, and what it does to the segment cannot be allowed to stop
+  ``hog`` from serving other producers. On Linux, ``hog`` does not wait to
+  open a segment that its producer holds a lease on (the registration is
+  refused). A write index outside the queue is an error in that producer's
+  session. A page that was published and never given a state ends the
+  session once the producer has disconnected, except with ``hog -p 0s``,
+  where a reader has no timeout to notice it at. ``hog`` maps a segment at
+  the size its producer made the file, without allocating it. It still
+  allocates the pages that it reads where the producer left holes in the
+  file, so the size of a segment remains up to the accounts that may
+  register one, and a segment that its producer makes shorter while it is
+  being read, or one read when shared memory is full, still ends ``hog``
+  with a bus error.
 * A stored array's length is held to what the file has behind it (for a
   ``darray``, to its stored capacity, and that to the file). An array whose
   elements take no storage (such as ``[()]``) has nothing behind its length, so

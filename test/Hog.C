@@ -245,6 +245,23 @@ public:
     return page(std::vector<uint8_t>(), 0xFFFFFF);
   }
 
+  // publish a page of a value without saying how the page ends, which an
+  // unreliable producer does for a moment with each page
+  bool logUndecided(int x) {
+    std::vector<uint8_t> part;
+    appendValue(&part, uint32_t{0});
+    appendValue(&part, x);
+    return page(part, static_cast<uint32_t>(part.size()), PRIV_HSTORE_PAGE_STATE_TENTATIVE);
+  }
+
+  // say how the page that was published last ends
+  void decideLastPage(uint8_t state) {
+    uint32_t end = 0;
+    memcpy(&end, this->lastEnd, sizeof(end));
+    end = (static_cast<uint32_t>(state) << 24) | (end & 0xFFFFFF);
+    memcpy(this->lastEnd, &end, sizeof(end));
+  }
+
   hobbes::storage::QueueConnection connect() const { return hobbes::storage::consumeQueue(this->shmname); }
 
   static const size_t queueSize = 10;
@@ -254,6 +271,7 @@ public:
   std::string                 shmname;
 private:
   std::unique_ptr<hobbes::storage::writer> writer;
+  uint8_t* lastEnd = nullptr; // the end word of the page that was published last
 
   bool page(const std::vector<uint8_t>& data, uint32_t size, uint8_t state = PRIV_HSTORE_PAGE_STATE_COMMIT) {
     // (longer than it takes to set up a session, even in a slow sanitizer build)
@@ -267,7 +285,8 @@ private:
     }
     const uint32_t end = (static_cast<uint32_t>(state) << 24) | size;
     std::copy(data.begin(), data.end(), p);
-    memcpy(p + this->writer->config().valuesz - sizeof(end), &end, sizeof(end));
+    this->lastEnd = p + this->writer->config().valuesz - sizeof(end);
+    memcpy(this->lastEnd, &end, sizeof(end));
     this->writer->push();
     return true;
   }
@@ -730,6 +749,33 @@ TEST(Hog, LocalSessionThatFailsLaterKeepsWhatItStored) {
   EXPECT_TRUE(p.log(20 * TestProducer::queueSize));
   r.disconnect();
 
+  EXPECT_TRUE(storedValues(tmpDir.str()) == valuesUpTo(30));
+}
+
+TEST(Hog, UndecidedPageEndsItsSessionWhenItsProducerDisconnects) {
+  // A page that is published and never given a state can't be read, and the
+  // session that waits for it used to wait for good: nothing stopped it when
+  // its producer disconnected, so nothing could join its thread.
+  TempDir tmpDir("/tmp/hobbes-hog-undecided-XXXXXX");
+  std::unique_ptr<hog::SessionGroup, void (*)(hog::SessionGroup*)> sessions(hog::makeSessionGroup(false), &hog::destroySessionGroup);
+
+  TestProducer p("hogtundecided", hobbes::ty::prim("int"));
+  TestReader   r(p, [&](const hobbes::storage::QueueConnection& qc, std::atomic<bool>& conn) {
+    hog::recordLocalData(sessions.get(), qc, tmpDir.str() + "/", hobbes::storage::Platform, conn);
+  });
+  EXPECT_TRUE(p.log(30));
+  EXPECT_TRUE(p.logUndecided(30));
+
+  auto disconnected = std::async(std::launch::async, [&]() { r.disconnect(); });
+  const bool ended = disconnected.wait_for(std::chrono::seconds(60)) == std::future_status::ready;
+  if (!ended) {
+    // (let the reader go, so that the test can end)
+    p.decideLastPage(PRIV_HSTORE_PAGE_STATE_COMMIT);
+  }
+  disconnected.wait();
+  EXPECT_TRUE(ended);
+
+  sessions.reset();
   EXPECT_TRUE(storedValues(tmpDir.str()) == valuesUpTo(30));
 }
 
