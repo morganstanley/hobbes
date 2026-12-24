@@ -20,6 +20,7 @@
 #include <cstring>
 #include <functional>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -718,6 +719,28 @@ struct ShQueueData {
   uint32_t midtxn; // set by the reader: is the next value to read the continuation of a transaction that it has started to read?
 };
 
+inline size_t checkedQueueAdd(size_t lhs, size_t rhs) {
+  if (rhs > std::numeric_limits<size_t>::max() - lhs) {
+    throw std::runtime_error("Shared memory queue layout overflows size_t");
+  }
+  return lhs + rhs;
+}
+
+inline size_t checkedQueueMul(size_t lhs, size_t rhs) {
+  if (lhs != 0 && rhs > std::numeric_limits<size_t>::max() / lhs) {
+    throw std::runtime_error("Shared memory queue layout overflows size_t");
+  }
+  return lhs * rhs;
+}
+
+inline size_t checkedQueueAlign(size_t value, size_t alignment) {
+  if (alignment == 0) {
+    throw std::runtime_error("Invalid shared memory page size");
+  }
+  const size_t remainder = value % alignment;
+  return remainder == 0 ? value : checkedQueueAdd(value, alignment - remainder);
+}
+
 // write data into shared memory
 class writer {
 private:
@@ -740,6 +763,17 @@ private:
   inline volatile uint32_t* waitState()                     const { return this->cfg.wstate; }
   inline volatile uint32_t* readIndex()                     const { return this->cfg.readerIndex; }
   inline volatile uint32_t* writeIndex()                    const { return this->cfg.writerIndex; }
+  // the read index is only compared with the write position, to tell whether
+  // the queue is full. One past the end of the queue never equals it, so a full
+  // queue looked like it had room and values not yet read were written over.
+  // So it is loaded once, and held to the queue before it is compared
+  inline uint32_t           checkedReadIndex()              const {
+    const uint32_t ri = *readIndex();
+    if (PRIV_HSTORE_UNLIKELY(ri >= this->cfg.count)) {
+      throw std::runtime_error("queue read index " + std::to_string(ri) + " out of range for a queue of " + std::to_string(this->cfg.count) + " values");
+    }
+    return ri;
+  }
   // even though wpos is now the source of the index, a raw index still gets a
   // bounds check before it sizes a pointer -- matching the reader and guarding
   // against a future path handing value() an out-of-range index
@@ -752,25 +786,34 @@ private:
   inline uint32_t           advance(uint32_t i)             const { return (i + 1) % this->cfg.count; }
 public:
   writer(const bytes& meta, const std::string& shmname, size_t qvalsz, size_t count, const WaitPolicy wp, const SharedMemAccess access = sharedMemAccess()) : waitFn(hobbes::storage::waitFn(wp)), wakeFn(hobbes::storage::wakeFn(wp)) {
-    // a segment left under this name by an earlier process of this account
-    shm_unlink(shmname.c_str());
+    // the shared indexes are 32-bit, so a larger count cannot be addressed
+    if (qvalsz == 0 || count == 0 || count > std::numeric_limits<uint32_t>::max()) {
+      throw std::runtime_error("Shared memory queue values and count are invalid for '" + shmname + "'");
+    }
 
     // sections of shared memory should be aligned to page boundaries
     long pagesz = sysconf(_SC_PAGESIZE);
-    if (pagesz == -1) {
+    if (pagesz <= 0) {
       throw std::runtime_error("Failed to query system page size for '" + shmname + "': " + strerror(errno));
     }
-  
+
+    // our meta-data section comes first up to the first page boundary
+    // then our data section comes next
+    const size_t pageSize = static_cast<size_t>(pagesz);
+    const size_t metaLen = checkedQueueAlign(checkedQueueAdd(sizeof(ShQueueHeader), meta.size()), pageSize);
+    const size_t dataLen = checkedQueueAlign(checkedQueueAdd(sizeof(ShQueueData), checkedQueueMul(qvalsz, count)), pageSize);
+    const size_t memLen  = checkedQueueAdd(metaLen, dataLen);
+    if (static_cast<uintmax_t>(memLen) > static_cast<uintmax_t>(std::numeric_limits<off_t>::max())) {
+      throw std::runtime_error("Shared memory queue is too large for '" + shmname + "'");
+    }
+
+    // a segment left under this name by an earlier process of this account
+    shm_unlink(shmname.c_str());
+
     // create the shared memory region. A segment that is still there after
     // the unlink above belongs to somebody who could not be made to give it
     // up, and this fails rather than use it (see createSharedMem)
     int shfd = createSharedMem(shmname, access);
-  
-    // our meta-data section comes first up to the first page boundary
-    // then our data section comes next
-    auto metaLen = align<size_t>(sizeof(ShQueueHeader) + meta.size(),  pagesz);
-    auto dataLen = align<size_t>(sizeof(ShQueueData)   + qvalsz*count, pagesz);
-    size_t memLen  = metaLen + dataLen;
   
     // allocate this much data
     if (ftruncate(shfd, memLen) == -1) {
@@ -821,7 +864,7 @@ public:
 
     unsigned count = PRIV_HSTORE_SPIN_MIN;
 
-    while (PRIV_HSTORE_UNLIKELY(*readIndex() == nwi)) {
+    while (PRIV_HSTORE_UNLIKELY(checkedReadIndex() == nwi)) {
       if (count < PRIV_HSTORE_SPIN_MAX) {
         // back-off the writer
         count = spin(count);
@@ -832,7 +875,7 @@ public:
             // we previously were unblocked
             // make sure that we still need to block the writer (in case the read index moved while we were getting here)
             // then block while we're in writer-wait state
-            if (*readIndex() == nwi) {
+            if (checkedReadIndex() == nwi) {
               (*waitFn)(waitState(), PRIV_HSTORE_STATE_WRITER_WAITING, timeoutNS, timeoutF);
             }
             break;
@@ -849,7 +892,7 @@ public:
   }
 
   uint8_t* pollNext() {
-    if (PRIV_HSTORE_UNLIKELY(*readIndex() == advance(this->wpos))) {
+    if (PRIV_HSTORE_UNLIKELY(checkedReadIndex() == advance(this->wpos))) {
       return nullptr;
     } else {
       return value(this->wpos);
