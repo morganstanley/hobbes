@@ -572,8 +572,12 @@ inline int makeGroupHost(const std::string& groupName, const std::string& sdir =
   try {
     struct stat dirInfo;
     auto path = groupHostPath(groupName, sdir, access, true, dirInfo);
-    const auto group = access == SharedMemAccess::Group ? std::optional<gid_t>(dirInfo.st_gid) : std::nullopt;
-    return mqlisten(path, sharedMemMode(access), group);
+    // (two calls, and not one that is given a group or none: GCC warns that the value of an
+    //  optional that has none may be used uninitialized, where it can see which this is)
+    if (access == SharedMemAccess::Group) {
+      return mqlisten(path, sharedMemMode(access), dirInfo.st_gid);
+    }
+    return mqlisten(path, sharedMemMode(access));
   } catch (const std::exception& e) {
     throw std::runtime_error("Failed to listen for log connections for group '" + groupName + "': " + e.what());
   }
