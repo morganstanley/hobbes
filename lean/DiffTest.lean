@@ -88,6 +88,7 @@ def toPrim : String → Option Prim
   | "short" => some .short
   | "int" => some .int
   | "long" => some .long
+  | "int128" => some .int128
   | "float" => some .float
   | "double" => some .double
   | _ => none
@@ -118,7 +119,7 @@ end
 /-- The type prefix of a built-in operator's name, as in `iadd` or `dlt`. -/
 def opPrims : List (String × Prim) :=
   [("c", .char), ("b", .byte), ("s", .short), ("i", .int), ("l", .long),
-   ("f", .float), ("d", .double)]
+   ("i16", .int128), ("f", .float), ("d", .double)]
 
 /--
 The model's operator for a built-in the compiler binds under `name`
@@ -155,6 +156,7 @@ def toOp1 : String → Option Op1
   | "sneg" => some (.neg .short)
   | "ineg" => some (.neg .int)
   | "lneg" => some (.neg .long)
+  | "i16neg" => some (.neg .int128)
   | "fneg" => some (.neg .float)
   | "dneg" => some (.neg .double)
   | "b2i" => some (.conv .b2i)
@@ -164,6 +166,8 @@ def toOp1 : String → Option Op1
   | "i2l" => some (.conv .i2l)
   | "l2d" => some (.conv .l2d)
   | "l2f" => some (.conv .l2f)
+  | "l2i16" => some (.conv .l2i16)
+  | "ti162l" => some (.conv .ti162l)
   | "s2i" => some (.conv .s2i)
   | "f2d" => some (.conv .f2d)
   | "tl2i" => some (.conv .tl2i)
@@ -182,6 +186,7 @@ def toConst : Sexp → Except String (Option Const)
   | .list [.atom "short", .atom n] => return some (.short (Int16.ofInt (← toInt n)))
   | .list [.atom "int", .atom n] => return some (.int (Int32.ofInt (← toInt n)))
   | .list [.atom "long", .atom n] => return some (.long (Int64.ofInt (← toInt n)))
+  | .list [.atom "int128", .atom n] => return some (.int128 (BitVec.ofInt 128 (← toInt n)))
   | .list [.atom "float", .atom n] => return some (.float (Float32.ofBits (UInt32.ofNat (← toNat n))))
   | .list [.atom "double", .atom n] => return some (.double (Float.ofBits (UInt64.ofNat (← toNat n))))
   | _ => pure none
@@ -248,6 +253,7 @@ def sameConst : Const → Const → Bool
   | .short a, .short b => a == b
   | .int a, .int b => a == b
   | .long a, .long b => a == b
+  | .int128 a, .int128 b => a == b
   | .float a, .float b => a.toBits == b.toBits
   | .double a, .double b => a.toBits == b.toBits
   | _, _ => false
@@ -260,6 +266,7 @@ def showConst : Const → String
   | .short n => toString n
   | .int n => toString n
   | .long n => s!"{n}L"
+  | .int128 n => s!"{n.toInt}H"
   | .float x => toString x
   | .double x => toString x
 
@@ -341,6 +348,7 @@ def bumpConst : Const → Option Const
   | .short n => some (.short (n + 1))
   | .int n => some (.int (n + 1))
   | .long n => some (.long (n + 1))
+  | .int128 n => some (.int128 (n + 1))
   | .float x => some (.float (x + 1))
   | .double x => some (.double (x + 1))
 
@@ -521,7 +529,8 @@ def oneOf [Inhabited α] (xs : List α) : Gen α := return xs[(← below xs.leng
 
 def primName : Prim → String
   | .unit => "unit" | .bool => "bool" | .char => "char" | .byte => "byte" | .short => "short"
-  | .int => "int" | .long => "long" | .float => "float" | .double => "double"
+  | .int => "int" | .long => "long" | .int128 => "int128" | .float => "float"
+  | .double => "double"
 
 partial def showRow : Ty → String
   | .rowCons l t r => s!" (\"{l}\" {showTy t}){showRow r}"
@@ -548,6 +557,7 @@ def showConstS : Const → String
   | .short n => s!"(short {n.toInt})"
   | .int n => s!"(int {n.toInt})"
   | .long n => s!"(long {n.toInt})"
+  | .int128 n => s!"(int128 {n.toInt})"
   | .float x => s!"(float {x.toBits.toNat})"
   | .double x => s!"(double {x.toBits.toNat})"
 
@@ -559,6 +569,7 @@ def op1Name : Op1 → String
   | .neg p => primPrefix p ++ "neg"
   | .conv .b2i => "b2i" | .conv .b2l => "b2l" | .conv .i2d => "i2d" | .conv .i2f => "i2f"
   | .conv .i2l => "i2l" | .conv .l2d => "l2d" | .conv .l2f => "l2f" | .conv .s2i => "s2i"
+  | .conv .l2i16 => "l2i16" | .conv .ti162l => "ti162l"
   | .conv .f2d => "f2d" | .conv .tl2i => "tl2i" | .conv .ti2s => "ti2s" | .conv .ti2b => "ti2b"
   | .conv .tl2b => "tl2b" | .conv .c2l => "c2l"
 
@@ -611,7 +622,7 @@ def tupleRow (ts : List Ty) : Ty :=
   rowOf (ts.zipIdx.map fun (t, i) => (s!".f{i}", t))
 
 def genPrim : Gen Prim :=
-  oneOf [.int, .int, .int, .long, .long, .bool, .bool, .short, .byte, .char, .double]
+  oneOf [.int, .int, .int, .long, .long, .bool, .bool, .short, .byte, .char, .double, .int128]
 
 /-- A type of values to bind or pass: `d` bounds how deep it nests. -/
 partial def genTy (d : Nat) : Gen Ty := do
@@ -642,7 +653,8 @@ def allOp2 : List Op2 :=
 
 def allOp1 : List Op1 :=
   .not :: (opPrims.map fun (_, p) => Op1.neg p)
-    ++ ([.b2i, .b2l, .i2d, .i2l, .l2d, .s2i, .tl2i, .ti2s, .ti2b, .tl2b].map Op1.conv)
+    ++ ([.b2i, .b2l, .i2d, .i2l, .l2d, .l2i16, .s2i, .tl2i, .ti162l, .ti2s, .ti2b, .tl2b].map
+      Op1.conv)
 
 /-- The operators that give a `r`, each with the type of its arguments. Nothing with `float`. -/
 def op2sFor (r : Prim) : List (Op2 × Prim) :=
@@ -673,6 +685,11 @@ def genConst (p : Prim) : Gen Const := do
   | .short => return .short (if k == 0 then Int16.minValue else if k == 1 then Int16.maxValue else Int16.ofInt small)
   | .int => return .int (if k == 0 then Int32.minValue else if k == 1 then Int32.maxValue else Int32.ofInt small)
   | .long => return .long (if k == 0 then Int64.minValue else if k == 1 then Int64.maxValue else Int64.ofInt small)
+  | .int128 =>
+    -- the ends of the type, the ends of a long (where the top half starts to matter), or small
+    let n : Int := if k == 0 then -(2 ^ 127) else if k == 1 then 2 ^ 127 - 1
+      else if k == 2 then 2 ^ 63 else if k == 3 then -(2 ^ 63) - 1 else small
+    return .int128 (BitVec.ofInt 128 n)
   | .float => return .float 0
   | .double => return .double (Float.ofInt small / (if k % 2 == 0 then 1 else 2))
 
@@ -804,7 +821,7 @@ def generate (count seed : Nat) : IO UInt32 := do
   while made < count do
     tried := tried + 1
     let ((p, a), state') := (do
-      let p ← oneOf [Prim.int, .int, .long, .long, .bool, .short, .byte, .char, .double]
+      let p ← oneOf [Prim.int, .int, .long, .long, .bool, .short, .byte, .char, .double, .int128]
       return (p, ← genTerm (3 + (← below 4)) [] (.prim p))).run state
     state := state'
     if infer [] a ≠ some (.prim p) then
