@@ -2210,7 +2210,9 @@ TEST(Storage, ScriptSignals) {
     wc.define("f", "writeFile(\"" + fname + "\") :: ((file _ {vs:[int]@?}))");
     wc.compileFn<void()>("do{f.vs <- allocateArray(1000L);unsafeSetLength(load(f.vs),0L);}")();
     
-    wc.define("pushv", "\\f vs v.do { lvs = load(vs); lvs[length(lvs)] <- v; unsafeSetLength(lvs, length(lvs) + 1); signalUpdate(f); }");
+    // (the length is raised before the element is written: an index is
+    // compared with the length, so a write to the cell past it is refused)
+    wc.define("pushv", "\\f vs v.do { lvs = load(vs); n = length(lvs); unsafeSetLength(lvs, n + 1); lvs[n] <- v; signalUpdate(f); }");
     auto pushv = wc.compileFn<void(int)>("x", "pushv(f, f.vs, x)");
 
     // start a reader with a watch on the writer's array set to increment a couple of local values

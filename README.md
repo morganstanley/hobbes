@@ -21,7 +21,7 @@ a language, embedded compiler, and runtime for efficient dynamic expression eval
 
 ## Note on Hobbes Usage ##
 
-Hobbes is built for high performance integration with C/C++ applications. While Hobbes is a strongly typed language that offers compile-time checks, it doesn't have a sandboxed runtime environment or runtime safety features. By design, Hobbes gives direct access to memory and does not have array bounds checks. Additionally, Hobbes supports compilation and execution of native code remotely over a network (RPC). This feature is meant for use within your trusted internal network only. If you choose to utilize such functionality, you need to be aware of these design choices and understand the security implications.
+Hobbes is built for high performance integration with C/C++ applications. While Hobbes is a strongly typed language that offers compile-time checks, it doesn't have a sandboxed runtime environment or runtime safety features. By design, Hobbes gives direct access to memory. It checks the index of `xs[i]` on a variable-length array (see [Evaluation](#evaluation)); it does not check an index into a fixed-length array, a `<std.string>`, a C string or a pointer. Additionally, Hobbes supports compilation and execution of native code remotely over a network (RPC). This feature is meant for use within your trusted internal network only. If you choose to utilize such functionality, you need to be aware of these design choices and understand the security implications.
 
 The port-only `installNetREPL` API and `hi -p` bind to IPv4 loopback (`127.0.0.1`) by default. An `installNetREPL` listener installed without a shared secret or authenticator is kept to the local host: its host overload throws unless the address is IPv4 loopback (`127.0.0.0/8`), and its unix-socket overload makes the socket file mode `0600`. **Both are breaking changes.** An unauthenticated `installNetREPL(host, port, ...)` whose host is empty, `0.0.0.0`, a routable address or a name without an IPv4 loopback address now throws when it is called. An unauthenticated unix-socket net REPL that an account other than its owner connected to (through group or world permission on the socket file) now refuses that account: its `connect` fails with `EACCES`, and nothing on the server side reports it. In both cases install the listener with a shared secret or a `NetREPLAuthenticator` and give its clients the same; those overloads still bind any IPv4 address and leave the socket file's mode to the umask. Neither loopback nor a file mode authenticates anybody; [doc/en/security.rst](doc/en/security.rst) says what each does and does not keep out. `hi -p` also requires `--netrepl-secret-file <path>`, and authenticated `installNetREPL`/client overloads accept the same shared secret. The secret authenticates the proxy-to-Hobbes hop but does not encrypt it: terminate TLS and authenticate users in a same-host proxy, keep Hobbes bound to loopback, and keep the secret file readable only by the service account. An embedding application can replace the shared secret with its own handshake (Kerberos/GSSAPI, a signed token, ...) on both sides through `NetREPLAuthenticator` and `NetREPLClientAuthenticator`; see [doc/en/netrepl-custom-authentication.md](doc/en/netrepl-custom-authentication.md). Applications that need encryption can also supply a record protector on both sides of a compiler-backed netREPL connection.
 
@@ -244,6 +244,31 @@ These primitives can be combined with arrays:
 > 0xdeadbeef
 0xdeadbeef
 ```
+
+An index into an array is checked. For an array `xs` of type `[a]`, `xs[i]`
+and `xs[i] <- v` compare `i` with the length of `xs`, and an index the array
+does not have (a negative one, or one that is not less than the length) raises
+an error in place of reading or writing memory that is not the array's. The
+C++ caller of the compiled function sees a `std::runtime_error`:
+
+```
+Array index out of range: 3 in an array of length 3
+```
+
+**This is a breaking change** for code that read or wrote past the length of
+an array on purpose, which used to go unchecked. The usual case is appending
+to an array that has room: `xs[length(xs)] <- v` followed by
+`unsafeSetLength(xs, length(xs) + 1)` now raises at the write. Raise the
+length first and then write the element. On macOS an exception thrown
+under compiled code ends the process and does not reach the caller (the same
+is true of `newArray(-1L)`); the read or write is still not made.
+
+The check is one comparison for each index. `cc::checkArrayBounds(false)`
+leaves it out of what the compiler compiles from then on, for a program that
+has measured the cost and knows its indexes are in range; an index outside
+the array is then undefined behaviour. The check covers `[a]` only: an index
+into a fixed-length array `[:a|n:]`, a `<std.string>`, a C string or a
+pointer is not checked.
 
 `hobbesStringLiteral :: [char] -> [char]` renders a string as a complete,
 double-quoted Hobbes source literal. Use it to insert string values into

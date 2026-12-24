@@ -110,6 +110,11 @@ public:
   // them.)
   void abandonInterruptedWork();
 
+  // whether code compiled from here on compares an array index with the
+  // array's length before it uses it (see cc::checkArrayBounds)
+  void checkArrayBounds(bool f) { this->arrayBoundsChecked = f; }
+  bool checkArrayBounds() const { return this->arrayBoundsChecked; }
+
   bool   boundInScope(const std::string& vn) const; // in the innermost scope only
   void   unbindScope(const std::string& vn);        // from the innermost scope only
 
@@ -213,6 +218,7 @@ private:
   VarBindingStack vtenv;
 #endif
   bool ignoreLocalScope;
+  bool arrayBoundsChecked = true;
 
   // compile sets of mutually-recursive functions (as a special case, single-function compilation)
   struct UCF {

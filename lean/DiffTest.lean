@@ -216,10 +216,14 @@ partial def toTerm (s : Sexp) : Except String ATerm := do
   | .list [.atom "absurd", t, e] => return .absurd (← toTy t) (← toTerm e)
   | .list [.atom "anil", t] => return .arrNil (← toTy t)
   | .list [.atom "acons", e, a] => return .arrCons (← toTerm e) (← toTerm a)
-  | .list [.atom "aidx", a, i] => return .aidx (← toTerm a) (← toTerm i)
+  | .list [.atom "aidx", a, i] => return .aidx .checked (← toTerm a) (← toTerm i)
+  | .list [.atom "aidxU", a, i] => return .aidx .unchecked (← toTerm a) (← toTerm i)
   | .list [.atom "alen", a] => return .alen (← toTerm a)
   | .list [.atom "anew", t, n] => return .anew (← toTy t) (← toTerm n)
-  | .list [.atom "aset", a, i, v] => return .aset (← toTerm a) (← toTerm i) (← toTerm v)
+  | .list [.atom "aset", a, i, v] =>
+    return .aset .checked (← toTerm a) (← toTerm i) (← toTerm v)
+  | .list [.atom "asetU", a, i, v] =>
+    return .aset .unchecked (← toTerm a) (← toTerm i) (← toTerm v)
   | .list [.atom "roll", t, e] =>
     match ← toTy t with
     | .mu b => return .roll b (← toTerm e)
@@ -408,10 +412,10 @@ partial def mutants : ATerm → List (String × ATerm)
   | .absurd T e => sub e (.absurd T ·)
   | .arrNil _ => []
   | .arrCons e a => sub e (.arrCons · a) ++ sub a (.arrCons e ·)
-  | .aidx a i => sub a (.aidx · i) ++ sub i (.aidx a ·)
+  | .aidx k a i => sub a (.aidx k · i) ++ sub i (.aidx k a ·)
   | .alen a => sub a (.alen ·)
   | .anew A n => sub n (.anew A ·)
-  | .aset a i v => sub a (.aset · i v) ++ sub i (.aset a · v) ++ sub v (.aset a i ·)
+  | .aset k a i v => sub a (.aset k · i v) ++ sub i (.aset k a · v) ++ sub v (.aset k a i ·)
   | .roll T e => sub e (.roll T ·)
   | .unroll e => sub e (.unroll ·)
   | .pack T e => sub e (.pack T ·)
@@ -491,7 +495,8 @@ def mutate (path : String) (lines : Array String) (verbose : Bool) (minCaught : 
 The test expressions are what people thought to write. `--generate` makes
 terms nobody wrote: closed, well typed by construction, and evaluated here
 first so that only ones the model runs to a value are kept (a compiled
-division by zero or read past the end of an array is not something to run).
+division by zero is not something to run, and a read past the end of an
+array stops with an error and gives no value to compare).
 Each is written with the type and value the model gives it, for
 `difftest/export.C` to read as an expression, compile and run.
 -/
@@ -584,10 +589,11 @@ partial def showTerm : ATerm → String
   | .absurd T e => s!"(absurd {showTy T} {showTerm e})"
   | .arrNil A => s!"(anil {showTy A})"
   | .arrCons e a => s!"(acons {showTerm e} {showTerm a})"
-  | .aidx a i => s!"(aidx {showTerm a} {showTerm i})"
+  | .aidx k a i => s!"({if k = .checked then "aidx" else "aidxU"} {showTerm a} {showTerm i})"
   | .alen a => s!"(alen {showTerm a})"
   | .anew A n => s!"(anew {showTy A} {showTerm n})"
-  | .aset a i v => s!"(aset {showTerm a} {showTerm i} {showTerm v})"
+  | .aset k a i v =>
+    s!"({if k = .checked then "aset" else "asetU"} {showTerm a} {showTerm i} {showTerm v})"
   | .roll T e => s!"(roll {showTy (.mu T)} {showTerm e})"
   | .unroll e => s!"(unroll {showTerm e})"
   | .pack T e => s!"(pack {showTy (.ex T)} {showTerm e})"
@@ -724,8 +730,8 @@ partial def genTerm (d : Nat) (Γ : List Ty) (T : Ty) : Gen ATerm := do
     let n := 1 + (← below 3)
     let es ← (List.range n).mapM fun _ => genTerm (d - 1) Γ T
     let a := es.foldr ATerm.arrCons (.arrNil T)
-    if (← below 4) == 0 then return .aidx a (← genTerm (d - 1) Γ (.prim .long))
-    else return .aidx a (.lit (.long (Int64.ofNat (← below n))))
+    if (← below 4) == 0 then return .aidx .checked a (← genTerm (d - 1) Γ (.prim .long))
+    else return .aidx .checked a (.lit (.long (Int64.ofNat (← below n))))
   | 9 =>
     -- a case over a variant
     let n := 2 + (← below 2)

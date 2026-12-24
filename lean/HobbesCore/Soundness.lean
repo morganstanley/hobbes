@@ -576,187 +576,187 @@ theorem StoreOk.write {S : Ctx} {μ : Store} {l : Nat} {cs : Cells} {A : Ty} {k 
 
 theorem progress_aux {S Γ : Ctx} {e : Term} {T : Ty} (ht : HasType S Γ e T) :
     ∀ (μ : Store), Γ = [] → StoreOk S μ →
-      Value e ∨ (∃ μ' e', Step μ e μ' e') ∨ Fault μ e := by
+      Value e ∨ (∃ μ' e', Step μ e μ' e') ∨ ∃ f, Fault f μ e := by
   induction ht with
   | var hx => intro μ hΓ hok; subst hΓ; exact (lookup_nil hx).elim
   | lit => intro μ _ _; exact .inl .lit
   | op1 hsig ha ih =>
     intro μ hΓ hok
-    rcases ih μ hΓ hok with hv | ⟨_, _, hs⟩ | hb
+    rcases ih μ hΓ hok with hv | ⟨_, _, hs⟩ | ⟨_, hb⟩
     · obtain ⟨c, rfl, hc⟩ := canon_prim hv ha
       obtain ⟨_, he, _⟩ := Op1.eval_total hsig hc
       exact .inr (.inl ⟨_, _, .op1Eval he⟩)
     · exact .inr (.inl ⟨_, _, .op1 hs⟩)
-    · exact .inr (.inr (.op1 hb))
+    · exact .inr (.inr ⟨_, .op1 hb⟩)
   | @op2 _ _ o _ _ _ _ hsig ha hb iha ihb =>
     intro μ hΓ hok
-    rcases iha μ hΓ hok with hva | ⟨_, _, hs⟩ | ho
-    · rcases ihb μ hΓ hok with hvb | ⟨_, _, hs⟩ | ho
+    rcases iha μ hΓ hok with hva | ⟨_, _, hs⟩ | ⟨_, ho⟩
+    · rcases ihb μ hΓ hok with hvb | ⟨_, _, hs⟩ | ⟨_, ho⟩
       · obtain ⟨c1, rfl, hc1⟩ := canon_prim hva ha
         obtain ⟨c2, rfl, hc2⟩ := canon_prim hvb hb
         cases he : o.eval c1 c2 with
         | some c' => exact .inr (.inl ⟨_, _, .op2Eval he⟩)
-        | none => exact .inr (.inr (.op2Undefined he))
+        | none => exact .inr (.inr ⟨_, .op2Undefined he⟩)
       · exact .inr (.inl ⟨_, _, .op2R hva hs⟩)
-      · exact .inr (.inr (.op2R hva ho))
+      · exact .inr (.inr ⟨_, .op2R hva ho⟩)
     · exact .inr (.inl ⟨_, _, .op2L hs⟩)
-    · exact .inr (.inr (.op2L ho))
+    · exact .inr (.inr ⟨_, .op2L ho⟩)
   | ite hc _ _ ihc _ _ =>
     intro μ hΓ hok
-    rcases ihc μ hΓ hok with hv | ⟨_, _, hs⟩ | hb
+    rcases ihc μ hΓ hok with hv | ⟨_, _, hs⟩ | ⟨_, hb⟩
     · obtain ⟨b, rfl⟩ := canon_bool hv hc
       cases b
       · exact .inr (.inl ⟨_, _, .iteFalse⟩)
       · exact .inr (.inl ⟨_, _, .iteTrue⟩)
     · exact .inr (.inl ⟨_, _, .ite hs⟩)
-    · exact .inr (.inr (.ite hb))
+    · exact .inr (.inr ⟨_, .ite hb⟩)
   | lam _ _ => intro μ _ _; exact .inl .lam
   | fixfn _ _ => intro μ _ _; exact .inl .fixfn
   | app hf _ ihf iha =>
     intro μ hΓ hok
-    rcases ihf μ hΓ hok with hvf | ⟨_, _, hs⟩ | hb
-    · rcases iha μ hΓ hok with hva | ⟨_, _, hs⟩ | hb
+    rcases ihf μ hΓ hok with hvf | ⟨_, _, hs⟩ | ⟨_, hb⟩
+    · rcases iha μ hΓ hok with hva | ⟨_, _, hs⟩ | ⟨_, hb⟩
       · rcases canon_fn hvf hf with ⟨_, rfl⟩ | ⟨_, rfl⟩
         · exact .inr (.inl ⟨_, _, .beta hva⟩)
         · exact .inr (.inl ⟨_, _, .betaFix hva⟩)
       · exact .inr (.inl ⟨_, _, .appR hvf hs⟩)
-      · exact .inr (.inr (.appR hvf hb))
+      · exact .inr (.inr ⟨_, .appR hvf hb⟩)
     · exact .inr (.inl ⟨_, _, .appL hs⟩)
-    · exact .inr (.inr (.appL hb))
+    · exact .inr (.inr ⟨_, .appL hb⟩)
   | let_ _ _ ihe _ =>
     intro μ hΓ hok
-    rcases ihe μ hΓ hok with hv | ⟨_, _, hs⟩ | hb
+    rcases ihe μ hΓ hok with hv | ⟨_, _, hs⟩ | ⟨_, hb⟩
     · exact .inr (.inl ⟨_, _, .letV hv⟩)
     · exact .inr (.inl ⟨_, _, .let_ hs⟩)
-    · exact .inr (.inr (.let_ hb))
+    · exact .inr (.inr ⟨_, .let_ hb⟩)
   | recNil => intro μ _ _; exact .inl .recNil
   | recCons _ _ ihe ihr =>
     intro μ hΓ hok
-    rcases ihe μ hΓ hok with hv | ⟨_, _, hs⟩ | hb
-    · rcases ihr μ hΓ hok with hvr | ⟨_, _, hs⟩ | hb
+    rcases ihe μ hΓ hok with hv | ⟨_, _, hs⟩ | ⟨_, hb⟩
+    · rcases ihr μ hΓ hok with hvr | ⟨_, _, hs⟩ | ⟨_, hb⟩
       · exact .inl (.recCons hv hvr)
       · exact .inr (.inl ⟨_, _, .recConsR hv hs⟩)
-      · exact .inr (.inr (.recConsR hv hb))
+      · exact .inr (.inr ⟨_, .recConsR hv hb⟩)
     · exact .inr (.inl ⟨_, _, .recConsL hs⟩)
-    · exact .inr (.inr (.recConsL hb))
+    · exact .inr (.inr ⟨_, .recConsL hb⟩)
   | proj he hf ihe =>
     intro μ hΓ hok
-    rcases ihe μ hΓ hok with hv | ⟨_, _, hs⟩ | hb
+    rcases ihe μ hΓ hok with hv | ⟨_, _, hs⟩ | ⟨_, hb⟩
     · exact .inr (.inl (proj_step hv he hf))
     · exact .inr (.inl ⟨_, _, .proj hs⟩)
-    · exact .inr (.inr (.proj hb))
+    · exact .inr (.inr ⟨_, .proj hb⟩)
   | inj _ _ ih =>
     intro μ hΓ hok
-    rcases ih μ hΓ hok with hv | ⟨_, _, hs⟩ | hb
+    rcases ih μ hΓ hok with hv | ⟨_, _, hs⟩ | ⟨_, hb⟩
     · exact .inl (.inj hv)
     · exact .inr (.inl ⟨_, _, .inj hs⟩)
-    · exact .inr (.inr (.inj hb))
+    · exact .inr (.inr ⟨_, .inj hb⟩)
   | vcase he _ _ ihe _ _ =>
     intro μ hΓ hok
-    rcases ihe μ hΓ hok with hv | ⟨_, _, hs⟩ | hb
+    rcases ihe μ hΓ hok with hv | ⟨_, _, hs⟩ | ⟨_, hb⟩
     · exact .inr (.inl (vcase_step hv he))
     · exact .inr (.inl ⟨_, _, .vcase hs⟩)
-    · exact .inr (.inr (.vcase hb))
+    · exact .inr (.inr ⟨_, .vcase hb⟩)
   | absurd he ih =>
     intro μ hΓ hok
-    rcases ih μ hΓ hok with hv | ⟨_, _, hs⟩ | hb
+    rcases ih μ hΓ hok with hv | ⟨_, _, hs⟩ | ⟨_, hb⟩
     · exact (no_empty_variant hv he).elim
     · exact .inr (.inl ⟨_, _, .absurd hs⟩)
-    · exact .inr (.inr (.absurd hb))
+    · exact .inr (.inr ⟨_, .absurd hb⟩)
   | arrNil => intro μ _ _; exact .inr (.inl ⟨_, _, .mkNil⟩)
   | arrCons _ ha ihe iha =>
     intro μ hΓ hok
-    rcases ihe μ hΓ hok with hv | ⟨_, _, hs⟩ | hb
-    · rcases iha μ hΓ hok with hva | ⟨_, _, hs⟩ | hb
+    rcases ihe μ hΓ hok with hv | ⟨_, _, hs⟩ | ⟨_, hb⟩
+    · rcases iha μ hΓ hok with hva | ⟨_, _, hs⟩ | ⟨_, hb⟩
       · obtain ⟨l, rfl, hl⟩ := canon_arr hva ha
         obtain ⟨cs, hcs⟩ := hok.cells hl
         exact .inr (.inl ⟨_, _, .mkCons hv hcs⟩)
       · exact .inr (.inl ⟨_, _, .arrConsR hv hs⟩)
-      · exact .inr (.inr (.arrConsR hv hb))
+      · exact .inr (.inr ⟨_, .arrConsR hv hb⟩)
     · exact .inr (.inl ⟨_, _, .arrConsL hs⟩)
-    · exact .inr (.inr (.arrConsL hb))
+    · exact .inr (.inr ⟨_, .arrConsL hb⟩)
   | aidx ha hi iha ihi =>
     intro μ hΓ hok
-    rcases iha μ hΓ hok with hva | ⟨_, _, hs⟩ | hb
-    · rcases ihi μ hΓ hok with hvi | ⟨_, _, hs⟩ | hb
+    rcases iha μ hΓ hok with hva | ⟨_, _, hs⟩ | ⟨_, hb⟩
+    · rcases ihi μ hΓ hok with hvi | ⟨_, _, hs⟩ | ⟨_, hb⟩
       · obtain ⟨l, rfl, hl⟩ := canon_arr hva ha
         obtain ⟨n, rfl⟩ := canon_long hvi hi
         obtain ⟨cs, hcs⟩ := hok.cells hl
         by_cases hneg : n.toInt < 0
-        · exact .inr (.inr (.readIndex hcs (.inl hneg)))
+        · exact .inr (.inr ⟨_, .readIndex hcs (.inl hneg)⟩)
         · by_cases hlt : n.toInt.toNat < cs.length
           · obtain ⟨c, hc⟩ := nth?_of_lt cs _ hlt
             cases c with
-            | none => exact .inr (.inr (.readUnwritten hcs (by omega) hc))
+            | none => exact .inr (.inr ⟨_, .readUnwritten hcs (by omega) hc⟩)
             | some v => exact .inr (.inl ⟨_, _, .read hcs (by omega) hc⟩)
-          · exact .inr (.inr (.readIndex hcs (.inr (by omega))))
+          · exact .inr (.inr ⟨_, .readIndex hcs (.inr (by omega))⟩)
       · exact .inr (.inl ⟨_, _, .aidxR hva hs⟩)
-      · exact .inr (.inr (.aidxR hva hb))
+      · exact .inr (.inr ⟨_, .aidxR hva hb⟩)
     · exact .inr (.inl ⟨_, _, .aidxL hs⟩)
-    · exact .inr (.inr (.aidxL hb))
+    · exact .inr (.inr ⟨_, .aidxL hb⟩)
   | roll _ ih =>
     intro μ hΓ hok
-    rcases ih μ hΓ hok with hv | ⟨_, _, hs⟩ | hb
+    rcases ih μ hΓ hok with hv | ⟨_, _, hs⟩ | ⟨_, hb⟩
     · exact .inl (.roll hv)
     · exact .inr (.inl ⟨_, _, .roll hs⟩)
-    · exact .inr (.inr (.roll hb))
+    · exact .inr (.inr ⟨_, .roll hb⟩)
   | alen ha ih =>
     intro μ hΓ hok
-    rcases ih μ hΓ hok with hv | ⟨_, _, hs⟩ | hb
+    rcases ih μ hΓ hok with hv | ⟨_, _, hs⟩ | ⟨_, hb⟩
     · obtain ⟨l, rfl, hl⟩ := canon_arr hv ha
       obtain ⟨cs, hcs⟩ := hok.cells hl
       exact .inr (.inl ⟨_, _, .length hcs⟩)
     · exact .inr (.inl ⟨_, _, .alen hs⟩)
-    · exact .inr (.inr (.alen hb))
+    · exact .inr (.inr ⟨_, .alen hb⟩)
   | anew hn ih =>
     intro μ hΓ hok
-    rcases ih μ hΓ hok with hv | ⟨_, _, hs⟩ | hb
+    rcases ih μ hΓ hok with hv | ⟨_, _, hs⟩ | ⟨_, hb⟩
     · obtain ⟨n, rfl⟩ := canon_long hv hn
       by_cases hneg : n.toInt < 0
-      · exact .inr (.inr (.newNegative hneg))
+      · exact .inr (.inr ⟨_, .newNegative hneg⟩)
       · exact .inr (.inl ⟨_, _, .newArray (by omega)⟩)
     · exact .inr (.inl ⟨_, _, .anew hs⟩)
-    · exact .inr (.inr (.anew hb))
+    · exact .inr (.inr ⟨_, .anew hb⟩)
   | aset ha hi _ iha ihi ihv =>
     intro μ hΓ hok
-    rcases iha μ hΓ hok with hva | ⟨_, _, hs⟩ | hb
-    · rcases ihi μ hΓ hok with hvi | ⟨_, _, hs⟩ | hb
-      · rcases ihv μ hΓ hok with hvv | ⟨_, _, hs⟩ | hb
+    rcases iha μ hΓ hok with hva | ⟨_, _, hs⟩ | ⟨_, hb⟩
+    · rcases ihi μ hΓ hok with hvi | ⟨_, _, hs⟩ | ⟨_, hb⟩
+      · rcases ihv μ hΓ hok with hvv | ⟨_, _, hs⟩ | ⟨_, hb⟩
         · obtain ⟨l, rfl, hl⟩ := canon_arr hva ha
           obtain ⟨n, rfl⟩ := canon_long hvi hi
           obtain ⟨cs, hcs⟩ := hok.cells hl
           by_cases hneg : n.toInt < 0
-          · exact .inr (.inr (.writeIndex hvv hcs (.inl hneg)))
+          · exact .inr (.inr ⟨_, .writeIndex hvv hcs (.inl hneg)⟩)
           · by_cases hlt : n.toInt.toNat < cs.length
             · exact .inr (.inl ⟨_, _, .write hvv hcs (by omega) hlt⟩)
-            · exact .inr (.inr (.writeIndex hvv hcs (.inr (by omega))))
+            · exact .inr (.inr ⟨_, .writeIndex hvv hcs (.inr (by omega))⟩)
         · exact .inr (.inl ⟨_, _, .asetV hva hvi hs⟩)
-        · exact .inr (.inr (.asetV hva hvi hb))
+        · exact .inr (.inr ⟨_, .asetV hva hvi hb⟩)
       · exact .inr (.inl ⟨_, _, .asetI hva hs⟩)
-      · exact .inr (.inr (.asetI hva hb))
+      · exact .inr (.inr ⟨_, .asetI hva hb⟩)
     · exact .inr (.inl ⟨_, _, .asetA hs⟩)
-    · exact .inr (.inr (.asetA hb))
+    · exact .inr (.inr ⟨_, .asetA hb⟩)
   | loc _ => intro μ _ _; exact .inl .loc
   | unroll he ih =>
     intro μ hΓ hok
-    rcases ih μ hΓ hok with hv | ⟨_, _, hs⟩ | hb
+    rcases ih μ hΓ hok with hv | ⟨_, _, hs⟩ | ⟨_, hb⟩
     · obtain ⟨_, rfl, hv'⟩ := canon_mu hv he
       exact .inr (.inl ⟨_, _, .unrollRoll hv'⟩)
     · exact .inr (.inl ⟨_, _, .unroll hs⟩)
-    · exact .inr (.inr (.unroll hb))
+    · exact .inr (.inr ⟨_, .unroll hb⟩)
   | pack _ ih =>
     intro μ hΓ hok
-    rcases ih μ hΓ hok with hv | ⟨_, _, hs⟩ | hb
+    rcases ih μ hΓ hok with hv | ⟨_, _, hs⟩ | ⟨_, hb⟩
     · exact .inl (.pack hv)
     · exact .inr (.inl ⟨_, _, .pack hs⟩)
-    · exact .inr (.inr (.pack hb))
+    · exact .inr (.inr ⟨_, .pack hb⟩)
   | unpack he _ ihe _ =>
     intro μ hΓ hok
-    rcases ihe μ hΓ hok with hv | ⟨_, _, hs⟩ | hb
+    rcases ihe μ hΓ hok with hv | ⟨_, _, hs⟩ | ⟨_, hb⟩
     · obtain ⟨_, rfl, hv'⟩ := canon_ex hv he
       exact .inr (.inl ⟨_, _, .unpackPack hv'⟩)
     · exact .inr (.inl ⟨_, _, .unpack hs⟩)
-    · exact .inr (.inr (.unpack hb))
+    · exact .inr (.inr ⟨_, .unpack hb⟩)
 
 
 /--
@@ -765,7 +765,7 @@ typing says, is a value, or takes a step, or is about to do one of the things
 `Fault` lists.
 -/
 theorem progress {S : Ctx} {μ : Store} {e : Term} {T : Ty} (hok : StoreOk S μ)
-    (ht : HasType S [] e T) : Value e ∨ (∃ μ' e', Step μ e μ' e') ∨ Fault μ e :=
+    (ht : HasType S [] e T) : Value e ∨ (∃ μ' e', Step μ e μ' e') ∨ ∃ f, Fault f μ e :=
   progress_aux ht μ rfl hok
 
 /-! ## Preservation -/
@@ -1075,7 +1075,7 @@ theorem preservation {μ μ' : Store} {e e' : Term} (hs : Step μ e μ' e') :
 
 theorem type_safety_aux {μ μ' : Store} {e e' : Term} (hs : Steps μ e μ' e') :
     ∀ {S : Ctx} {T : Ty}, StoreOk S μ → HasType S [] e T →
-      Value e' ∨ (∃ μ'' e'', Step μ' e' μ'' e'') ∨ Fault μ' e' := by
+      Value e' ∨ (∃ μ'' e'', Step μ' e' μ'' e'') ∨ ∃ f, Fault f μ' e' := by
   induction hs with
   | refl => intro S T hok ht; exact progress hok ht
   | step h _ ih =>
@@ -1092,7 +1092,7 @@ member a record does not have, or finding a value of the wrong type in an
 array.
 -/
 theorem type_safety {μ' : Store} {e e' : Term} {T : Ty} (hs : Steps [] e μ' e')
-    (ht : HasType [] [] e T) : Value e' ∨ (∃ μ'' e'', Step μ' e' μ'' e'') ∨ Fault μ' e' :=
+    (ht : HasType [] [] e T) : Value e' ∨ (∃ μ'' e'', Step μ' e' μ'' e'') ∨ ∃ f, Fault f μ' e' :=
   type_safety_aux hs storeOk_empty ht
 
 end HobbesCore

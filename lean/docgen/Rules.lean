@@ -140,10 +140,10 @@ partial def term (e : Expr) : MetaM String := do
   | Term.absurd a => return s!"case {← term a} of nothing"
   | Term.arrNil => return "[]"
   | Term.arrCons a r => return s!"[{← term a}, ..{← term r}]"
-  | Term.aidx a i => return s!"{atom (← term a)}[{← term i}]"
+  | Term.aidx _ a i => return s!"{atom (← term a)}[{← term i}]"
   | Term.alen a => return s!"length({← term a})"
   | Term.anew n => return s!"newArray({← term n})"
-  | Term.aset a i v => return s!"{atom (← term a)}[{← term i}] <- {← term v}"
+  | Term.aset _ a i v => return s!"{atom (← term a)}[{← term i}] <- {← term v}"
   | Term.loc l =>
     -- the address a new array gets is the number of arrays there were
     match_expr l with
@@ -194,7 +194,16 @@ partial def judgment (e : Expr) : MetaM String := do
     if m == m' then return s!"{← term a}  ⟶  {← term b}"
     else return s!"{← store m} | {← term a}  ⟶  {← store m'} | {← term b}"
   | Value a => return s!"{← term a} is a value"
-  | Fault _ a => return s!"{← term a} fails"
+  | Fault q _ a =>
+    -- how it fails, where the rule says; the rules that find a failure inside
+    -- a term pass on whichever it is
+    let how :=
+      if q.isConstOf ``FaultKind.error then "stops with an error"
+      else if q.isConstOf ``FaultKind.unwritten then "reads what was never written"
+      else if q.isConstOf ``FaultKind.undefinedOp then "is undefined"
+      else if q.isAppOf ``Bounds.fault then "is outside the array"
+      else "fails"
+    return s!"{← term a} {how}"
   | LE.le _ _ a b => return s!"{← num a} <= {← num b}"
   | LT.lt _ _ a b => return s!"{← num a} < {← num b}"
   | Or a b => return s!"{← judgment a} or {← judgment b}"
@@ -356,10 +365,19 @@ Evaluation is call-by-value and left to right.\n\n"
     ++ heading "Evaluation inside a term" '-' ++ "\n"
     ++ (← rules ``Step (fun c => !computes c)) ++ "\n"
     ++ heading "Failures the types allow" '=' ++ "
-A term fails when the next thing it would do is one of these. Hobbes does not
-check for the first three or for an operator that is undefined at its
-arguments, so what the compiled code does then is not defined. It stops a
-program that asks for an array of negative length.\n\n"
+A term fails when the next thing it would do is one of these.
+
+An index that is outside its array is the first. Hobbes compares the index of
+``a[i]`` and of ``a[i] <- v`` with the length of ``a`` and stops the program
+with an error. A compiler that was told to leave the comparison out
+(``cc::checkArrayBounds``) does not: the index is then *unchecked*, and the
+compiled code reads or writes memory that is not the array's. The model has
+both kinds of index, with the same typing and evaluation rules.
+
+Hobbes also stops a program that asks for an array of negative length. It
+does not check for a read of a new array's element before anything was
+written to it, or for an operator that is undefined at its arguments; what
+the compiled code does then is not defined.\n\n"
     ++ (← rules ``Fault) ++ "\n"
     ++ heading "What is proved" '=' ++ "
 A store *agrees with* ``S`` when it has an array at every address ``S`` gives
@@ -376,6 +394,12 @@ takes a step, then the result has type ``T`` and the new store agrees with
 **Type safety.** If ``· ⊢ e : T`` and ``e``, starting with an empty store,
 evaluates to ``e'`` in any number of steps, then ``e'`` is a value, or takes
 another step, or fails.
+
+**No index outside an array.** If every index in ``e`` is checked and ``e``,
+starting with an empty store, evaluates to ``e'`` in any number of steps, then
+``e'`` is not about to read or write an array at an index the array does not
+have: where an index is outside its array, the program stops with an error.
+This needs no typing of ``e``.
 "
   return out
 

@@ -1052,6 +1052,9 @@ bool cc::ignoreUnreachableMatches() const { return this->ignoreUnreachablePatter
 void cc::alwaysLowerPrimMatchTables(bool f) { this->lowerPrimMatchTables = f; }
 bool cc::alwaysLowerPrimMatchTables() const { return this->lowerPrimMatchTables; }
 
+void cc::checkArrayBounds(bool f) { this->jit->checkArrayBounds(f); }
+bool cc::checkArrayBounds() const { return this->jit->checkArrayBounds(); }
+
 void cc::buildColumnwiseMatches(bool f) { this->columnwiseMatches = f; }
 bool cc::buildColumnwiseMatches() const { return this->columnwiseMatches; }
 

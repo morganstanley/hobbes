@@ -169,12 +169,13 @@ And of course you do that in both positions in the slice:
 
 .. warning:: **Array indexes**
 
-  Array indexes in Hobbes aren't bounds checked, so whilst you can *slice* from the end of an array, you can't use the same syntax to *index*:
+  An array index is compared with the length of the array, and a negative index is outside the array like one past its end. So whilst you can *slice* from the end of an array, you can't use the same syntax to *index*. A compiled ``nums[-3]`` raises an error:
 
   ::
 
-    > nums[-3]
-    51627831
+    Array index out of range: -3 in an array of length 10
+
+  (In ``hi``, whose ``Safe`` option is on by default, an index gives a value that may be missing, and ``nums[-3]`` gives the missing one.)
 
   In addition, attempts to slice off the end of an array will act as though you were slicing from the beginning or the end, respectively:
 

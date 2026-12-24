@@ -75,17 +75,17 @@ inductive HasType : Ctx → Ctx → Term → Ty → Prop
   | arrNil {S Γ : Ctx} {A : Ty} : HasType S Γ .arrNil (.arr A)
   | arrCons {S Γ : Ctx} {e a : Term} {A : Ty} :
       HasType S Γ e A → HasType S Γ a (.arr A) → HasType S Γ (.arrCons e a) (.arr A)
-  | aidx {S Γ : Ctx} {a i : Term} {A : Ty} :
-      HasType S Γ a (.arr A) → HasType S Γ i (.prim .long) → HasType S Γ (.aidx a i) A
+  | aidx {S Γ : Ctx} {k : Bounds} {a i : Term} {A : Ty} :
+      HasType S Γ a (.arr A) → HasType S Γ i (.prim .long) → HasType S Γ (.aidx k a i) A
   /-- An array's length is a `long`, whatever its elements are. -/
   | alen {S Γ : Ctx} {a : Term} {A : Ty} :
       HasType S Γ a (.arr A) → HasType S Γ (.alen a) (.prim .long)
   /-- A new array can be of any element type; nothing is in it yet. -/
   | anew {S Γ : Ctx} {n : Term} {A : Ty} :
       HasType S Γ n (.prim .long) → HasType S Γ (.anew n) (.arr A)
-  | aset {S Γ : Ctx} {a i v : Term} {A : Ty} :
+  | aset {S Γ : Ctx} {k : Bounds} {a i v : Term} {A : Ty} :
       HasType S Γ a (.arr A) → HasType S Γ i (.prim .long) → HasType S Γ v A →
-      HasType S Γ (.aset a i v) (.prim .unit)
+      HasType S Γ (.aset k a i v) (.prim .unit)
   /-- The store typing `S` gives the element type of the array at each address. -/
   | loc {S Γ : Ctx} {l : Nat} {A : Ty} :
       lookup S l = some A → HasType S Γ (.loc l) (.arr A)

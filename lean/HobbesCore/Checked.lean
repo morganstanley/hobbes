@@ -15,7 +15,7 @@ step, or is at a `Fault`.
 theorem checked_run_safe {a : ATerm} {T : Ty} (h : infer [] a = some T) (n : Nat) :
     Value (run n [] a.erase).2 ∨
       (∃ μ' e, Step (run n [] a.erase).1 (run n [] a.erase).2 μ' e) ∨
-      Fault (run n [] a.erase).1 (run n [] a.erase).2 :=
+      ∃ f, Fault f (run n [] a.erase).1 (run n [] a.erase).2 :=
   type_safety (run_steps n [] a.erase) (infer_sound a [] T h)
 
 /--

@@ -32,32 +32,38 @@ example : HasType [] [] (.op2 (.arith .div .int) (.lit (.int 1)) (.lit (.int 0))
   .op2 rfl .lit .lit
 
 /-- It takes no step: it fails, and the types do not rule that out. -/
-example (μ : Store) : Fault μ (.op2 (.arith .div .int) (.lit (.int 1)) (.lit (.int 0))) :=
+example (μ : Store) : Fault .undefinedOp μ (.op2 (.arith .div .int) (.lit (.int 1)) (.lit (.int 0))) :=
   .op2Undefined rfl
 
 /-- So does a shift of an `int` by 32 places. -/
-example (μ : Store) : Fault μ (.op2 (.bit .shl .int) (.lit (.int 1)) (.lit (.int 32))) :=
+example (μ : Store) : Fault .undefinedOp μ (.op2 (.bit .shl .int) (.lit (.int 1)) (.lit (.int 32))) :=
   .op2Undefined rfl
 
 /-- Reading the empty array is well typed, at any element type. -/
-example : HasType [] [] (.aidx .arrNil (.lit (.long 0))) (.prim .unit) :=
+example : HasType [] [] (.aidx .checked .arrNil (.lit (.long 0))) (.prim .unit) :=
   .aidx .arrNil .lit
 
 /-- The empty array is made first: it is the array at the store's next address. -/
 example : Step [] .arrNil [[]] (.loc 0) :=
   .mkNil
 
-/-- Reading it then is one of the failures that `progress` allows for. -/
-example : Fault [[]] (.aidx (.loc 0) (.lit (.long 0))) :=
-  .readIndex (cs := []) rfl (.inr (Nat.le_refl 0))
+/-- Reading it then is one of the failures that `progress` allows for: Hobbes
+stops with an error. -/
+example : Fault .error [[]] (.aidx .checked (.loc 0) (.lit (.long 0))) :=
+  .readIndex (k := .checked) (cs := []) rfl (.inr (Nat.le_refl 0))
+
+/-- With the comparison left out, it reads memory that is not the array's. -/
+example : Fault .outOfBounds [[]] (.aidx .unchecked (.loc 0) (.lit (.long 0))) :=
+  .readIndex (k := .unchecked) (cs := []) rfl (.inr (Nat.le_refl 0))
 
 /-- So is reading an element of a new array before anything is written to it. -/
-example : Fault [[none]] (.aidx (.loc 0) (.lit (.long 0))) :=
+example : Fault .unwritten [[none]] (.aidx .checked (.loc 0) (.lit (.long 0))) :=
   .readUnwritten (cs := [none]) rfl (by decide) rfl
 
 /-- A write is seen through every reference to the array. -/
 example :
-    Step [[none]] (.aset (.loc 0) (.lit (.long 0)) (.lit (.int 7))) [[some (.lit (.int 7))]]
+    Step [[none]] (.aset .checked (.loc 0) (.lit (.long 0)) (.lit (.int 7)))
+      [[some (.lit (.int 7))]]
       (.lit .unit) :=
   .write (cs := [none]) .lit rfl (by decide) (by decide)
 

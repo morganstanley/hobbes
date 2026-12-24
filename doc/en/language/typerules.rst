@@ -745,10 +745,19 @@ Evaluation inside a term
 Failures the types allow
 ========================
 
-A term fails when the next thing it would do is one of these. Hobbes does not
-check for the first three or for an operator that is undefined at its
-arguments, so what the compiled code does then is not defined. It stops a
-program that asks for an array of negative length.
+A term fails when the next thing it would do is one of these.
+
+An index that is outside its array is the first. Hobbes compares the index of
+``a[i]`` and of ``a[i] <- v`` with the length of ``a`` and stops the program
+with an error. A compiler that was told to leave the comparison out
+(``cc::checkArrayBounds``) does not: the index is then *unchecked*, and the
+compiled code reads or writes memory that is not the array's. The model has
+both kinds of index, with the same typing and evaluation rules.
+
+Hobbes also stops a program that asks for an array of negative length. It
+does not check for a read of a new array's element before anything was
+written to it, or for an operator that is undefined at its arguments; what
+the compiled code does then is not defined.
 
 ``readIndex``
 
@@ -756,7 +765,7 @@ program that asks for an array of negative length.
 
    μ(#l) = cs     n < 0 or length(cs) <= n
    ---------------------------------------
-   #l[n] fails
+   #l[n] is outside the array
 
 ``readUnwritten``
 
@@ -764,7 +773,7 @@ program that asks for an array of negative length.
 
    μ(#l) = cs     0 <= n     cs(n) is unwritten
    --------------------------------------------
-   #l[n] fails
+   #l[n] reads what was never written
 
 ``writeIndex``
 
@@ -772,15 +781,15 @@ program that asks for an array of negative length.
 
    v is a value     μ(#l) = cs     n < 0 or length(cs) <= n
    --------------------------------------------------------
-   #l[n] <- v fails
+   #l[n] <- v is outside the array
 
 ``newNegative``
 
 .. code-block:: text
 
    n < 0
-   -----------------
-   newArray(n) fails
+   -------------------------------
+   newArray(n) stops with an error
 
 ``op2Undefined``
 
@@ -788,7 +797,7 @@ program that asks for an array of negative length.
 
    o(c1, c2) is undefined
    ----------------------
-   o(c1, c2) fails
+   o(c1, c2) is undefined
 
 ``op1``
 
@@ -1015,3 +1024,9 @@ takes a step, then the result has type ``T`` and the new store agrees with
 **Type safety.** If ``· ⊢ e : T`` and ``e``, starting with an empty store,
 evaluates to ``e'`` in any number of steps, then ``e'`` is a value, or takes
 another step, or fails.
+
+**No index outside an array.** If every index in ``e`` is checked and ``e``,
+starting with an empty store, evaluates to ``e'`` in any number of steps, then
+``e'`` is not about to read or write an array at an index the array does not
+have: where an index is outside its array, the program stops with an error.
+This needs no typing of ``e``.

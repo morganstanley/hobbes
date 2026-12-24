@@ -1,0 +1,217 @@
+/-
+What comparing every index with the length of its array buys: a program
+whose indexes are all checked never reads or writes outside an array.
+-/
+import HobbesCore.Soundness
+
+namespace HobbesCore
+
+/-- Every index in the term is a checked one. -/
+def Term.boundsChecked : Term → Bool
+  | .var _ => true
+  | .lit _ => true
+  | .op1 _ a => a.boundsChecked
+  | .op2 _ a b => a.boundsChecked && b.boundsChecked
+  | .ite c t e => c.boundsChecked && t.boundsChecked && e.boundsChecked
+  | .lam b => b.boundsChecked
+  | .fixfn b => b.boundsChecked
+  | .app f a => f.boundsChecked && a.boundsChecked
+  | .let_ e b => e.boundsChecked && b.boundsChecked
+  | .recNil => true
+  | .recCons _ e r => e.boundsChecked && r.boundsChecked
+  | .proj e _ => e.boundsChecked
+  | .inj _ e => e.boundsChecked
+  | .vcase e _ b r => e.boundsChecked && b.boundsChecked && r.boundsChecked
+  | .absurd e => e.boundsChecked
+  | .arrNil => true
+  | .arrCons e a => e.boundsChecked && a.boundsChecked
+  | .aidx k a i => k = .checked && a.boundsChecked && i.boundsChecked
+  | .alen a => a.boundsChecked
+  | .anew n => n.boundsChecked
+  | .aset k a i v => k = .checked && a.boundsChecked && i.boundsChecked && v.boundsChecked
+  | .loc _ => true
+  | .roll e => e.boundsChecked
+  | .unroll e => e.boundsChecked
+  | .pack e => e.boundsChecked
+  | .unpack e b => e.boundsChecked && b.boundsChecked
+
+/-- Every value written to an array of the store has only checked indexes. -/
+def StoreChecked (μ : Store) : Prop :=
+  ∀ (l : Nat) (cs : Cells) (k : Nat) (v : Term),
+    nth? μ l = some cs → nth? cs k = some (some v) → v.boundsChecked = true
+
+theorem storeChecked_empty : StoreChecked [] :=
+  fun _ _ _ _ h => (nth?_nil h).elim
+
+/--
+A term with only checked indexes is not about to read or write outside an
+array, whatever the store holds.
+-/
+theorem boundsChecked_no_outOfBounds {q : FaultKind} {μ : Store} {e : Term} (h : Fault q μ e) :
+    e.boundsChecked = true → q ≠ .outOfBounds := by
+  induction h with
+  | @readIndex _ k _ _ _ _ _ =>
+    intro hc; cases k
+    · simp [Bounds.fault]
+    · simp [Term.boundsChecked] at hc
+  | @writeIndex _ k _ _ _ _ _ _ _ =>
+    intro hc; cases k
+    · simp [Bounds.fault]
+    · simp [Term.boundsChecked] at hc
+  | readUnwritten _ _ _ => intro _; simp
+  | newNegative _ => intro _; simp
+  | op2Undefined _ => intro _; simp
+  | _ => intro hc; simp [Term.boundsChecked] at hc; simp_all
+
+theorem boundsChecked_rename (e : Term) :
+    ∀ (ξ : Nat → Nat), (e.rename ξ).boundsChecked = e.boundsChecked := by
+  induction e <;> intro ξ <;> simp_all [Term.rename, Term.boundsChecked]
+
+theorem boundsChecked_upTm {σ : Nat → Term} (h : ∀ x, (σ x).boundsChecked = true) :
+    ∀ x, (upTm σ x).boundsChecked = true := by
+  intro x
+  cases x with
+  | zero => rfl
+  | succ n => simp [upTm, boundsChecked_rename, h n]
+
+theorem boundsChecked_subst (e : Term) :
+    ∀ (σ : Nat → Term), (∀ x, (σ x).boundsChecked = true) → e.boundsChecked = true →
+      (e.subst σ).boundsChecked = true := by
+  induction e with
+  | var x => intro σ hσ _; exact hσ x
+  | fixfn b ih =>
+    intro σ hσ hc; exact ih _ (boundsChecked_upTm (boundsChecked_upTm hσ)) hc
+  | _ =>
+    intro σ hσ hc
+    (try simp [Term.subst, Term.boundsChecked] at hc ⊢) <;> (try simp_all [boundsChecked_upTm])
+
+theorem boundsChecked_subst0 {b v : Term} (hb : b.boundsChecked = true)
+    (hv : v.boundsChecked = true) : (b.subst0 v).boundsChecked = true :=
+  boundsChecked_subst b _ (fun x => by cases x <;> simp [instTm, Term.boundsChecked, hv]) hb
+
+theorem boundsChecked_of_value_store {μ : Store} {l k : Nat} {cs : Cells} {v : Term}
+    (hμ : StoreChecked μ) (hcs : nth? μ l = some cs) (hk : nth? cs k = some (some v)) :
+    v.boundsChecked = true :=
+  hμ l cs k v hcs hk
+
+theorem StoreChecked.alloc {μ : Store} {cs : Cells} (hμ : StoreChecked μ)
+    (hcs : ∀ k v, nth? cs k = some (some v) → v.boundsChecked = true) :
+    StoreChecked (μ ++ [cs]) := by
+  intro l cs' k v hl hk
+  by_cases hlt : l < μ.length
+  · obtain ⟨c, hc⟩ := nth?_of_lt μ l hlt
+    rw [nth?_append_left μ [cs] l c hc] at hl
+    cases hl
+    exact hμ l _ k v hc hk
+  · have hlen := nth?_lt _ _ _ hl
+    simp at hlen
+    have : l = μ.length := by omega
+    subst this
+    rw [nth?_append_length] at hl
+    cases hl
+    exact hcs k v hk
+
+/--
+One step keeps it so: it leaves a term with only checked indexes, and a store
+that holds only such values.
+-/
+theorem Step.boundsChecked {μ μ' : Store} {e e' : Term} (hs : Step μ e μ' e') :
+    e.boundsChecked = true → StoreChecked μ → e'.boundsChecked = true ∧ StoreChecked μ' := by
+  induction hs with
+  | op1Eval _ => intro _ hμ; exact ⟨rfl, hμ⟩
+  | op2Eval _ => intro _ hμ; exact ⟨rfl, hμ⟩
+  | iteTrue => intro hc hμ; simp [Term.boundsChecked] at hc; exact ⟨hc.1, hμ⟩
+  | iteFalse => intro hc hμ; simp [Term.boundsChecked] at hc; exact ⟨hc.2, hμ⟩
+  | beta _ =>
+    intro hc hμ; simp [Term.boundsChecked] at hc
+    exact ⟨boundsChecked_subst0 hc.1 hc.2, hμ⟩
+  | betaFix _ =>
+    intro hc hμ; simp [Term.boundsChecked] at hc
+    refine ⟨boundsChecked_subst _ _ (fun x => ?_) hc.1, hμ⟩
+    match x with
+    | 0 => exact hc.2
+    | 1 => exact hc.1
+    | n + 2 => rfl
+  | letV _ =>
+    intro hc hμ; simp [Term.boundsChecked] at hc
+    exact ⟨boundsChecked_subst0 hc.2 hc.1, hμ⟩
+  | projHere _ _ => intro hc hμ; simp [Term.boundsChecked] at hc; exact ⟨hc.1, hμ⟩
+  | projThere _ _ _ =>
+    intro hc hμ; simp [Term.boundsChecked] at hc; exact ⟨by simp [Term.boundsChecked, hc.2], hμ⟩
+  | caseHere _ =>
+    intro hc hμ; simp [Term.boundsChecked] at hc
+    exact ⟨boundsChecked_subst0 hc.1.2 hc.1.1, hμ⟩
+  | caseThere _ _ =>
+    intro hc hμ; simp [Term.boundsChecked] at hc
+    exact ⟨boundsChecked_subst0 hc.2 (by simp [Term.boundsChecked, hc.1.1]), hμ⟩
+  | mkNil =>
+    intro _ hμ
+    exact ⟨rfl, hμ.alloc (fun _ _ h => (nth?_nil h).elim)⟩
+  | mkCons _ hcs =>
+    intro hc hμ; simp [Term.boundsChecked] at hc
+    refine ⟨rfl, hμ.alloc (fun k w h => ?_)⟩
+    cases k with
+    | zero => simp [nth?] at h; subst h; exact hc
+    | succ k => exact hμ _ _ k w hcs h
+  | newArray _ =>
+    intro _ hμ
+    exact ⟨rfl, hμ.alloc (fun _ _ h => (nth?_replicate_none _ _ _ h).elim)⟩
+  | read hcs _ hk => intro _ hμ; exact ⟨hμ _ _ _ _ hcs hk, hμ⟩
+  | length _ => intro _ hμ; exact ⟨rfl, hμ⟩
+  | write _ hcs _ _ =>
+    intro hc hμ; simp [Term.boundsChecked] at hc
+    refine ⟨rfl, fun l' cs' k w hl' hk => ?_⟩
+    rcases nth?_setNth _ _ _ l' cs' hl' with ⟨_, h2⟩ | hold
+    · subst h2
+      rcases nth?_setNth _ _ _ k _ hk with ⟨_, hv'⟩ | hold
+      · cases hv'; exact hc.2
+      · exact hμ _ _ _ _ hcs hold
+    · exact hμ _ _ _ _ hold hk
+  | unrollRoll _ => intro hc hμ; simp [Term.boundsChecked] at hc; exact ⟨hc, hμ⟩
+  | unpackPack _ =>
+    intro hc hμ; simp [Term.boundsChecked] at hc
+    exact ⟨boundsChecked_subst0 hc.2 hc.1, hμ⟩
+  | _ =>
+    intro hc hμ
+    simp [Term.boundsChecked] at hc ⊢
+    rename_i ih
+    first
+      | exact ih hc hμ
+      | (obtain ⟨h1, h2⟩ := ih (by simp_all) hμ; exact ⟨by simp_all, h2⟩)
+
+theorem Steps.boundsChecked {μ μ' : Store} {e e' : Term} (hs : Steps μ e μ' e') :
+    e.boundsChecked = true → StoreChecked μ → e'.boundsChecked = true ∧ StoreChecked μ' := by
+  induction hs with
+  | refl => intro hc hμ; exact ⟨hc, hμ⟩
+  | step h _ ih =>
+    intro hc hμ
+    obtain ⟨hc', hμ'⟩ := h.boundsChecked hc hμ
+    exact ih hc' hμ'
+
+/--
+**No index outside an array.** However long a program whose indexes are all
+checked runs, starting with nothing in the store, it is never about to read
+or write an array at an index the array does not have. This needs no typing:
+it holds of every such program.
+-/
+theorem checked_never_outOfBounds {μ' : Store} {e e' : Term} (hs : Steps [] e μ' e')
+    (hc : e.boundsChecked = true) : ¬ Fault .outOfBounds μ' e' :=
+  fun h => boundsChecked_no_outOfBounds h (hs.boundsChecked hc storeChecked_empty).1 rfl
+
+/--
+**Type safety with checked indexes.** A closed, well-typed program whose
+indexes are all checked, however long it runs, is a value, or takes another
+step, or fails in one of the ways `Fault` lists other than an index outside
+an array: Hobbes stops it with an error, or it reads an element of a new
+array that was never written, or it uses an operator where it is undefined.
+-/
+theorem checked_type_safety {μ' : Store} {e e' : Term} {T : Ty} (hs : Steps [] e μ' e')
+    (ht : HasType [] [] e T) (hc : e.boundsChecked = true) :
+    Value e' ∨ (∃ μ'' e'', Step μ' e' μ'' e'') ∨
+      ∃ q, q ≠ .outOfBounds ∧ Fault q μ' e' := by
+  rcases type_safety hs ht with hv | hstep | ⟨q, hq⟩
+  · exact .inl hv
+  · exact .inr (.inl hstep)
+  · exact .inr (.inr ⟨q, fun h => checked_never_outOfBounds hs hc (h ▸ hq), hq⟩)
+
+end HobbesCore

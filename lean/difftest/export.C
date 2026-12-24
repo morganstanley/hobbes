@@ -521,6 +521,13 @@ std::string apply(const App* a, Scope& s) {
   return "(app " + term(fn, s) + " " + args + ")";
 }
 
+// whether the compiler that made the expression compares an index with the
+// length of its array (cc::checkArrayBounds): the model has both kinds of
+// index, aidx and aset that do and aidxU and asetU that do not
+bool indexIsChecked() {
+  return exporting() == nullptr || exporting()->checkArrayBounds();
+}
+
 std::string term(const ExprPtr& ae, Scope& s) {
   ExprPtr e = stripAssumptions(ae);
 
@@ -603,7 +610,7 @@ std::string term(const ExprPtr& ae, Scope& s) {
     return out;
   }
   if (const AIndex* a = is<AIndex>(e)) {
-    return "(aidx " + term(a->array(), s) + " " + term(a->index(), s) + ")";
+    return std::string(indexIsChecked() ? "(aidx " : "(aidxU ") + term(a->array(), s) + " " + term(a->index(), s) + ")";
   }
   if (const Case* c = is<Case>(e)) {
     const Variant* vt = is<Variant>(typeOf(c->variant()));
@@ -638,7 +645,7 @@ std::string term(const ExprPtr& ae, Scope& s) {
     if (cell == nullptr) {
       throw Outside("assignment to something other than an array element");
     }
-    return "(aset " + term(cell->array(), s) + " " + term(cell->index(), s) + " " + term(as->right(), s) + ")";
+    return std::string(indexIsChecked() ? "(aset " : "(asetU ") + term(cell->array(), s) + " " + term(cell->index(), s) + " " + term(as->right(), s) + ")";
   }
   if (const Switch* sw = is<Switch>(e)) {
     return switchChain(sw, s);
@@ -1285,7 +1292,7 @@ struct Back {
       }
       return assume(ExprPtr(new MkArray(es, la)), arrayty(type(a->items[1])), la);
     }
-    if (t.isList("aidx", 3)) {
+    if (t.isList("aidx", 3) || t.isList("aidxU", 3)) {
       return ExprPtr(new AIndex(term(t.items[1]), term(t.items[2]), la));
     }
     if (t.isList("alen", 2)) {
@@ -1294,7 +1301,7 @@ struct Back {
     if (t.isList("anew", 3)) {
       return assume(call("newArray", list(term(t.items[2]))), arrayty(type(t.items[1])), la);
     }
-    if (t.isList("aset", 4)) {
+    if (t.isList("aset", 4) || t.isList("asetU", 4)) {
       ExprPtr cell(new AIndex(term(t.items[1]), term(t.items[2]), la));
       return ExprPtr(new Assign(cell, term(t.items[3]), la));
     }
