@@ -47,6 +47,7 @@ def prim (e : Expr) : MetaM String := do
   | Prim.short => return "short"
   | Prim.int => return "int"
   | Prim.long => return "long"
+  | Prim.int128 => return "int128"
   | Prim.float => return "float"
   | Prim.double => return "double"
   | Const.prim c => return s!"typeof({← fallback c})"
@@ -346,10 +347,10 @@ record, array and ``case`` forms you write are nestings of these.
 
 ``c`` is a constant of a primitive type and ``typeof(c)`` is that type. ``o``
 is a built-in operator on constants: arithmetic and comparison at each of
-``char``, ``byte``, ``short``, ``int``, ``long``, ``float`` and ``double``
-(division at every one of those but ``char`` and ``byte``, and remainder at
-``short``, ``int`` and ``long``), the bitwise operators and shifts at
-``byte``, ``int`` and ``long``, negation, ``not``, and the conversions between
+``char``, ``byte``, ``short``, ``int``, ``long``, ``int128``, ``float`` and
+``double`` (division at every one of those but ``char`` and ``byte``, and
+remainder at ``short``, ``int``, ``long`` and ``int128``), the bitwise
+operators and shifts at ``byte``, ``int``, ``long`` and ``int128``, negation, ``not``, and the conversions between
 primitive types. ``o : p -> r`` gives an operator's argument and result types,
 and ``o(c) = c'`` what it computes. An operator is *undefined* at some
 constants: dividing an integer by zero, or the least integer of a type by -1,

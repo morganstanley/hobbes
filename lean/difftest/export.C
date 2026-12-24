@@ -142,7 +142,7 @@ std::string argumentRow(const MonoTypes& ps, TyEnv& tenv) {
 
 std::string modelType(const MonoTypePtr& t, TyEnv& tenv) {
   if (const Prim* p = is<Prim>(t)) {
-    static const std::set<std::string> prims = {"unit", "bool", "char", "byte", "short", "int", "long", "float", "double"};
+    static const std::set<std::string> prims = {"unit", "bool", "char", "byte", "short", "int", "long", "int128", "float", "double"};
     if (!p->representation() && prims.count(p->name()) != 0) {
       return p->name();
     }
@@ -283,6 +283,23 @@ std::string bits(T x) {
 
 std::string term(const ExprPtr& e, Scope& s);
 
+// an int128 as the model writes one, in decimal with its sign
+std::string decimal(int128_t x) {
+  std::ostringstream ss;
+  printInt128(ss, x);
+  return ss.str();
+}
+
+int128_t fromDecimal(const std::string& s) {
+  // (built up as a negative number, so that the least one is read too)
+  const bool neg = !s.empty() && s[0] == '-';
+  int128_t   x   = 0;
+  for (size_t i = neg ? 1 : 0; i < s.size(); ++i) {
+    x = x * 10 - (s[i] - '0');
+  }
+  return neg ? x : -x;
+}
+
 // the built-in operators the model has, by the names the compiler binds them
 // to (DiffTest.lean gives each its meaning). every other global is outside
 // the model, which matters beyond the translation: an expression is only run
@@ -290,21 +307,21 @@ std::string term(const ExprPtr& e, Scope& s);
 // effect
 const std::set<std::string>& modelOperators1() {
   static const std::set<std::string> ops = {
-    "not", "sneg", "ineg", "lneg", "fneg", "dneg",
-    "b2i", "b2l", "i2d", "i2f", "i2l", "l2d", "l2f", "s2i", "f2d", "tl2i", "ti2s", "ti2b", "tl2b"};
+    "not", "sneg", "ineg", "lneg", "i16neg", "fneg", "dneg",
+    "b2i", "b2l", "i2d", "i2f", "i2l", "l2d", "l2f", "l2i16", "s2i", "f2d", "tl2i", "ti162l", "ti2s", "ti2b", "tl2b"};
   return ops;
 }
 
 const std::set<std::string>& modelOperators2() {
   static const std::set<std::string> ops = [] {
     // (no crem, bdiv or brem: the model has no division at char and byte yet)
-    std::set<std::string> r = {"fdiv", "ddiv", "sdiv", "idiv", "ldiv", "srem", "irem", "lrem"};
-    for (const char* p : {"b", "i", "l"}) {
+    std::set<std::string> r = {"fdiv", "ddiv", "sdiv", "idiv", "ldiv", "i16div", "srem", "irem", "lrem", "i16rem"};
+    for (const char* p : {"b", "i", "l", "i16"}) {
       for (const char* o : {"and", "or", "xor", "shl", "lshr", "ashr"}) {
         r.insert(std::string(p) + o);
       }
     }
-    for (const char* p : {"c", "b", "s", "i", "l", "f", "d"}) {
+    for (const char* p : {"c", "b", "s", "i", "l", "i16", "f", "d"}) {
       for (const char* o : {"add", "sub", "mul", "eq", "neq", "lt", "lte", "gt", "gte"}) {
         r.insert(std::string(p) + o);
       }
@@ -428,7 +445,7 @@ std::string switchChain(const Switch* sw, Scope& s) {
   if (!sw->defaultExpr()) {
     throw Outside("a switch without a default branch");
   }
-  static const std::map<std::string, std::string> eqs = {{"char", "ceq"}, {"byte", "beq"}, {"short", "seq"}, {"int", "ieq"}, {"long", "leq"}};
+  static const std::map<std::string, std::string> eqs = {{"char", "ceq"}, {"byte", "beq"}, {"short", "seq"}, {"int", "ieq"}, {"long", "leq"}, {"int128", "i16eq"}};
   const Prim* p  = is<Prim>(typeOf(sw->expr()));
   auto        eq = (p == nullptr || p->representation()) ? eqs.end() : eqs.find(p->name());
   if (eq == eqs.end()) {
@@ -538,6 +555,7 @@ std::string term(const ExprPtr& ae, Scope& s) {
   if (const Short*  x = is<Short>(e))  { return "(short " + std::to_string(x->value()) + ")"; }
   if (const Int*    x = is<Int>(e))    { return "(int " + std::to_string(x->value()) + ")"; }
   if (const Long*   x = is<Long>(e))   { return "(long " + std::to_string(x->value()) + ")"; }
+  if (const Int128* x = is<Int128>(e)) { return "(int128 " + decimal(x->value()) + ")"; }
   if (const Float*  x = is<Float>(e))  { return "(float " + bits<float, uint32_t>(x->value()) + ")"; }
   if (const Double* x = is<Double>(e)) { return "(double " + bits<double, uint64_t>(x->value()) + ")"; }
 
@@ -674,6 +692,7 @@ std::string run(void* code, const MonoTypePtr& t) {
   if (n == "short")  { return "(short " + std::to_string(call<short>(code)) + ")"; }
   if (n == "int")    { return "(int " + std::to_string(call<int>(code)) + ")"; }
   if (n == "long")   { return "(long " + std::to_string(call<long>(code)) + ")"; }
+  if (n == "int128") { return "(int128 " + decimal(call<int128_t>(code)) + ")"; }
   if (n == "float")  { return "(float " + bits<float, uint32_t>(call<float>(code)) + ")"; }
   if (n == "double") { return "(double " + bits<double, uint64_t>(call<double>(code)) + ")"; }
   return "(none)";
@@ -1110,6 +1129,7 @@ struct Back {
     if (t.isList("short", 2)) { return ExprPtr(new Short(static_cast<short>(std::stol(t.items[1].text)), la)); }
     if (t.isList("int", 2)) { return ExprPtr(new Int(static_cast<int>(std::stol(t.items[1].text)), la)); }
     if (t.isList("long", 2)) { return ExprPtr(new Long(std::stol(t.items[1].text), la)); }
+    if (t.isList("int128", 2)) { return ExprPtr(new Int128(fromDecimal(t.items[1].text), la)); }
     if (t.isList("float", 2)) {
       auto  b = static_cast<uint32_t>(std::stoul(t.items[1].text));
       float x;

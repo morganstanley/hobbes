@@ -430,7 +430,7 @@ theorem Op2.eval_typed {o : Op2} {p r : Prim} {c1 c2 c' : Const} (hs : o.sig = s
   cases c1 <;> cases c2 <;> simp [Const.prim] at h2 <;> cases o with
   | arith k q =>
     cases k <;> cases q <;>
-      simp_all [Op2.sig, Op2.eval, Arith.int, Arith.sint, Prim.isArith, Const.prim] <;>
+      simp_all [Op2.sig, Op2.eval, Arith.int, Arith.sint, Arith.i128, Prim.isArith, Const.prim] <;>
       (try (obtain ⟨_, _, rfl⟩ := he; rfl)) <;> (try (subst he; rfl)) <;> (try (cases he; rfl))
   | cmp k q =>
     cases q <;> simp_all [Op2.sig, Op2.eval, Prim.isArith, Const.prim] <;>

@@ -184,23 +184,23 @@ nested function has already become a packed pair of code and environment.
 This checks the core rules on real compiler output. It does not check
 constraint resolution itself.
 
-Today the tests compile 2,294 distinct expressions:
+Today the tests compile 2,972 distinct expressions:
 
 | | Expressions |
 |---|---|
-| Agree on type and value | 240 |
-| Agree on type; the result is not a primitive value to compare | 19 |
-| Agree on type; uses names its test binds, so there is nothing to run | 729 |
+| Agree on type and value | 287 |
+| Agree on type; the result is not a primitive value to compare | 584 |
+| Agree on type; uses names its test binds, so there is nothing to run | 777 |
 | Differ | 0 |
-| Outside the model | 1,306 |
+| Outside the model | 1,324 |
 
-Of the 1,306 outside the model, 696 use a global the model has nothing for
-and 526 a type it does not have. Most of the 696 are `newPrim` (518) and
+Of the 1,324 outside the model, 708 use a global the model has nothing for
+and 520 a type it does not have. Most of the 708 are `newPrim` (518) and
 `newPrimZ` (50), which make a record or other value to be filled in by
 assignment; the model only assigns to array elements. The types are mostly
-ones a test binds from C++ (`<std.string>`, a storage file's type), fixed
-length arrays and `int128`. The rest use a `letrec` of several functions or
-assign to something other than an array element, and two stop with an error
+ones a test binds from C++ (`<std.string>`, a storage file's type) and fixed
+length arrays. The rest use a `letrec` of several functions or
+assign to something other than an array element, and seven stop with an error
 when they are run, as they are meant to.
 
 The compiler writes a function for each type class instance member that an
@@ -440,6 +440,6 @@ the arrays made on the way.
   (morganstanley/hobbes#829). The model has neither yet.
 - **Shifts and bitwise operators at `short`**, which Hobbes does not have
   either, and `bnot`.
-- **`int128`**, fixed-length arrays, opaque pointers, and type-level numbers,
-  strings and functions.
+- **Fixed-length arrays**, opaque pointers, and type-level numbers, strings
+  and functions.
 - **Mutually recursive `letrec`.** The model binds one function.
