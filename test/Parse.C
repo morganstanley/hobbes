@@ -1719,3 +1719,127 @@ TEST(Parse, ACharLiteralReadsAHexEscape) {
   EXPECT_EQ(hobbes::str::readCharDef("a"), 'a');
   EXPECT_EQ(hobbes::str::readCharDef(""), '\0');
 }
+
+// A source file is read whole and scanned from memory, where the scanner used
+// to read it 8KB at a time. These check that tokens longer than that are read
+// as they should be; they do not measure the time it takes.
+namespace {
+
+class SourceFiles {
+public:
+  SourceFiles() {
+    char name[] = "/tmp/hobbes-test-parse-XXXXXX";
+    if (mkdtemp(name) == nullptr) {
+      throw std::runtime_error("failed to create test directory");
+    }
+    this->dir = name;
+  }
+
+  ~SourceFiles() {
+    for (const auto& path : this->paths) {
+      unlink(path.c_str());
+    }
+    rmdir(this->dir.c_str());
+  }
+
+  SourceFiles(const SourceFiles&) = delete;
+  SourceFiles& operator=(const SourceFiles&) = delete;
+
+  std::string write(const std::string& name, const std::string& text) {
+    const std::string path = this->dir + "/" + name;
+    this->paths.push_back(path);
+    std::ofstream out(path.c_str(), std::ios::binary);
+    out.write(text.data(), static_cast<std::streamsize>(text.size()));
+    out.close();
+    if (!out) {
+      throw std::runtime_error("failed to write test file");
+    }
+    return path;
+  }
+
+  const std::string& path() const { return this->dir; }
+
+private:
+  std::string              dir;
+  std::vector<std::string> paths;
+};
+
+}
+
+TEST(Parse, LongTokensInAFileAreRead) {
+  SourceFiles files;
+
+  // one comment line many times the size of what was a scanner refill
+  const std::string comment = "// " + std::string(size_t(1) << 20, 'c') + "\n";
+  ModulePtr m = c().readModuleFile(files.write("comment.hob", "x = 1\n" + comment + "y = 2\n"));
+  EXPECT_EQ(m->definitions().size(), size_t(2));
+
+  // the same where the file ends in it
+  m = c().readModuleFile(files.write("lastcomment.hob", "x = 1\n" + comment));
+  EXPECT_EQ(m->definitions().size(), size_t(1));
+
+  // a string literal, an identifier and the blanks that indent a line
+  const std::string longText(size_t(1) << 17, 'a');
+  m = c().readModuleFile(files.write("string.hob", "x = \"" + longText + "\"\ny = 2\n"));
+  EXPECT_EQ(m->definitions().size(), size_t(2));
+
+  m = c().readModuleFile(files.write("ident.hob", longText + " = 1\ny = 2\n"));
+  EXPECT_EQ(m->definitions().size(), size_t(2));
+
+  m = c().readModuleFile(files.write("blanks.hob", "x =\n" + std::string(size_t(1) << 20, ' ') + "1\ny = 2\n"));
+  EXPECT_EQ(m->definitions().size(), size_t(2));
+
+  // and a file with nothing in it
+  m = c().readModuleFile(files.write("empty.hob", ""));
+  EXPECT_EQ(m->definitions().size(), size_t(0));
+}
+
+TEST(Parse, ANulByteInAFileIsRefused) {
+  SourceFiles files;
+
+  // in a comment on the second line, at its sixth column
+  const std::string inComment = files.write("comment.hob", std::string("x = 1\n// ab\0cd\ny = 2\n", 21));
+  EXPECT_EXCEPTION_MSG(c().readModuleFile(inComment), annotated_error, "NUL byte in source file");
+  EXPECT_EXCEPTION_MSG(c().readModuleFile(inComment), annotated_error, inComment + ":2,6");
+
+  // as the first byte, and past the first block read from the file
+  const std::string first = files.write("first.hob", std::string("\0x = 1\n", 7));
+  EXPECT_EXCEPTION_MSG(c().readModuleFile(first), annotated_error, first + ":1,1");
+
+  const std::string late = files.write("late.hob", "x = 1\n// " + std::string(size_t(1) << 17, 'c') + "\ny = \"" + std::string(1, '\0') + "\"\n");
+  EXPECT_EXCEPTION_MSG(c().readModuleFile(late), annotated_error, late + ":3,6");
+
+  // and the next read is not affected
+  EXPECT_EQ(c().readModuleFile(files.write("good.hob", "x = 1\n"))->definitions().size(), size_t(1));
+}
+
+TEST(Parse, ErrorsInAFileKeepTheirPosition) {
+  SourceFiles files;
+
+  const std::string text = "x = 1\ny = (1\nz = 3\n";
+  const std::string bad  = files.write("bad.hob", text);
+  EXPECT_EXCEPTION_MSG(c().readModuleFile(bad), annotated_error, bad + ":3,1-1");
+
+  // the position is the one the same text gets when it is read from memory
+  LexRange fromFile(Pos(0, 0), Pos(0, 0));
+  LexRange fromMemory(Pos(0, 0), Pos(0, 0));
+  try { c().readModuleFile(bad); } catch (const annotated_error& ex) { const LexicalAnnotation& la = ex.messages().front().second; fromFile   = LexRange(la.p0, la.p1); }
+  try { c().readModule(text);    } catch (const annotated_error& ex) { const LexicalAnnotation& la = ex.messages().front().second; fromMemory = LexRange(la.p0, la.p1); }
+  EXPECT_TRUE(fromFile.first.first != 0);
+  EXPECT_TRUE(fromFile == fromMemory);
+
+  // past a long comment line, where the scanner used to refill
+  const std::string far = files.write("far.hob", "x = 1\n// " + std::string(size_t(1) << 17, 'c') + "\ny = (1\nz = 3\n");
+  EXPECT_EXCEPTION_MSG(c().readModuleFile(far), annotated_error, far + ":4,1-1");
+}
+
+TEST(Parse, UnreadableFilesAreErrors) {
+  SourceFiles files;
+
+  // a directory opens, and fails when it is read
+  EXPECT_EXCEPTION_MSG(c().readModuleFile(files.path()), std::runtime_error, "Failed to read file, '" + files.path() + "'");
+  EXPECT_EXCEPTION_MSG(c().readModuleFile(files.path() + "/missing.hob"), std::runtime_error, "Failed to open file for reading, '" + files.path() + "/missing.hob'");
+
+  // and the next read is not affected
+  EXPECT_EQ(c().readModuleFile(files.write("good.hob", "x = 1\n"))->definitions().size(), size_t(1));
+}

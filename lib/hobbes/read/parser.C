@@ -1,5 +1,8 @@
 
+#include <cerrno>
+#include <climits>
 #include <cstdio>
+#include <cstring>
 #include <exception>
 #include <fstream>
 #include <hobbes/lang/expr.H>
@@ -15,6 +18,7 @@
 #include <stack>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 // protect access to lexer/parser globals (blech)
 static std::recursive_mutex parse_mutex;
@@ -42,11 +46,10 @@ extern YYLTYPE         yyErrPos;
 extern int yyparse();
 extern void pushLexerParseState();
 extern void popLexerParseState();
-#define YY_BUF_SIZE 16384
 struct yy_buffer_state;
 using YY_BUFFER_STATE = yy_buffer_state *;
 extern YY_BUFFER_STATE yy_scan_string(const char*);
-extern YY_BUFFER_STATE yy_create_buffer(FILE*, int);
+extern YY_BUFFER_STATE yy_scan_bytes(const char*, int);
 extern void yy_switch_to_buffer(YY_BUFFER_STATE);
 extern void yy_delete_buffer(YY_BUFFER_STATE);
 ////////////////////////////////////////////////////////
@@ -269,23 +272,76 @@ Parsed runParserOnBuffer(cc* c, int initTok, YY_BUFFER_STATE bs) {
   return parsed;
 }
 
-Parsed runParserOnFile(cc* c, int initTok, const std::string& fname) {
+// A source file is read whole and scanned from memory, as a string is. Given
+// the FILE, the scanner refills its buffer 8KB at a time and rescans the token
+// it is in after each refill, so a long token took a pass per 8KB of its
+// length; and it exits the process if a read fails.
+//
+// A NUL byte is refused: it is the scanner's end-of-buffer mark, and each one
+// inside a token makes the scanner start that token over.
+static std::string readSourceFile(const std::string& fname) {
+  // yy_scan_bytes takes an int length, and adds two bytes to it
+  static const size_t maxSize = static_cast<size_t>(INT_MAX) - 2;
+
   FILE* f = fopen(fname.c_str(), "r");
   if (f == nullptr) {
     throw std::runtime_error("Failed to open file for reading, '" + fname + "'");
   }
+  struct CloseFile {
+    FILE* f;
+    ~CloseFile() { fclose(this->f); }
+  } closeFile{f};
+
+  std::string       text;
+  std::vector<char> buffer(65536);
+  char* const       block = buffer.data();
+  while (true) {
+    errno = 0;
+    size_t n = fread(block, 1, buffer.size(), f);
+
+    if (const void* nul = memchr(block, 0, n)) {
+      text.append(block, static_cast<size_t>(static_cast<const char*>(nul) - block));
+      size_t line = 1;
+      size_t col  = 1;
+      for (char ch : text) {
+        if (ch == '\n') {
+          ++line;
+          col = 1;
+        } else {
+          ++col;
+        }
+      }
+      throw annotated_error::fileError(fname, Pos(line, col), Pos(line, col), "NUL byte in source file");
+    }
+    if (n > maxSize - text.size()) {
+      throw std::runtime_error("File too large to read, '" + fname + "'");
+    }
+    text.append(block, n);
+
+    if (n < buffer.size()) {
+      if (ferror(f) == 0) {
+        break;
+      }
+      if (errno != EINTR) {
+        throw std::runtime_error("Failed to read file, '" + fname + "'");
+      }
+      clearerr(f); // a read interrupted by a signal is tried again
+    }
+  }
+  return text;
+}
+
+Parsed runParserOnFile(cc* c, int initTok, const std::string& fname) {
+  const std::string text = readSourceFile(fname);
   try {
     LexicallyAnnotated::pushFileContext(fname);
-    Parsed parsed = runParserOnBuffer(c, initTok, yy_create_buffer(f, YY_BUF_SIZE));
-    fclose(f);
+    Parsed parsed = runParserOnBuffer(c, initTok, yy_scan_bytes(text.data(), static_cast<int>(text.size())));
     LexicallyAnnotated::popContext();
     return parsed;
   } catch (annotated_error&) {
-    fclose(f);
     LexicallyAnnotated::popContext();
     throw;
   } catch (std::exception& ex) {
-    fclose(f);
     LexicallyAnnotated::popContext();
     throwFileError(fname, parseErrorPos(), ex.what());
   }
