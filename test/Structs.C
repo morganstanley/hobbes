@@ -344,3 +344,38 @@ TEST(Structs, AnElementOfAConstantArrayIsCopiedAsItself) {
   EXPECT_EQ(c().compileFn<int()>(second(0, "a"))(), 1);
   EXPECT_EQ(c().compileFn<long()>(second(0, "b"))(), 2L);
 }
+
+// A record is passed around by reference, and is stored in another record by
+// value. Each record here has a member that is not a constant, so that the
+// record is made when the code runs.
+TEST(Structs, ARecordIsSharedUntilItIsStored) {
+  // another name for a record, or an argument, is the same record
+  EXPECT_EQ(c().compileFn<int()>("(\\n.let r = {f=n, g=2}; s = r in do { r.f <- 5; return s.f })(1)")(), 5);
+  EXPECT_EQ(c().compileFn<int()>("(\\n.let r = {f=n, g=2}; h = (\\q.do { q.f <- 9; return () }) in do { h(r); return r.f })(1)")(), 9);
+  EXPECT_EQ(c().compileFn<int()>("(\\n.let r = (n, 2); s = r in do { r.0 <- 5; return s.0 })(1)")(), 5);
+
+  // a record made a member of another is copied into it
+  EXPECT_EQ(c().compileFn<int()>("(\\n.let r = {f=n, g=2}; s = {a=r, b=1} in do { r.f <- 5; return s.a.f })(1)")(), 1);
+  EXPECT_EQ(c().compileFn<int()>("(\\n.let r = {f=n, g=2}; s = {a=r, b=1} in do { s.a.f <- 5; return r.f })(1)")(), 1);
+  EXPECT_EQ(c().compileFn<int()>("(\\n.let r = {f=n, g=2}; s = {a=r, b=1} in do { s.a <- {f=5, g=6}; return r.f })(1)")(), 1);
+
+  // an array in a record is not: the record has a reference to it
+  EXPECT_EQ(c().compileFn<int()>("(\\n.let r = {f=[n,2], g=2}; s = {a=r, b=1} in do { r.f[0] <- 5; return s.a.f[0] })(1)")(), 5);
+}
+
+// A member that is a record is read as a reference to it, and a record
+// written to such a member is written over the one that is there.
+TEST(Structs, AMemberThatIsARecordIsReadByReference) {
+  EXPECT_EQ(c().compileFn<int()>("(\\n.let s = {a={f=n,g=2}, b=1}; x = s.a in do { x.f <- 5; return s.a.f })(1)")(), 5);
+  EXPECT_EQ(c().compileFn<int()>("(\\n.let s = {a={f=n,g=2}, b=1}; x = s.a in do { s.a <- {f=5,g=6}; return x.f })(1)")(), 5);
+  EXPECT_EQ(c().compileFn<int()>("(\\n.let s = {a={f=n,g=2}, b=1}; x = s.a in do { s.a <- {f=5,g=6}; return x.g })(1)")(), 6);
+  EXPECT_EQ(c().compileFn<int()>("(\\n.let s = {a={f=n,g={h=2}}}; x = s.a.g in do { s.a <- {f=7,g={h=8}}; return x.h })(1)")(), 8);
+  EXPECT_EQ(c().compileFn<int()>("(\\n.let r = {f=n, g=2}; p = (r, 1); q = p.0 in do { q.f <- 5; return r.f + 10 * p.0.f })(1)")(), 51);
+}
+
+// A zeroed record has a zero for each member, and can be written to.
+TEST(Structs, AZeroedRecordIsARecordOfZeros) {
+  EXPECT_EQ(c().compileFn<int()>("let p = (newPrimZ()::{f:int,g:int}) in p.f + p.g")(), 0);
+  EXPECT_EQ(c().compileFn<int()>("(\\n.let p = (newPrimZ()::{f:int,g:int}) in do { p.g <- n; return 10 * p.f + p.g })(7)")(), 7);
+  EXPECT_EQ(c().compileFn<long()>("(\\n.let p = (newPrimZ()::{f:int,g:{h:long,i:bool}}); q = p.g in do { q.h <- n; return if p.g.i then 0L else p.g.h })(7L)")(), 7L);
+}

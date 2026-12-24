@@ -34,14 +34,25 @@ About the calculus (`HobbesCore/Soundness.lean`):
 | Theorem | Statement |
 |---|---|
 | `progress` | A closed, well-typed term, with a store that agrees with its typing, is a value, or takes a step, or fails in one of the ways `Fault` lists. |
-| `preservation` | A step leaves a term's type unchanged, and leaves a store that agrees with its typing, which may have grown by the arrays the step made. |
+| `preservation` | A step leaves a term's type unchanged, and leaves a store that agrees with its typing, which may have grown by the arrays, records and variants the step made. |
 | `type_safety` | However long a closed, well-typed program runs, starting with an empty store, it is a value, or takes another step, or fails in one of the ways `Fault` lists. |
 
-Arrays can be written to, so they live in a store, and a term refers to one
-by its address. A store agrees with its typing (`StoreOk`) when every cell
-that has been written holds a value of its array's element type; that is
-what keeps a read well typed after any number of writes through any number
-of references.
+Arrays and records can be written to, and Hobbes passes them and variants
+around by reference. So they live in a store, and a term refers to one by its
+address. A store agrees with its typing (`StoreOk`) when every array cell
+that has been written holds a value of the array's element type, every record
+has a member of the right type for each member of its type, and every variant
+a payload of its constructor's type; that is what keeps a read well typed
+after any number of writes through any number of references.
+
+A record or variant that is stored in an array, a record or a variant is
+stored by value (`CopyAll` in `HobbesCore/Semantics.lean`). Two more theorems
+are about that:
+
+| Theorem | Statement |
+|---|---|
+| `CopyAll.typed` | Storing values of the cells' types leaves cells of those types, and a store that agrees with its typing. |
+| `copyAll_total` | Values of the cells' types can always be stored: a copy goes no deeper than the types do. |
 
 The type system does not rule out every failure, and the theorems name the
 ones it leaves (`Fault` in `HobbesCore/Semantics.lean`):
@@ -94,8 +105,8 @@ rules accept, and the evaluator may stop where the calculus could go on.
 |---|---|
 | `HobbesCore/Syntax.lean` | Primitive types, constants and operators; types, terms, renaming and substitution |
 | `HobbesCore/Typing.lean` | The typing rules (`HasType`) |
-| `HobbesCore/Store.lean` | The store that arrays live in |
-| `HobbesCore/Semantics.lean` | Values, single steps against a store, and the failures the types allow |
+| `HobbesCore/Store.lean` | The store that arrays, records and variants live in |
+| `HobbesCore/Semantics.lean` | Values, storing a value in an object, single steps against a store, and the failures the types allow |
 | `HobbesCore/TypeSubst.lean` | How substitutions of type variables compose |
 | `HobbesCore/Soundness.lean` | Progress, preservation, type safety |
 | `HobbesCore/Check.lean` | A type checker that runs (`infer`), proved sound |
@@ -119,7 +130,9 @@ Each typing rule is the declarative reading of one case of `expTypeInfF` in
 | `app` | `f(a)` | `with(App*)` |
 | `let_` | `let x = e in b` | `with(Let*)` |
 | `recNil`, `recCons` | `{l = e, ...}` | `with(MkRecord*)` |
+| `argCons` | the arguments of `f(a, b)` | `with(App*)`: see "A function takes one argument" below |
 | `proj` | `e.l` | `with(Proj*)` and the `HasField` constraint |
+| `rset` | `e.l <- v` | `with(Assign*)`, where the left side is a record member |
 | `inj` | `\|l=e\|` | `with(MkVariant*)` and the constructor constraint |
 | `vcase`, `absurd` | `case e of ...` with no default | `with(Case*)` |
 | `arrNil`, `arrCons` | `[e, ...]` | `with(MkArray*)` |
@@ -139,7 +152,9 @@ Three things the implementation does are read off directly:
 - **`letrec` binds functions.** `letRecFrame` gives every binding a function
   type.
 - **A function takes one argument.** `with(Fn*)` builds `Func(tuple(args), result)`,
-  so a function of several arguments is a function of one record.
+  so a function of several arguments is a function of one record. That
+  record is made by `argCons`, which does not copy what it is given as
+  `recCons` does: compiled code passes a record or a variant by reference.
 
 ## The page of typing rules
 
@@ -184,23 +199,22 @@ nested function has already become a packed pair of code and environment.
 This checks the core rules on real compiler output. It does not check
 constraint resolution itself.
 
-Today the tests compile 2,972 distinct expressions:
+Today the tests compile 2,998 distinct expressions:
 
 | | Expressions |
 |---|---|
-| Agree on type and value | 289 |
-| Agree on type; the result is not a primitive value to compare | 584 |
-| Agree on type; uses names its test binds, so there is nothing to run | 780 |
+| Agree on type and value | 318 |
+| Agree on type; the result is not a primitive value to compare | 606 |
+| Agree on type; uses names its test binds, so there is nothing to run | 799 |
 | Differ | 0 |
-| Outside the model | 1,319 |
+| Outside the model | 1,275 |
 
-Of the 1,319 outside the model, 716 use a global the model has nothing for
-and 520 a type it does not have. Most of the 716 are `newPrim` (518) and
-`newPrimZ` (50), which make a record or other value to be filled in by
-assignment; the model only assigns to array elements. The types are mostly
-ones a test binds from C++ (`<std.string>`, a storage file's type) and fixed
-length arrays. The rest
-assign to something other than an array element, and seven stop with an error
+Of the 1,275 outside the model, 682 use a global the model has nothing for
+and 525 a type it does not have. Most of the 682 are `newPrim` (518), which
+makes a value with nothing written to it; nearly all of those are the code
+that reads a value from a network connection. The types are mostly ones a
+test binds from C++ (`<std.string>`, a storage file's type) and fixed length
+arrays. Four of the rest assign to a variable, and seven stop with an error
 when they are run, as they are meant to.
 
 The compiler writes a function for each type class instance member that an
@@ -418,12 +432,48 @@ the tail, not only a literal.
 An array literal is built from the back: `[]` makes an empty array, and each
 element put in front makes a new array one longer. Hobbes makes the array
 once. Nothing can tell the two apart, because nothing holds a reference to
-the arrays made on the way.
+the arrays made on the way. A record literal is built the same way.
+
+### Records and variants in the store
+
+Compiled code passes a record or a variant by reference, and keeps one that
+is a member of an array, a record or a variant inside that object. So
+`s = r` is another name for `r`, `{a = r}` has a copy of `r`, `x = s.a` is a
+reference into `s`, and `s.a <- t` writes `t` over the member that `x` refers
+to. `test/Structs.C`, `test/Arrays.C` and `test/Variants.C` have a test of
+each.
+
+The model gives every record and variant an address. A member that is a
+record or a variant is an object of its own, which the member's cell holds
+the address of and no other cell does. Storing a value (`CopyAll`) copies a
+record or variant to a new object, and its members with it; where the cell
+already holds a record it copies over that record instead, member by member,
+so `x` above sees what was stored.
+
+Two things are different from the compiled code:
+
+- A variant in the store typing has the type with the one constructor it was
+  made with (`locVar`), because `vcase` passes the variant on at a type with
+  a constructor struck off. So a variant written over one with another
+  constructor is a new object in the model. A reference to the old one, taken
+  before the write, goes on seeing the old one; in compiled code it sees the
+  new one.
+- A reference to the payload of a variant, taken before another variant is
+  written over it, sees the old payload in the model. Compiled code has it
+  see the new bytes, at the old payload's type. With another constructor
+  those are not a value of that type, and the model does not say what such
+  code does.
+
+A new array of records has no records in it in the model: `newArray(n)[i]`
+is a read of an unwritten cell at any element type. Compiled code gives a
+reference to the element, whose members are what has not been written.
 
 ## What is left out
 
-- **Assignment to anything but an array element.** A record member can be
-  assigned to in Hobbes; the model's records are values and cannot be.
+- **Assignment to anything but an array element or a record member.**
+- **`newPrim`**, which makes a value with nothing written to it. The
+  differential test writes `newPrimZ` at a record type as the record of
+  zeros.
 - **Type inference.** The rules say which typings are valid, not how
   `typeinf.C` finds one. Unification and principal types are not modelled.
 - **Qualified types.** Type classes, functional dependencies, and every

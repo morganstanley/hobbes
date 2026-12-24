@@ -5,7 +5,10 @@ Type soundness for the core calculus.
   about to do one of the things `Fault` lists, which Hobbes does not check
   for.
 * `preservation`: a step leaves a term's type unchanged, and leaves a store
-  whose arrays hold what their types say.
+  whose arrays, records and variants are what their types say.
+* `CopyAll.typed`, `copyAll_total`: storing a value in an array, a record or
+  a variant, which copies a record or a variant, keeps the store so and can
+  always be done.
 * `type_safety`: the two together, over any number of steps.
 -/
 import HobbesCore.TypeSubst
@@ -110,7 +113,9 @@ theorem HasType.tsubst {S Γ : Ctx} {e : Term} {T : Ty} (h : HasType S Γ e T) :
   | let_ _ _ ihe ihb => intro σ; exact .let_ (ihe σ) (ihb σ)
   | recNil => intro σ; exact .recNil
   | recCons _ _ ihe ihr => intro σ; exact .recCons (ihe σ) (ihr σ)
+  | argCons _ _ ihe ihr => intro σ; exact .argCons (ihe σ) (ihr σ)
   | proj _ hf ih => intro σ; exact .proj (ih σ) (Ty.field?_subst σ _ hf)
+  | rset _ hf _ ihe ihv => intro σ; exact .rset (ihe σ) (Ty.field?_subst σ _ hf) (ihv σ)
   | inj _ hf ih => intro σ; exact .inj (ih σ) (Ty.field?_subst σ _ hf)
   | vcase _ _ _ ihe ihb ihr => intro σ; exact .vcase (ihe σ) (ihb σ) (ihr σ)
   | absurd _ ih => intro σ; exact .absurd (ih σ)
@@ -120,7 +125,9 @@ theorem HasType.tsubst {S Γ : Ctx} {e : Term} {T : Ty} (h : HasType S Γ e T) :
   | alen _ ih => intro σ; exact .alen (ih σ)
   | anew _ ih => intro σ; exact .anew (ih σ)
   | aset _ _ _ iha ihi ihv => intro σ; exact .aset (iha σ) (ihi σ) (ihv σ)
-  | loc hl => intro σ; exact .loc (lookup_substCtx σ _ _ _ hl)
+  | locArr hl => intro σ; exact .locArr (lookup_substCtx σ _ _ _ hl)
+  | locRec hl => intro σ; exact .locRec (lookup_substCtx σ _ _ _ hl)
+  | locVar hl hf => intro σ; exact .locVar (lookup_substCtx σ _ _ _ hl) (Ty.field?_subst σ _ hf)
   | roll _ ih =>
     intro σ
     have h := ih σ
@@ -171,7 +178,9 @@ theorem HasType.weakenStore {S Γ : Ctx} {e : Term} {T : Ty} (h : HasType S Γ e
   | let_ _ _ ihe ihb => intro X; exact .let_ (ihe X) (ihb X)
   | recNil => intro X; exact .recNil
   | recCons _ _ ihe ihr => intro X; exact .recCons (ihe X) (ihr X)
+  | argCons _ _ ihe ihr => intro X; exact .argCons (ihe X) (ihr X)
   | proj _ hf ih => intro X; exact .proj (ih X) hf
+  | rset _ hf _ ihe ihv => intro X; exact .rset (ihe X) hf (ihv X)
   | inj _ hf ih => intro X; exact .inj (ih X) hf
   | vcase _ _ _ ihe ihb ihr => intro X; exact .vcase (ihe X) (ihb X) (ihr X)
   | absurd _ ih => intro X; exact .absurd (ih X)
@@ -181,7 +190,9 @@ theorem HasType.weakenStore {S Γ : Ctx} {e : Term} {T : Ty} (h : HasType S Γ e
   | alen _ ih => intro X; exact .alen (ih X)
   | anew _ ih => intro X; exact .anew (ih X)
   | aset _ _ _ iha ihi ihv => intro X; exact .aset (iha X) (ihi X) (ihv X)
-  | loc hl => intro X; exact .loc (lookup_append_left X hl)
+  | locArr hl => intro X; exact .locArr (lookup_append_left X hl)
+  | locRec hl => intro X; exact .locRec (lookup_append_left X hl)
+  | locVar hl hf => intro X; exact .locVar (lookup_append_left X hl) hf
   | roll _ ih => intro X; exact .roll (ih X)
   | unroll _ ih => intro X; exact .unroll (ih X)
   | pack _ ih => intro X; exact .pack (ih X)
@@ -227,7 +238,9 @@ theorem HasType.rename {S Γ : Ctx} {e : Term} {T : Ty} (h : HasType S Γ e T) :
     intro Δ ξ hξ; exact .let_ (ihe ξ hξ) (ihb (upRen ξ) (ren_cons _ hξ))
   | recNil => intro Δ ξ hξ; exact .recNil
   | recCons _ _ ihe ihr => intro Δ ξ hξ; exact .recCons (ihe ξ hξ) (ihr ξ hξ)
+  | argCons _ _ ihe ihr => intro Δ ξ hξ; exact .argCons (ihe ξ hξ) (ihr ξ hξ)
   | proj _ hf ih => intro Δ ξ hξ; exact .proj (ih ξ hξ) hf
+  | rset _ hf _ ihe ihv => intro Δ ξ hξ; exact .rset (ihe ξ hξ) hf (ihv ξ hξ)
   | inj _ hf ih => intro Δ ξ hξ; exact .inj (ih ξ hξ) hf
   | vcase _ _ _ ihe ihb ihr =>
     intro Δ ξ hξ
@@ -239,7 +252,9 @@ theorem HasType.rename {S Γ : Ctx} {e : Term} {T : Ty} (h : HasType S Γ e T) :
   | alen _ ih => intro Δ ξ hξ; exact .alen (ih ξ hξ)
   | anew _ ih => intro Δ ξ hξ; exact .anew (ih ξ hξ)
   | aset _ _ _ iha ihi ihv => intro Δ ξ hξ; exact .aset (iha ξ hξ) (ihi ξ hξ) (ihv ξ hξ)
-  | loc hl => intro Δ ξ hξ; exact .loc hl
+  | locArr hl => intro Δ ξ hξ; exact .locArr hl
+  | locRec hl => intro Δ ξ hξ; exact .locRec hl
+  | locVar hl hf => intro Δ ξ hξ; exact .locVar hl hf
   | roll _ ih => intro Δ ξ hξ; exact .roll (ih ξ hξ)
   | unroll _ ih => intro Δ ξ hξ; exact .unroll (ih ξ hξ)
   | pack _ ih => intro Δ ξ hξ; exact .pack (ih ξ hξ)
@@ -286,7 +301,9 @@ theorem HasType.subst {S Γ : Ctx} {e : Term} {T : Ty} (h : HasType S Γ e T) :
     intro Δ σ hσ; exact .let_ (ihe σ hσ) (ihb (upTm σ) (sub_cons _ hσ))
   | recNil => intro Δ σ hσ; exact .recNil
   | recCons _ _ ihe ihr => intro Δ σ hσ; exact .recCons (ihe σ hσ) (ihr σ hσ)
+  | argCons _ _ ihe ihr => intro Δ σ hσ; exact .argCons (ihe σ hσ) (ihr σ hσ)
   | proj _ hf ih => intro Δ σ hσ; exact .proj (ih σ hσ) hf
+  | rset _ hf _ ihe ihv => intro Δ σ hσ; exact .rset (ihe σ hσ) hf (ihv σ hσ)
   | inj _ hf ih => intro Δ σ hσ; exact .inj (ih σ hσ) hf
   | vcase _ _ _ ihe ihb ihr =>
     intro Δ σ hσ
@@ -298,7 +315,9 @@ theorem HasType.subst {S Γ : Ctx} {e : Term} {T : Ty} (h : HasType S Γ e T) :
   | alen _ ih => intro Δ σ hσ; exact .alen (ih σ hσ)
   | anew _ ih => intro Δ σ hσ; exact .anew (ih σ hσ)
   | aset _ _ _ iha ihi ihv => intro Δ σ hσ; exact .aset (iha σ hσ) (ihi σ hσ) (ihv σ hσ)
-  | loc hl => intro Δ σ hσ; exact .loc hl
+  | locArr hl => intro Δ σ hσ; exact .locArr hl
+  | locRec hl => intro Δ σ hσ; exact .locRec hl
+  | locVar hl hf => intro Δ σ hσ; exact .locVar hl hf
   | roll _ ih => intro Δ σ hσ; exact .roll (ih σ hσ)
   | unroll _ ih => intro Δ σ hσ; exact .unroll (ih σ hσ)
   | pack _ ih => intro Δ σ hσ; exact .pack (ih σ hσ)
@@ -348,28 +367,6 @@ theorem fixfn_inv {S Γ : Ctx} {b : Term} {A B : Ty} (h : HasType S Γ (.fixfn b
     HasType S (A :: .fn A B :: Γ) b B := by
   cases h with
   | fixfn hb => exact hb
-
-theorem recCons_inv {S Γ : Ctx} {l : String} {e r : Term} {R : Ty}
-    (h : HasType S Γ (.recCons l e r) (.record R)) :
-    ∃ A R', R = .rowCons l A R' ∧ HasType S Γ e A ∧ HasType S Γ r (.record R') := by
-  cases h with
-  | recCons he hr => exact ⟨_, _, rfl, he, hr⟩
-
-theorem inj_inv {S Γ : Ctx} {l : String} {e : Term} {R : Ty}
-    (h : HasType S Γ (.inj l e) (.variant R)) :
-    ∃ A, HasType S Γ e A ∧ R.field? l = some A := by
-  cases h with
-  | inj he hf => exact ⟨_, he, hf⟩
-
-theorem arrCons_inv {S Γ : Ctx} {e a : Term} {A : Ty}
-    (h : HasType S Γ (.arrCons e a) (.arr A)) : HasType S Γ e A ∧ HasType S Γ a (.arr A) := by
-  cases h with
-  | arrCons he ha => exact ⟨he, ha⟩
-
-theorem loc_inv {S Γ : Ctx} {l : Nat} {A : Ty} (h : HasType S Γ (.loc l) (.arr A)) :
-    lookup S l = some A := by
-  cases h with
-  | loc hl => exact hl
 
 theorem roll_inv {S Γ : Ctx} {e : Term} {T : Ty} (h : HasType S Γ (.roll e) (.mu T)) :
     HasType S Γ e (T.subst0 (.mu T)) := by
@@ -461,87 +458,268 @@ theorem canon_ex {S Γ : Ctx} {v : Term} {T : Ty} (hv : Value v)
 
 /-- A value of array type is the address of an array of that type. -/
 theorem canon_arr {S Γ : Ctx} {v : Term} {A : Ty} (hv : Value v)
-    (ht : HasType S Γ v (.arr A)) : ∃ l, v = .loc l ∧ lookup S l = some A := by
+    (ht : HasType S Γ v (.arr A)) : ∃ l, v = .loc l ∧ lookup S l = some (.arr A) := by
   cases hv with
-  | loc => exact ⟨_, rfl, loc_inv ht⟩
-  | _ => cases ht
-
-/-- A record value that has member `l` can be projected at `l`. -/
-theorem proj_step {μ : Store} {S Γ : Ctx} {v : Term} {R A : Ty} {l : String} (hv : Value v)
-    (ht : HasType S Γ v (.record R)) (hf : R.field? l = some A) :
-    ∃ μ' e', Step μ (.proj v l) μ' e' := by
-  cases hv with
-  | recNil =>
+  | loc =>
     cases ht with
-    | recNil => exact (Ty.rowNil_field? hf).elim
-  | @recCons l' e r hv1 hv2 =>
-    by_cases hl : l = l'
-    · subst hl
-      exact ⟨_, _, .projHere hv1 hv2⟩
-    · exact ⟨_, _, .projThere hl hv1 hv2⟩
+    | locArr hl => exact ⟨_, rfl, hl⟩
   | _ => cases ht
 
-/-- A variant value can be matched against any constructor. -/
-theorem vcase_step {μ : Store} {S Γ : Ctx} {v : Term} {R : Ty} {l : String} {b r : Term}
-    (hv : Value v) (ht : HasType S Γ v (.variant R)) :
-    ∃ μ' e', Step μ (.vcase v l b r) μ' e' := by
+/-- A value of record type is the address of a record of that type. -/
+theorem canon_rec {S Γ : Ctx} {v : Term} {R : Ty} (hv : Value v)
+    (ht : HasType S Γ v (.record R)) : ∃ l, v = .loc l ∧ lookup S l = some (.record R) := by
   cases hv with
-  | @inj l' e hv1 =>
-    by_cases hl : l' = l
-    · subst hl
-      exact ⟨_, _, .caseHere hv1⟩
-    · exact ⟨_, _, .caseThere hl hv1⟩
+  | loc =>
+    cases ht with
+    | locRec hl => exact ⟨_, rfl, hl⟩
+  | _ => cases ht
+
+/-- A value of variant type is the address of a variant made with one of the
+type's constructors. -/
+theorem canon_var {S Γ : Ctx} {v : Term} {R : Ty} (hv : Value v)
+    (ht : HasType S Γ v (.variant R)) :
+    ∃ p l A, v = .loc p ∧ lookup S p = some (.variant (.rowCons l A .rowNil)) ∧
+      R.field? l = some A := by
+  cases hv with
+  | loc =>
+    cases ht with
+    | locVar hl hf => exact ⟨_, _, _, rfl, hl, hf⟩
   | _ => cases ht
 
 /-- No value has the variant type with no constructors. -/
 theorem no_empty_variant {S Γ : Ctx} {v : Term} (hv : Value v)
     (ht : HasType S Γ v (.variant .rowNil)) : False := by
-  cases hv with
-  | inj _ =>
-    obtain ⟨_, _, hf⟩ := inj_inv ht
-    exact Ty.rowNil_field? hf
-  | _ => cases ht
+  obtain ⟨_, _, _, _, _, hf⟩ := canon_var hv ht
+  exact Ty.rowNil_field? hf
+
+/-! ## Rows -/
+
+/-- A member of a row is at one position in its labels and in its types. -/
+theorem Ty.field?_idx : ∀ (R : Ty) {l : String} {A : Ty}, R.field? l = some A →
+    ∃ k, idx? R.labels l = some k ∧ nth? R.tys k = some A := by
+  intro R
+  induction R with
+  | rowCons l' t r _ ihr =>
+    intro l A h
+    by_cases hl : l = l'
+    · subst hl
+      rw [Ty.field?_cons_eq] at h
+      cases h
+      exact ⟨0, by simp [Ty.labels, idx?], rfl⟩
+    · rw [Ty.field?_cons_ne t r hl] at h
+      obtain ⟨k, hk, hn⟩ := ihr h
+      exact ⟨k + 1, by simp [Ty.labels, idx?, hl, hk], hn⟩
+  | _ => intro l A h; simp [Ty.field?] at h
+
+/-- The size of a type: one for each type former in it. -/
+def Ty.size : Ty → Nat
+  | .prim _ => 1
+  | .var _ => 1
+  | .fn a b => a.size + b.size + 1
+  | .arr t => t.size + 1
+  | .rowNil => 1
+  | .rowCons _ t r => t.size + r.size + 1
+  | .record r => r.size + 1
+  | .variant r => r.size + 1
+  | .mu t => t.size + 1
+  | .ex t => t.size + 1
+
+/-- The size of a list of types, and one more for each. -/
+def sizes : List Ty → Nat
+  | [] => 0
+  | T :: Ts => T.size + 1 + sizes Ts
+
+theorem Ty.sizes_tys : ∀ (R : Ty), sizes R.tys < R.size := by
+  intro R
+  induction R with
+  | rowCons l t r _ ihr => simp [Ty.tys, sizes, Ty.size]; omega
+  | _ => simp [Ty.tys, sizes, Ty.size]
+
+theorem Ty.field?_size : ∀ (R : Ty) {l : String} {A : Ty}, R.field? l = some A →
+    A.size < R.size := by
+  intro R
+  induction R with
+  | rowCons l' t r _ ihr =>
+    intro l A h
+    by_cases hl : l = l'
+    · subst hl
+      rw [Ty.field?_cons_eq] at h
+      cases h
+      simp [Ty.size]
+      omega
+    · rw [Ty.field?_cons_ne t r hl] at h
+      have := ihr h
+      simp [Ty.size]
+      omega
+  | _ => intro l A h; simp [Ty.field?] at h
+
+theorem nth?_replicate {α : Type} :
+    ∀ (n k : Nat) (a b : α), nth? (List.replicate n a) k = some b → b = a
+  | 0, _, _, _, h => (nth?_nil h).elim
+  | _ + 1, 0, _, _, h => (Option.some.inj h).symm
+  | n + 1, k + 1, a, b, h => nth?_replicate n k a b h
 
 /-! ## A store that holds what its typing says -/
 
+/-- `CellsOk S cs Ts`: there is a cell for each type, and a cell that has been
+written holds a value of its type. -/
+inductive CellsOk (S : Ctx) : Cells → List Ty → Prop
+  | nil : CellsOk S [] []
+  | unwritten {cs : Cells} {T : Ty} {Ts : List Ty} :
+      CellsOk S cs Ts → CellsOk S (none :: cs) (T :: Ts)
+  | written {v : Term} {cs : Cells} {T : Ty} {Ts : List Ty} :
+      Value v → HasType S [] v T → CellsOk S cs Ts → CellsOk S (some v :: cs) (T :: Ts)
+
 /--
-`StoreOk S μ`: the store `μ` has an array for every address `S` gives a type
-to, and every cell that has been written holds a value of its array's element
-type.
+`ObjOk S o T`: the object `o` is what the store typing means by `T`. An array
+holds elements of its element type, and a record a member for each member of
+its type. A variant's type in the store typing has just the constructor it
+was made with.
+-/
+inductive ObjOk (S : Ctx) : Obj → Ty → Prop
+  | array {cs : Cells} {A : Ty} :
+      CellsOk S cs (List.replicate cs.length A) → ObjOk S (.array cs) (.arr A)
+  | record {ls : List String} {cs : Cells} {R : Ty} :
+      ls = R.labels → CellsOk S cs R.tys → ObjOk S (.record ls cs) (.record R)
+  | variant {l : String} {v : Term} {A : Ty} :
+      Value v → HasType S [] v A → ObjOk S (.variant l v) (.variant (.rowCons l A .rowNil))
+
+/--
+`StoreOk S μ`: the store `μ` has an object for every address `S` gives a type
+to, and it is what `S` says is there.
 -/
 def StoreOk (S : Ctx) (μ : Store) : Prop :=
   μ.length = S.length ∧
-  ∀ (l : Nat) (cs : Cells) (A : Ty) (k : Nat) (v : Term),
-    nth? μ l = some cs → lookup S l = some A → nth? cs k = some (some v) →
-    Value v ∧ HasType S [] v A
+  ∀ (l : Nat) (o : Obj) (T : Ty), nth? μ l = some o → lookup S l = some T → ObjOk S o T
 
 theorem storeOk_empty : StoreOk [] [] :=
-  ⟨rfl, fun _ _ _ _ _ h _ _ => (nth?_nil h).elim⟩
+  ⟨rfl, fun _ _ _ h _ => (nth?_nil h).elim⟩
 
-/-- An address that has a type has an array. -/
-theorem StoreOk.cells {S : Ctx} {μ : Store} {l : Nat} {A : Ty} (hok : StoreOk S μ)
-    (hl : lookup S l = some A) : ∃ cs, nth? μ l = some cs :=
-  nth?_of_lt μ l (by rw [hok.1]; exact lookup_lt hl)
+theorem CellsOk.weaken {S : Ctx} {cs : Cells} {Ts : List Ty} (h : CellsOk S cs Ts) (X : Ctx) :
+    CellsOk (S ++ X) cs Ts := by
+  induction h with
+  | nil => exact .nil
+  | unwritten _ ih => exact .unwritten ih
+  | written hv ht _ ih => exact .written hv (ht.weakenStore X) ih
 
-/-- Adding an array whose written cells are of its element type. -/
-theorem StoreOk.alloc {S : Ctx} {μ : Store} {cs : Cells} {A : Ty} (hok : StoreOk S μ)
-    (hcs : ∀ k v, nth? cs k = some (some v) → Value v ∧ HasType S [] v A) :
-    StoreOk (S ++ [A]) (μ ++ [cs]) := by
+theorem CellsOk.length {S : Ctx} {cs : Cells} {Ts : List Ty} (h : CellsOk S cs Ts) :
+    cs.length = Ts.length := by
+  induction h with
+  | nil => rfl
+  | unwritten _ ih => simp [ih]
+  | written _ _ _ ih => simp [ih]
+
+theorem CellsOk.blank {S : Ctx} {cs : Cells} {Ts : List Ty} (h : CellsOk S cs Ts) :
+    CellsOk S (blank cs) Ts := by
+  induction h with
+  | nil => exact .nil
+  | unwritten _ ih => exact .unwritten ih
+  | written _ _ _ ih => exact .unwritten ih
+
+/-- The first cell and the rest. -/
+theorem CellsOk.cons_inv {S : Ctx} {cs : Cells} {T : Ty} {Ts : List Ty}
+    (h : CellsOk S cs (T :: Ts)) :
+    ∃ c cs', cs = c :: cs' ∧ CellsOk S [c] [T] ∧ CellsOk S cs' Ts := by
+  cases h with
+  | unwritten h => exact ⟨_, _, rfl, .unwritten .nil, h⟩
+  | written hv ht h => exact ⟨_, _, rfl, .written hv ht .nil, h⟩
+
+theorem CellsOk.one {S : Ctx} {v : Term} {T : Ty} (h : CellsOk S [some v] [T]) :
+    Value v ∧ HasType S [] v T := by
+  cases h with
+  | written hv ht _ => exact ⟨hv, ht⟩
+
+theorem CellsOk.cons {S : Ctx} {c : Option Term} {cs : Cells} {T : Ty} {Ts : List Ty}
+    (h1 : CellsOk S [c] [T]) (h2 : CellsOk S cs Ts) : CellsOk S (c :: cs) (T :: Ts) := by
+  cases h1 with
+  | unwritten _ => exact .unwritten h2
+  | written hv ht _ => exact .written hv ht h2
+
+/-- The cell at the position of a type. -/
+theorem CellsOk.cell {S : Ctx} {cs : Cells} {Ts : List Ty} (h : CellsOk S cs Ts) :
+    ∀ {k : Nat} {T : Ty}, nth? Ts k = some T → ∃ c, nth? cs k = some c ∧ CellsOk S [c] [T] := by
+  induction h with
+  | nil => intro k T hk; exact (nth?_nil hk).elim
+  | unwritten _ ih =>
+    intro k T hk
+    cases k with
+    | zero => cases hk; exact ⟨_, rfl, .unwritten .nil⟩
+    | succ k => exact ih hk
+  | written hv ht _ ih =>
+    intro k T hk
+    cases k with
+    | zero => cases hk; exact ⟨_, rfl, .written hv ht .nil⟩
+    | succ k => exact ih hk
+
+/-- A cell that has been written holds a value of the type at its position. -/
+theorem CellsOk.nth {S : Ctx} {cs : Cells} {Ts : List Ty} (h : CellsOk S cs Ts) :
+    ∀ {k : Nat} {v : Term}, nth? cs k = some (some v) →
+      ∃ T, nth? Ts k = some T ∧ Value v ∧ HasType S [] v T := by
+  induction h with
+  | nil => intro k v hk; exact (nth?_nil hk).elim
+  | unwritten _ ih =>
+    intro k v hk
+    cases k with
+    | zero => cases hk
+    | succ k => exact ih hk
+  | written hv ht _ ih =>
+    intro k v hk
+    cases k with
+    | zero => cases hk; exact ⟨_, rfl, hv, ht⟩
+    | succ k => exact ih hk
+
+/-- Replacing a cell with one that is right for the type at its position. -/
+theorem CellsOk.set {S : Ctx} {cs : Cells} {Ts : List Ty} (h : CellsOk S cs Ts) :
+    ∀ {k : Nat} {c : Option Term}, (∀ T, nth? Ts k = some T → CellsOk S [c] [T]) →
+      CellsOk S (setNth cs k c) Ts := by
+  induction h with
+  | nil => intro k c _; exact .nil
+  | unwritten h ih =>
+    intro k c hc
+    cases k with
+    | zero => exact (hc _ rfl).cons h
+    | succ k => exact .unwritten (ih hc)
+  | written hv ht h ih =>
+    intro k c hc
+    cases k with
+    | zero => exact (hc _ rfl).cons h
+    | succ k => exact .written hv ht (ih hc)
+
+theorem CellsOk.replicate_none (S : Ctx) (A : Ty) :
+    ∀ (n : Nat), CellsOk S (List.replicate n none) (List.replicate n A)
+  | 0 => .nil
+  | n + 1 => .unwritten (CellsOk.replicate_none S A n)
+
+theorem ObjOk.weaken {S : Ctx} {o : Obj} {T : Ty} (h : ObjOk S o T) (X : Ctx) :
+    ObjOk (S ++ X) o T := by
+  cases h with
+  | array h => exact .array (h.weaken X)
+  | record hl h => exact .record hl (h.weaken X)
+  | variant hv ht => exact .variant hv (ht.weakenStore X)
+
+/-- An address that has a type has the object the type says. -/
+theorem StoreOk.obj {S : Ctx} {μ : Store} {l : Nat} {T : Ty} (hok : StoreOk S μ)
+    (hl : lookup S l = some T) : ∃ o, nth? μ l = some o ∧ ObjOk S o T := by
+  obtain ⟨o, ho⟩ := nth?_of_lt μ l (by rw [hok.1]; exact lookup_lt hl)
+  exact ⟨o, ho, hok.2 _ _ _ ho hl⟩
+
+/-- Adding an object that is what its type says. -/
+theorem StoreOk.alloc {S : Ctx} {μ : Store} {o : Obj} {T : Ty} (hok : StoreOk S μ)
+    (ho : ObjOk S o T) : StoreOk (S ++ [T]) (μ ++ [o]) := by
   refine ⟨by simp [hok.1], ?_⟩
-  intro l cs' A' k v hl hA hk
+  intro l o' T' hl hT
   by_cases hlt : l < μ.length
-  · obtain ⟨cs0, h0⟩ := nth?_of_lt μ l hlt
-    have h1 := nth?_append_left μ [cs] l cs0 h0
+  · obtain ⟨o0, h0⟩ := nth?_of_lt μ l hlt
+    have h1 := nth?_append_left μ [o] l o0 h0
     rw [h1] at hl
     cases hl
-    obtain ⟨A0, hA0⟩ : ∃ A0, lookup S l = some A0 := by
+    obtain ⟨T0, hT0⟩ : ∃ T0, lookup S l = some T0 := by
       rw [lookup_eq_nth?]
       exact nth?_of_lt S l (by rw [← hok.1]; exact hlt)
-    have h2 := lookup_append_left [A] hA0
-    rw [h2] at hA
-    cases hA
-    obtain ⟨hv, ht⟩ := hok.2 l _ _ k v h0 hA0 hk
-    exact ⟨hv, ht.weakenStore [A]⟩
+    have h2 := lookup_append_left [T] hT0
+    rw [h2] at hT
+    cases hT
+    exact (hok.2 _ _ _ h0 hT0).weaken [T]
   · have hlen := nth?_lt _ _ _ hl
     have hl' : l = μ.length := by
       simp at hlen
@@ -549,28 +727,376 @@ theorem StoreOk.alloc {S : Ctx} {μ : Store} {cs : Cells} {A : Ty} (hok : StoreO
     subst hl'
     rw [nth?_append_length] at hl
     cases hl
-    rw [hok.1, lookup_append_length] at hA
-    cases hA
-    obtain ⟨hv, ht⟩ := hcs k v hk
-    exact ⟨hv, ht.weakenStore [A]⟩
+    rw [hok.1, lookup_append_length] at hT
+    cases hT
+    exact ho.weaken [T]
 
-/-- Writing a value of the element type to a cell. -/
-theorem StoreOk.write {S : Ctx} {μ : Store} {l : Nat} {cs : Cells} {A : Ty} {k : Nat}
-    {v : Term} (hok : StoreOk S μ) (hl : nth? μ l = some cs) (hA : lookup S l = some A)
-    (hv : Value v) (ht : HasType S [] v A) :
-    StoreOk S (setNth μ l (setNth cs k (some v))) := by
+/-- Replacing an object with one of the same type. -/
+theorem StoreOk.set {S : Ctx} {μ : Store} {l : Nat} {o : Obj} {T : Ty} (hok : StoreOk S μ)
+    (hT : lookup S l = some T) (ho : ObjOk S o T) : StoreOk S (setNth μ l o) := by
   refine ⟨by rw [length_setNth]; exact hok.1, ?_⟩
-  intro l' cs' A' k' v' hl' hA' hk'
-  rcases nth?_setNth μ l _ l' cs' hl' with ⟨h1, h2⟩ | hold
+  intro l' o' T' hl' hT'
+  rcases nth?_setNth μ l _ l' o' hl' with ⟨h1, h2⟩ | hold
   · subst h1
     subst h2
-    rw [hA] at hA'
-    cases hA'
-    rcases nth?_setNth cs k _ k' _ hk' with ⟨_, hv'⟩ | hold
-    · cases hv'
-      exact ⟨hv, ht⟩
-    · exact hok.2 _ _ _ _ _ hl hA hold
-  · exact hok.2 _ _ _ _ _ hold hA' hk'
+    rw [hT] at hT'
+    cases hT'
+    exact ho
+  · exact hok.2 _ _ _ hold hT'
+
+/-- Replacing a cell of an object with one that is right for its position. -/
+theorem StoreOk.setCell {S : Ctx} {μ : Store} {l k : Nat} {c : Option Term} {T : Ty}
+    (hok : StoreOk S μ) (hT : lookup S l = some T)
+    (h : ∀ o, ObjOk S o T → ObjOk S (o.setCell k c) T) :
+    StoreOk S (_root_.HobbesCore.setCell μ l k c) := by
+  obtain ⟨o, ho, hobj⟩ := hok.obj hT
+  have : _root_.HobbesCore.setCell μ l k c = setNth μ l (o.setCell k c) := by
+    simp [_root_.HobbesCore.setCell, ho]
+  rw [this]
+  exact hok.set hT (h o hobj)
+
+/-- What the address of an array in the store has for a type. -/
+theorem StoreOk.arrAt {S : Ctx} {μ : Store} {l : Nat} {cs : Cells} {T : Ty} (hok : StoreOk S μ)
+    (hl : nth? μ l = some (.array cs)) (ht : HasType S [] (.loc l) T) :
+    ∃ A, T = .arr A ∧ lookup S l = some (.arr A) ∧
+      CellsOk S cs (List.replicate cs.length A) := by
+  cases ht with
+  | locArr h =>
+    cases hok.2 _ _ _ hl h with
+    | array hcs => exact ⟨_, rfl, h, hcs⟩
+  | locRec h => cases hok.2 _ _ _ hl h
+  | locVar h _ => cases hok.2 _ _ _ hl h
+
+/-- What the address of a record in the store has for a type. -/
+theorem StoreOk.recAt {S : Ctx} {μ : Store} {l : Nat} {ls : List String} {cs : Cells} {T : Ty}
+    (hok : StoreOk S μ) (hl : nth? μ l = some (.record ls cs))
+    (ht : HasType S [] (.loc l) T) :
+    ∃ R, T = .record R ∧ lookup S l = some (.record R) ∧ ls = R.labels ∧
+      CellsOk S cs R.tys := by
+  cases ht with
+  | locArr h => cases hok.2 _ _ _ hl h
+  | locRec h =>
+    cases hok.2 _ _ _ hl h with
+    | record hls hcs => exact ⟨_, rfl, h, hls, hcs⟩
+  | locVar h _ => cases hok.2 _ _ _ hl h
+
+/-- What the address of a variant in the store has for a type. -/
+theorem StoreOk.varAt {S : Ctx} {μ : Store} {p : Nat} {l : String} {v : Term} {T : Ty}
+    (hok : StoreOk S μ) (hp : nth? μ p = some (.variant l v))
+    (ht : HasType S [] (.loc p) T) :
+    ∃ R A, T = .variant R ∧ lookup S p = some (.variant (.rowCons l A .rowNil)) ∧
+      R.field? l = some A ∧ Value v ∧ HasType S [] v A := by
+  cases ht with
+  | locArr h => cases hok.2 _ _ _ hp h
+  | locRec h => cases hok.2 _ _ _ hp h
+  | locVar h hf =>
+    cases hok.2 _ _ _ hp h with
+    | variant hv hvt => exact ⟨_, _, rfl, h, hf, hv, hvt⟩
+
+/-! ## Storing a value keeps the store what its typing says -/
+
+/--
+Storing values of the cells' types leaves cells of those types. The store
+typing may grow, by the types of the copies that were made.
+-/
+theorem CopyAll.typed {μ μ' : Store} {ds ss rs : Cells} (h : CopyAll μ ds ss μ' rs) :
+    ∀ {S : Ctx} {Ts : List Ty}, StoreOk S μ → CellsOk S ds Ts → CellsOk S ss Ts →
+      ∃ X, StoreOk (S ++ X) μ' ∧ CellsOk (S ++ X) rs Ts := by
+  induction h with
+  | nil =>
+    intro S Ts hok _ hss
+    cases hss
+    exact ⟨[], by rw [List.append_nil]; exact hok, .nil⟩
+  | unwritten _ ih =>
+    intro S Ts hok hds hss
+    cases hss with
+    | unwritten hss =>
+      obtain ⟨_, _, hd, _, hds'⟩ := hds.cons_inv
+      cases hd
+      obtain ⟨X, hok', hrs⟩ := ih hok hds' hss
+      exact ⟨X, hok', .unwritten hrs⟩
+  | shared _ _ ih =>
+    intro S Ts hok hds hss
+    cases hss with
+    | written hv ht hss =>
+      obtain ⟨_, _, hd, _, hds'⟩ := hds.cons_inv
+      cases hd
+      obtain ⟨X, hok', hrs⟩ := ih hok hds' hss
+      exact ⟨X, hok', .written hv (ht.weakenStore X) hrs⟩
+  | @recNew μ μ1 μ' s ls cs cs1 ds ss rs hs _ _ ih1 ih2 =>
+    intro S Ts hok hds hss
+    cases hss with
+    | written hv ht hss =>
+      obtain ⟨_, _, hd, _, hds'⟩ := hds.cons_inv
+      cases hd
+      obtain ⟨R, rfl, _, hls, hcs⟩ := hok.recAt hs ht
+      obtain ⟨X1, hok1, hcs1⟩ := ih1 hok hcs.blank hcs
+      have hok1' := hok1.alloc (.record hls hcs1)
+      obtain ⟨X2, hok2, hrs⟩ :=
+        ih2 hok1' ((hds'.weaken X1).weaken [_]) ((hss.weaken X1).weaken [_])
+      refine ⟨X1 ++ ([.record R] ++ X2), ?_, ?_⟩
+      · rw [← List.append_assoc, ← List.append_assoc]
+        exact hok2
+      · rw [← List.append_assoc, ← List.append_assoc]
+        refine .written .loc (.locRec (lookup_append_left X2 ?_)) hrs
+        rw [hok1.1]
+        exact lookup_append_length _ _
+  | @recInto μ μ1 μ' s c ls ls0 cs cs0 cs1 ds ss rs hs hc _ _ ih1 ih2 =>
+    intro S Ts hok hds hss
+    cases hss with
+    | written hv ht hss =>
+      obtain ⟨_, _, hd, hd1, hds'⟩ := hds.cons_inv
+      cases hd
+      obtain ⟨R, rfl, _, hls, hcs⟩ := hok.recAt hs ht
+      obtain ⟨R0, hR0, hlc, _, hcs0⟩ := hok.recAt hc hd1.one.2
+      cases hR0
+      obtain ⟨X1, hok1, hcs1⟩ := ih1 hok hcs0 hcs
+      have hok1' := hok1.set (lookup_append_left X1 hlc) (.record hls hcs1)
+      obtain ⟨X2, hok2, hrs⟩ := ih2 hok1' (hds'.weaken X1) (hss.weaken X1)
+      refine ⟨X1 ++ X2, ?_, ?_⟩
+      · rw [← List.append_assoc]
+        exact hok2
+      · rw [← List.append_assoc]
+        exact .written .loc
+          (.locRec (lookup_append_left X2 (lookup_append_left X1 hlc))) hrs
+  | @varNew μ μ1 μ' s l v v1 ds ss rs hs _ _ ih1 ih2 =>
+    intro S Ts hok hds hss
+    cases hss with
+    | written hv ht hss =>
+      obtain ⟨_, _, hd, _, hds'⟩ := hds.cons_inv
+      cases hd
+      obtain ⟨R, A, rfl, _, hf, hvv, hvt⟩ := hok.varAt hs ht
+      obtain ⟨X1, hok1, hr1⟩ := ih1 hok (.unwritten .nil) (.written hvv hvt .nil)
+      have hok1' := hok1.alloc (.variant (l := l) hr1.one.1 hr1.one.2)
+      obtain ⟨X2, hok2, hrs⟩ :=
+        ih2 hok1' ((hds'.weaken X1).weaken [_]) ((hss.weaken X1).weaken [_])
+      refine ⟨X1 ++ ([.variant (.rowCons l A .rowNil)] ++ X2), ?_, ?_⟩
+      · rw [← List.append_assoc, ← List.append_assoc]
+        exact hok2
+      · rw [← List.append_assoc, ← List.append_assoc]
+        refine .written .loc (.locVar (lookup_append_left X2 ?_) hf) hrs
+        rw [hok1.1]
+        exact lookup_append_length _ _
+  | @varInto μ μ1 μ' s c l v v0 v1 ds ss rs hs hc _ _ ih1 ih2 =>
+    intro S Ts hok hds hss
+    cases hss with
+    | written hv ht hss =>
+      obtain ⟨_, _, hd, hd1, hds'⟩ := hds.cons_inv
+      cases hd
+      obtain ⟨R, A, rfl, _, hf, hvv, hvt⟩ := hok.varAt hs ht
+      obtain ⟨R0, A0, hR0, hlc, hf0, hvv0, hvt0⟩ := hok.varAt hc hd1.one.2
+      cases hR0
+      rw [hf] at hf0
+      cases hf0
+      obtain ⟨X1, hok1, hr1⟩ := ih1 hok (.written hvv0 hvt0 .nil) (.written hvv hvt .nil)
+      have hok1' := hok1.set (lookup_append_left X1 hlc) (.variant (l := l) hr1.one.1 hr1.one.2)
+      obtain ⟨X2, hok2, hrs⟩ := ih2 hok1' (hds'.weaken X1) (hss.weaken X1)
+      refine ⟨X1 ++ X2, ?_, ?_⟩
+      · rw [← List.append_assoc]
+        exact hok2
+      · rw [← List.append_assoc]
+        exact .written .loc
+          (.locVar (lookup_append_left X2 (lookup_append_left X1 hlc)) hf) hrs
+  | @varOver μ μ1 μ' s c l l0 v v0 v1 ds ss rs hs _ _ _ _ ih1 ih2 =>
+    intro S Ts hok hds hss
+    cases hss with
+    | written hv ht hss =>
+      obtain ⟨_, _, hd, _, hds'⟩ := hds.cons_inv
+      cases hd
+      obtain ⟨R, A, rfl, _, hf, hvv, hvt⟩ := hok.varAt hs ht
+      obtain ⟨X1, hok1, hr1⟩ := ih1 hok (.unwritten .nil) (.written hvv hvt .nil)
+      have hok1' := hok1.alloc (.variant (l := l) hr1.one.1 hr1.one.2)
+      obtain ⟨X2, hok2, hrs⟩ :=
+        ih2 hok1' ((hds'.weaken X1).weaken [_]) ((hss.weaken X1).weaken [_])
+      refine ⟨X1 ++ ([.variant (.rowCons l A .rowNil)] ++ X2), ?_, ?_⟩
+      · rw [← List.append_assoc, ← List.append_assoc]
+        exact hok2
+      · rw [← List.append_assoc, ← List.append_assoc]
+        refine .written .loc (.locVar (lookup_append_left X2 ?_) hf) hrs
+        rw [hok1.1]
+        exact lookup_append_length _ _
+
+/-- Storing one value and then the rest is storing them all. -/
+theorem CopyAll.cons {μ μ1 μ' : Store} {d s r : Option Term} {ds ss rs : Cells}
+    (h1 : CopyAll μ [d] [s] μ1 [r]) (h2 : CopyAll μ1 ds ss μ' rs) :
+    CopyAll μ (d :: ds) (s :: ss) μ' (r :: rs) := by
+  cases h1 with
+  | unwritten h => cases h; exact .unwritten h2
+  | shared hsh h => cases h; exact .shared hsh h2
+  | recNew hs hc h => cases h; exact .recNew hs hc h2
+  | recInto hs hc hcp h => cases h; exact .recInto hs hc hcp h2
+  | varNew hs hc h => cases h; exact .varNew hs hc h2
+  | varInto hs hc hcp h => cases h; exact .varInto hs hc hcp h2
+  | varOver hs hc hne hcp h => cases h; exact .varOver hs hc hne hcp h2
+
+/-- What is stored for a value is a value. -/
+theorem CopyAll.some_out {μ μ' : Store} {d : Option Term} {v : Term} {rs : Cells}
+    (h : CopyAll μ [d] [some v] μ' rs) : ∃ v', rs = [some v'] := by
+  cases h with
+  | shared _ h => cases h; exact ⟨_, rfl⟩
+  | recNew _ _ h => cases h; exact ⟨_, rfl⟩
+  | recInto _ _ _ h => cases h; exact ⟨_, rfl⟩
+  | varNew _ _ h => cases h; exact ⟨_, rfl⟩
+  | varInto _ _ _ h => cases h; exact ⟨_, rfl⟩
+  | varOver _ _ _ _ h => cases h; exact ⟨_, rfl⟩
+
+/-- A value of a cell's type can be stored in the cell. -/
+theorem copyOne_total (n : Nat)
+    (ih : ∀ {S : Ctx} {μ : Store} {ds ss : Cells} {Ts : List Ty}, sizes Ts ≤ n →
+      StoreOk S μ → CellsOk S ds Ts → CellsOk S ss Ts → ∃ μ' rs, CopyAll μ ds ss μ' rs)
+    {S : Ctx} {μ : Store} {d : Option Term} {v : Term} {T : Ty} (hn : T.size ≤ n + 1)
+    (hok : StoreOk S μ) (hd : CellsOk S [d] [T]) (hv : Value v) (ht : HasType S [] v T) :
+    ∃ μ' r, CopyAll μ [d] [some v] μ' [r] := by
+  cases hv with
+  | lit => exact ⟨_, _, .shared .lit .nil⟩
+  | lam => exact ⟨_, _, .shared .lam .nil⟩
+  | fixfn => exact ⟨_, _, .shared .fixfn .nil⟩
+  | roll _ => exact ⟨_, _, .shared .roll .nil⟩
+  | pack _ => exact ⟨_, _, .shared .pack .nil⟩
+  | @loc s =>
+    cases ht with
+    | locArr hl =>
+      obtain ⟨o, ho, hobj⟩ := hok.obj hl
+      cases hobj with
+      | array _ => exact ⟨_, _, .shared (.arr ho) .nil⟩
+    | @locRec _ _ _ R hl =>
+      obtain ⟨o, ho, hobj⟩ := hok.obj hl
+      cases hobj with
+      | @record ls cs _ hls hcs =>
+        have hsz : sizes R.tys ≤ n := by
+          have := Ty.sizes_tys R
+          simp [Ty.size] at hn
+          omega
+        cases hd with
+        | unwritten _ =>
+          obtain ⟨μ1, cs1, h1⟩ := ih hsz hok hcs.blank hcs
+          exact ⟨_, _, .recNew ho h1 .nil⟩
+        | written hdv hdt _ =>
+          obtain ⟨c, rfl, hlc⟩ := canon_rec hdv hdt
+          obtain ⟨o0, ho0, hobj0⟩ := hok.obj hlc
+          cases hobj0 with
+          | record _ hcs0 =>
+            obtain ⟨μ1, cs1, h1⟩ := ih hsz hok hcs0 hcs
+            exact ⟨_, _, .recInto ho ho0 h1 .nil⟩
+    | @locVar _ _ _ l A R hl hf =>
+      obtain ⟨o, ho, hobj⟩ := hok.obj hl
+      cases hobj with
+      | variant hvv hvt =>
+        have hsz : sizes [A] ≤ n := by
+          have := Ty.field?_size R hf
+          simp [Ty.size] at hn
+          simp [sizes]
+          omega
+        cases hd with
+        | unwritten _ =>
+          obtain ⟨μ1, rs1, h1⟩ := ih hsz hok (.unwritten .nil) (.written hvv hvt .nil)
+          obtain ⟨v1, rfl⟩ := h1.some_out
+          exact ⟨_, _, .varNew ho h1 .nil⟩
+        | written hdv hdt _ =>
+          obtain ⟨c, l0, A0, rfl, hlc, hf0⟩ := canon_var hdv hdt
+          obtain ⟨o0, ho0, hobj0⟩ := hok.obj hlc
+          cases hobj0 with
+          | variant hvv0 hvt0 =>
+            by_cases hl0 : l0 = l
+            · subst hl0
+              rw [hf] at hf0
+              cases hf0
+              obtain ⟨μ1, rs1, h1⟩ :=
+                ih hsz hok (.written hvv0 hvt0 .nil) (.written hvv hvt .nil)
+              obtain ⟨v1, rfl⟩ := h1.some_out
+              exact ⟨_, _, .varInto ho ho0 h1 .nil⟩
+            · obtain ⟨μ1, rs1, h1⟩ := ih hsz hok (.unwritten .nil) (.written hvv hvt .nil)
+              obtain ⟨v1, rfl⟩ := h1.some_out
+              exact ⟨_, _, .varOver ho ho0 hl0 h1 .nil⟩
+
+/--
+Values of the cells' types can be stored in the cells: a copy goes no deeper
+than the types do.
+-/
+theorem copyAll_total : ∀ (n : Nat) {S : Ctx} {μ : Store} {ds ss : Cells} {Ts : List Ty},
+    sizes Ts ≤ n → StoreOk S μ → CellsOk S ds Ts → CellsOk S ss Ts →
+    ∃ μ' rs, CopyAll μ ds ss μ' rs := by
+  intro n
+  induction n with
+  | zero =>
+    intro S μ ds ss Ts hn hok hds hss
+    cases hss with
+    | nil => cases hds; exact ⟨_, _, .nil⟩
+    | unwritten _ => simp [sizes] at hn
+    | written _ _ _ => simp [sizes] at hn
+  | succ n ih =>
+    intro S μ ds ss Ts
+    induction ss generalizing S μ ds Ts with
+    | nil =>
+      intro hn hok hds hss
+      cases hss
+      cases hds
+      exact ⟨_, _, .nil⟩
+    | cons s ss ihs =>
+      intro hn hok hds hss
+      cases hss with
+      | unwritten hss =>
+        obtain ⟨_, _, rfl, _, hds⟩ := hds.cons_inv
+        obtain ⟨_, _, h⟩ := ihs (by simp [sizes] at hn; omega) hok hds hss
+        exact ⟨_, _, .unwritten h⟩
+      | written hv ht hss =>
+        obtain ⟨_, _, rfl, hd1, hds⟩ := hds.cons_inv
+        obtain ⟨μ1, r, h1⟩ :=
+          copyOne_total n ih (by simp [sizes] at hn; omega) hok hd1 hv ht
+        obtain ⟨X, hok1, _⟩ := h1.typed hok hd1 (.written hv ht .nil)
+        obtain ⟨_, _, h2⟩ :=
+          ihs (by simp [sizes] at hn; omega) hok1 (hds.weaken X) (hss.weaken X)
+        exact ⟨_, _, h1.cons h2⟩
+
+/-- A value of a cell's type can be stored in the cell. -/
+theorem copy_total {S : Ctx} {μ : Store} {d : Option Term} {v : Term} {T : Ty}
+    (hok : StoreOk S μ) (hd : CellsOk S [d] [T]) (hv : Value v) (ht : HasType S [] v T) :
+    ∃ μ' v', CopyAll μ [d] [some v] μ' [some v'] := by
+  obtain ⟨_, _, h⟩ := copyAll_total (sizes [T]) (Nat.le_refl _) hok hd (.written hv ht .nil)
+  obtain ⟨_, rfl⟩ := h.some_out
+  exact ⟨_, _, h⟩
+
+/-- A cell of an array is right for the array's element type. -/
+theorem CellsOk.cell_replicate {S : Ctx} {cs : Cells} {A : Ty} {k : Nat} {d : Option Term}
+    (h : CellsOk S cs (List.replicate cs.length A)) (hd : nth? cs k = some d) :
+    CellsOk S [d] [A] := by
+  obtain ⟨T, hT⟩ := nth?_of_lt (List.replicate cs.length A) k
+    (by simpa using nth?_lt _ _ _ hd)
+  obtain ⟨d', hd', hok⟩ := h.cell hT
+  rw [hd] at hd'
+  cases hd'
+  rw [nth?_replicate _ _ _ _ hT] at hok
+  exact hok
+
+/-- A written cell of an array holds a value of the array's element type. -/
+theorem CellsOk.nth_replicate {S : Ctx} {cs : Cells} {A : Ty} {k : Nat} {v : Term}
+    (h : CellsOk S cs (List.replicate cs.length A)) (hk : nth? cs k = some (some v)) :
+    Value v ∧ HasType S [] v A :=
+  (h.cell_replicate hk).one
+
+/-- An address of array type has an array. -/
+theorem StoreOk.arr {S : Ctx} {μ : Store} {l : Nat} {A : Ty} (hok : StoreOk S μ)
+    (hl : lookup S l = some (.arr A)) :
+    ∃ cs, nth? μ l = some (.array cs) ∧ CellsOk S cs (List.replicate cs.length A) := by
+  obtain ⟨o, ho, hobj⟩ := hok.obj hl
+  cases hobj with
+  | array h => exact ⟨_, ho, h⟩
+
+/-- An address of record type has a record. -/
+theorem StoreOk.rcd {S : Ctx} {μ : Store} {l : Nat} {R : Ty} (hok : StoreOk S μ)
+    (hl : lookup S l = some (.record R)) :
+    ∃ ls cs, nth? μ l = some (.record ls cs) ∧ ls = R.labels ∧ CellsOk S cs R.tys := by
+  obtain ⟨o, ho, hobj⟩ := hok.obj hl
+  cases hobj with
+  | record hls h => exact ⟨_, _, ho, hls, h⟩
+
+/-- An address of variant type has a variant. -/
+theorem StoreOk.vnt {S : Ctx} {μ : Store} {p : Nat} {l : String} {A : Ty} (hok : StoreOk S μ)
+    (hl : lookup S p = some (.variant (.rowCons l A .rowNil))) :
+    ∃ v, nth? μ p = some (.variant l v) ∧ Value v ∧ HasType S [] v A := by
+  obtain ⟨o, ho, hobj⟩ := hok.obj hl
+  cases hobj with
+  | variant hv ht => exact ⟨_, ho, hv, ht⟩
 
 /-! ## Progress -/
 
@@ -629,32 +1155,78 @@ theorem progress_aux {S Γ : Ctx} {e : Term} {T : Ty} (ht : HasType S Γ e T) :
     · exact .inr (.inl ⟨_, _, .letV hv⟩)
     · exact .inr (.inl ⟨_, _, .let_ hs⟩)
     · exact .inr (.inr ⟨_, .let_ hb⟩)
-  | recNil => intro μ _ _; exact .inl .recNil
-  | recCons _ _ ihe ihr =>
+  | recNil => intro μ _ _; exact .inr (.inl ⟨_, _, .mkRecNil⟩)
+  | recCons he hr ihe ihr =>
     intro μ hΓ hok
-    rcases ihe μ hΓ hok with hv | ⟨_, _, hs⟩ | ⟨_, hb⟩
-    · rcases ihr μ hΓ hok with hvr | ⟨_, _, hs⟩ | ⟨_, hb⟩
-      · exact .inl (.recCons hv hvr)
+    subst hΓ
+    rcases ihe μ rfl hok with hv | ⟨_, _, hs⟩ | ⟨_, hb⟩
+    · rcases ihr μ rfl hok with hvr | ⟨_, _, hs⟩ | ⟨_, hb⟩
+      · obtain ⟨r, rfl, hl⟩ := canon_rec hvr hr
+        obtain ⟨ls, cs, hcs, _, hcok⟩ := hok.rcd hl
+        obtain ⟨_, _, hc⟩ := copyAll_total _ (Nat.le_refl _) hok (.unwritten hcok.blank)
+          (.written hv he hcok)
+        exact .inr (.inl ⟨_, _, .mkRecCons hv hcs hc⟩)
       · exact .inr (.inl ⟨_, _, .recConsR hv hs⟩)
       · exact .inr (.inr ⟨_, .recConsR hv hb⟩)
     · exact .inr (.inl ⟨_, _, .recConsL hs⟩)
     · exact .inr (.inr ⟨_, .recConsL hb⟩)
+  | argCons he hr ihe ihr =>
+    intro μ hΓ hok
+    rcases ihe μ hΓ hok with hv | ⟨_, _, hs⟩ | ⟨_, hb⟩
+    · rcases ihr μ hΓ hok with hvr | ⟨_, _, hs⟩ | ⟨_, hb⟩
+      · obtain ⟨r, rfl, hl⟩ := canon_rec hvr hr
+        obtain ⟨ls, cs, hcs, _, _⟩ := hok.rcd hl
+        exact .inr (.inl ⟨_, _, .mkArgCons hv hcs⟩)
+      · exact .inr (.inl ⟨_, _, .argConsR hv hs⟩)
+      · exact .inr (.inr ⟨_, .argConsR hv hb⟩)
+    · exact .inr (.inl ⟨_, _, .argConsL hs⟩)
+    · exact .inr (.inr ⟨_, .argConsL hb⟩)
   | proj he hf ihe =>
     intro μ hΓ hok
     rcases ihe μ hΓ hok with hv | ⟨_, _, hs⟩ | ⟨_, hb⟩
-    · exact .inr (.inl (proj_step hv he hf))
+    · obtain ⟨r, rfl, hl⟩ := canon_rec hv he
+      obtain ⟨ls, cs, hcs, hls, hcok⟩ := hok.rcd hl
+      obtain ⟨k, hk, hT⟩ := Ty.field?_idx _ hf
+      obtain ⟨c, hc, _⟩ := hcok.cell hT
+      rw [← hls] at hk
+      cases c with
+      | none => exact .inr (.inr ⟨_, .projUnwritten hcs hk hc⟩)
+      | some v => exact .inr (.inl ⟨_, _, .projRead hcs hk hc⟩)
     · exact .inr (.inl ⟨_, _, .proj hs⟩)
     · exact .inr (.inr ⟨_, .proj hb⟩)
-  | inj _ _ ih =>
+  | rset he hf hvt ihe ihv =>
     intro μ hΓ hok
-    rcases ih μ hΓ hok with hv | ⟨_, _, hs⟩ | ⟨_, hb⟩
-    · exact .inl (.inj hv)
+    subst hΓ
+    rcases ihe μ rfl hok with hv | ⟨_, _, hs⟩ | ⟨_, hb⟩
+    · rcases ihv μ rfl hok with hvv | ⟨_, _, hs⟩ | ⟨_, hb⟩
+      · obtain ⟨r, rfl, hl⟩ := canon_rec hv he
+        obtain ⟨ls, cs, hcs, hls, hcok⟩ := hok.rcd hl
+        obtain ⟨k, hk, hT⟩ := Ty.field?_idx _ hf
+        obtain ⟨d, hd, hdok⟩ := hcok.cell hT
+        rw [← hls] at hk
+        obtain ⟨_, _, hc⟩ := copy_total hok hdok hvv hvt
+        exact .inr (.inl ⟨_, _, .projWrite hvv hcs hk hd hc⟩)
+      · exact .inr (.inl ⟨_, _, .rsetV hv hs⟩)
+      · exact .inr (.inr ⟨_, .rsetV hv hb⟩)
+    · exact .inr (.inl ⟨_, _, .rsetE hs⟩)
+    · exact .inr (.inr ⟨_, .rsetE hb⟩)
+  | inj he _ ih =>
+    intro μ hΓ hok
+    subst hΓ
+    rcases ih μ rfl hok with hv | ⟨_, _, hs⟩ | ⟨_, hb⟩
+    · obtain ⟨_, _, hc⟩ := copy_total hok (.unwritten .nil) hv he
+      exact .inr (.inl ⟨_, _, .mkInj hv hc⟩)
     · exact .inr (.inl ⟨_, _, .inj hs⟩)
     · exact .inr (.inr ⟨_, .inj hb⟩)
-  | vcase he _ _ ihe _ _ =>
+  | @vcase _ _ _ l _ _ _ _ _ he _ _ ihe _ _ =>
     intro μ hΓ hok
     rcases ihe μ hΓ hok with hv | ⟨_, _, hs⟩ | ⟨_, hb⟩
-    · exact .inr (.inl (vcase_step hv he))
+    · obtain ⟨p, l', A', rfl, hl, _⟩ := canon_var hv he
+      obtain ⟨w, hp, _, _⟩ := hok.vnt hl
+      by_cases hll : l' = l
+      · subst hll
+        exact .inr (.inl ⟨_, _, .caseHere hp⟩)
+      · exact .inr (.inl ⟨_, _, .caseThere hp hll⟩)
     · exact .inr (.inl ⟨_, _, .vcase hs⟩)
     · exact .inr (.inr ⟨_, .vcase hb⟩)
   | absurd he ih =>
@@ -664,13 +1236,16 @@ theorem progress_aux {S Γ : Ctx} {e : Term} {T : Ty} (ht : HasType S Γ e T) :
     · exact .inr (.inl ⟨_, _, .absurd hs⟩)
     · exact .inr (.inr ⟨_, .absurd hb⟩)
   | arrNil => intro μ _ _; exact .inr (.inl ⟨_, _, .mkNil⟩)
-  | arrCons _ ha ihe iha =>
+  | arrCons he ha ihe iha =>
     intro μ hΓ hok
-    rcases ihe μ hΓ hok with hv | ⟨_, _, hs⟩ | ⟨_, hb⟩
-    · rcases iha μ hΓ hok with hva | ⟨_, _, hs⟩ | ⟨_, hb⟩
+    subst hΓ
+    rcases ihe μ rfl hok with hv | ⟨_, _, hs⟩ | ⟨_, hb⟩
+    · rcases iha μ rfl hok with hva | ⟨_, _, hs⟩ | ⟨_, hb⟩
       · obtain ⟨l, rfl, hl⟩ := canon_arr hva ha
-        obtain ⟨cs, hcs⟩ := hok.cells hl
-        exact .inr (.inl ⟨_, _, .mkCons hv hcs⟩)
+        obtain ⟨cs, hcs, hcok⟩ := hok.arr hl
+        obtain ⟨_, _, hc⟩ := copyAll_total _ (Nat.le_refl _) hok (.unwritten hcok.blank)
+          (.written hv he hcok)
+        exact .inr (.inl ⟨_, _, .mkCons hv hcs hc⟩)
       · exact .inr (.inl ⟨_, _, .arrConsR hv hs⟩)
       · exact .inr (.inr ⟨_, .arrConsR hv hb⟩)
     · exact .inr (.inl ⟨_, _, .arrConsL hs⟩)
@@ -681,7 +1256,7 @@ theorem progress_aux {S Γ : Ctx} {e : Term} {T : Ty} (ht : HasType S Γ e T) :
     · rcases ihi μ hΓ hok with hvi | ⟨_, _, hs⟩ | ⟨_, hb⟩
       · obtain ⟨l, rfl, hl⟩ := canon_arr hva ha
         obtain ⟨n, rfl⟩ := canon_long hvi hi
-        obtain ⟨cs, hcs⟩ := hok.cells hl
+        obtain ⟨cs, hcs, hcok⟩ := hok.arr hl
         by_cases hneg : n.toInt < 0
         · exact .inr (.inr ⟨_, .readIndex hcs (.inl hneg)⟩)
         · by_cases hlt : n.toInt.toNat < cs.length
@@ -704,7 +1279,7 @@ theorem progress_aux {S Γ : Ctx} {e : Term} {T : Ty} (ht : HasType S Γ e T) :
     intro μ hΓ hok
     rcases ih μ hΓ hok with hv | ⟨_, _, hs⟩ | ⟨_, hb⟩
     · obtain ⟨l, rfl, hl⟩ := canon_arr hv ha
-      obtain ⟨cs, hcs⟩ := hok.cells hl
+      obtain ⟨cs, hcs, hcok⟩ := hok.arr hl
       exact .inr (.inl ⟨_, _, .length hcs⟩)
     · exact .inr (.inl ⟨_, _, .alen hs⟩)
     · exact .inr (.inr ⟨_, .alen hb⟩)
@@ -717,18 +1292,21 @@ theorem progress_aux {S Γ : Ctx} {e : Term} {T : Ty} (ht : HasType S Γ e T) :
       · exact .inr (.inl ⟨_, _, .newArray (by omega)⟩)
     · exact .inr (.inl ⟨_, _, .anew hs⟩)
     · exact .inr (.inr ⟨_, .anew hb⟩)
-  | aset ha hi _ iha ihi ihv =>
+  | aset ha hi hvt iha ihi ihv =>
     intro μ hΓ hok
-    rcases iha μ hΓ hok with hva | ⟨_, _, hs⟩ | ⟨_, hb⟩
-    · rcases ihi μ hΓ hok with hvi | ⟨_, _, hs⟩ | ⟨_, hb⟩
-      · rcases ihv μ hΓ hok with hvv | ⟨_, _, hs⟩ | ⟨_, hb⟩
+    subst hΓ
+    rcases iha μ rfl hok with hva | ⟨_, _, hs⟩ | ⟨_, hb⟩
+    · rcases ihi μ rfl hok with hvi | ⟨_, _, hs⟩ | ⟨_, hb⟩
+      · rcases ihv μ rfl hok with hvv | ⟨_, _, hs⟩ | ⟨_, hb⟩
         · obtain ⟨l, rfl, hl⟩ := canon_arr hva ha
           obtain ⟨n, rfl⟩ := canon_long hvi hi
-          obtain ⟨cs, hcs⟩ := hok.cells hl
+          obtain ⟨cs, hcs, hcok⟩ := hok.arr hl
           by_cases hneg : n.toInt < 0
           · exact .inr (.inr ⟨_, .writeIndex hvv hcs (.inl hneg)⟩)
           · by_cases hlt : n.toInt.toNat < cs.length
-            · exact .inr (.inl ⟨_, _, .write hvv hcs (by omega) hlt⟩)
+            · obtain ⟨d, hd⟩ := nth?_of_lt cs _ hlt
+              obtain ⟨_, _, hc⟩ := copy_total hok (hcok.cell_replicate hd) hvv hvt
+              exact .inr (.inl ⟨_, _, .write hvv hcs (by omega) hd hc⟩)
             · exact .inr (.inr ⟨_, .writeIndex hvv hcs (.inr (by omega))⟩)
         · exact .inr (.inl ⟨_, _, .asetV hva hvi hs⟩)
         · exact .inr (.inr ⟨_, .asetV hva hvi hb⟩)
@@ -736,7 +1314,9 @@ theorem progress_aux {S Γ : Ctx} {e : Term} {T : Ty} (ht : HasType S Γ e T) :
       · exact .inr (.inr ⟨_, .asetI hva hb⟩)
     · exact .inr (.inl ⟨_, _, .asetA hs⟩)
     · exact .inr (.inr ⟨_, .asetA hb⟩)
-  | loc _ => intro μ _ _; exact .inl .loc
+  | locArr _ => intro μ _ _; exact .inl .loc
+  | locRec _ => intro μ _ _; exact .inl .loc
+  | locVar _ _ => intro μ _ _; exact .inl .loc
   | unroll he ih =>
     intro μ hΓ hok
     rcases ih μ hΓ hok with hv | ⟨_, _, hs⟩ | ⟨_, hb⟩
@@ -830,77 +1410,158 @@ theorem preservation {μ μ' : Store} {e e' : Term} (hs : Step μ e μ' e') :
     cases ht with
     | let_ he hb =>
       exact pres_same hok (hb.subst0 he)
-  | projHere _ _ =>
+  | mkRecNil =>
+    intro S T hok ht
+    cases ht with
+    | recNil =>
+      refine ⟨[.record .rowNil], hok.alloc (.record rfl .nil), ?_⟩
+      rw [hok.1]
+      exact .locRec (lookup_append_length S _)
+  | @mkRecCons _ l _ _ _ _ _ hv hr hc =>
+    intro S T hok ht
+    cases ht with
+    | @recCons _ _ _ _ _ A R he hrt =>
+      obtain ⟨R', hR', _, hls, hcs⟩ := hok.recAt hr hrt
+      cases hR'
+      obtain ⟨X, hok', hcs'⟩ := hc.typed hok (.unwritten hcs.blank) (.written hv he hcs)
+      refine ⟨X ++ [.record (.rowCons l A R)], ?_, ?_⟩
+      · rw [← List.append_assoc]
+        exact hok'.alloc (.record (by rw [hls]; rfl) hcs')
+      · rw [← List.append_assoc, hok'.1]
+        exact .locRec (lookup_append_length _ _)
+  | @mkArgCons l _ _ _ _ hv hr =>
+    intro S T hok ht
+    cases ht with
+    | @argCons _ _ _ _ _ A R he hrt =>
+      obtain ⟨R', hR', _, hls, hcs⟩ := hok.recAt hr hrt
+      cases hR'
+      refine ⟨[.record (.rowCons l A R)], hok.alloc (.record (by rw [hls]; rfl) (.written hv he hcs)), ?_⟩
+      rw [hok.1]
+      exact .locRec (lookup_append_length _ _)
+  | projRead hr hk hc =>
     intro S T hok ht
     cases ht with
     | proj he hf =>
-      obtain ⟨A, R', rfl, hv, _⟩ := recCons_inv he
-      rw [Ty.field?_cons_eq] at hf
-      cases hf
-      exact pres_same hok hv
-  | projThere hl _ _ =>
+      obtain ⟨R', hR', _, hls, hcs⟩ := hok.recAt hr he
+      cases hR'
+      obtain ⟨k', hk', hT⟩ := Ty.field?_idx _ hf
+      rw [hls, hk'] at hk
+      cases hk
+      obtain ⟨T', hT', _, hvt⟩ := hcs.nth hc
+      rw [hT] at hT'
+      cases hT'
+      exact pres_same hok hvt
+  | projWrite hv hr hk hd hc =>
     intro S T hok ht
     cases ht with
-    | proj he hf =>
-      obtain ⟨A, R', rfl, _, hr⟩ := recCons_inv he
-      rw [Ty.field?_cons_ne _ _ hl] at hf
-      exact pres_same hok (.proj hr hf)
-  | caseHere _ =>
+    | rset he hf hvt =>
+      obtain ⟨R', hR', hl, hls, hcs⟩ := hok.recAt hr he
+      cases hR'
+      obtain ⟨k', hk', hT⟩ := Ty.field?_idx _ hf
+      rw [hls, hk'] at hk
+      cases hk
+      obtain ⟨d', hd', hdok⟩ := hcs.cell hT
+      rw [hd] at hd'
+      cases hd'
+      obtain ⟨X, hok', hcok⟩ := hc.typed hok hdok (.written hv hvt .nil)
+      refine ⟨X, hok'.setCell (lookup_append_left X hl) ?_, .lit⟩
+      intro o ho
+      cases ho with
+      | record hls' hcs' =>
+        refine .record hls' (hcs'.set ?_)
+        intro T' hT'
+        rw [hT] at hT'
+        cases hT'
+        exact hcok
+  | @mkInj _ l _ _ hv hc =>
+    intro S T hok ht
+    cases ht with
+    | @inj _ _ _ _ R A he hf =>
+      obtain ⟨X, hok', hr⟩ := hc.typed hok (.unwritten .nil) (.written hv he .nil)
+      refine ⟨X ++ [.variant (.rowCons l A .rowNil)], ?_, ?_⟩
+      · rw [← List.append_assoc]
+        exact hok'.alloc (.variant hr.one.1 hr.one.2)
+      · rw [← List.append_assoc, hok'.1]
+        exact .locVar (lookup_append_length _ _) hf
+  | caseHere hp =>
     intro S T hok ht
     cases ht with
     | vcase he hb _ =>
-      obtain ⟨A', hv, hf⟩ := inj_inv he
+      obtain ⟨R', A', hR', _, hf, _, hvt⟩ := hok.varAt hp he
+      cases hR'
       rw [Ty.field?_cons_eq] at hf
       cases hf
-      exact pres_same hok (hb.subst0 hv)
-  | caseThere hl _ =>
+      exact pres_same hok (hb.subst0 hvt)
+  | caseThere hp hne =>
     intro S T hok ht
     cases ht with
     | vcase he _ hr =>
-      obtain ⟨A', hv, hf⟩ := inj_inv he
-      rw [Ty.field?_cons_ne _ _ hl] at hf
-      exact pres_same hok (hr.subst0 (.inj hv hf))
+      obtain ⟨R', A', hR', hl, hf, _, _⟩ := hok.varAt hp he
+      cases hR'
+      rw [Ty.field?_cons_ne _ _ hne] at hf
+      exact pres_same hok (hr.subst0 (.locVar hl hf))
   | mkNil =>
     intro S T hok ht
     cases ht with
     | @arrNil _ _ A =>
-      refine ⟨[A], hok.alloc (fun _ _ h => (nth?_nil h).elim), ?_⟩
+      refine ⟨[.arr A], hok.alloc (.array .nil), ?_⟩
       rw [hok.1]
-      exact .loc (lookup_append_length S A)
-  | mkCons hv hcs =>
+      exact .locArr (lookup_append_length S _)
+  | @mkCons _ _ cs cs' _ hv hl hc =>
     intro S T hok ht
     cases ht with
     | @arrCons _ _ _ _ A he ha =>
-      have hl := loc_inv ha
-      refine ⟨[A], hok.alloc ?_, ?_⟩
-      · intro k w hk
-        cases k with
-        | zero =>
-          have hk' : some (some _) = some (some w) := hk
-          cases hk'
-          exact ⟨hv, he⟩
-        | succ k => exact hok.2 _ _ _ _ _ hcs hl hk
-      · rw [hok.1]
-        exact .loc (lookup_append_length S A)
-  | newArray _ =>
+      obtain ⟨A', hA', _, hcs⟩ := hok.arrAt hl ha
+      cases hA'
+      obtain ⟨X, hok', hcs'⟩ := hc.typed hok (.unwritten hcs.blank) (.written hv he hcs)
+      refine ⟨X ++ [.arr A], ?_, ?_⟩
+      · rw [← List.append_assoc]
+        refine hok'.alloc (.array ?_)
+        have hlen : List.replicate cs'.length A = A :: List.replicate cs.length A := by
+          rw [hcs'.length]
+          simp [List.replicate_succ]
+        rw [hlen]
+        exact hcs'
+      · rw [← List.append_assoc, hok'.1]
+        exact .locArr (lookup_append_length _ _)
+  | @newArray n _ =>
     intro S T hok ht
     cases ht with
     | @anew _ _ _ A _ =>
-      refine ⟨[A], hok.alloc (fun _ _ h => (nth?_replicate_none _ _ _ h).elim), ?_⟩
-      rw [hok.1]
-      exact .loc (lookup_append_length S A)
+      refine ⟨[.arr A], hok.alloc (.array ?_), ?_⟩
+      · simpa using CellsOk.replicate_none S A n.toInt.toNat
+      · rw [hok.1]
+        exact .locArr (lookup_append_length S _)
   | read hcs _ hk =>
     intro S T hok ht
     cases ht with
-    | aidx ha _ => exact pres_same hok (hok.2 _ _ _ _ _ hcs (loc_inv ha) hk).2
+    | aidx ha _ =>
+      obtain ⟨A', hA', _, hcok⟩ := hok.arrAt hcs ha
+      cases hA'
+      exact pres_same hok (hcok.nth_replicate hk).2
   | length _ =>
     intro S T hok ht
     cases ht with
     | alen _ => exact pres_same hok .lit
-  | write hv hcs _ _ =>
+  | write hv hl _ hd hc =>
     intro S T hok ht
     cases ht with
-    | aset ha _ hvt => exact pres_same (hok.write hcs (loc_inv ha) hv hvt) .lit
+    | aset ha _ hvt =>
+      obtain ⟨A', hA', hlk, hcok⟩ := hok.arrAt hl ha
+      cases hA'
+      obtain ⟨X, hok', hcok'⟩ :=
+        hc.typed hok (hcok.cell_replicate hd) (.written hv hvt .nil)
+      refine ⟨X, hok'.setCell (lookup_append_left X hlk) ?_, .lit⟩
+      intro o ho
+      cases ho with
+      | array hcs' =>
+        refine .array ?_
+        show CellsOk _ (setNth _ _ _) (List.replicate (setNth _ _ _).length _)
+        rw [length_setNth]
+        refine hcs'.set ?_
+        intro T' hT'
+        rw [nth?_replicate _ _ _ _ hT']
+        exact hcok'
   | unrollRoll _ =>
     intro S T hok ht
     cases ht with
@@ -966,12 +1627,36 @@ theorem preservation {μ μ' : Store} {e e' : Term} (hs : Step μ e μ' e') :
     | recCons he hr =>
       obtain ⟨X, hok', h'⟩ := ih hok hr
       exact ⟨X, hok', .recCons (he.weakenStore X) h'⟩
+  | argConsL _ ih =>
+    intro S T hok ht
+    cases ht with
+    | argCons he hr =>
+      obtain ⟨X, hok', h'⟩ := ih hok he
+      exact ⟨X, hok', .argCons h' (hr.weakenStore X)⟩
+  | argConsR _ _ ih =>
+    intro S T hok ht
+    cases ht with
+    | argCons he hr =>
+      obtain ⟨X, hok', h'⟩ := ih hok hr
+      exact ⟨X, hok', .argCons (he.weakenStore X) h'⟩
   | proj _ ih =>
     intro S T hok ht
     cases ht with
     | proj he hf =>
       obtain ⟨X, hok', h'⟩ := ih hok he
       exact ⟨X, hok', .proj h' hf⟩
+  | rsetE _ ih =>
+    intro S T hok ht
+    cases ht with
+    | rset he hf hv =>
+      obtain ⟨X, hok', h'⟩ := ih hok he
+      exact ⟨X, hok', .rset h' hf (hv.weakenStore X)⟩
+  | rsetV _ _ ih =>
+    intro S T hok ht
+    cases ht with
+    | rset he hf hv =>
+      obtain ⟨X, hok', h'⟩ := ih hok hv
+      exact ⟨X, hok', .rset (he.weakenStore X) hf h'⟩
   | inj _ ih =>
     intro S T hok ht
     cases ht with
