@@ -290,13 +290,13 @@ const size_t maxRegexTerms = 1000;
 // does could not compile in reasonable time even if it were allowed to.
 //
 // A capture group's name is part of that size. The name is written out again
-// wherever the group is: into the cache key and onto an NFA state once for
-// each path to the group, so that a 99,000 character name under 13 nested '+'
-// was one term of 81,916 and an 811MB key (ANT-2026-4B3H57QG). A group
-// therefore counts as a term and one more for each regexNameCharsPerTerm
-// characters of its name -- the key spends about that many bytes on a term
-// anyway -- which leaves a name of ordinary length free and holds the key and
-// the NFA's markers to a few bytes for each term counted, whatever the names.
+// wherever the group is: into the cache key once for each path to the group,
+// so that a 99,000 character name under 13 nested '+' was one term of 81,916
+// and an 811MB key (ANT-2026-4B3H57QG). A group therefore counts as a term
+// and one more for each regexNameCharsPerTerm characters of its name -- the
+// key spends about that many bytes on a term anyway -- which leaves a name of
+// ordinary length free and holds the key to a few bytes for each term
+// counted, whatever the names.
 const size_t maxRegexExpandedSize = 100000;
 static const size_t regexNameCharsPerTerm = 8;
 
@@ -314,7 +314,10 @@ DRegex diffRegex(const RegexPtr& lhs, const std::string& x, size_t i, TermBudget
 
 DRegex returnR(const std::string& x, size_t k, const RegexPtr& r) {
   switch (k==x.size() ? '\0' : x[k]) {
-  case '?': return DRegex(k+1, either(epsilon(), r));
+  // (r is written first: which regex matches does not depend on the order,
+  // but a group binds what the preferred side of an alternative leaves it,
+  // and 'r?' prefers to match r)
+  case '?': return DRegex(k+1, either(r, epsilon()));
   case '*': return DRegex(k+1, zeroOrMore(r));
   case '+': return DRegex(k+1, sequence(r, zeroOrMore(r)));
   default:  return DRegex(k, r);
@@ -519,6 +522,10 @@ struct expandedSizeF : public switchRegex<size_t> {
   size_t with(const RBind* x)         const override { return satAdd(1 + (x->var.size() / regexNameCharsPerTerm), sizeOf(x->def)); }
 };
 
+static size_t satMul(size_t a, size_t b) {
+  return (b != 0 && a > std::numeric_limits<size_t>::max() / b) ? std::numeric_limits<size_t>::max() : (a * b);
+}
+
 size_t expandedRegexSize(const RegexPtr& rgx) {
   std::unordered_map<const Regex*, size_t> memo;
   return expandedSizeF(&memo).sizeOf(rgx);
@@ -565,8 +572,6 @@ struct char_range_ord {
 
 using ntransitions = range_map<rchar_t, stateset, char_range_ord>;
 
-using srcmarkers = std::map<result, str::set>;
-
 struct NFAState {
   // transitions to successor states
   stateset     eps;
@@ -574,11 +579,6 @@ struct NFAState {
 
   // if defined, the accept value for this state
   result acc = nullResult;
-
-  // markers to begin and end recording subranges
-  srcmarkers begins, ends;
-  void beginMark(result r, const std::string& m) { this->begins[r].insert(m); }
-  void endMark  (result r, const std::string& m) {   this->ends[r].insert(m); }
 };
 using NFA = std::vector<NFAState>;
 
@@ -638,10 +638,11 @@ struct linkStateF : public switchRegex<UnitV> {
     return unitv;
   }
 
+  // which regex matches does not depend on what its groups capture: where a
+  // group begins and ends is found afterwards, by the walk further down
+  // (see CaptureProgram)
   UnitV with(const RBind* x) const override {
-    s().beginMark(this->id, x->var);
     switchOf(x->def, *this);
-    s(this->succ).endMark(this->id, x->var);
     return unitv;
   }
 };
@@ -719,43 +720,12 @@ void print(std::ostream& out, const NFA& nfa) {
     }
   }
 
-  // make columns for begin/end capture markers
-  str::seq mbegin;
-  mbegin.push_back("mbegin");
-
-  str::seq mend;
-  mend.push_back("mend");
-
-  for (const auto& s : nfa) {
-    std::ostringstream mb;
-    for (const auto& b : s.begins) {
-      mb << "{" << b.first << ":";
-      for (const auto& v : b.second) {
-        mb << " " << v;
-      }
-      mb << "}";
-    }
-    mbegin.push_back(mb.str());
-
-    std::ostringstream me;
-    for (const auto& e : s.ends) {
-      me << "{" << e.first << ":";
-      for (const auto& v : e.second) {
-        me << " " << v;
-      }
-      me << "}";
-    }
-    mend.push_back(me.str());
-  }
-
   // print a table out of all of this
   str::seqs tbl;
   tbl.push_back(state);
   tbl.push_back(eps);
   tbl.insert(tbl.end(), ccols.begin(), ccols.end());
   tbl.push_back(acc);
-  tbl.push_back(mbegin);
-  tbl.push_back(mend);
   str::printRightAlignedTable(out, tbl);
 }
 
@@ -912,9 +882,6 @@ struct DFAState {
 
   // if defined, the accept value for this state
   result acc = nullResult;
-
-  // markers to begin and end recording subranges
-  srcmarkers begins, ends;
 };
 using DFA = std::vector<DFAState>;
 
@@ -987,41 +954,11 @@ state dfaState(const cc* c, const NFA& nfa, Nss2Ds* nss2ds, DFA* dfa, std::vecto
 // hugeRegexDFACompilesWithoutQuadraticBlowup) costs 1.32M steps and ordinary
 // regexes cost thousands, so triple the former still rejects the reported
 // input at an eighth of its budgeted run.
-//
-// The steps above count sets of numbers. A state of the DFA also takes a copy
-// of every capture marker of the NFA states collapsed into it, and a marker
-// is the group's name, as a string in a set: nothing counted those, so the
-// 8,193 states of '.*(?<n>a)............' each held the name, and held it
-// again in the minimized DFA, whatever its length -- 2.4GB for a name of
-// 98,304 characters (ANT-2026-4B3H57QG). A marker copied into a state is
-// charged to the same budget, as markerDisambiguationSteps steps and one more
-// for each character of its name, so that the names a DFA holds before it is
-// minimized come to no more than 4MB and its markers to no more than 250,000
-// (about 20MB of set nodes, and as much again in each of the two copies
-// that minimizing makes). Against what programs do: the one captured regex
-// that booting `hi` compiles is charged 166 steps for its markers, and of
-// those the test suite compiled before this was charged the most was 2,380
-// (8,721 for one more, which the suite expects to be refused for its states),
-// so they have the budget nearly whole.
 static const size_t maxDisambiguationSteps = 4000000;
-static const size_t markerDisambiguationSteps = 16;
 
 static void checkDisambiguationSteps(size_t steps) {
   if (steps > maxDisambiguationSteps) {
     throw std::runtime_error("regex is too complex to compile (needs more than " + str::from(maxDisambiguationSteps) + " determinization steps)");
-  }
-}
-
-// add the capture markers of an NFA state to those of the DFA state it is
-// collapsed into, counting each one that is copied
-static void addMarkers(srcmarkers* to, const srcmarkers& from, size_t* steps) {
-  for (const auto& m : from) {
-    str::set& names = (*to)[m.first];
-    for (const auto& v : m.second) {
-      if (names.insert(v).second) {
-        *steps += markerDisambiguationSteps + v.size();
-      }
-    }
   }
 }
 
@@ -1075,15 +1012,6 @@ void disambiguate(const cc* c, const NFA& nfa, DFA* dfa, RStates* rstates) {
         (*rstates)[result].insert(nr);
       }
     }
-
-    // our DFA state begins/ends subrange recording for each collapsed NFA state
-    // (checked after each NFA state rather than after all of them: one state
-    //  of the DFA can collapse every state of the NFA)
-    for (state s : ss) {
-      addMarkers(&(*dfa)[result].begins, nfa[s].begins, &steps);
-      addMarkers(&(*dfa)[result].ends,   nfa[s].ends,   &steps);
-      checkDisambiguationSteps(steps);
-    }
   }
 }
 
@@ -1106,36 +1034,10 @@ void print(std::ostream& out, const DFA& dfa) {
   str::seq acc;
   acc.push_back("acc");
 
-  str::seq mbegin;
-  mbegin.push_back("mbegin");
-
-  str::seq mend;
-  mend.push_back("mend");
-
   size_t si = 0;
   for (const auto& s : dfa) {
     state.push_back(str::from(si++) + ":");
     acc.push_back(s.acc == nullResult ? "" : str::from(s.acc));
-
-    std::ostringstream mb;
-    for (const auto& b : s.begins) {
-      mb << "{" << b.first << ":";
-      for (const auto& v : b.second) {
-        mb << " " << v;
-      }
-      mb << "}";
-    }
-    mbegin.push_back(mb.str());
-
-    std::ostringstream me;
-    for (const auto& e : s.ends) {
-      me << "{" << e.first << ":";
-      for (const auto& v : e.second) {
-        me << " " << v;
-      }
-      me << "}";
-    }
-    mend.push_back(me.str());
   }
 
   // make columns for used chars
@@ -1159,8 +1061,6 @@ void print(std::ostream& out, const DFA& dfa) {
   tbl.push_back(state);
   tbl.insert(tbl.end(), ccols.begin(), ccols.end());
   tbl.push_back(acc);
-  tbl.push_back(mbegin);
-  tbl.push_back(mend);
   str::printRightAlignedTable(out, tbl);
 }
 
@@ -1169,7 +1069,7 @@ void print(std::ostream& out, const DFA& dfa) {
  **********************/
 static ExprPtr transitionToState(const std::string& fname, int s, const LexicalAnnotation& rootLA) {
   // produce an expression fragment to jump to the given state
-  return fncall(var(fname, rootLA), list(var("cap", rootLA), var("cs", rootLA), var("n", rootLA), var("e", rootLA), constant(s, rootLA)), rootLA);
+  return fncall(var(fname, rootLA), list(var("cs", rootLA), var("n", rootLA), var("e", rootLA), constant(s, rootLA)), rootLA);
 }
 
 static ExprPtr transitionAsCharSwitch(const std::string& fname, const DFAState& s, const ExprPtr& charExpr, const ExprPtr& defaultResult, const LexicalAnnotation& rootLA) {
@@ -1264,16 +1164,11 @@ static ExprPtr transitionMapping(const std::string& fname, const DFAState& s, co
   }
 }
 
-void makeExprDFAFunc(cc* c, const std::string& fname, const MonoTypePtr& captureTy, const DFA& dfa, const LexicalAnnotation& rootLA) {
-  // F(cap,cs,i,e,s) =
+void makeExprDFAFunc(cc* c, const std::string& fname, const DFA& dfa, const LexicalAnnotation& rootLA) {
+  // F(cs,i,e,s) =
   //   switch (s) {
   //   ...
   //   case S:
-  //     cap.N.beginX <- i;
-  //     ... etc for every begin marker
-  //     cap.N.endX <- i;
-  //     ... etc for every end marker
-  //
   //     if (i == e) then
   //       ACC(S)
   //     else
@@ -1311,37 +1206,12 @@ void makeExprDFAFunc(cc* c, const std::string& fname, const MonoTypePtr& capture
         rootLA
       );
 
-    // mark begin/end capture ranges as appropriate
-    for (const auto& b : dfa[s].begins) {
-      for (const auto& v : b.second) {
-        // cap.N.beginvar <- i
-        // ...
-        evalChar =
-          let("_", assign(proj(var("cap", rootLA), str::from(b.first) + "_begin_" + v, rootLA), var("i", rootLA), rootLA),
-            evalChar,
-            rootLA
-          );
-      }
-    }
-
-    for (const auto& e : dfa[s].ends) {
-      for (const auto& v : e.second) {
-        // cap.N.endvar <- i
-        // ...
-        evalChar =
-          let("_", assign(proj(var("cap", rootLA), str::from(e.first) + "_end_" + v, rootLA), var("i", rootLA), rootLA),
-            evalChar,
-            rootLA
-          );
-      }
-    }
-
     // do all of this when in this state
     bs.push_back(Switch::Binding(PrimitivePtr(new Int(static_cast<int>(s), rootLA)), evalChar));
   }
 
   ExprPtr fndef =
-    fn(str::strings("cap", "cs", "i", "e", "s"),
+    fn(str::strings("cs", "i", "e", "s"),
       let("n", fncall(var("ladd", rootLA), list(var("i", rootLA), constant(static_cast<long>(1), rootLA)), rootLA),
       let("elem", assume(var("element", rootLA), qarrElemTy, rootLA),
         switchE(
@@ -1356,15 +1226,15 @@ void makeExprDFAFunc(cc* c, const std::string& fname, const MonoTypePtr& capture
 
   // nothing between here and the compiler measures this function: it is not
   // what the parser returns, and no grammar action is handed it. Everything
-  // that handles it recurs through its levels all the same (the markers of a
-  // state are a 'let' each, around the state's range tests), so it is held to
-  // the depth any expression is, before it is defined
+  // that handles it recurs through its levels all the same (the range tests of
+  // a state are one inside the other), so it is held to the depth any
+  // expression is, before it is defined
   const size_t depth = nestingDepth(fndef);
   if (depth > maxExprNestingDepth) {
     throw std::runtime_error("regex is too complex to compile (the expression its DFA is compiled as nests " + str::from(depth) + " levels deep, past the limit of " + str::from(maxExprNestingDepth) + ")");
   }
 
-  c->define(fname, assume(fndef, qualtype(qarrT->constraints(), functy(list(captureTy, arrT, primty("long"), primty("long"), primty("int")), primty("int"))), rootLA));
+  c->define(fname, assume(fndef, qualtype(qarrT->constraints(), functy(list(arrT, primty("long"), primty("long"), primty("int")), primty("int"))), rootLA));
 }
 
 using CRange = std::pair<char, char>;
@@ -1393,7 +1263,7 @@ array<DFAStateRep>* makeDFARep(cc* c, const DFA& dfa) {
   return result;
 }
 
-void makeInterpDFAFunc(cc* c, const std::string& fname, const MonoTypePtr& captureTy, const DFA& dfa, const LexicalAnnotation& rootLA) {
+void makeInterpDFAFunc(cc* c, const std::string& fname, const DFA& dfa, const LexicalAnnotation& rootLA) {
   MonoTypePtr arrT = freshTypeVar();
   QualTypePtr qarrElemTy = qualtype(list(std::make_shared<Constraint>("Array", list(arrT, primty("char")))), functy(list(arrT, primty("long")), primty("char")));
   QualTypePtr qarrT = qualtype(list(std::make_shared<Constraint>("Array", list(arrT, primty("char")))), arrT);
@@ -1402,12 +1272,12 @@ void makeInterpDFAFunc(cc* c, const std::string& fname, const MonoTypePtr& captu
   c->bind(regexDFADef, makeDFARep(c, dfa));
 
   ExprPtr fndef =
-    fn(str::strings("cap", "cs", "i", "e", "s"),
+    fn(str::strings("cs", "i", "e", "s"),
       fncall(var("runRegexDFA", rootLA), list(var("cs", rootLA), var("i", rootLA), var("e", rootLA), var("s", rootLA), var(regexDFADef, rootLA)), rootLA),
       rootLA
     );
 
-  c->define(fname, assume(fndef, qualtype(qarrT->constraints(), functy(list(captureTy, arrT, primty("long"), primty("long"), primty("int")), primty("int"))), rootLA));
+  c->define(fname, assume(fndef, qualtype(qarrT->constraints(), functy(list(arrT, primty("long"), primty("long"), primty("int")), primty("int"))), rootLA));
 }
 
 // how many range tests the expression form of a DFA would spell out
@@ -1425,147 +1295,28 @@ static size_t dfaTransitions(const DFA& dfa) {
 // about 270us per state and 50-100us per transition, so a DFA of a few
 // thousand states and a few tens of thousands of transitions is seconds of
 // compile time for one regex literal. The interpreter (makeInterpDFAFunc) is
-// free of that, since its table is built directly, but it knows nothing of
-// the markers that record where a capture begins and ends -- so a regex with
-// capture groups used to take the expression form at any size, and was
-// bounded only by the DFA state cap. OSS-Fuzz 557846266 is a 709 byte
-// captured regex that determinizes to 4,906 states and 38,354 transitions:
-// 4-6s of type inference in an optimized build, and past the fuzzer's
-// minute under ASan.
+// free of that, since its table is built directly. OSS-Fuzz 557846266 is a
+// 709 byte regex that determinizes to 4,906 states and 38,354 transitions:
+// 4-6s of type inference in an optimized build, and past the fuzzer's minute
+// under ASan.
 //
 // Both figures are budgeted, because the DFA state cap alone does not bound
 // the expression: a state can carry up to 256 disjoint byte ranges, and a
 // 257-state DFA with 63 per state (16,191 transitions) took longer to type
-// than one with 2,049 states and three each. Past either budget a regex
-// without captures is interpreted, as it was past the state cap before, and
-// one with captures is rejected. The bounds are cc settings, so a caller that
-// wants a larger captured regex compiled, and will wait for it, can raise
-// them.
+// than one with 2,049 states and three each. Past either budget a regex is
+// interpreted. The bounds are cc settings, so a caller that wants a larger
+// regex compiled, and will wait for it, can raise them.
 //
-// States and transitions are not all of the expression, though. Each marker
-// in a state -- a capture group that begins or ends there -- is an assignment
-// to a field of the capture record, written as a 'let' around the rest of the
-// state, and neither budget counted them: 300 empty groups are a DFA of 4
-// states and 3 transitions whose first state is 600 nested lets, and since
-// the regexes of a match column share one function, forty rows of them are
-// 24,000 (ANT-2026-SEQXAB8P: minutes to type from 2.6KB of text, and from
-// 104KB the stack ran out in the compiler, which nothing had measured the
-// function for). What the markers cost to type was measured on an arm64
-// release build over DFAs of 4 to 944 states, with up to 3,836 markers and
-// 3,200 fields, as the time cc::define took. It came to two terms, beside
-// the ~270us a state and ~30us a transition that such a DFA costs there
-// without them:
-//
-//   * ~6us for each pair of markers in one state, that is for the square of
-//     each state's count, summed (every 'let' is a scope that the constraints
-//     of those inside it are carried through): 300 markers in one state took
-//     0.52s, 480 took 1.4s, and 3,836 spread 60 to a state took 1.2s;
-//   * ~0.2us for each field of the capture record times each other field
-//     and each transition (every field is a constraint on the record, and
-//     costs in proportion to the expression): 1,600 fields took 0.5s beyond
-//     the first term, 3,200 took 1.6s, and 80 fields in front of 1,365 more
-//     transitions took 18ms more.
-//
-// So the markers are charged to the transition budget, as the transitions
-// they cost as much as: one for each captureNestingPerTransition pairs of
-// markers in a state, and one for each captureFieldsPerTransition of fields x
-// (fields + transitions). Those rates are about a fifth of what was measured
-// (a transition's worth of time is ~5 of the first and ~150 of the second),
-// deliberately. At the measured rates a table that is inside the state budget
-// would be refused for its fields alone -- 30 rows of 30 one-character groups
-// are 935 states, 934 transitions and 1,800 fields, and type in a second --
-// and at these it is charged 5,062. Where markers pile up in the states that
-// the rows of a table share, because all of them begin with the same groups,
-// 60 rows of four such groups are charged 1,420. What the default budget of
-// 10,000 then stops at is about 250,000 pairs or 10 million field products,
-// one to three seconds: 500 markers in one state, about 175 groups of the
-// form '(?<x>.*)' in a row (170 compile in about three seconds, 176 are
-// refused), or 3,100 fields. A regex without capture groups
-// has no markers and is charged nothing; where its DFA goes is decided
-// exactly as before.
-//
-// Against what programs do: the one captured regex that booting `hi` compiles
-// is charged nothing (8 markers), and the costliest that the test suite
-// made before this was charged 37 (129 markers, one to a state, in a DFA
-// built to be wide, which is refused for its transitions).
-//
-// However the budget is set, no state may hold as many markers as an
-// expression may nest levels: that is refused before the lets are made (they
-// are taken apart recursively as well), and makeExprDFAFunc measures the
-// finished function, range tests and all, before it defines it.
-static const size_t captureNestingPerTransition = 25;
-static const size_t captureFieldsPerTransition  = 1000;
-
-static size_t satMul(size_t a, size_t b) {
-  return (b != 0 && a > std::numeric_limits<size_t>::max() / b) ? std::numeric_limits<size_t>::max() : (a * b);
-}
-
-struct DFAMarkers {
-  size_t count       = 0; // markers in all states
-  size_t mostAtOnce  = 0; // the most in any one state
-  size_t nestingWork = 0; // the sum over states of the square of the markers in each
-};
-
-static size_t markerCount(const srcmarkers& ms) {
-  size_t n = 0;
-  for (const auto& m : ms) {
-    n += m.second.size();
-  }
-  return n;
-}
-
-static DFAMarkers dfaMarkers(const DFA& dfa) {
-  DFAMarkers r;
-  for (const auto& s : dfa) {
-    const size_t k = markerCount(s.begins) + markerCount(s.ends);
-    r.count       = expandedSizeF::satAdd(r.count, k);
-    r.mostAtOnce  = std::max(r.mostAtOnce, k);
-    r.nestingWork = expandedSizeF::satAdd(r.nestingWork, satMul(k, k));
-  }
-  return r;
-}
-
-// what the capture markers of a DFA add to its expression, in transitions
-static size_t captureTransitions(const DFAMarkers& markers, const MonoTypePtr& captureTy, size_t transitions) {
-  const Record* cr     = is<Record>(captureTy);
-  const size_t  fields = (cr != nullptr) ? cr->members().size() : 0;
-
-  return expandedSizeF::satAdd(
-    markers.nestingWork / captureNestingPerTransition,
-    satMul(fields, expandedSizeF::satAdd(fields, transitions)) / captureFieldsPerTransition
-  );
-}
-
-void makeDFAFunc(cc* c, const std::string& fname, const MonoTypePtr& captureTy, const DFA& dfa, const LexicalAnnotation& rootLA) {
-  const size_t maxStates      = c->regexMaxExprDFASize();
-  const size_t maxTransitions = c->regexMaxExprDFATransitions();
-
-  // the transitions are counted once, and only where the count decides
-  // something (a DFA under the state cap) or is reported (one with captures)
-  const bool   underStates = dfa.size() < maxStates;
-  const size_t transitions = (underStates || !isUnit(captureTy)) ? dfaTransitions(dfa) : 0;
-
-  // and the markers only for a regex that has capture groups
-  const DFAMarkers markers  = isUnit(captureTy) ? DFAMarkers() : dfaMarkers(dfa);
-  const size_t     captures = captureTransitions(markers, captureTy, transitions);
-
-  if (markers.mostAtOnce >= maxExprNestingDepth) {
-    throw std::runtime_error(
-      "regex is too complex to compile (" + str::from(markers.mostAtOnce) + " of its capture groups begin or end at one position, "
-      "which is as many nested levels in the expression it is compiled as, past the limit of " + str::from(maxExprNestingDepth) + ")"
-    );
-  } else if (underStates && expandedSizeF::satAdd(transitions, captures) < maxTransitions) {
-    makeExprDFAFunc(c, fname, captureTy, dfa, rootLA);
-  } else if (isUnit(captureTy)) {
-    makeInterpDFAFunc(c, fname, captureTy, dfa, rootLA);
+// Capture groups make no difference to any of this. They used to: the
+// function recorded where each group began and ended as it went, in every
+// state a group could be in, which an interpreted table could not do (so a
+// captured regex past these budgets was refused) and which was wrong besides
+// (see CaptureProgram). The function now only says which regexes matched.
+void makeDFAFunc(cc* c, const std::string& fname, const DFA& dfa, const LexicalAnnotation& rootLA) {
+  if (dfa.size() < c->regexMaxExprDFASize() && dfaTransitions(dfa) < c->regexMaxExprDFATransitions()) {
+    makeExprDFAFunc(c, fname, dfa, rootLA);
   } else {
-    throw std::runtime_error(
-      "regex is too complex to compile (its capture groups require it to be compiled as an expression, "
-      "but its DFA has " + str::from(dfa.size()) + " states and " + str::from(transitions) + " transitions, "
-      "and " + str::from(markers.count) + " capture markers that cost as much as " + str::from(captures) + " more, "
-      "past the " + str::from(maxStates) + " states or " + str::from(maxTransitions) + " transitions "
-      "an expression may hold)"
-    );
+    makeInterpDFAFunc(c, fname, dfa, rootLA);
   }
 }
 
@@ -1632,7 +1383,7 @@ private:
 };
 
 // everything about a state that merging can never change
-using Observation = std::tuple<result, srcmarkers, srcmarkers>;
+using Observation = result;
 
 void appendKey(std::string* k, uint64_t x) {
   for (size_t b = 0; b < sizeof(x); ++b) {
@@ -1657,14 +1408,14 @@ std::string stateKey(size_t obs, const dtransitions::Mapping& ts, StatePartition
 EqStates findEquivStates(const DFA& dfa) {
   StatePartition p(dfa.size());
 
-  // acceptance and capture marking are fixed for the life of a state, so reduce
-  // them to a single comparable number once rather than per pass
+  // acceptance is fixed for the life of a state, so reduce it to a single
+  // comparable number once rather than per pass
   std::map<Observation, size_t> obsIdx;
   std::vector<size_t> obs(dfa.size());
   std::vector<dtransitions::Mapping> mappings(dfa.size());
   for (size_t s = 0; s < dfa.size(); ++s) {
     size_t nid = obsIdx.size();
-    obs[s]      = obsIdx.insert(std::make_pair(Observation(dfa[s].acc, dfa[s].begins, dfa[s].ends), nid)).first->second;
+    obs[s]      = obsIdx.insert(std::make_pair(Observation(dfa[s].acc), nid)).first->second;
     mappings[s] = dfa[s].chars.mapping();
   }
 
@@ -1752,30 +1503,431 @@ DFA removeEquivStates(const DFA& dfa, const EqStates& eqs) {
 }
 
 /**************************
- * make an expression to allocate capture group data for a set of regular expressions
+ * find where the capture groups of a regex begin and end
  **************************/
-MonoTypePtr regexCaptureBufferType(const Regexes& regexes) {
-  Record::Members ms;
-  for (size_t r = 0; r < regexes.size(); ++r) {
-    for (const auto& b : bindingNames(regexes[r])) {
-      ms.push_back(Record::Member(str::from(r) + "_begin_" + b, primty("long")));
-      ms.push_back(Record::Member(str::from(r) + "_end_"   + b, primty("long")));
+// The function above says which regexes a string matches. It used to say where
+// their groups were as well: each state of the DFA wrote the position it was
+// entered at into every group that could begin or end in one of the NFA states
+// collapsed into it. A DFA state does not know which of those NFA states the
+// match is going to come through, so the last write won whether or not it was
+// on the path that matched. 'f(?<os>o*)obar' bound "oo" from "foobar" -- the
+// second 'o' might still have been one of the group's, and nothing took the
+// write back when it turned out to be the one after it -- and
+// '(?<p>.*)_(?<m>CDF|SWP)_PS_.*' bound "_SP_" from a string with neither of
+// those in it (#367, #141).
+//
+// Where groups are is a property of one path through one regex, so it is found
+// from that regex once the string is known to match it, in two passes:
+//
+//   * backward over the string, a DFA of the regex reversed says, at each
+//     position, which of the regex's character tests can be taken there and
+//     still reach the end of the regex at the end of the string
+//     (regexCaptureTrace in the prelude, which records the state at each
+//     position);
+//   * forward, the regex is walked as a backtracking matcher would walk it --
+//     the left side of an alternative before the right, another turn of a loop
+//     before leaving it -- except that it never has to go back over a
+//     character: of the tests it can reach without consuming one, in the order
+//     it would have tried them, it takes the first that the backward pass says
+//     leads to a match, and writes the positions of the groups it went through
+//     on the way (regexCaptureSpans in funcdefs.C).
+//
+// That is the path a backtracking matcher settles on, so a group binds what it
+// would in one: 'f(?<os>o*)obar' binds "o". Both passes are linear in the
+// string, and the walk is linear in the regex for each character of it.
+//
+// What the walk follows is a program (CaptureProgram): the regex as tests and
+// branches, numbered so that 0 is the end of the regex. It is laid out in one
+// array of ints with the reversed DFA beside it (see CaptureTableHeader in
+// regex.H), bound in the compiler for the two functions to read. (A regex
+// whose reversed DFA would be too large does without one: see
+// makeCaptureTable.)
+struct CaptureInstr {
+  int     op = CaptureMatch;
+  int     a  = -1;       // CaptureChar: the next instruction; CaptureSplit: the preferred branch; CaptureSave: the slot
+  int     b  = -1;       // CaptureSplit: the other branch; CaptureSave: the next instruction
+  rchar_t lo = 0;        // CaptureChar: the range of characters tested
+  rchar_t hi = 0;
+};
+using CaptureProgram = std::vector<CaptureInstr>;
+
+// the program for a regex, read from its end: each term is laid out knowing
+// where to go once it has matched, and says where it starts
+struct captureCodeF : public switchRegex<int> {
+  CaptureProgram*                   code;
+  int                               next;
+  const std::map<std::string, int>* slots;
+
+  captureCodeF(CaptureProgram* code, int next, const std::map<std::string, int>* slots) : code(code), next(next), slots(slots) { }
+
+  int emit(int op, int a, int b, rchar_t lo = 0, rchar_t hi = 0) const {
+    CaptureInstr i;
+    i.op = op;
+    i.a  = a;
+    i.b  = b;
+    i.lo = lo;
+    i.hi = hi;
+    this->code->push_back(i);
+    return static_cast<int>(this->code->size() - 1);
+  }
+  int before(const RegexPtr& p, int k) const { return switchOf(p, captureCodeF(this->code, k, this->slots)); }
+
+  int with(const REps*) const override {
+    return this->next;
+  }
+  int with(const RCharRange* x) const override {
+    return emit(CaptureChar, this->next, -1, x->b, x->e);
+  }
+  int with(const RStar* x) const override {
+    // another turn of the loop is preferred to leaving it
+    int loop = emit(CaptureSplit, -1, this->next);
+    int body = before(x->v, loop);
+    (*this->code)[loop].a = body;
+    return loop;
+  }
+  int with(const REither* x) const override {
+    int lhs = before(x->lhs, this->next);
+    int rhs = before(x->rhs, this->next);
+    return emit(CaptureSplit, lhs, rhs);
+  }
+  int with(const RSeq* x) const override {
+    return before(x->lhs, before(x->rhs, this->next));
+  }
+  int with(const RBind* x) const override {
+    int slot  = this->slots->find(x->var)->second;
+    int end   = emit(CaptureSave, slot + 1, this->next);
+    int begin = before(x->def, end);
+    return emit(CaptureSave, slot, begin);
+  }
+};
+
+// what making capture tables may cost, for all the regexes of one column
+// together: the determinization steps one DFA may take and the states one may
+// have, for the reversed DFAs; and for the regexes that do without one (see
+// makeCaptureTable), as many steps again and a bound on what their tables hold
+struct CaptureDFATooLarge { };
+
+static const size_t maxCaptureSimulationInts = 4000000;
+
+struct CaptureBudget {
+  size_t steps    = 0;
+  size_t states   = 0;
+  size_t simSteps = 0;
+  size_t simInts  = 0;
+
+  bool dfaSpent(const cc* c) const {
+    return this->steps > maxDisambiguationSteps || this->states > c->regexMaxDFAStates();
+  }
+  void step(size_t n) {
+    this->steps = expandedSizeF::satAdd(this->steps, n);
+    if (this->steps > maxDisambiguationSteps) {
+      throw CaptureDFATooLarge();
     }
   }
-  return ms.empty() ? primty("unit") : MonoTypePtr(Record::make(ms));
+  void state(const cc* c) {
+    if (++this->states > c->regexMaxDFAStates()) {
+      throw CaptureDFATooLarge();
+    }
+  }
+  void simStep(size_t n) {
+    this->simSteps = expandedSizeF::satAdd(this->simSteps, n);
+    if (this->simSteps > maxDisambiguationSteps) {
+      throw std::runtime_error("regex is too complex to compile (finding its capture groups needs more than " + str::from(maxDisambiguationSteps) + " steps to prepare for)");
+    }
+  }
+  void simTable(size_t ints) {
+    this->simInts = expandedSizeF::satAdd(this->simInts, ints);
+    if (this->simInts > maxCaptureSimulationInts) {
+      throw std::runtime_error("regex is too complex to compile (finding its capture groups needs tables of more than " + str::from(maxCaptureSimulationInts) + " entries)");
+    }
+  }
+};
+
+// the instructions that can reach one of 'seeds' without consuming a character
+// (and those themselves), in order
+static std::vector<int> captureReaching(const std::vector<std::vector<int>>& epsPreds, const std::vector<int>& seeds, std::vector<bool>* in) {
+  std::vector<int> r;
+  for (int s : seeds) {
+    if (!(*in)[s]) {
+      (*in)[s] = true;
+      r.push_back(s);
+    }
+  }
+  for (size_t k = 0; k < r.size(); ++k) {
+    for (int p : epsPreds[r[k]]) {
+      if (!(*in)[p]) {
+        (*in)[p] = true;
+        r.push_back(p);
+      }
+    }
+  }
+  for (int s : r) {
+    (*in)[s] = false;
+  }
+  std::sort(r.begin(), r.end());
+  return r;
 }
 
-ExprPtr makeRegexCaptureBuffer(const Regexes& regexes, const LexicalAnnotation& rootLA) {
-  return
-    assume(
-      fncall(
-        var("newPrimZ", rootLA),
-        list(mktunit(rootLA)),
-        rootLA
-      ),
-      regexCaptureBufferType(regexes),
-      rootLA
-    );
+// the DFA of a regex reversed: a state is the set of instructions that the
+// rest of the string can be matched from, and reading the character before
+// goes to the set that can be matched from there
+struct CaptureRState {
+  std::vector<int> live;  // the character tests of the set
+  std::vector<int> trans; // (lo, hi, next state) for each range of characters that leads anywhere
+};
+using CaptureRStates = std::vector<CaptureRState>;
+
+static CaptureRStates makeCaptureDFA(const cc* c, const CaptureProgram& code, const std::vector<std::vector<int>>& epsPreds, const std::vector<std::vector<int>>& charPreds, CaptureBudget* budget) {
+  CaptureRStates                  rstates;
+  std::map<std::vector<int>, int> stateOf;
+  std::vector<std::vector<int>>   pending;
+  std::vector<bool>               in(code.size(), false);
+
+  auto stateFor = [&](const std::vector<int>& seeds) -> int {
+    std::vector<int> set = captureReaching(epsPreds, seeds, &in);
+    budget->step(set.size());
+
+    auto had = stateOf.find(set);
+    if (had != stateOf.end()) {
+      return had->second;
+    }
+    budget->state(c);
+    budget->step(set.size());
+
+    const int id = static_cast<int>(rstates.size());
+    rstates.push_back(CaptureRState());
+    for (int pc : set) {
+      if (code[pc].op == CaptureChar) {
+        rstates.back().live.push_back(pc);
+      }
+    }
+    stateOf[set] = id;
+    pending.push_back(set);
+    return id;
+  };
+
+  stateFor(std::vector<int>(1, 0));
+  for (size_t done = 0; done < pending.size(); ++done) {
+    // (copied: making a state grows the list this one is in)
+    const std::vector<int> set = pending[done];
+
+    // the tests that lead into this set, and where the ranges they test begin and end
+    std::vector<int> tests;
+    std::set<int>    cuts;
+    for (int pc : set) {
+      for (int t : charPreds[pc]) {
+        tests.push_back(t);
+        cuts.insert(code[t].lo);
+        cuts.insert(static_cast<int>(code[t].hi) + 1);
+      }
+    }
+    budget->step(expandedSizeF::satAdd(set.size(), satMul(tests.size(), cuts.size())));
+
+    std::vector<int> trans;
+    for (auto cut = cuts.begin(); cut != cuts.end(); ++cut) {
+      auto ncut = cut;
+      ++ncut;
+      if (ncut == cuts.end()) {
+        break;
+      }
+      const int lo = *cut;
+      const int hi = *ncut - 1;
+
+      std::vector<int> seeds;
+      for (int t : tests) {
+        if (code[t].lo <= lo && hi <= code[t].hi) {
+          seeds.push_back(t);
+        }
+      }
+      if (seeds.empty()) {
+        continue;
+      }
+
+      const int    to = stateFor(seeds);
+      const size_t n  = trans.size();
+      if (n >= 3 && trans[n - 1] == to && trans[n - 2] + 1 == lo) {
+        trans[n - 2] = hi;
+      } else {
+        trans.push_back(lo);
+        trans.push_back(hi);
+        trans.push_back(to);
+      }
+    }
+    budget->step(trans.size());
+    rstates[done].trans = trans;
+  }
+  return rstates;
+}
+
+// lay out the capture tables of one regex (see CaptureTableHeader).
+//
+// The reversed DFA can be large where the regex's own is small: a field of a
+// fixed width before a delimiter, '(?<a>.............),(?<b>.*)', is a state
+// for each character read forward, and read backward a state for each set of
+// places the ',' might have been -- 2^14 of them. Such a regex is not refused
+// for that. Past what the column's regexes may spend on these DFAs between
+// them, a regex gets tables to do the backward pass without one instead: for
+// each character test, the tests that can come right before it, as a set, and
+// for each byte the tests that take it, so that the set of tests that lead to
+// a match is kept for each position as bits (regexCaptureSpansOf). That costs
+// the string's length times the tests alive at once, rather than the string's
+// length, which is why it is not what every regex gets.
+static std::vector<int> makeCaptureTable(const cc* c, const RegexPtr& rgx, const str::seq& names, CaptureBudget* budget) {
+  // the program, with the end of the regex first
+  std::map<std::string, int> slots;
+  for (size_t i = 0; i < names.size(); ++i) {
+    slots[names[i]] = static_cast<int>(2 * i);
+  }
+
+  CaptureProgram code;
+  code.push_back(CaptureInstr());
+  const int entry = switchOf(rgx, captureCodeF(&code, 0, &slots));
+
+  // its edges, backward
+  std::vector<std::vector<int>> epsPreds(code.size());
+  std::vector<std::vector<int>> charPreds(code.size());
+  std::vector<int>              chars;
+  for (size_t pc = 0; pc < code.size(); ++pc) {
+    const CaptureInstr& i = code[pc];
+    switch (i.op) {
+    case CaptureChar:
+      charPreds[i.a].push_back(static_cast<int>(pc));
+      chars.push_back(static_cast<int>(pc));
+      break;
+    case CaptureSplit:
+      epsPreds[i.a].push_back(static_cast<int>(pc));
+      epsPreds[i.b].push_back(static_cast<int>(pc));
+      break;
+    case CaptureSave:
+      epsPreds[i.b].push_back(static_cast<int>(pc));
+      break;
+    default:
+      break;
+    }
+  }
+
+  // the reversed DFA, if the column can still afford one. (What an attempt
+  // took stays spent if it fails, so that a column of such regexes makes one
+  // attempt's worth of them; the states it made are not kept, so not counted.)
+  CaptureRStates rstates;
+  bool           simulated = budget->dfaSpent(c);
+  if (!simulated) {
+    const size_t statesBefore = budget->states;
+    try {
+      budget->step(code.size());
+      rstates = makeCaptureDFA(c, code, epsPreds, charPreds, budget);
+    } catch (CaptureDFATooLarge&) {
+      budget->states = statesBefore;
+      rstates.clear();
+      simulated = true;
+    }
+  }
+
+  // all of it in one array
+  std::vector<int> t(CaptureTableHeaderSize, 0);
+  t[CaptureTableEntry]     = entry;
+  t[CaptureTableSlots]     = static_cast<int>(2 * names.size());
+  t[CaptureTableInstrs]    = static_cast<int>(code.size());
+  t[CaptureTableSimulated] = simulated ? 1 : 0;
+  t[CaptureTableChars]     = static_cast<int>(chars.size());
+
+  t[CaptureTableProgram] = static_cast<int>(t.size());
+  for (const auto& i : code) {
+    t.push_back(i.op);
+    t.push_back(i.a);
+    t.push_back(i.b);
+  }
+
+  if (!simulated) {
+    // (offsets are from the start of what they index, and there is one more of
+    // them than there are states, so that each state's entries end where the
+    // next one's begin)
+    t[CaptureTableTransOffsets] = static_cast<int>(t.size());
+    int off = 0;
+    for (const auto& rs : rstates) {
+      t.push_back(off);
+      off += static_cast<int>(rs.trans.size());
+    }
+    t.push_back(off);
+
+    t[CaptureTableTrans] = static_cast<int>(t.size());
+    for (const auto& rs : rstates) {
+      t.insert(t.end(), rs.trans.begin(), rs.trans.end());
+    }
+
+    t[CaptureTableLiveOffsets] = static_cast<int>(t.size());
+    off = 0;
+    for (const auto& rs : rstates) {
+      t.push_back(off);
+      off += static_cast<int>(rs.live.size());
+    }
+    t.push_back(off);
+
+    t[CaptureTableLive] = static_cast<int>(t.size());
+    for (const auto& rs : rstates) {
+      t.insert(t.end(), rs.live.begin(), rs.live.end());
+    }
+  } else {
+    // the character tests are numbered, and a set of them is a bit for each,
+    // 32 to an int
+    const size_t k     = chars.size();
+    const size_t words = (k + 31) / 32;
+    budget->simTable(expandedSizeF::satAdd(code.size(), satMul(words, k + 1 + 256)));
+    budget->simStep(satMul(k + 1, code.size()));
+
+    std::vector<int> charIndex(code.size(), -1);
+    for (size_t i = 0; i < k; ++i) {
+      charIndex[chars[i]] = static_cast<int>(i);
+    }
+    auto setBit = [words](std::vector<int>* out, size_t row, size_t bit) {
+      uint32_t w = static_cast<uint32_t>((*out)[(row * words) + (bit / 32)]);
+      w |= (static_cast<uint32_t>(1) << (bit % 32));
+      (*out)[(row * words) + (bit / 32)] = static_cast<int>(w);
+    };
+
+    t[CaptureTableCharIndex] = static_cast<int>(t.size());
+    t.insert(t.end(), charIndex.begin(), charIndex.end());
+
+    // for each test, and last for the end of the regex: the tests that can be
+    // taken right before it
+    std::vector<int>  preds((k + 1) * words, 0);
+    std::vector<bool> in(code.size(), false);
+    for (size_t i = 0; i <= k; ++i) {
+      const int to = (i < k) ? chars[i] : 0;
+      for (int pc : captureReaching(epsPreds, std::vector<int>(1, to), &in)) {
+        for (int before : charPreds[pc]) {
+          setBit(&preds, i, static_cast<size_t>(charIndex[before]));
+        }
+      }
+    }
+    t[CaptureTablePreds] = static_cast<int>(t.size());
+    t.insert(t.end(), preds.begin(), preds.end());
+
+    // for each byte, the tests that take it
+    std::vector<int> bytes(256 * words, 0);
+    for (size_t i = 0; i < k; ++i) {
+      for (size_t b = code[chars[i]].lo; b <= code[chars[i]].hi; ++b) {
+        setBit(&bytes, b, i);
+      }
+    }
+    t[CaptureTableByteSets] = static_cast<int>(t.size());
+    t.insert(t.end(), bytes.begin(), bytes.end());
+  }
+  return t;
+}
+
+// make the capture tables of a regex and bind them in the compiler
+static CaptureTable bindCaptureTable(cc* c, const RegexPtr& rgx, const str::seq& names, CaptureBudget* budget) {
+  const std::vector<int> t = makeCaptureTable(c, rgx, names, budget);
+
+  array<int>* bound = c->makeArray<int>(t.size());
+  std::copy(t.begin(), t.end(), bound->data);
+
+  CaptureTable r;
+  r.name      = ".regexCaptures." + freshName();
+  r.simulated = t[CaptureTableSimulated] != 0;
+  c->bind(r.name, bound);
+  return r;
 }
 
 /**************************
@@ -1843,7 +1995,7 @@ CRegexes makeRegexFn(cc* c, const Regexes& regexes, const LexicalAnnotation& roo
   CRegexes result;
 
   // reject a regex whose tree is too large before anything walks it: every pass
-  // below (the capture buffer's bindingNames, the cache key, the NFA build) is
+  // below (the capture groups' bindingNames, the cache key, the NFA build) is
   // linear in the unshared tree size, which a quantified group can blow up far
   // past the term count. Checked here, once, ahead of the first of those walks.
   for (const auto& r : regexes) {
@@ -1851,22 +2003,21 @@ CRegexes makeRegexFn(cc* c, const Regexes& regexes, const LexicalAnnotation& roo
   }
 
   // save capturing-group settings
-  result.captureBuffer = makeRegexCaptureBuffer(regexes, rootLA);
   for (size_t i = 0; i < regexes.size(); ++i) {
     result.captureVarsAt[i] = bindingNames(regexes[i]);
   }
 
   // if these regexes have been compiled into this compiler before, the
-  // function and the result mapping made then serve now: the function is
-  // pure in its input and the mapping is a property of the regexes, so
-  // neither depends on where the match that uses them is. (The capture
-  // buffer expression above is remade with this match's annotation, and the
-  // binding names recomputed, because they are cheap and carry a location.)
+  // function, the result mapping and the capture tables made then serve now:
+  // the function is pure in its input and the rest are properties of the
+  // regexes, so none of it depends on where the match that uses them is.
+  // (The binding names are recomputed because they are cheap.)
   const std::string key = regexFnKey(regexes);
   auto cached = c->regexFnCache.find(key);
   if (cached != c->regexFnCache.end()) {
-    result.fname   = cached->second.fname;
-    result.rstates = cached->second.rstates;
+    result.fname          = cached->second.fname;
+    result.rstates        = cached->second.rstates;
+    result.captureTableAt = cached->second.captureTableAt;
     return result;
   }
 
@@ -1891,36 +2042,99 @@ CRegexes makeRegexFn(cc* c, const Regexes& regexes, const LexicalAnnotation& roo
 
   // translate this DFA to a function
   std::string fname = ".regex." + freshName();
-  makeDFAFunc(c, fname, regexCaptureBufferType(regexes), dfa, rootLA);
+  makeDFAFunc(c, fname, dfa, rootLA);
 
   // and that's the function that the outer match logic should use
   result.fname = fname;
 
-  // remember the function and the result mapping for the next match on these
-  // regexes; not the capture buffer expression, which carries this match's
-  // source location and would pin it for the life of the compiler
+  // the regexes that capture anything each get the tables their groups are
+  // found with
+  CaptureBudget captureBudget;
+  for (size_t i = 0; i < regexes.size(); ++i) {
+    const str::seq& names = result.captureVarsAt[i];
+    if (!names.empty()) {
+      result.captureTableAt[i] = bindCaptureTable(c, regexes[i], names, &captureBudget);
+    }
+  }
+
+  // remember all of that for the next match on these regexes
   CRegexes& kept = c->regexFnCache[key];
-  kept.fname   = result.fname;
-  kept.rstates = result.rstates;
+  kept.fname          = result.fname;
+  kept.rstates        = result.rstates;
+  kept.captureTableAt = result.captureTableAt;
   return result;
 }
 
 /**************************
- * produce code to load capture vars out of a buffer for a given source regex
+ * produce code to find the capture groups of a regex in a string that matched it, and load each into a variable
  **************************/
-CVarDefs unpackCaptureVars(const std::string& strVar, const std::string& bufferVar, const CRegexes& crgxs, size_t regex, const LexicalAnnotation& rootLA, const std::string& varPrefix) {
+CVarDefs unpackCaptureVars(const std::string& strVar, const std::string& arrayVar, const std::string& spansVar, const CRegexes& crgxs, size_t regex, const LexicalAnnotation& rootLA, const std::string& varPrefix) {
   CVarDefs result;
   auto cvars = crgxs.captureVarsAt.find(regex);
-  if (cvars == crgxs.captureVarsAt.end()) return result;
+  auto table = crgxs.captureTableAt.find(regex);
+  if (cvars == crgxs.captureVarsAt.end() || cvars->second.empty() || table == crgxs.captureTableAt.end()) return result;
 
-  for (const auto& vn : cvars->second) {
+  ExprPtr tbl = var(table->second.name, rootLA);
+  ExprPtr len = fncall(var("size", rootLA), list(var(arrayVar, rootLA)), rootLA);
+
+  if (table->second.simulated) {
+    // SPANS = regexCaptureSpansOf(T, regexCaptureChars(cs, 0, size(cs), newArray(size(cs))))
+    result.push_back(CVarDef(spansVar,
+      fncall(
+        var("regexCaptureSpansOf", rootLA),
+        list(
+          tbl,
+          fncall(
+            var("regexCaptureChars", rootLA),
+            list(
+              var(arrayVar, rootLA),
+              constant(static_cast<long>(0), rootLA),
+              len,
+              assume(fncall(var("newArray", rootLA), list(len), rootLA), arrayty(primty("char")), rootLA)
+            ),
+            rootLA
+          )
+        ),
+        rootLA
+      )
+    ));
+  } else {
+  // SPANS = regexCaptureSpans(T, regexCaptureTrace(cs, size(cs), 0, T, newArray(size(cs)+1)))
+  result.push_back(CVarDef(spansVar,
+    fncall(
+      var("regexCaptureSpans", rootLA),
+      list(
+        tbl,
+        fncall(
+          var("regexCaptureTrace", rootLA),
+          list(
+            var(arrayVar, rootLA),
+            len,
+            constant(static_cast<int>(0), rootLA),
+            tbl,
+            assume(
+              fncall(var("newArray", rootLA), list(fncall(var("ladd", rootLA), list(len, constant(static_cast<long>(1), rootLA)), rootLA)), rootLA),
+              arrayty(primty("int")),
+              rootLA
+            )
+          ),
+          rootLA
+        )
+      ),
+      rootLA
+    )
+  ));
+  }
+
+  for (size_t k = 0; k < cvars->second.size(); ++k) {
+    const std::string& vn = cvars->second[k];
     result.push_back(CVarDef(varPrefix + vn,
       fncall(
         var("slice", rootLA),
         list(
           var(strVar, rootLA),
-          proj(var(bufferVar, rootLA), str::from(regex) + "_begin_" + vn, rootLA),
-          proj(var(bufferVar, rootLA), str::from(regex) + "_end_"   + vn, rootLA)
+          fncall(var("element", rootLA), list(var(spansVar, rootLA), constant(static_cast<long>(2 * k),     rootLA)), rootLA),
+          fncall(var("element", rootLA), list(var(spansVar, rootLA), constant(static_cast<long>(2 * k + 1), rootLA)), rootLA)
         ),
         rootLA
       )

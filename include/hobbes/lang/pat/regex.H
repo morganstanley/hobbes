@@ -49,11 +49,50 @@ using RStates = std::map<size_t, RegexIdxs>;
 
 using CaptureVarsAt = std::map<size_t, str::seq>;
 
+struct CaptureTable {
+  std::string name;              // what the table is bound to
+  bool        simulated = false; // whether it does without a DFA (CaptureTableSimulated)
+};
+using CaptureTableAt = std::map<size_t, CaptureTable>;
+
 struct CRegexes {
-  std::string   fname;         // the low-level function that evaluates a set of regular expressions against an input
-  ExprPtr       captureBuffer; // an expression producing a buffer for recording capture groups
-  CaptureVarsAt captureVarsAt; // capture variable names by regex index
-  RStates       rstates;       // regex result state -> set of input regex ids (to determine which outer match rows to select for a given regex match)
+  std::string    fname;          // the low-level function that evaluates a set of regular expressions against an input
+  CaptureVarsAt  captureVarsAt;  // capture variable names by regex index
+  CaptureTableAt captureTableAt; // for each regex that has capture groups, its capture table (see CaptureTableHeader)
+  RStates        rstates;        // regex result state -> set of input regex ids (to determine which outer match rows to select for a given regex match)
+};
+
+// Where the capture groups of a regex are in a string that matched it is found
+// from a table made for the regex: one array of ints that holds the regex as a
+// program and a DFA of the regex reversed (regex.C says how they are used).
+// It starts with this header; the rest is where the header says it is.
+enum CaptureTableHeader {
+  CaptureTableEntry        = 0, // the instruction the program starts at
+  CaptureTableSlots        = 1, // how many positions the program records: a begin and an end for each group, in the order of the group names
+  CaptureTableInstrs       = 2, // how many instructions the program has
+  CaptureTableProgram      = 3, // where the instructions are: (op, a, b) for each
+  CaptureTableTransOffsets = 4, // where each state's transitions begin among the transitions, and after the last, where they end
+  CaptureTableTrans        = 5, // where the transitions are: (lo, hi, next state) for each range of characters that leads anywhere
+  CaptureTableLiveOffsets  = 6, // where each state's character tests begin among those listed, and after the last, where they end
+  CaptureTableLive         = 7, // where they are listed: the character tests that can be taken at a position the state was recorded for
+
+  // a table may do without the DFA (the four entries above are then 0), and
+  // have these in its place. Sets of character tests are a bit for each test,
+  // 32 to an int, in the order the tests are numbered.
+  CaptureTableSimulated    = 8,  // 1 if it does
+  CaptureTableChars        = 9,  // how many character tests the program has
+  CaptureTableCharIndex    = 10, // where each instruction's number as a character test is (-1 if it is not one)
+  CaptureTablePreds        = 11, // where, for each character test and then for the end of the regex, the set of tests that can be taken right before it is
+  CaptureTableByteSets     = 12, // where, for each byte, the set of tests that take it is
+  CaptureTableHeaderSize   = 13
+};
+
+// the instructions of the program
+enum CaptureOp {
+  CaptureMatch = 0, // the end of the regex
+  CaptureChar  = 1, // test a character and go to a
+  CaptureSplit = 2, // go to a if the match can be finished from there, and to b otherwise
+  CaptureSave  = 3  // record the position in slot a and go to b
 };
 
 CRegexes makeRegexFn(cc*, const Regexes&, const LexicalAnnotation&);
@@ -72,9 +111,10 @@ size_t expandedRegexSize(const RegexPtr&);
 using CVarDef = std::pair<std::string, ExprPtr>;
 using CVarDefs = std::vector<CVarDef>;
 
-// load the capture groups of one regex out of the buffer that a match filled in, each into the
-// variable named by 'varPrefix' and then the group's own name
-CVarDefs unpackCaptureVars(const std::string& strVar, const std::string& bufferVar, const CRegexes&, size_t regex, const LexicalAnnotation&, const std::string& varPrefix = "");
+// find the capture groups of one regex in a string that matched it and load each into the variable
+// named by 'varPrefix' and then the group's own name. 'strVar' is the string, 'arrayVar' the char
+// array it was opened as, and 'spansVar' a variable to hold what was found (defined first).
+CVarDefs unpackCaptureVars(const std::string& strVar, const std::string& arrayVar, const std::string& spansVar, const CRegexes&, size_t regex, const LexicalAnnotation&, const std::string& varPrefix = "");
 
 }
 

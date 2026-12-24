@@ -598,9 +598,8 @@ private:
   // compiled like any other code; past either bound it is handed to an
   // interpreter as a table. The expression form costs compile time in
   // proportion to its size, and both figures bound it since a DFA can be wide
-  // (many transitions per state) as easily as it can be long. A regex with
-  // capture groups has no interpreter to fall back on, so past either bound
-  // it is rejected instead
+  // (many transitions per state) as easily as it can be long. (Capture groups
+  // make no difference: where they are is found apart from the DFA.)
   size_t maxExprDFASize = {1000};
   size_t maxExprDFATransitions = {10000};
   // a regex's DFA can be exponentially larger than the regex, so refuse to

@@ -123,6 +123,48 @@ runRegexDFA cs i e s dfa =
         (-1)
 {-# UNSAFE runRegexDFA #-}
 
+// where the capture groups of a regex are, in a string that matched it:
+// the first of two passes, backward over the string through a DFA of the regex
+// reversed, recording the state at each position (tr[i] is the state that the
+// string from i on leaves it in, and -1 where no match can be finished). The
+// table 't' holds the DFA and says where in itself (see CaptureTableHeader in
+// lang/pat/regex.H); regexCaptureSpans makes the second pass.
+regexCaptureNext :: (int, [int], long, long) -> int
+regexCaptureNext c t k ke =
+  if (k == ke) then
+    (-1)
+  else if (t[k] <= c and c <= t[k+1L]) then
+    t[k+2L]
+  else
+    regexCaptureNext(c, t, k+3L, ke)
+{-# UNSAFE regexCaptureNext #-}
+
+regexCaptureTrace :: (Array a char) => (a, long, int, [int], [int]) -> [int]
+regexCaptureTrace cs i s t tr =
+  let _ = (tr[i] <- s) in
+    if (i == 0L) then
+      tr
+    else if (s < 0) then
+      regexCaptureTrace(cs, i-1L, s, t, tr)
+    else
+      let
+        so = i2l(t[4L]) + i2l(s);
+        tb = i2l(t[5L])
+      in
+        regexCaptureTrace(cs, i-1L, regexCaptureNext(b2i(unsafeCast(element(cs, i-1L)) :: byte), t, tb + i2l(t[so]), tb + i2l(t[so+1L])), t, tr)
+{-# UNSAFE regexCaptureTrace #-}
+
+// the characters of any kind of string as an array of them, for a regex whose
+// capture groups are found without a DFA (regexCaptureSpansOf)
+regexCaptureChars :: (Array a char) => (a, long, long, [char]) -> [char]
+regexCaptureChars cs i e out =
+  if (i == e) then
+    out
+  else
+    let _ = (out[i] <- element(cs, i)) in
+      regexCaptureChars(cs, i+1L, e, out)
+{-# UNSAFE regexCaptureChars #-}
+
 // auto-flatten nested list comprehensions
 class MFlatten ts t | ts -> t where
   mflatten :: ts -> t

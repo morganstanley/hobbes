@@ -121,12 +121,12 @@ read (or compile) fails with an error at a fixed limit rather than running on:
        1,000,000 expanded terms
    * - Regex DFA construction
      - 10,000 states (``cc::regexMaxDFAStates``) and 4,000,000
-       determinization steps, where each capture group that begins or ends
-       in a state is 16 steps and one more for each character of its name;
-       the expression form of a DFA and its transitions have their own
-       budgets (``cc::regexMaxExprDFASize``,
-       ``cc::regexMaxExprDFATransitions``: 1,000 states and 10,000
-       transitions), and capture groups are charged to the second (below)
+       determinization steps for the function that matches the regexes of
+       one column, and as many again, between them, for the DFAs that the
+       capture groups of those regexes are found with (below); the
+       expression form of a DFA and its transitions have their own budgets
+       (``cc::regexMaxExprDFASize``, ``cc::regexMaxExprDFATransitions``:
+       1,000 states and 10,000 transitions), past which a DFA is interpreted
    * - Pattern-match tables
      - 2,000,000 cells charged to one ``match`` (``maxMatchTableCells``; what
        is charged is listed below); 1,000 levels of decision depth; patterns
@@ -232,8 +232,10 @@ A ``match`` is charged, while it is being compiled:
   with a variable passed to what follows), and about 210 such rows are the
   most that compile;
 * 8 cells for each value a regex captures, each time a decision loads it for
-  the rows a result selects, and its name as any other name. More than
-  1,000 captured at once are refused, as a pattern of that many elements is;
+  the rows a result selects, and its name as any other name, and 8 more for
+  each regex that captures anything (what its groups are found in is loaded
+  too). More than 1,000 at once are refused, as a pattern of that many
+  elements is;
 * where several results of a regex column lead to one table of 500 or more
   rows over primitive values, that table's rows again, twice, for each
   result past the first (the switch such a table is lowered to is written
@@ -304,29 +306,29 @@ primitive table that *is* compiled is not bounded by any of this.
 Not charged, and so not bounded by this budget: what the matching function
 of a regex column costs to make, which the regex limits in the table above
 bound (the cell budget only keeps the regexes that go into one function to
-a million terms between them), and the three values each decision on a
+a million terms between them), and the two values each decision on a
 regex column loads (the decision was charged for its table). A
 table compiled columnwise (``cc::buildColumnwiseMatches``, off by default and
 set only from C++) is compiled as one match per column and one to combine
 them, each with a budget of its own.
 
-A regex with capture groups is always compiled in the expression form (the
-interpreted form cannot record captures), and in that form every capture
-group that begins or ends in a state of the DFA is an assignment nested
-around the rest of the state. Those are charged to the transition budget as
-the transitions they cost as much as to type-check: one for each 25 pairs of
-such markers in one state (the square of each state's count, summed), and
-one for each 1,000 of *fields × (fields + transitions)*, where a capture
-group is two fields of the record its matches are kept in. Under the default
-budget of 10,000 that refuses about 500 markers in one state (250 groups
-that capture nothing, all at one position), about 175 groups of the form
-``(?<x>.*)`` in a row (170 compile, in about three seconds; 176 are
-refused), or about 3,100 fields with few transitions (fewer
-beside many: 30 rows of 30 one-character groups, 935 states and 1,800
-fields, are charged 5,062 beside their 934 transitions). However the
-budget is set, a state with 1,000 markers or more is refused, and the
-finished function is held to the expression nesting limit before it is
-defined. A regex without capture groups is not affected.
+Capture groups are not part of the function that matches a column's
+regexes, so a regex costs the same there with them as without, and is
+interpreted past the expression budgets either way. Where the groups of a
+regex are is found once a string is known to match it, from a table made for
+that regex when the match is compiled: the regex as a program, and a DFA of
+the regex reversed. The DFAs made for the regexes of one column may have
+``cc::regexMaxDFAStates`` states between them and take 4,000,000
+determinization steps between them. A regex past either is not refused (a
+field of a fixed width before a delimiter is enough to be past them): its
+table holds, in place of the DFA, the sets of character tests that can
+follow one another, which the regexes of a column may have 4,000,000
+entries of between them and take 4,000,000 steps to make, and past those
+a regex is refused ("finding its capture groups needs ..."). Finding the
+groups reads the string twice and walks the regex once for each character
+of it, so it is linear in the string and, for each character, in the regex
+as expanded; without the DFA it also keeps a bit for each character test of
+the regex at each position of the string, while it runs.
 
 The ``cc`` setters raise the regex and parser budgets where a legitimate
 program needs more. The parser budgets start again with each read
