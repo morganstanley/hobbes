@@ -3866,13 +3866,13 @@ TEST(Matching, regexLoopsOverBodiesThatCanBeEmpty) {
 
 // A cycle of eps edges can be as long as the regex: every state on it has the
 // same closure, the whole cycle and what follows it. They share one set, so a
-// long cycle costs its length and not the square of it, and 400 optional
-// characters in a loop are well inside the closure budget. (What that budget
-// still refuses is in epsilonClosureIsBounded.)
+// long cycle costs its length and not the square of it. A loop over 'a' or
+// any of 800 empty alternatives is such a cycle, of about 1,600 states:
+// shared, its closure counts under 5,000 of the closure budget's two million,
+// and held once for each state on it, it would be 2.5 million and refused.
 TEST(Matching, regexLongEpsCycleIsCheap) {
-  const std::string loop = "(" + repeated("a?", 400) + ")*";
-  const std::string longRun = repeated("a", 1000) + "b";
-  EXPECT_EQ(regexMismatches(loop + "b", {"b", "ab", longRun.c_str()},
+  const std::string loop = "(a" + repeated("|", 800) + ")*";
+  EXPECT_EQ(regexMismatches(loop + "b", {"b", "ab", "aaaab"},
                             {"", "a", "ba", "abb"}),
             "");
 }

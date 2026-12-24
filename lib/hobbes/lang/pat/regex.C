@@ -738,8 +738,9 @@ void print(std::ostream& out, const NFA& nfa) {
 // the same closure, so they share one set rather than each holding a copy.
 using EpsClosure = std::vector<std::shared_ptr<const stateset>>;
 
-// eps* is kept as a set per NFA state, so what it costs is the sum of those
-// sets' sizes -- and that is the square of the NFA's size for a regex whose
+// eps* is kept as a set for each NFA state that is on no eps cycle (and one
+// for each cycle), so what it costs is the sum of those sets' sizes -- and
+// that is the square of the NFA's size for a regex whose
 // eps edges make a chain, because then every state's closure is the whole
 // chain below it. `(a?a?...a?)+` is exactly that regex: 300 of the `a?` under
 // five nested '+' expand to 28,867 NFA states, every one of them closing over
@@ -761,7 +762,7 @@ using EpsClosure = std::vector<std::shared_ptr<const stateset>>;
 // tens to thousands this way. Of the regexes the Matching tests compile, the
 // deliberately huge one (hugeRegexDFACompilesWithoutQuadraticBlowup, a
 // 4,909-state NFA) counts 6,100 and the costliest
-// (captureMarkersAreBoundedByExpressionNesting, 1,213 states) 184,225, so a
+// (manyCaptureGroupsAtOnePositionBind, 1,213 states) 184,225, so a
 // budget of two million leaves legitimate regexes -- including wide
 // alternations, whose closures really are large -- a factor of ten of room
 // at the least while holding this phase to a couple of hundred MB.
@@ -771,9 +772,9 @@ static const size_t maxEpsClosureStates = 2000000;
 // successors after visiting them is wrong over one: a state on the cycle is
 // combined while the state that led to it is still in progress, so it is given
 // whatever that state's closure holds so far, which is nothing. '(a*)*' is the
-// smallest regex to show it -- the inner loop's state closes back to the outer
-// loop's, missed the accept state the outer loop goes on to, and so the regex
-// matched nothing but the empty string.
+// smallest regex to show it -- the inner loop's state closed back to the outer
+// loop's but missed the accept state the outer loop goes on to, and so the
+// regex matched nothing but the empty string.
 //
 // So the states are grouped into strongly connected components first (Tarjan's
 // algorithm), and a closure is made per component rather than per state: every
