@@ -132,8 +132,47 @@ static void markFreshFileAsWritten(writer* f, const std::string& path) {
   }
 }
 
-// how many values a batch of a series has room for
+// How many values a batch of a series has room for.
+//
+// A series takes the space for a whole batch when it is made, and again each
+// time one fills up. How large a value is, is for the producer to say, so a
+// batch of a statement's series is bounded in bytes as well: a session that
+// declared a statement with large values and logged nothing had 10000 of them
+// allocated, up to 2GB for each statement.
 static const size_t seriesBatchLength = 10000;
+static const size_t seriesBatchBytes  = 1024 * 1024;
+
+static size_t statementBatchLength(cc* c, const std::string& name, const MonoTypePtr& pty, hobbes::StoredSeries::StorageMode sm) {
+  if (sm != hobbes::StoredSeries::Raw) {
+    // (compressed storage doesn't make room by the size of a value)
+    return seriesBatchLength;
+  }
+  const size_t sz = storageSizeOf(storeAs(c, pty));
+  if (sz > seriesBatchBytes) {
+    throw std::runtime_error("rejected log session: a value of statement '" + name + "' is stored in " + str::from(sz) + " bytes, and can have " + str::from(seriesBatchBytes) + " at most");
+  }
+  return sz == 0 ? seriesBatchLength : std::min(seriesBatchLength, seriesBatchBytes / sz);
+}
+
+// ... and in a file that may have the series already: the length that a batch
+// has is part of a series' type, and the files of a hog that didn't bound
+// batches in bytes have series of 10000 that a session can still go on with
+static size_t statementBatchLength(writer* f, cc* c, const std::string& name, const MonoTypePtr& pty, hobbes::StoredSeries::StorageMode sm) {
+  const size_t n = statementBatchLength(c, name, pty, sm);
+  if (sm == hobbes::StoredSeries::Raw && n != seriesBatchLength) {
+    const auto b = f->fileData()->bindings.find(name);
+    if (b != f->fileData()->bindings.end()) {
+      try {
+        if (fregion::inferBatchSize(b->second.type) == seriesBatchLength) {
+          return seriesBatchLength;
+        }
+      } catch (std::exception&) {
+        // (it isn't a series: opening it will say so)
+      }
+    }
+  }
+  return n;
+}
 
 // the series that says which statements were logged, and in what order
 //   auto-commit   -- 'log', with an entry for each statement logged
@@ -288,7 +327,7 @@ private:
     Variant::Members txnEntries;
     for (const auto& stmt : stmts) {
       const MonoTypePtr pty = decode(stmt.type);
-      f->unsafeLookupOffset(stmt.name, StoredSeries::seriesTypeDesc(StoredSeries::Raw, c, pty, seriesBatchLength));
+      f->unsafeLookupOffset(stmt.name, StoredSeries::seriesTypeDesc(StoredSeries::Raw, c, pty, statementBatchLength(f, c, stmt.name, pty, StoredSeries::Raw)));
       txnEntries.push_back(Variant::Member(stmt.name, fileRefTy(storeAs(c, pty)), stmt.id));
     }
     f->unsafeLookupOffset(indexSeriesName(cm), StoredSeries::seriesTypeDesc(StoredSeries::Raw, c, indexSeriesType(c, cm, txnEntries), seriesBatchLength));
@@ -620,7 +659,8 @@ ProcessTxnF initStorageSession(const std::shared_ptr<Session>& s, const std::str
   // stays in this compiler. (What type classes generate to store a type they
   // accept stays too, and keeps that type, if a later statement is refused.)
   for (const auto& stmt : stmts) {
-    StoredSeries::seriesTypeDesc(sm, c, decode(stmt.type), seriesBatchLength);
+    const MonoTypePtr pty = decode(stmt.type);
+    StoredSeries::seriesTypeDesc(sm, c, pty, statementBatchLength(c, stmt.name, pty, sm));
   }
 
   FileAllocMethod sfileTxn(dirPfx, cm, stmts, sm);
@@ -639,7 +679,7 @@ ProcessTxnF initStorageSession(const std::shared_ptr<Session>& s, const std::str
       s->writeFns.resize(stmt.id + 1);
     }
 
-    auto ss = std::make_unique<StoredSeries>(c, s->db, stmt.name, pty, seriesBatchLength, sm);
+    auto ss = std::make_unique<StoredSeries>(c, s->db, stmt.name, pty, statementBatchLength(s->db, c, stmt.name, pty, sm), sm);
     std::string writefn = "write_" + str::from(hobbes::time()) + "_" + stmt.name;
     ss->bindAs(c, writefn);
 
