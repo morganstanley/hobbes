@@ -14,9 +14,8 @@ namespace HobbesCore
 
 /-- Whether a term is fully evaluated. -/
 def Term.isValue : Term → Bool
-  | .lit _ | .lam _ | .fixfn _ | .recNil | .loc _ => true
-  | .recCons _ e r => e.isValue && r.isValue
-  | .inj _ e | .roll e | .pack e => e.isValue
+  | .lit _ | .lam _ | .fixfn _ | .loc _ => true
+  | .roll e | .pack e => e.isValue
   | _ => false
 
 theorem isValue_sound (e : Term) : e.isValue = true → Value e := by
@@ -24,13 +23,7 @@ theorem isValue_sound (e : Term) : e.isValue = true → Value e := by
   | lit c => intro _; exact .lit
   | lam b => intro _; exact .lam
   | fixfn b => intro _; exact .fixfn
-  | recNil => intro _; exact .recNil
   | loc l => intro _; exact .loc
-  | recCons l e r ihe ihr =>
-    intro h
-    simp only [Term.isValue, Bool.and_eq_true] at h
-    exact .recCons (ihe h.1) (ihr h.2)
-  | inj l e ih => intro h; exact .inj (ih h)
   | roll e ih => intro h; exact .roll (ih h)
   | pack e ih => intro h; exact .pack (ih h)
   | _ => intro h; simp [Term.isValue] at h
@@ -46,10 +39,170 @@ theorem inside_some {f : Term → Term} {x : Option (Store × Term)} {y : Store 
   | none => cases h
   | some a => exact ⟨a, rfl, (Option.some.inj h).symm⟩
 
+/-- Put a cell in front of the cells of a result. -/
+def push (c : Option Term) : Option (Store × Cells) → Option (Store × Cells)
+  | some (μ, rs) => some (μ, c :: rs)
+  | none => none
+
+theorem push_some {c : Option Term} {x : Option (Store × Cells)} {y : Store × Cells}
+    (h : push c x = some y) : ∃ a, x = some a ∧ y = (a.1, c :: a.2) := by
+  cases x with
+  | none => cases h
+  | some a => exact ⟨a, rfl, (Option.some.inj h).symm⟩
+
+/--
+Store the values `ss` in cells that hold `ds`, as `CopyAll` says, going no
+more than `n` calls deep.
+-/
+def copyAll? : Nat → Store → Cells → Cells → Option (Store × Cells)
+  | 0, _, _, _ => none
+  | n + 1, μ, ds, ss =>
+    match ds, ss with
+    | [], [] => some (μ, [])
+    | _ :: ds, none :: ss => push none (copyAll? n μ ds ss)
+    | d :: ds, some v :: ss =>
+      match v with
+      | .lit _ | .lam _ | .fixfn _ | .roll _ | .pack _ => push (some v) (copyAll? n μ ds ss)
+      | .loc s =>
+        match nth? μ s with
+        | some (.array _) => push (some v) (copyAll? n μ ds ss)
+        | some (.record ls cs) =>
+          match d with
+          | none =>
+            match copyAll? n μ (blank cs) cs with
+            | some (μ1, cs1) =>
+              push (some (.loc μ1.length)) (copyAll? n (μ1 ++ [.record ls cs1]) ds ss)
+            | none => none
+          | some (.loc c) =>
+            match nth? μ c with
+            | some (.record _ cs0) =>
+              match copyAll? n μ cs0 cs with
+              | some (μ1, cs1) =>
+                push (some (.loc c)) (copyAll? n (setNth μ1 c (.record ls cs1)) ds ss)
+              | none => none
+            | _ => none
+          | _ => none
+        | some (.variant l w) =>
+          match d with
+          | none =>
+            match copyAll? n μ [none] [some w] with
+            | some (μ1, [some w1]) =>
+              push (some (.loc μ1.length)) (copyAll? n (μ1 ++ [.variant l w1]) ds ss)
+            | _ => none
+          | some (.loc c) =>
+            match nth? μ c with
+            | some (.variant l0 w0) =>
+              if l0 = l then
+                match copyAll? n μ [some w0] [some w] with
+                | some (μ1, [some w1]) =>
+                  push (some (.loc c)) (copyAll? n (setNth μ1 c (.variant l w1)) ds ss)
+                | _ => none
+              else
+                match copyAll? n μ [none] [some w] with
+                | some (μ1, [some w1]) =>
+                  push (some (.loc μ1.length)) (copyAll? n (μ1 ++ [.variant l w1]) ds ss)
+                | _ => none
+            | _ => none
+          | _ => none
+        | none => none
+      | _ => none
+    | _, _ => none
+
+theorem copyAll?_sound : ∀ (n : Nat) (μ : Store) (ds ss : Cells) (r : Store × Cells),
+    copyAll? n μ ds ss = some r → CopyAll μ ds ss r.1 r.2 := by
+  intro n
+  induction n with
+  | zero => intro μ ds ss r h; simp [copyAll?] at h
+  | succ n ih =>
+    intro μ ds ss r h
+    simp only [copyAll?] at h
+    split at h
+    · cases h; exact .nil
+    · obtain ⟨a, ha, rfl⟩ := push_some h
+      exact .unwritten (ih _ _ _ _ ha)
+    · split at h
+      · obtain ⟨a, ha, rfl⟩ := push_some h
+        exact .shared .lit (ih _ _ _ _ ha)
+      · obtain ⟨a, ha, rfl⟩ := push_some h
+        exact .shared .lam (ih _ _ _ _ ha)
+      · obtain ⟨a, ha, rfl⟩ := push_some h
+        exact .shared .fixfn (ih _ _ _ _ ha)
+      · obtain ⟨a, ha, rfl⟩ := push_some h
+        exact .shared .roll (ih _ _ _ _ ha)
+      · obtain ⟨a, ha, rfl⟩ := push_some h
+        exact .shared .pack (ih _ _ _ _ ha)
+      · split at h
+        · next hs =>
+          obtain ⟨a, ha, rfl⟩ := push_some h
+          exact .shared (.arr hs) (ih _ _ _ _ ha)
+        · next hs =>
+          split at h
+          · split at h
+            · next h1 =>
+              obtain ⟨a, ha, rfl⟩ := push_some h
+              exact .recNew hs (ih _ _ _ _ h1) (ih _ _ _ _ ha)
+            · cases h
+          · split at h
+            · next hc =>
+              split at h
+              · next h1 =>
+                obtain ⟨a, ha, rfl⟩ := push_some h
+                exact .recInto hs hc (ih _ _ _ _ h1) (ih _ _ _ _ ha)
+              · cases h
+            · cases h
+          · cases h
+        · next hs =>
+          split at h
+          · split at h
+            · next h1 =>
+              obtain ⟨a, ha, rfl⟩ := push_some h
+              exact .varNew hs (ih _ _ _ _ h1) (ih _ _ _ _ ha)
+            · cases h
+          · split at h
+            · next hc =>
+              split at h
+              · next hl =>
+                subst hl
+                split at h
+                · next h1 =>
+                  obtain ⟨a, ha, rfl⟩ := push_some h
+                  exact .varInto hs hc (ih _ _ _ _ h1) (ih _ _ _ _ ha)
+                · cases h
+              · next hl =>
+                split at h
+                · next h1 =>
+                  obtain ⟨a, ha, rfl⟩ := push_some h
+                  exact .varOver hs hc hl (ih _ _ _ _ h1) (ih _ _ _ _ ha)
+                · cases h
+            · cases h
+          · cases h
+        · cases h
+      · cases h
+    · cases h
+
+/-- How many cells an object has. -/
+def Obj.size : Obj → Nat
+  | .array cs => cs.length
+  | .record _ cs => cs.length
+  | .variant _ _ => 1
+
+/-- More calls than storing `ss` makes when no object is part of itself. -/
+def copyFuel (μ : Store) (ss : Cells) : Nat :=
+  2 * (ss.length + μ.foldl (fun n o => n + o.size + 1) 0) + 2
+
+/-- Store the values `ss` in cells that hold `ds`. -/
+def copy? (μ : Store) (ds ss : Cells) : Option (Store × Cells) :=
+  copyAll? (copyFuel μ ss) μ ds ss
+
+theorem copy?_sound {μ : Store} {ds ss : Cells} {r : Store × Cells}
+    (h : copy? μ ds ss = some r) : CopyAll μ ds ss r.1 r.2 :=
+  copyAll?_sound _ _ _ _ _ h
+
 /-- The next step of a term with the store `μ`, if it has one, and the store it leaves. -/
 def step? (μ : Store) : Term → Option (Store × Term)
-  | .var _ | .lit _ | .lam _ | .fixfn _ | .recNil | .loc _ => none
-  | .arrNil => some (μ ++ [[]], .loc μ.length)
+  | .var _ | .lit _ | .lam _ | .fixfn _ | .loc _ => none
+  | .recNil => some (μ ++ [.record [] []], .loc μ.length)
+  | .arrNil => some (μ ++ [.array []], .loc μ.length)
   | .op1 o a =>
     match a with
     | .lit c => (o.eval c).map (fun c' => (μ, Term.lit c'))
@@ -76,19 +229,79 @@ def step? (μ : Store) : Term → Option (Store × Term)
   | .let_ e b =>
     if e.isValue then some (μ, (b.subst0 e)) else inside (fun e' => .let_ e' b) (step? μ e)
   | .recCons l e r =>
-    if e.isValue then inside (.recCons l e) (step? μ r)
+    if e.isValue then
+      if r.isValue then
+        match r with
+        | .loc p =>
+          match nth? μ p with
+          | some (.record ls cs) =>
+            match copy? μ (none :: blank cs) (some e :: cs) with
+            | some (μ', cs') => some (μ' ++ [.record (l :: ls) cs'], .loc μ'.length)
+            | none => none
+          | _ => none
+        | _ => none
+      else inside (.recCons l e) (step? μ r)
     else inside (fun e' => .recCons l e' r) (step? μ e)
+  | .argCons l e r =>
+    if e.isValue then
+      if r.isValue then
+        match r with
+        | .loc p =>
+          match nth? μ p with
+          | some (.record ls cs) => some (μ ++ [.record (l :: ls) (some e :: cs)], .loc μ.length)
+          | _ => none
+        | _ => none
+      else inside (.argCons l e) (step? μ r)
+    else inside (fun e' => .argCons l e' r) (step? μ e)
   | .proj e l =>
     if e.isValue then
       match e with
-      | .recCons l' v r => if l = l' then some (μ, v) else some (μ, (.proj r l))
+      | .loc p =>
+        match nth? μ p with
+        | some (.record ls cs) =>
+          match idx? ls l with
+          | some k =>
+            match nth? cs k with
+            | some (some v) => some (μ, v)
+            | _ => none
+          | none => none
+        | _ => none
       | _ => none
     else inside (fun e' => .proj e' l) (step? μ e)
-  | .inj l e => inside (.inj l) (step? μ e)
+  | .rset e l v =>
+    if e.isValue then
+      if v.isValue then
+        match e with
+        | .loc p =>
+          match nth? μ p with
+          | some (.record ls cs) =>
+            match idx? ls l with
+            | some k =>
+              match nth? cs k with
+              | some d =>
+                match copy? μ [d] [some v] with
+                | some (μ', [c]) => some (setCell μ' p k c, .lit .unit)
+                | _ => none
+              | none => none
+            | none => none
+          | _ => none
+        | _ => none
+      else inside (.rset e l) (step? μ v)
+    else inside (fun e' => .rset e' l v) (step? μ e)
+  | .inj l e =>
+    if e.isValue then
+      match copy? μ [none] [some e] with
+      | some (μ', [some v']) => some (μ' ++ [.variant l v'], .loc μ'.length)
+      | _ => none
+    else inside (.inj l) (step? μ e)
   | .vcase e l b r =>
     if e.isValue then
       match e with
-      | .inj l' v => if l' = l then some (μ, (b.subst0 v)) else some (μ, (r.subst0 (.inj l' v)))
+      | .loc p =>
+        match nth? μ p with
+        | some (.variant l' v) =>
+          if l' = l then some (μ, (b.subst0 v)) else some (μ, (r.subst0 (.loc p)))
+        | _ => none
       | _ => none
     else inside (fun e' => .vcase e' l b r) (step? μ e)
   | .absurd e => inside .absurd (step? μ e)
@@ -98,8 +311,11 @@ def step? (μ : Store) : Term → Option (Store × Term)
         match a with
         | .loc l =>
           match nth? μ l with
-          | some cs => some (μ ++ [some e :: cs], .loc μ.length)
-          | none => none
+          | some (.array cs) =>
+            match copy? μ (none :: blank cs) (some e :: cs) with
+            | some (μ', cs') => some (μ' ++ [.array cs'], .loc μ'.length)
+            | none => none
+          | _ => none
         | _ => none
       else inside (.arrCons e) (step? μ a)
     else inside (fun e' => .arrCons e' a) (step? μ e)
@@ -110,13 +326,13 @@ def step? (μ : Store) : Term → Option (Store × Term)
         match a with
         | .loc l =>
           match nth? μ l with
-          | some cs =>
+          | some (.array cs) =>
             if 0 ≤ n.toInt then
               match nth? cs n.toInt.toNat with
               | some (some v) => some (μ, v)
               | _ => none
             else none
-          | none => none
+          | _ => none
         | _ => none
       | _ => inside (.aidx k a) (step? μ i)
     else inside (fun a' => .aidx k a' i) (step? μ a)
@@ -125,14 +341,14 @@ def step? (μ : Store) : Term → Option (Store × Term)
       match a with
       | .loc l =>
         match nth? μ l with
-        | some cs => some (μ, .lit (.long (Int64.ofNat cs.length)))
-        | none => none
+        | some (.array cs) => some (μ, .lit (.long (Int64.ofNat cs.length)))
+        | _ => none
       | _ => none
     else inside .alen (step? μ a)
   | .anew n =>
     match n with
     | .lit (.long k) =>
-      if 0 ≤ k.toInt then some (μ ++ [List.replicate k.toInt.toNat none], .loc μ.length)
+      if 0 ≤ k.toInt then some (μ ++ [.array (List.replicate k.toInt.toNat none)], .loc μ.length)
       else none
     | _ => inside .anew (step? μ n)
   | .aset k a i v =>
@@ -142,11 +358,16 @@ def step? (μ : Store) : Term → Option (Store × Term)
           match a, i with
           | .loc l, .lit (.long n) =>
             match nth? μ l with
-            | some cs =>
-              if 0 ≤ n.toInt ∧ n.toInt.toNat < cs.length then
-                some (setNth μ l (setNth cs n.toInt.toNat (some v)), .lit .unit)
+            | some (.array cs) =>
+              if 0 ≤ n.toInt then
+                match nth? cs n.toInt.toNat with
+                | some d =>
+                  match copy? μ [d] [some v] with
+                  | some (μ', [c]) => some (setCell μ' l n.toInt.toNat c, .lit .unit)
+                  | _ => none
+                | none => none
               else none
-            | none => none
+            | _ => none
           | _, _ => none
         else inside (.aset k a i) (step? μ v)
       else inside (fun i' => .aset k a i' v) (step? μ i)
@@ -180,7 +401,7 @@ theorem step?_sound (e : Term) :
   | lit c => intro μ r h; simp [step?] at h
   | lam b => intro μ r h; simp [step?] at h
   | fixfn b => intro μ r h; simp [step?] at h
-  | recNil => intro μ r h; simp [step?] at h
+  | recNil => intro μ r h; simp only [step?] at h; cases h; exact .mkRecNil
   | arrNil => intro μ r h; simp only [step?] at h; cases h; exact .mkNil
   | loc l => intro μ r h; simp [step?] at h
   | op1 o a ih =>
@@ -238,42 +459,99 @@ theorem step?_sound (e : Term) :
     simp only [step?] at h
     split at h
     · next hv =>
-      obtain ⟨x, hx, rfl⟩ := inside_some h
-      exact .recConsR (isValue_sound _ hv) (ihr _ _ hx)
+      split at h
+      · split at h
+        · split at h
+          · next hp =>
+            split at h
+            · next hc => cases h; exact .mkRecCons (isValue_sound _ hv) hp (copy?_sound hc)
+            · cases h
+          · cases h
+        · cases h
+      · obtain ⟨x, hx, rfl⟩ := inside_some h
+        exact .recConsR (isValue_sound _ hv) (ihr _ _ hx)
     · obtain ⟨x, hx, rfl⟩ := inside_some h
       exact .recConsL (ihe _ _ hx)
+  | argCons l e r ihe ihr =>
+    intro μ r h
+    simp only [step?] at h
+    split at h
+    · next hv =>
+      split at h
+      · split at h
+        · split at h
+          · next hp => cases h; exact .mkArgCons (isValue_sound _ hv) hp
+          · cases h
+        · cases h
+      · obtain ⟨x, hx, rfl⟩ := inside_some h
+        exact .argConsR (isValue_sound _ hv) (ihr _ _ hx)
+    · obtain ⟨x, hx, rfl⟩ := inside_some h
+      exact .argConsL (ihe _ _ hx)
   | proj e l ihe =>
     intro μ r h
     simp only [step?] at h
     split at h
-    · next hv =>
-      split at h
-      · have hval := isValue_sound _ hv
-        cases hval with
-        | recCons hv1 hv2 =>
+    · split at h
+      · split at h
+        · next hp =>
           split at h
-          · next hl => cases h; subst hl; exact .projHere hv1 hv2
-          · next hl => cases h; exact .projThere hl hv1 hv2
+          · next hk =>
+            split at h
+            · next hc => cases h; exact .projRead hp hk hc
+            · cases h
+          · cases h
+        · cases h
       · cases h
     · obtain ⟨x, hx, rfl⟩ := inside_some h
       exact .proj (ihe _ _ hx)
-  | inj l e ih =>
+  | rset e l v ihe ihv =>
     intro μ r h
     simp only [step?] at h
-    obtain ⟨x, hx, rfl⟩ := inside_some h
-    exact .inj (ih _ _ hx)
-  | vcase e l b r ihe _ _ =>
+    split at h
+    · next hve =>
+      split at h
+      · next hvv =>
+        split at h
+        · split at h
+          · next hp =>
+            split at h
+            · next hk =>
+              split at h
+              · next hd =>
+                split at h
+                · next hc =>
+                  cases h
+                  exact .projWrite (isValue_sound _ hvv) hp hk hd (copy?_sound hc)
+                · cases h
+              · cases h
+            · cases h
+          · cases h
+        · cases h
+      · obtain ⟨x, hx, rfl⟩ := inside_some h
+        exact .rsetV (isValue_sound _ hve) (ihv _ _ hx)
+    · obtain ⟨x, hx, rfl⟩ := inside_some h
+      exact .rsetE (ihe _ _ hx)
+  | inj l e ih =>
     intro μ r h
     simp only [step?] at h
     split at h
     · next hv =>
       split at h
-      · have hval := isValue_sound _ hv
-        cases hval with
-        | inj hv1 =>
+      · next hc => cases h; exact .mkInj (isValue_sound _ hv) (copy?_sound hc)
+      · cases h
+    · obtain ⟨x, hx, rfl⟩ := inside_some h
+      exact .inj (ih _ _ hx)
+  | vcase e l b r ihe _ _ =>
+    intro μ r h
+    simp only [step?] at h
+    split at h
+    · split at h
+      · split at h
+        · next hp =>
           split at h
-          · next hl => cases h; subst hl; exact .caseHere hv1
-          · next hl => cases h; exact .caseThere hl hv1
+          · next hl => cases h; subst hl; exact .caseHere hp
+          · next hl => cases h; exact .caseThere hp hl
+        · cases h
       · cases h
     · obtain ⟨x, hx, rfl⟩ := inside_some h
       exact .vcase (ihe _ _ hx)
@@ -290,7 +568,10 @@ theorem step?_sound (e : Term) :
       split at h
       · split at h
         · split at h
-          · next cs hcs => cases h; exact .mkCons (isValue_sound _ hve) hcs
+          · next hcs =>
+            split at h
+            · next hc => cases h; exact .mkCons (isValue_sound _ hve) hcs (copy?_sound hc)
+            · cases h
           · cases h
         · cases h
       · obtain ⟨x, hx, rfl⟩ := inside_some h
@@ -305,11 +586,11 @@ theorem step?_sound (e : Term) :
       split at h
       · split at h
         · split at h
-          · next cs hcs =>
+          · next hcs =>
             split at h
             · next hn =>
               split at h
-              · next v hk => cases h; exact .read hcs hn hk
+              · next hk => cases h; exact .read hcs hn hk
               · cases h
             · cases h
           · cases h
@@ -324,7 +605,7 @@ theorem step?_sound (e : Term) :
     split at h
     · split at h
       · split at h
-        · next cs hcs => cases h; exact .length hcs
+        · next hcs => cases h; exact .length hcs
         · cases h
       · cases h
     · obtain ⟨x, hx, rfl⟩ := inside_some h
@@ -349,9 +630,17 @@ theorem step?_sound (e : Term) :
         · next hvv =>
           split at h
           · split at h
-            · next cs hcs =>
+            · next hcs =>
               split at h
-              · next hc => cases h; exact .write (isValue_sound _ hvv) hcs hc.1 hc.2
+              · next hn =>
+                split at h
+                · next hd =>
+                  split at h
+                  · next hc =>
+                    cases h
+                    exact .write (isValue_sound _ hvv) hcs hn hd (copy?_sound hc)
+                  · cases h
+                · cases h
               · cases h
             · cases h
           · cases h

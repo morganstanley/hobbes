@@ -30,7 +30,9 @@ inductive ATerm where
   | let_ (e b : ATerm)
   | recNil
   | recCons (l : String) (e r : ATerm)
+  | argCons (l : String) (e r : ATerm)
   | proj (e : ATerm) (l : String)
+  | rset (e : ATerm) (l : String) (v : ATerm)
   /-- `R` is the row of the variant type. -/
   | inj (R : Ty) (l : String) (e : ATerm)
   | vcase (e : ATerm) (l : String) (b r : ATerm)
@@ -64,7 +66,9 @@ def ATerm.erase : ATerm → Term
   | .let_ e b => .let_ e.erase b.erase
   | .recNil => .recNil
   | .recCons l e r => .recCons l e.erase r.erase
+  | .argCons l e r => .argCons l e.erase r.erase
   | .proj e l => .proj e.erase l
+  | .rset e l v => .rset e.erase l v.erase
   | .inj _ l e => .inj l e.erase
   | .vcase e l b r => .vcase e.erase l b.erase r.erase
   | .absurd _ e => .absurd e.erase
@@ -175,10 +179,18 @@ def infer : Ctx → ATerm → Option Ty
     match infer Γ e, infer Γ r with
     | some A, some (.record R) => some (.record (.rowCons l A R))
     | _, _ => none
+  | Γ, .argCons l e r =>
+    match infer Γ e, infer Γ r with
+    | some A, some (.record R) => some (.record (.rowCons l A R))
+    | _, _ => none
   | Γ, .proj e l =>
     match infer Γ e with
     | some (.record R) => R.field? l
     | _ => none
+  | Γ, .rset e l v =>
+    match infer Γ e, infer Γ v with
+    | some (.record R), some A => if R.field? l = some A then some (.prim .unit) else none
+    | _, _ => none
   | Γ, .inj R l e =>
     match infer Γ e with
     | some A => if R.field? l = some A then some (.variant R) else none
@@ -312,11 +324,26 @@ theorem infer_sound (a : ATerm) :
     split at h
     · next A R he hr => cases h; exact .recCons (ihe _ _ he) (ihr _ _ hr)
     · cases h
+  | argCons l e r ihe ihr =>
+    intro Γ T h
+    simp only [infer] at h
+    split at h
+    · next A R he hr => cases h; exact .argCons (ihe _ _ he) (ihr _ _ hr)
+    · cases h
   | proj e l ih =>
     intro Γ T h
     simp only [infer] at h
     split at h
     · next R he => exact .proj (ih _ _ he) h
+    · cases h
+  | rset e l v ihe ihv =>
+    intro Γ T h
+    simp only [infer] at h
+    split at h
+    · next R A he hv =>
+      split at h
+      · next hf => cases h; exact .rset (ihe _ _ he) hf (ihv _ _ hv)
+      · cases h
     · cases h
   | inj R l e ih =>
     intro Γ T h
