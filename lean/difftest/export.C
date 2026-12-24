@@ -538,6 +538,63 @@ std::string apply(const App* a, Scope& s) {
   return "(app " + term(fn, s) + " " + args + ")";
 }
 
+// The model's recursive function refers to itself alone, and a letrec may bind
+// several functions that can each refer to any of them. Where none refers to
+// another that refers back to it, they can be bound one at a time, each after
+// the ones it refers to: this is that order. (The pattern-match compiler
+// makes such letrecs, one function for each row's result.)
+std::vector<size_t> letrecOrder(const LetRec* l) {
+  const auto&                   bs = l->bindings();
+  std::vector<std::set<size_t>> uses(bs.size());
+  for (size_t i = 0; i < bs.size(); ++i) {
+    VarSet fvs = freeVars(bs[i].second);
+    for (size_t j = 0; j < bs.size(); ++j) {
+      if (j != i && fvs.count(bs[j].first) != 0) {
+        uses[i].insert(j);
+      }
+    }
+  }
+
+  std::vector<size_t> order;
+  std::vector<bool>   placed(bs.size(), false);
+  while (order.size() < bs.size()) {
+    size_t before = order.size();
+    for (size_t i = 0; i < bs.size(); ++i) {
+      bool ready = !placed[i];
+      for (size_t j : uses[i]) {
+        ready = ready && placed[j];
+      }
+      if (ready) {
+        placed[i] = true;
+        order.push_back(i);
+      }
+    }
+    if (order.size() == before) {
+      throw Outside("functions that are defined in terms of each other");
+    }
+  }
+  return order;
+}
+
+// the functions of a letrec from the i-th of that order on, each bound for
+// the ones after it and for the letrec's body
+std::string letrecChain(const LetRec* l, const std::vector<size_t>& order, size_t i, Scope& s) {
+  if (i == order.size()) {
+    return term(l->bodyExpr(), s);
+  }
+  const auto& b  = l->bindings()[order[i]];
+  ExprPtr     be = stripAssumptions(b.second);
+  const Fn*   f  = is<Fn>(be);
+  if (f == nullptr) {
+    throw Outside("a letrec of something other than a function");
+  }
+  Bind        self(s.env, Binder{b.first, {}});
+  std::string argTy;
+  std::string resTy;
+  std::string body = function(f, typeOf(be), s, &argTy, &resTy);
+  return "(let (fix " + argTy + " " + resTy + " " + body + ") " + letrecChain(l, order, i + 1, s) + ")";
+}
+
 // whether the compiler that made the expression compares an index with the
 // length of its array (cc::checkArrayBounds): the model has both kinds of
 // index, aidx and aset that do and aidxU and asetU that do not
@@ -575,20 +632,7 @@ std::string term(const ExprPtr& ae, Scope& s) {
     return "(let " + bound + " " + term(l->bodyExpr(), s) + ")";
   }
   if (const LetRec* l = is<LetRec>(e)) {
-    if (l->bindings().size() != 1) {
-      throw Outside("a letrec of several functions");
-    }
-    const auto& b  = l->bindings()[0];
-    ExprPtr     be = stripAssumptions(b.second);
-    const Fn*   f  = is<Fn>(be);
-    if (f == nullptr) {
-      throw Outside("a letrec of something other than a function");
-    }
-    Bind        self(s.env, Binder{b.first, {}});
-    std::string argTy;
-    std::string resTy;
-    std::string body = function(f, typeOf(be), s, &argTy, &resTy);
-    return "(let (fix " + argTy + " " + resTy + " " + body + ") " + term(l->bodyExpr(), s) + ")";
+    return letrecChain(l, letrecOrder(l), 0, s);
   }
   if (const Fn* f = is<Fn>(e)) {
     std::string argTy;
