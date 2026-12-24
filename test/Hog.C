@@ -31,6 +31,7 @@
 #include <memory>
 #include <mutex>
 #include <random>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -1832,6 +1833,77 @@ TEST(Hog, AValueThatCantBeReadEndsItsTransactionOnly) {
     store(txn);
   }
   EXPECT_EQ(storedArrays(tmpDir.str() + "/m").second, size_t{100});
+}
+
+TEST(Hog, AnUnknownStatementEndsItsTransactionAndIsSaidOnce) {
+  // a statement has no length of its own in a transaction, so nothing after one
+  // that the session doesn't have can be read: a line used to be printed for it,
+  // and for every four bytes after it
+  using namespace hobbes;
+  const storage::statements ints = {statementOf("x", 0, primty("int"))};
+  // (compressed storage takes records only)
+  const storage::statements records = {statementOf("x", 0, MonoTypePtr(Record::make({Record::Member("v", primty("int"))})))};
+
+  auto entry = [](uint32_t id, int x) {
+    std::vector<uint8_t> r;
+    appendValue(&r, id);
+    appendValue(&r, x);
+    return r;
+  };
+  auto join = [](std::vector<uint8_t> a, const std::vector<uint8_t>& b) { a.insert(a.end(), b.begin(), b.end()); return a; };
+
+  std::vector<uint8_t> unknownOnly;
+  for (size_t i = 0; i < 1000; ++i) { appendValue(&unknownOnly, uint32_t{0xffffffff}); }
+  const std::vector<std::vector<uint8_t>> txns = {
+    entry(0, 0),
+    join(join(entry(0, 1), entry(7, 100)), entry(0, 101)), // what follows statement 7 isn't read
+    unknownOnly,
+    join(entry(1, 102), entry(0, 103)),
+    {0, 0, 0, 0, 9},                                       // a value that is cut short
+    join(entry(0, 2), {0, 0, 0, 0, 9, 9}),                 // (and another)
+  };
+
+  auto count = [](const std::string& text, const std::string& what) {
+    size_t n = 0;
+    for (size_t p = 0; (p = text.find(what, p)) != std::string::npos; p += what.size()) { ++n; }
+    return n;
+  };
+
+  TempDir tmpDir("/tmp/hobbes-hog-unknown-XXXXXX");
+  size_t n = 0;
+  for (auto sm : {StoredSeries::Raw, StoredSeries::Compressed}) {
+    for (auto cm : {storage::AutoCommit, storage::ManualCommit}) {
+      const std::string dir = tmpDir.str() + "/" + std::to_string(n++);
+      auto sessions = newSessionGroup(false, sm);
+      auto store = openSession(sessions, dir + "/", sm == StoredSeries::Raw ? ints : records, cm);
+
+      // (hog writes what it has to say to its standard output)
+      std::ostringstream said;
+      struct Capture {
+        explicit Capture(std::ostream& to) : was(std::cout.rdbuf(to.rdbuf())) { }
+        ~Capture() { std::cout.rdbuf(was); }
+        Capture(const Capture&) = delete;
+        Capture& operator=(const Capture&) = delete;
+        std::streambuf* was;
+      };
+      {
+        Capture capture(said);
+        for (const auto& txn : txns) {
+          storage::Transaction t(txn.data(), txn.size());
+          store(t);
+        }
+      }
+      EXPECT_EQ(count(said.str(), "got bad log id #7 "), size_t{1});
+      EXPECT_EQ(count(said.str(), "bad log id"), size_t{1});
+      // (and so is a value that can't be read)
+      EXPECT_EQ(count(said.str(), "couldn't read a value"), size_t{1});
+      EXPECT_EQ(count(said.str(), "\n"), size_t{2});
+
+      if (sm == StoredSeries::Raw) {
+        EXPECT_TRUE(storedValues(dir) == valuesUpTo(3));
+      }
+    }
+  }
 }
 
 TEST(Hog, OnlyWhatWasSentIsStored) {
