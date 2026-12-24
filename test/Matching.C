@@ -830,7 +830,7 @@ TEST(Matching, deepDFAChainIsRejectedNotOverflowed) {
 // copies. So a group quantified and nested k deep parses to a term count linear
 // in k, but the tree those terms stand for -- what every pass that walks it
 // sees -- has 2^k nodes. The term budget stays well under its limit while
-// building the capture buffer, the matcher cache key, and the NFA each take
+// finding the capture names, the matcher cache key, and the NFA each take
 // time exponential in k. OSS-Fuzz 552139281 timed out past the fuzzer's 60s on
 // a 970-byte literal of this shape; the fix rejects it on the size of the
 // unshared tree, which is the quantity those passes cost.
@@ -867,7 +867,7 @@ TEST(Matching, nestedQuantifiedGroupsAreRejected) {
   th.join();
 
   // the walks terminate; the compile itself must reject the regex on the size
-  // of its unshared tree, before the capture buffer, cache key, or NFA is built
+  // of its unshared tree, before the capture names, cache key, or NFA is built
   EXPECT_EXCEPTION_MSG(c().readExpr(matchRegex(nestedQuantifiedGroups(40))),
                        std::exception, "regex is too complex to compile");
 }
@@ -940,11 +940,13 @@ TEST(Matching, hugeRegexDFACompilesWithoutQuadraticBlowup) {
 // proportion to its size, so a regex without capture groups goes to the
 // interpreter past regexMaxExprDFASize states, and now also past
 // regexMaxExprDFATransitions transitions, since a DFA can be wide as easily
-// as it can be long. A regex with capture groups has no interpreter to fall
-// back on (it cannot record captures), so it used to take the expression form
-// at any size: OSS-Fuzz 557846266 is a 709 byte captured regex whose 4,906
-// states and 38,354 transitions took 4-6s to type in an optimized build, and
-// past the fuzzer's minute under ASan. Past either budget it is now rejected.
+// as it can be long. A regex with capture groups used to have no interpreter
+// to fall back on (the function recorded the captures as it went, which a
+// table could not), so past either budget it was rejected: OSS-Fuzz 557846266
+// is a 709 byte captured regex whose 4,906 states and 38,354 transitions took
+// 4-6s to type in an optimized build. Its groups are now found apart from the
+// function that matches it (see CaptureProgram in regex.C), so it is
+// interpreted like any other, and binds what it captures.
 //
 // '.*a' followed by n '.'s is the textbook DFA blowup: 2^(n+1) states, each
 // with about three byte ranges. A class of every other letter in place of the
@@ -957,10 +959,9 @@ static std::string matchCapturedRegexLength(const std::string &regex) {
   return "match x with | '(?<v>" + regex + ")' -> length(v) | _ -> 0L";
 }
 
-TEST(Matching, capturedRegexPastTheExpressionStateCapIsRejected) {
+TEST(Matching, capturedRegexPastTheExpressionStateCapIsInterpreted) {
   // 1,025 states: past regexMaxExprDFASize, well under regexMaxDFAStates.
-  // Without a capture it is interpreted and matches; with one it is rejected
-  // rather than compiled as an expression of a thousand cases.
+  // It is interpreted, with a capture as without one.
   const std::string tall = dotStarThen("a", 9);
   auto f = c().compileFn<bool(const std::string &)>(
       "x", "match x with | '" + tall + "' -> true | _ -> false");
@@ -968,15 +969,23 @@ TEST(Matching, capturedRegexPastTheExpressionStateCapIsRejected) {
   EXPECT_FALSE(f("zzzb123456789"));
   EXPECT_FALSE(f("a"));
 
-  EXPECT_EXCEPTION_MSG(c().readExpr(matchRegex("(?<v>" + tall + ")")),
-                       std::exception, "regex is too complex to compile");
+  auto g = c().compileFn<long(const std::string &)>("x", matchCapturedRegexLength(tall));
+  EXPECT_EQ(g("zzza123456789"), 13L);
+  EXPECT_EQ(g("zzzb123456789"), 0L);
+
+  // and a group inside it is found where it is
+  auto h = c().compileFn<long(const std::string &)>(
+      "x", "match x with | '(?<p>.*)a(?<q>" + repeated(".", 9) + ")' -> 100L * length(p) + length(q) | _ -> -1L");
+  EXPECT_EQ(h("zzza123456789"), 309L);
+  EXPECT_EQ(h("aaaa123456789"), 309L);
+  EXPECT_EQ(h("zzzb123456789"), -1L);
 }
 
 TEST(Matching, wideDFAIsNotCompiledAsAnExpression) {
   // 257 states -- a quarter of the state cap -- but 63 ranges in each, 16,191
-  // transitions in all: past regexMaxExprDFATransitions. Without a capture it
-  // is interpreted, and the interpreter has to get the ranges right; with
-  // one it is rejected.
+  // transitions in all: past regexMaxExprDFATransitions. It is interpreted,
+  // and the interpreter has to get the ranges right, as what finds a capture
+  // in it does.
   const std::string wide = dotStarThen("[acegikmoqsuwyACEGIKMOQSUWY13579]", 7);
   auto f = c().compileFn<bool(const std::string &)>(
       "x", "match x with | '" + wide + "' -> true | _ -> false");
@@ -985,8 +994,10 @@ TEST(Matching, wideDFAIsNotCompiledAsAnExpression) {
   EXPECT_FALSE(f("zzzzzzzzzzb1234567")); // 'b' is not in the class
   EXPECT_FALSE(f("a123456"));            // one short
 
-  EXPECT_EXCEPTION_MSG(c().readExpr(matchRegex("(?<v>" + wide + ")")),
-                       std::exception, "regex is too complex to compile");
+  auto g = c().compileFn<long(const std::string &)>(
+      "x", "match x with | '.*(?<k>[acegikmoqsuwyACEGIKMOQSUWY13579])(?<q>" + repeated(".", 7) + ")' -> 100L * length(k) + length(q) | _ -> -1L");
+  EXPECT_EQ(g("zzzzzzzzzza1234567"), 107L);
+  EXPECT_EQ(g("zzzzzzzzzzb1234567"), -1L);
 }
 
 TEST(Matching, capturedRegexUnderTheExpressionBudgetsStillBinds) {
@@ -1000,11 +1011,10 @@ TEST(Matching, capturedRegexUnderTheExpressionBudgetsStillBinds) {
 
 TEST(Matching, expressionBudgetsAreSettings) {
   // both budgets are cc settings, so a caller can move them: lowered under a
-  // 129-state, 387-transition regex, each one rejects it in turn, and
-  // restored, it compiles again. (Raising them is the same mechanism, and is
-  // how a caller that wants a larger captured regex, and will wait for its
-  // compile, gets it.) The regex differs from the one the test above compiled
-  // because a matcher, once compiled, is reused by regex, ahead of any budget.
+  // 129-state, 387-transition regex, each one sends it to the interpreter in
+  // turn, where it binds what it binds as an expression. (The regexes differ
+  // from one another and from the one the test above compiled because a
+  // matcher, once compiled, is reused by regex, ahead of any budget.)
   struct BudgetGuard {
     size_t states      = c().regexMaxExprDFASize();
     size_t transitions = c().regexMaxExprDFATransitions();
@@ -1013,34 +1023,33 @@ TEST(Matching, expressionBudgetsAreSettings) {
       c().regexMaxExprDFATransitions(transitions);
     }
   } guard;
-  const std::string small = matchRegex("(?<v>" + dotStarThen("b", 6) + ")");
 
   c().regexMaxExprDFASize(100);
-  EXPECT_EXCEPTION_MSG(c().readExpr(small), std::exception, "regex is too complex to compile");
+  auto f = c().compileFn<long(const std::string &)>("x", matchCapturedRegexLength(dotStarThen("b", 6)));
   c().regexMaxExprDFASize(guard.states);
 
   c().regexMaxExprDFATransitions(300);
-  EXPECT_EXCEPTION_MSG(c().readExpr(small), std::exception, "regex is too complex to compile");
+  auto g = c().compileFn<long(const std::string &)>("x", matchCapturedRegexLength(dotStarThen("c", 6)));
   c().regexMaxExprDFATransitions(guard.transitions);
 
-  c().readExpr(small);
+  auto h = c().compileFn<long(const std::string &)>("x", matchCapturedRegexLength(dotStarThen("d", 6)));
+
+  EXPECT_EQ(f("zzb123456"), 9L);
+  EXPECT_EQ(f("zzc123456"), 0L);
+  EXPECT_EQ(g("zzc123456"), 9L);
+  EXPECT_EQ(g("zzd123456"), 0L);
+  EXPECT_EQ(h("zzd123456"), 9L);
+  EXPECT_EQ(h("zzb123456"), 0L);
 }
 
-// The expression form of a DFA is budgeted by its states and transitions, but
-// it also holds an assignment for every capture group that begins or ends in
-// a state, each a 'let' around the rest of the state, and nothing counted
-// those: 300 empty groups are 4 states, 3 transitions and 600 nested lets,
-// and forty rows of them 24,000 (ANT-2026-SEQXAB8P: minutes to type, and
-// then the stack). The markers are charged to the transition budget, as the
-// transitions they cost as much as to type: one for each 25 pairs of markers
-// in a state, and one for each 1,000 of fields x (fields + transitions).
+// The function a column's regexes are matched by used to hold an assignment
+// for every capture group that begins or ends in a state of its DFA, each a
+// 'let' around the rest of the state: 300 empty groups were 4 states, 3
+// transitions and 600 nested lets, and forty rows of them 24,000
+// (ANT-2026-SEQXAB8P: minutes to type, and then the stack). It holds none
+// now -- groups are found by a walk of the regex, from a table -- so these
+// shapes cost what their states and transitions do, and bind.
 namespace {
-struct TransitionBudget {
-  size_t was = c().regexMaxExprDFATransitions();
-  explicit TransitionBudget(size_t n) { c().regexMaxExprDFATransitions(n); }
-  ~TransitionBudget() { c().regexMaxExprDFATransitions(this->was); }
-};
-
 // n groups that capture nothing, all at one position: (?<p0>)(?<p1>)...
 std::string emptyGroups(const std::string& prefix, size_t n) {
   std::string r;
@@ -1060,78 +1069,38 @@ std::string groupsInARow(const std::string& prefix, size_t n) {
 }
 }
 
-TEST(Matching, captureMarkersAreChargedToTheExpressionBudget) {
-  {
-    // 20 empty groups are 40 markers in the first state, which is 64
-    // transitions' worth beside the 2 there are; 30 are 60 markers, and 144
-    TransitionBudget budget(100);
-    auto f = c().compileFn<long(const std::string &)>(
-        "x", "match x with | '" + emptyGroups("pa", 20) + "q0' -> 7L + length(pa0) | _ -> 0L");
-    EXPECT_EQ(f("q0"), 7L);
-    EXPECT_EQ(f("q1"), 0L);
+TEST(Matching, manyCaptureGroupsAtOnePositionBind) {
+  // 250 empty groups in front of a literal: every one of them begins and
+  // ends at 0
+  auto f = c().compileFn<long(const std::string &)>(
+      "x", "match x with | '" + emptyGroups("pe", 250) + "q2' -> 7L + length(pe0) + length(pe249) | _ -> 0L");
+  EXPECT_EQ(f("q2"), 7L);
+  EXPECT_EQ(f("q3"), 0L);
 
-    EXPECT_EXCEPTION_MSG(c().readExpr(matchRegex(emptyGroups("pb", 30) + "q1")),
-                         std::exception, "capture markers that cost as much as");
-  }
-  {
-    // 60 groups in a row are 60 transitions, 120 fields and two markers to a
-    // state: 9 for the markers and 21 for the fields. 90 are 90 transitions,
-    // 14 for the markers and 48 for the fields, 152 between them -- so with
-    // 150 allowed it is the fields that refuse it
-    TransitionBudget budget(150);
-    c().readExpr(matchRegex(groupsInARow("pc", 60)));
-    EXPECT_EXCEPTION_MSG(c().readExpr(matchRegex(groupsInARow("pd", 90))),
-                         std::exception, "capture markers that cost as much as");
-  }
+  // 90 groups in a row: each is the one character at its own position
+  auto g = c().compileFn<bool(const std::string &)>(
+      "x", "match x with | '" + groupsInARow("pd", 90) + "' -> pd0 == \"x\" and pd41 == \"x\" and pd89 == \"x\" | _ -> false");
+  EXPECT_TRUE(g(repeated("x", 90)));
+  EXPECT_FALSE(g(repeated("x", 89)));
 
-  // with the default budget those are far inside it
-  c().readExpr(matchRegex(emptyGroups("pb", 30) + "q1"));
-  c().readExpr(matchRegex(groupsInARow("pd", 90)));
-
-  // and what it stops is the shape of the report: 250 empty groups, 500
-  // markers in one state (10,000 transitions' worth, of the 10,000 allowed)
-  EXPECT_EXCEPTION_MSG(c().readExpr(matchRegex(emptyGroups("pe", 250) + "q2")),
-                       std::exception, "capture markers that cost as much as");
-}
-
-// However the budget is set, the function a DFA is compiled as is held to
-// the depth of any expression before it is defined: it went to the compiler
-// unmeasured, and 24,000 levels of it ran the stack out there.
-TEST(Matching, captureMarkersAreBoundedByExpressionNesting) {
-  TransitionBudget budget(std::numeric_limits<size_t>::max());
-
-  // four rows of 300 empty groups: 2,400 markers in the first state of the
-  // function they share, refused before a 'let' is made for any of them
+  // four rows of 300 empty groups, which share one function
   std::string rows;
   for (size_t r = 0; r < 4; ++r) {
-    rows += " | '" + emptyGroups("n" + str::from(r) + "_", 300) + str::from(r) + "' -> " + str::from(r);
+    rows += " | '" + emptyGroups("n" + str::from(r) + "_", 300) + str::from(r) + "' -> " + str::from(r) + "L + length(n" + str::from(r) + "_299)";
   }
-  EXPECT_EXCEPTION_MSG(c().readExpr("match x with" + rows + " | _ -> 9"),
-                       std::exception, "begin or end at one position");
-
-  // two rows of 248: 992 markers in the first state, which is fewer than an
-  // expression may nest levels -- but they are around that state's range
-  // tests (ten ranges, one inside the other), and the function is measured
-  // with those when it has been made
-  rows.clear();
-  rows += " | '" + emptyGroups("ma", 248) + "[a-c]0' -> 0";
-  rows += " | '" + emptyGroups("mb", 248) + "[e-g]1' -> 1";
-  const char* ranges[] = {"[i-k]", "[m-o]", "[q-s]", "[u-w]", "[A-C]", "[E-G]", "[I-K]", "[M-O]"};
-  for (size_t r = 0; r < 8; ++r) {
-    rows += " | '" + std::string(ranges[r]) + str::from(r + 2) + "' -> " + str::from(r + 2);
-  }
-  EXPECT_EXCEPTION_MSG(c().readExpr("match x with" + rows + " | _ -> 99"),
-                       std::exception, "levels deep, past the limit of");
+  auto h = c().compileFn<long(const std::string &)>("x", "match x with" + rows + " | _ -> 9L");
+  EXPECT_EQ(h("0"), 0L);
+  EXPECT_EQ(h("3"), 3L);
+  EXPECT_EQ(h("4"), 9L);
 }
 
 // A capture group's name is copied wherever the group is: into the encoding
-// a regex is found by and onto an NFA state for each path to the group, and
-// into every state of the DFA that the group begins or ends in. No limit
-// counted the name, so 98KB of name in a DFA of 8,193 states was 2.4GB, and
-// under 13 nested '+' it was an 811MB key (ANT-2026-4B3H57QG). A name counts
-// toward what its regex expands to, a term for each 8 characters, and a
-// marker copied into a DFA state is 16 determinization steps and one more
-// for each character of its name.
+// a regex is found by, once for each path to the group. No limit counted the
+// name, so under 13 nested '+' 98KB of it was an 811MB key
+// (ANT-2026-4B3H57QG). A name counts toward what its regex expands to, a term
+// for each 8 characters. (It used to be copied onto every state of the DFA
+// that the group could begin or end in as well; the DFA no longer knows of
+// groups.)
 TEST(Matching, captureGroupNamesAreCounted) {
   const size_t plain = expandedRegexSize(parseRegex("(?<n>a)"));
   EXPECT_EQ(expandedRegexSize(parseRegex("(?<nnnnnnn>a)")), plain);
@@ -1143,24 +1112,24 @@ TEST(Matching, captureGroupNamesAreCounted) {
       c().readExpr(matchRegex(repeated("(", 8) + "(?<" + repeated("n", 4000) + ">a)" + repeated(")+", 8))),
       std::exception, "expands to more than");
 
-  // '.*(?<m>a)............' is a DFA of 8,193 states that all hold the
-  // group's name. With a name of one character that is 12,288 markers and
-  // the regex is refused once its DFA is made, for its size; with one of
-  // 2,000 characters it is refused for its markers while the DFA is being
-  // made, some 1,300 states and 4MB of names in
-  EXPECT_EXCEPTION_MSG(c().readExpr(matchRegex(".*(?<m>a)" + repeated(".", 12))),
-                       std::exception, "its capture groups require it to be compiled as an expression");
-  EXPECT_EXCEPTION_MSG(c().readExpr(matchRegex(".*(?<" + repeated("m", 2000) + ">a)" + repeated(".", 12))),
-                       std::exception, "determinization steps");
+  // '.*(?<m>a)............' is a DFA of 8,193 states, which is interpreted;
+  // the group is found from the regex reversed, which is a DFA of 15, and
+  // its name is in neither, whatever its length
+  const std::string longM = repeated("m", 2000);
+  auto g = c().compileFn<long(const std::string &)>(
+      "x", "match x with | '.*(?<" + longM + ">a)" + repeated(".", 12) + "' -> 1L + length(" + longM + ") | _ -> 0L");
+  EXPECT_EQ(g("zzza123456789012"), 2L);
+  EXPECT_EQ(g("zzzb123456789012"), 0L);
 
-  // and so are many markers with short names: 24 groups that open together
-  // there are 300,000 of them
+  // and so are 24 groups that open together there
   std::string open;
   for (size_t i = 0; i < 24; ++i) {
     open += "(?<o" + str::from(i) + ">";
   }
-  EXPECT_EXCEPTION_MSG(c().readExpr(matchRegex(".*" + open + "a" + repeated(")", 24) + repeated(".", 12))),
-                       std::exception, "determinization steps");
+  auto o = c().compileFn<long(const std::string &)>(
+      "x", "match x with | '.*" + open + "a" + repeated(")", 24) + repeated(".", 12) + "' -> length(o0) + length(o23) | _ -> 0L");
+  EXPECT_EQ(o("zzza123456789012"), 2L);
+  EXPECT_EQ(o("zzzb123456789012"), 0L);
 
   // a long name where it is not multiplied still binds
   const std::string longName = repeated("v", 300);
@@ -1168,6 +1137,139 @@ TEST(Matching, captureGroupNamesAreCounted) {
       "x", "match x with | 'k(?<" + longName + ">b+)' -> length(" + longName + ") | _ -> 0L");
   EXPECT_EQ(f("kbbb"), 3L);
   EXPECT_EQ(f("kc"), 0L);
+}
+
+// Where a group begins and ends is a property of the path the match took
+// through its regex. The function that matches a column's regexes used to
+// record it as it went, in every state of its DFA that a group could begin or
+// end in, whichever path the string turned out to be on: 'f(?<os>o*)obar'
+// bound "oo" from "foobar", and '(?<p>.*)_(?<m>CDF|SWP)_PS_.*' bound "_SP_"
+// from a string with neither in it (#367, #141). A group now binds what it
+// would for a matcher that backtracks: each loop takes as much as it can and
+// still leave a match, the earlier ones first.
+TEST(Matching, captureGroupsBindWhatTheMatchWentThrough) {
+  auto cap = [](const std::string& regex, const std::string& groups) {
+    return c().compileFn<const array<char>*(const std::string &)>(
+        "x", "match x with | '" + regex + "' -> " + groups + " | _ -> \"<none>\"");
+  };
+
+  // #367
+  EXPECT_EQ(makeStdString(cap("f(?<os>o*)obar", "os")("foobar")), "o");
+  EXPECT_EQ(makeStdString(cap("f(?<os>.*)bar", "os")("foobar")), "oo");
+  EXPECT_EQ(makeStdString(cap("f(?<os>o*)obar", "os")("fobar")), "");
+  EXPECT_EQ(makeStdString(cap("f(?<os>o*)obar", "os")("fbar")), "<none>");
+
+  // #141
+  auto m = cap("(?<p>.*)_(?<m>CDF|SWP)_PS_.*", "p ++ \"|\" ++ m");
+  EXPECT_EQ(makeStdString(m("foo-_CDF_PS_-bar")), "foo-|CDF");
+  EXPECT_EQ(makeStdString(m("a_SWP_PS_b_CDF_PS_c")), "a_SWP_PS_b|CDF");
+  EXPECT_EQ(makeStdString(m("_SWP_PS_")), "|SWP");
+  EXPECT_EQ(makeStdString(m("foo-_XYZ_PS_-bar")), "<none>");
+
+  // each loop takes all it can and still leave a match, the earlier first
+  auto ab = cap("(?<a>x*)(?<b>x*)", "a ++ \"|\" ++ b");
+  EXPECT_EQ(makeStdString(ab("xxx")), "xxx|");
+  auto abc = cap("(?<a>x*)(?<b>x+)(?<c>x?)", "a ++ \"|\" ++ b ++ \"|\" ++ c");
+  EXPECT_EQ(makeStdString(abc("xxx")), "xx|x|");
+  EXPECT_EQ(makeStdString(abc("x")), "|x|");
+
+  // the left of an alternative before the right, and a group that the match
+  // did not go through is empty
+  auto alt = cap("(?<l>ab|a)(?<r>b?c)", "l ++ \"|\" ++ r");
+  EXPECT_EQ(makeStdString(alt("abc")), "ab|c");
+  auto either = cap("(?<l>x)|(?<r>.*)", "l ++ \"|\" ++ r");
+  EXPECT_EQ(makeStdString(either("x")), "x|");
+  EXPECT_EQ(makeStdString(either("xyz")), "|xyz");
+
+  // a group in a loop is where the last turn of the loop left it
+  auto last = cap("((?<k>[a-z])[0-9]*,)*", "k");
+  EXPECT_EQ(makeStdString(last("a1,b22,c,")), "c");
+  EXPECT_EQ(makeStdString(last("")), "");
+
+  // groups inside groups
+  auto nested = cap("(?<kv>(?<k>[a-z]+)=(?<v>[^;]*));.*", "kv ++ \"|\" ++ k ++ \"|\" ++ v");
+  EXPECT_EQ(makeStdString(nested("key=some=value;rest;")), "key=some=value|key|some=value");
+
+  // bytes past 127 are characters like any other
+  auto high = cap("(?<h>[^a-z]+)(?<l>.*)", "h ++ \"|\" ++ l");
+  EXPECT_EQ(makeStdString(high("\xc3\xa9t\xc3\xa9")), "\xc3\xa9|t\xc3\xa9");
+
+  // a loop that can match nothing does not go around on nothing
+  auto empty = cap("(?<e>(a?)*)b", "e");
+  EXPECT_EQ(makeStdString(empty("aab")), "aa");
+  EXPECT_EQ(makeStdString(empty("b")), "");
+
+  // '?' takes what it can, like the loops
+  auto sign = cap("(?<s>-?)(?<d>.*)", "s ++ \"|\" ++ d");
+  EXPECT_EQ(makeStdString(sign("-5")), "-|5");
+  EXPECT_EQ(makeStdString(sign("5")), "|5");
+  auto opt = cap("(?<x>a?)(?<y>a?b)", "x ++ \"|\" ++ y");
+  EXPECT_EQ(makeStdString(opt("ab")), "a|b");
+  EXPECT_EQ(makeStdString(opt("b")), "|b");
+  EXPECT_EQ(makeStdString(cap("(?<x>(|a))(?<y>.*)", "x ++ \"|\" ++ y")("ab")), "|ab");
+
+  // a quantifier written after a named group is part of what the group binds
+  EXPECT_EQ(makeStdString(cap("(?<i>a)*b", "i")("aaab")), "aaa");
+  EXPECT_EQ(makeStdString(cap("((?<i>a))*b", "i")("aaab")), "a");
+}
+
+// The table a regex's groups are found with holds a DFA of the regex
+// reversed, which can be large where the regex's own is small: a field of a
+// fixed width before a delimiter is a state for each character read forward,
+// and read backward a state for each set of places the delimiter might have
+// been. Such a regex is not refused for it: past the states and steps a
+// column's regexes may spend on those DFAs, a regex's groups are found
+// without one, and bind the same.
+TEST(Matching, captureGroupsOfARegexWhoseReverseIsLarge) {
+  // 2^14 states backward: more than regexMaxDFAStates
+  auto f = c().compileFn<const array<char>*(const std::string &)>(
+      "x", "match x with | '(?<a>" + repeated(".", 13) + "),(?<b>.*)' -> a ++ \"|\" ++ b | _ -> \"<none>\"");
+  EXPECT_EQ(makeStdString(f("0123456789abc,rest,of,it")), "0123456789abc|rest,of,it");
+  EXPECT_EQ(makeStdString(f(",,,,,,,,,,,,,,")), ",,,,,,,,,,,,,|");
+  EXPECT_EQ(makeStdString(f("0123456789abc,")), "0123456789abc|");
+  EXPECT_EQ(makeStdString(f("0123456789ab,rest")), "<none>");
+
+  // 40 character tests are two ints of bits to a set
+  const std::string wide = "(?<h>[a-c]*)" + repeated("[0-9]?", 36) + "(?<t>[a-c]+)(?<u>.*)";
+  auto w = c().compileFn<const array<char>*(const std::string &)>(
+      "x", "match x with | '(?<p>" + repeated(".", 13) + ");" + wide + "' -> p ++ \"|\" ++ h ++ \"|\" ++ t ++ \"|\" ++ u | _ -> \"<none>\"");
+  EXPECT_EQ(makeStdString(w("0123456789abc;abc123cab;x")), "0123456789abc|abc|cab|;x");
+  EXPECT_EQ(makeStdString(w("0123456789abc;ab")), "0123456789abc|a|b|");
+  EXPECT_EQ(makeStdString(w("0123456789abc;123")), "<none>");
+
+  // loops, alternatives, groups in groups and a loop that can match nothing
+  auto g = c().compileFn<const array<char>*(const std::string &)>(
+      "x", "match x with | '" + repeated(".", 13) + ":(?<kv>(?<k>[a-z]+)=(?<v>(ab|a)?(?<e>(b?)*)));.*' -> kv ++ \"|\" ++ k ++ \"|\" ++ v ++ \"|\" ++ e | _ -> \"<none>\"");
+  EXPECT_EQ(makeStdString(g("0123456789abc:key=abb;z")), "key=abb|key|abb|b");
+  EXPECT_EQ(makeStdString(g("0123456789abc:key=;")), "key=|key||");
+  EXPECT_EQ(makeStdString(g("")), "<none>");
+}
+
+// Each row's regex binds its own groups, whichever rows of the column a
+// string matches, and for any kind of string.
+TEST(Matching, captureGroupsOfEachRowOfAColumn) {
+  auto f = c().compileFn<const array<char>*(const array<char>*)>(
+      "x",
+      "match x with\n"
+      "| 'get (?<path>[^ ]+)( .*)?'            -> \"G:\" ++ path\n"
+      "| '(?<verb>[a-z]+) (?<path>.*) v(?<n>[0-9]+)' -> verb ++ \":\" ++ path ++ \":\" ++ n\n"
+      "| '(?<all>.*)'                           -> \"?:\" ++ all\n"
+      "| _                                      -> \"-\"");
+  EXPECT_EQ(makeStdString(f(makeString("get /a/b v1"))), "G:/a/b");
+  EXPECT_EQ(makeStdString(f(makeString("put /a b v12"))), "put:/a b:12");
+  EXPECT_EQ(makeStdString(f(makeString("nothing"))), "?:nothing");
+  EXPECT_EQ(makeStdString(f(makeString(""))), "?:");
+
+  // a second column decides between rows that the first both matched
+  auto g = c().compileFn<const array<char>*(const array<char>*, int)>(
+      "x", "n",
+      "match x n with\n"
+      "| '(?<a>[a-z]*)(?<d>[0-9]*)' 0 -> a\n"
+      "| '(?<a>[a-z0-9]*)(?<z>z*)'  1 -> a ++ \"/\" ++ z\n"
+      "| _ _ -> \"-\"");
+  EXPECT_EQ(makeStdString(g(makeString("abc12"), 0)), "abc");
+  EXPECT_EQ(makeStdString(g(makeString("abc12"), 1)), "abc12/");
+  EXPECT_EQ(makeStdString(g(makeString("abc12"), 2)), "-");
 }
 
 // The regexes of a column are matched by one function, but each state that
@@ -1215,20 +1317,24 @@ TEST(Matching, regexColumnIsEncodedAndCompiledOnceForAMatch) {
   // the column is tested in a state for each value of the first column, and
   // all of them hold what the one call for the column's function returned
   size_t tests = 0;
-  std::set<const Expr*> captureBuffers;
+  std::set<std::string> matchers;
   for (const auto& state : dfa.states) {
     if (state->case_id() == LoadVars::type_case_id) {
       for (const auto& d : static_cast<const LoadVars*>(state.get())->defs()) {
-        if (d.first == "x1.rgxcapture") {
+        if (d.first == "x1.rgxcheck") {
           ++tests;
-          captureBuffers.insert(d.second.get());
+          if (const App* call = is<App>(d.second)) {
+            if (const Var* fn = is<Var>(call->fn())) {
+              matchers.insert(fn->value());
+            }
+          }
         }
       }
     }
   }
   EXPECT_EQ(tests, size_t(3));
-  EXPECT_EQ(captureBuffers.size(), size_t(1));
-  EXPECT_TRUE(column.fn != nullptr && captureBuffers.count(column.fn->fn.captureBuffer.get()) == 1);
+  EXPECT_EQ(matchers.size(), size_t(1));
+  EXPECT_TRUE(column.fn != nullptr && matchers.count(column.fn->fn.fname) == 1);
 
   // and each state still selects its own rows and binds its own captures,
   // the string among them
@@ -2557,7 +2663,8 @@ TEST(Matching, regexResultsThatShareAPrimitiveTableAreCharged) {
 
 // The values a regex captures are loaded for the rows a result selects, like
 // the elements of an array pattern, and are charged like them: 8 cells for
-// each, and a cell for each 64 characters of its name.
+// each, and a cell for each 64 characters of its name -- and 8 more for a
+// regex that has any, for what its groups are found in.
 TEST(Matching, regexCaptureLoadsAreCharged) {
   // | /k<x+><y+>/ 0 -> 0 | _ _ -> 1
   const auto table = [](const std::string& x, const std::string& y) {
@@ -2572,20 +2679,20 @@ TEST(Matching, regexCaptureLoadsAreCharged) {
   const size_t plainCells = plain.cells();
   EXPECT_TRUE(plain.compiled);
 
-  // two groups named: two terms more, and two loads
+  // two groups named: two terms more, and three loads
   CostedMatch named = table("(?<a>x+)", "(?<b>y+)");
   EXPECT_EQ(terms("(?<a>x+)", "(?<b>y+)"), terms("(x+)", "(y+)") + 2);
-  EXPECT_EQ(named.cells(), plainCells + matchRegexTermCells * 2 + 2 * matchLoadCells);
+  EXPECT_EQ(named.cells(), plainCells + matchRegexTermCells * 2 + 3 * matchLoadCells);
   EXPECT_TRUE(named.compiled);
 
   // one of them named in 640 characters: 80 terms more, and 10 cells for the
   // name where its load is made
   const std::string longName = repeated("b", 640);
   CostedMatch longNamed = table("(?<a>x+)", "(?<" + longName + ">y+)");
-  EXPECT_EQ(longNamed.cells(), plainCells + matchRegexTermCells * (2 + 80) + 2 * matchLoadCells + 10);
+  EXPECT_EQ(longNamed.cells(), plainCells + matchRegexTermCells * (2 + 80) + 3 * matchLoadCells + 10);
   EXPECT_TRUE(longNamed.compiled);
 
-  EXPECT_TRUE(budgetIsExact([&table]() { return table("(?<a>x+)", "(?<b>y+)"); }, plainCells + matchRegexTermCells * 2 + 2 * matchLoadCells));
+  EXPECT_TRUE(budgetIsExact([&table]() { return table("(?<a>x+)", "(?<b>y+)"); }, plainCells + matchRegexTermCells * 2 + 3 * matchLoadCells));
 }
 
 // The count belongs to whoever hands it in: it goes on from where it was,

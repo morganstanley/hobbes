@@ -4,6 +4,7 @@
 #include <hobbes/hobbes.H>
 
 #include <hobbes/db/file.H>
+#include <hobbes/lang/pat/regex.H>
 #include <hobbes/util/perf.H>
 #include <hobbes/util/time.H>
 #include <hobbes/util/codec.H>
@@ -997,7 +998,210 @@ void runEvery(timespanT dt, bool (*pf)()) {
 size_t      vectorSize(const std::vector<uint8_t>& xs, size_t esize) { return xs.size()/esize; }
 const char* vectorData(const std::vector<uint8_t>& xs) { return reinterpret_cast<const char*>(&xs[0]); }
 
+// where the capture groups of a regex are, in a string that matched it: the
+// second of two passes (lang/pat/regex.C says what they are, and regex.H how
+// the table 't' is laid out). The first pass went backward over the string
+// and left, for each position, the character tests of the regex that can be
+// taken there and still reach its end at the end of the string.
+//
+// The regex is walked forward from its start. At each position the tests that
+// can be reached without consuming a character are tried in the order a
+// backtracking matcher would try them (depth first, the preferred side of
+// each branch first, nothing twice at one position, so a loop that matches
+// nothing is not gone around again), and the first that the backward pass
+// left for the position is taken. The positions written on the way to a test
+// that was not taken are put back, so what is left at the end is what was
+// written on the path that matched.
+//
+// The result is a begin and an end for each group, in the order of the
+// regex's group names, and 0 for both where a group was not on the path.
+//
+// 'at(i)' says whether anything can be taken at position i (or the regex
+// ended, at the last), and after it 'viable(pc)' whether the test at pc can.
+template <typename At, typename Viable>
+static const array<long>* walkRegexCaptures(const array<int>* t, long n, const At& at, const Viable& viable) {
+  const int*   td      = t->data;
+  const int    slots   = td[CaptureTableSlots];
+  const size_t instrs  = static_cast<size_t>(td[CaptureTableInstrs]);
+  const int*   program = td + td[CaptureTableProgram];
+
+  array<long>* spans = makeArray<long>(slots);
+  for (int s = 0; s < slots; ++s) {
+    spans->data[s] = 0;
+  }
+
+  // (what the walk keeps is kept from one call to the next, so that a call
+  // allocates nothing but its result; none of it means anything between calls)
+  struct Step {
+    int  pc;   // the instruction to go to, or -1 to put a slot back
+    int  slot;
+    long was;
+  };
+  static thread_local std::vector<long> visited;
+  static thread_local std::vector<Step> todo;
+  visited.assign(instrs, 0);
+
+  int pc = td[CaptureTableEntry];
+  for (long i = 0; i <= n; ++i) {
+    if (!at(i)) {
+      break;
+    }
+
+    int  taken = -1;
+    bool done  = false;
+
+    todo.clear();
+    todo.push_back(Step{pc, 0, 0});
+    while (!todo.empty() && taken < 0 && !done) {
+      const Step step = todo.back();
+      todo.pop_back();
+
+      if (step.pc < 0) {
+        spans->data[step.slot] = step.was;
+        continue;
+      }
+      if (visited[step.pc] == i + 1) {
+        continue;
+      }
+      visited[step.pc] = i + 1;
+
+      const int* instr = program + (3 * step.pc);
+      switch (instr[0]) {
+      case CaptureMatch:
+        done = (i == n);
+        break;
+      case CaptureChar:
+        if (viable(step.pc)) {
+          taken = instr[1];
+        }
+        break;
+      case CaptureSplit:
+        todo.push_back(Step{instr[2], 0, 0});
+        todo.push_back(Step{instr[1], 0, 0});
+        break;
+      case CaptureSave:
+        todo.push_back(Step{-1, instr[1], spans->data[instr[1]]});
+        spans->data[instr[1]] = i;
+        todo.push_back(Step{instr[2], 0, 0});
+        break;
+      default:
+        break;
+      }
+    }
+
+    if (taken < 0) {
+      break;
+    }
+    pc = taken;
+  }
+  return spans;
+}
+
+// ... where the backward pass was regexCaptureTrace's, through a DFA of the
+// regex reversed: 'trace' is the state at each position, and a state lists
+// the tests that can be taken where it was recorded
+static const array<long>* regexCaptureSpans(const array<int>* t, const array<int>* trace) {
+  const int* td      = t->data;
+  const int* liveOff = td + td[CaptureTableLiveOffsets];
+  const int* live    = td + td[CaptureTableLive];
+
+  static thread_local std::vector<long> viable;
+  viable.assign(static_cast<size_t>(td[CaptureTableInstrs]), 0);
+
+  long now = 0;
+  return walkRegexCaptures(
+    t, trace->size - 1,
+    [&](long i) {
+      const int state = trace->data[i];
+      if (state < 0) {
+        return false;
+      }
+      now = i + 1;
+      for (int k = liveOff[state]; k < liveOff[state + 1]; ++k) {
+        viable[live[k]] = now;
+      }
+      return true;
+    },
+    [&](int pc) { return viable[pc] == now; }
+  );
+}
+
+// ... and where the regex has no such DFA (it would have been too large), so
+// the backward pass is made here, over the string's characters: the tests
+// that can be taken at a position are those that take its character and can
+// come right before one that can be taken at the next, or before the end of
+// the regex at the end of the string. Each position's set is kept, a bit for
+// each test.
+static const array<long>* regexCaptureSpansOf(const array<int>* t, const array<char>* cs) {
+  const int*   td        = t->data;
+  const size_t tests     = static_cast<size_t>(td[CaptureTableChars]);
+  const size_t words     = (tests + 31) / 32;
+  const int*   charIndex = td + td[CaptureTableCharIndex];
+  const int*   preds     = td + td[CaptureTablePreds];
+  const int*   byteSets  = td + td[CaptureTableByteSets];
+  const long   n         = cs->size;
+
+  static thread_local std::vector<uint32_t> sets;
+  static thread_local std::vector<uint32_t> before;
+  sets.assign(static_cast<size_t>(n + 1) * words, 0);
+  before.resize(words);
+
+  for (long i = n - 1; i >= 0; --i) {
+    // the tests that can come before what can be taken at i+1
+    if (i + 1 == n) {
+      for (size_t w = 0; w < words; ++w) {
+        before[w] = static_cast<uint32_t>(preds[(tests * words) + w]);
+      }
+    } else {
+      std::fill(before.begin(), before.end(), 0);
+      const uint32_t* next = &sets[static_cast<size_t>(i + 1) * words];
+      for (size_t w = 0; w < words; ++w) {
+        for (uint32_t bits = next[w]; bits != 0; bits &= bits - 1) {
+          const int* p = preds + (((w * 32) + static_cast<size_t>(__builtin_ctz(bits))) * words);
+          for (size_t v = 0; v < words; ++v) {
+            before[v] |= static_cast<uint32_t>(p[v]);
+          }
+        }
+      }
+    }
+
+    // ... that take the character at i
+    const int* takes = byteSets + (static_cast<size_t>(static_cast<uint8_t>(cs->data[i])) * words);
+    uint32_t*  here  = &sets[static_cast<size_t>(i) * words];
+    uint32_t   any   = 0;
+    for (size_t w = 0; w < words; ++w) {
+      here[w] = before[w] & static_cast<uint32_t>(takes[w]);
+      any    |= here[w];
+    }
+    if (any == 0) {
+      // nothing from here back can be part of a match
+      break;
+    }
+  }
+
+  const uint32_t* here = nullptr;
+  const array<long>* spans = walkRegexCaptures(
+    t, n,
+    [&](long i) {
+      here = &sets[static_cast<size_t>(i) * words];
+      return true;
+    },
+    [&](int pc) {
+      const size_t k = static_cast<size_t>(charIndex[pc]);
+      return (here[k / 32] & (static_cast<uint32_t>(1) << (k % 32))) != 0;
+    }
+  );
+
+  // (a long string's sets are not held on to)
+  if (sets.capacity() > (static_cast<size_t>(1) << 20)) {
+    std::vector<uint32_t>().swap(sets);
+  }
+  return spans;
+}
+
 void initStdFuncDefs(cc& ctx) {
+  ctx.bind("regexCaptureSpans",     &regexCaptureSpans);
+  ctx.bind("regexCaptureSpansOf",   &regexCaptureSpansOf);
   ctx.bind("malloc",                &memalloc);
   ctx.bind("mallocz",               &memallocz);
   ctx.bind("printMemoryPool",       &printMemoryPool);

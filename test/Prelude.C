@@ -133,6 +133,29 @@ TEST(Prelude, Int128) {
   EXPECT_EXCEPTION_MSG((makeStdString(c().compileFn<const array<char>*()>("show(-170141183460469231731687303715884105729H)")())), std::exception, "literal 170141183460469231731687303715884105729 is not supported");
 }
 
+// int128 arithmetic is signed, wraps around, and shifts all 128 bits. (These
+// are also what the Lean model's int128 is compared with: lean/README.md.)
+TEST(Prelude, Int128ArithmeticIsSignedAndWraps) {
+  // the greatest int128 and one more
+  EXPECT_TRUE(c().compileFn<bool()>("(170141183460469231731687303715884105727H + 1H) < 0H")());
+  EXPECT_TRUE(c().compileFn<bool()>("(0H - 1H) < 1H")());
+  EXPECT_TRUE(c().compileFn<bool()>("i16gte(1H, 0H - 1H)")());
+
+  // division rounds toward zero and the remainder has the dividend's sign
+  EXPECT_TRUE(c().compileFn<bool()>("((0H - 7H) / 2H) == (0H - 3H)")());
+  EXPECT_TRUE(c().compileFn<bool()>("((0H - 7H) % 2H) == (0H - 1H)")());
+  EXPECT_TRUE(c().compileFn<bool()>("(36893488147419103232H * 4H) == 147573952589676412928H")());
+
+  // a long widens with its sign, and narrowing keeps the low half
+  EXPECT_EQ(c().compileFn<long()>("ti162l(i16neg(l2i16(5L)))")(), -5L);
+  EXPECT_EQ(c().compileFn<long()>("ti162l(i16lshr(l2i16(0L - 1L), 64H))")(), -1L);
+  EXPECT_EQ(c().compileFn<long()>("ti162l(i16lshr(l2i16(0L - 1L), 127H))")(), 1L);
+  EXPECT_EQ(c().compileFn<long()>("ti162l(i16ashr(l2i16(0L - 2L), 127H))")(), -1L);
+  EXPECT_EQ(c().compileFn<long()>("ti162l(i16lshr(i16shl(3H, 100H), 100H))")(), 3L);
+  EXPECT_EQ(c().compileFn<long()>("ti162l(i16xor(i16or(i16and(12H, 10H), 1H), 3H))")(), 10L);
+  EXPECT_TRUE(c().compileFn<bool()>("i16shl(1H, 100H) > 18446744073709551616H")());
+}
+
 TEST(Prelude, CharOrdersUnsignedAndTakesSignedRemainders) {
   // a char is ordered by the value of its byte, as std::string orders it
   EXPECT_TRUE(c().compileFn<bool()>("\"\\xc8\"[0] > 'a'")());

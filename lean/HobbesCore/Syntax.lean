@@ -12,16 +12,17 @@ namespace HobbesCore
 
 /-! ## Primitive types, constants and operators -/
 
-/-- The primitive types. `int128` is left out: Lean has no matching machine type. -/
+/-- The primitive types. -/
 inductive Prim where
-  | unit | bool | char | byte | short | int | long | float | double
+  | unit | bool | char | byte | short | int | long | int128 | float | double
   deriving DecidableEq, Repr
 
 /--
 Constants of the primitive types, at the width Hobbes stores them. `char` and
 `byte` are both eight bits and compare as unsigned numbers. (Hobbes takes the
 remainder of a `char` as a signed number; the model has no division at eight
-bits.)
+bits.) An `int128` is its 128 bits, read as a signed number where that
+matters: Lean has no machine type of that width.
 -/
 inductive Const where
   | unit
@@ -31,6 +32,7 @@ inductive Const where
   | short (n : Int16)
   | int (n : Int32)
   | long (n : Int64)
+  | int128 (n : BitVec 128)
   | float (x : Float32)
   | double (x : Float)
 
@@ -43,6 +45,7 @@ def Const.prim : Const → Prim
   | .short _ => .short
   | .int _ => .int
   | .long _ => .long
+  | .int128 _ => .int128
   | .float _ => .float
   | .double _ => .double
 
@@ -73,7 +76,8 @@ inductive Cmp where
 
 /-- The built-in conversions, under the names Hobbes binds them to. -/
 inductive Conv where
-  | b2i | b2l | i2d | i2f | i2l | l2d | l2f | s2i | f2d | tl2i | ti2s | ti2b | tl2b
+  | b2i | b2l | i2d | i2f | i2l | l2d | l2f | l2i16 | s2i | f2d | tl2i | ti162l | ti2s | ti2b
+  | tl2b
   /-- A character read as a number from 0 to 255. Hobbes has no operator of
   this name: it is the step `packLong` takes with each of its characters. -/
   | c2l
@@ -106,6 +110,8 @@ def Conv.sig : Conv → Prim × Prim
   | .i2l => (.int, .long)
   | .l2d => (.long, .double)
   | .l2f => (.long, .float)
+  | .l2i16 => (.long, .int128)
+  | .ti162l => (.int128, .long)
   | .s2i => (.short, .int)
   | .f2d => (.float, .double)
   | .tl2i => (.long, .int)
@@ -119,6 +125,7 @@ def Op1.sig : Op1 → Option (Prim × Prim)
   | .neg .short => some (.short, .short)
   | .neg .int => some (.int, .int)
   | .neg .long => some (.long, .long)
+  | .neg .int128 => some (.int128, .int128)
   | .neg .float => some (.float, .float)
   | .neg .double => some (.double, .double)
   | .neg _ => none
@@ -130,18 +137,21 @@ def Op2.sig : Op2 → Option (Prim × Prim)
   | .arith .div .short => some (.short, .short)
   | .arith .div .int => some (.int, .int)
   | .arith .div .long => some (.long, .long)
+  | .arith .div .int128 => some (.int128, .int128)
   | .arith .div .float => some (.float, .float)
   | .arith .div .double => some (.double, .double)
   | .arith .div _ => none
   | .arith .rem .short => some (.short, .short)
   | .arith .rem .int => some (.int, .int)
   | .arith .rem .long => some (.long, .long)
+  | .arith .rem .int128 => some (.int128, .int128)
   | .arith .rem _ => none
   | .arith _ p => if p.isArith then some (p, p) else none
   | .cmp _ p => if p.isArith then some (p, .bool) else none
   | .bit _ .byte => some (.byte, .byte)
   | .bit _ .int => some (.int, .int)
   | .bit _ .long => some (.long, .long)
+  | .bit _ .int128 => some (.int128, .int128)
   | .bit _ _ => none
 
 /-- Integer arithmetic, which wraps around. No division or remainder. -/
@@ -163,6 +173,26 @@ def Arith.sint {α : Type} [Add α] [Sub α] [Mul α] [Div α] [Mod α] [Neg α]
   | .div, a, b => if b == 0 || (a == least && b == -1) then none else some (a / b)
   | .rem, a, b => if b == 0 || (a == least && b == -1) then none else some (a % b)
   | o, a, b => o.int a b
+
+/--
+Arithmetic on an `int128`, as a signed number: the same as `Arith.sint` does
+for the narrower types.
+-/
+def Arith.i128 : Arith → BitVec 128 → BitVec 128 → Option (BitVec 128)
+  | .add, a, b => some (a + b)
+  | .sub, a, b => some (a - b)
+  | .mul, a, b => some (a * b)
+  | .div, a, b => if b == 0 || (a == BitVec.intMin 128 && b == -1) then none else some (a.sdiv b)
+  | .rem, a, b => if b == 0 || (a == BitVec.intMin 128 && b == -1) then none else some (a.srem b)
+
+/-- Comparison of two `int128`s as signed numbers. -/
+def Cmp.i128 : Cmp → BitVec 128 → BitVec 128 → Bool
+  | .eq, a, b => a == b
+  | .neq, a, b => a != b
+  | .lt, a, b => a.slt b
+  | .lte, a, b => a.sle b
+  | .gt, a, b => b.slt a
+  | .gte, a, b => b.sle a
 
 /-- Floating point arithmetic. (There is no floating point remainder: `sig` has none.) -/
 def Arith.flt {α : Type} [Add α] [Sub α] [Mul α] [Div α] : Arith → α → α → α
@@ -206,6 +236,8 @@ def Conv.eval : Conv → Const → Option Const
   | .i2l, .int a => some (.long a.toInt64)
   | .l2d, .long a => some (.double (Float.ofInt a.toInt))
   | .l2f, .long a => some (.float (Float32.ofInt a.toInt))
+  | .l2i16, .long a => some (.int128 (BitVec.ofInt 128 a.toInt))
+  | .ti162l, .int128 a => some (.long (Int64.ofInt a.toInt))
   | .s2i, .short a => some (.int a.toInt32)
   | .f2d, .float a => some (.double a.toFloat)
   | .tl2i, .long a => some (.int a.toInt32)
@@ -220,6 +252,7 @@ def Op1.eval : Op1 → Const → Option Const
   | .neg _, .short a => some (.short (-a))
   | .neg _, .int a => some (.int (-a))
   | .neg _, .long a => some (.long (-a))
+  | .neg _, .int128 a => some (.int128 (-a))
   | .neg _, .float a => some (.float (-a))
   | .neg _, .double a => some (.double (-a))
   | .not, .bool a => some (.bool (!a))
@@ -238,6 +271,7 @@ def Op2.eval : Op2 → Const → Const → Option Const
   | .arith o _, .short a, .short b => (o.sint Int16.minValue a b).map .short
   | .arith o _, .int a, .int b => (o.sint Int32.minValue a b).map .int
   | .arith o _, .long a, .long b => (o.sint Int64.minValue a b).map .long
+  | .arith o _, .int128 a, .int128 b => (o.i128 a b).map .int128
   | .arith o _, .float a, .float b => some (.float (o.flt a b))
   | .arith o _, .double a, .double b => some (.double (o.flt a b))
   | .cmp o _, .char a, .char b => some (.bool (o.app a b))
@@ -245,6 +279,7 @@ def Op2.eval : Op2 → Const → Const → Option Const
   | .cmp o _, .short a, .short b => some (.bool (o.app a b))
   | .cmp o _, .int a, .int b => some (.bool (o.app a b))
   | .cmp o _, .long a, .long b => some (.bool (o.app a b))
+  | .cmp o _, .int128 a, .int128 b => some (.bool (o.i128 a b))
   | .cmp o _, .float a, .float b => some (.bool (o.app a b))
   | .cmp o _, .double a, .double b => some (.bool (o.app a b))
   | .bit o _, .byte a, .byte b =>
@@ -256,6 +291,9 @@ def Op2.eval : Op2 → Const → Const → Option Const
   | .bit o _, .long a, .long b =>
     (o.app (α := Int64) (fun n => decide (0 ≤ n) && decide (n < 64)) (· <<< ·)
       (fun x n => (x.toUInt64 >>> n.toUInt64).toInt64) (· >>> ·) a b).map .long
+  | .bit o _, .int128 a, .int128 b =>
+    (o.app (α := BitVec 128) (fun n => decide (n < 128)) (fun x n => x <<< n.toNat)
+      (fun x n => x >>> n.toNat) (fun x n => x.sshiftRight n.toNat) a b).map .int128
   | _, _, _ => none
 
 /-! ## Types -/
@@ -337,6 +375,16 @@ def Ty.field? : Ty → String → Option Ty
   | .rowCons l' t r, l => if l = l' then some t else r.field? l
   | _, _ => none
 
+/-- The labels of a row's members, in order. -/
+def Ty.labels : Ty → List String
+  | .rowCons l _ r => l :: r.labels
+  | _ => []
+
+/-- The types of a row's members, in order. -/
+def Ty.tys : Ty → List Ty
+  | .rowCons _ t r => t :: r.tys
+  | _ => []
+
 /-! ## Terms -/
 
 /--
@@ -379,8 +427,14 @@ inductive Term where
   | recNil
   /-- The record `r` extended at the front with member `l = e`. -/
   | recCons (l : String) (e r : Term)
+  /-- The arguments `r` of a call with the argument `l = e` in front. A
+  function of several arguments is a function of one record, and this makes
+  that record: unlike `recCons` it has `e` itself, and not a copy. -/
+  | argCons (l : String) (e r : Term)
   /-- `e.l`. -/
   | proj (e : Term) (l : String)
+  /-- `e.l <- v`: write `v` as member `l` of the record `e`. -/
+  | rset (e : Term) (l : String) (v : Term)
   /-- The variant value `|l=e|`. -/
   | inj (l : String) (e : Term)
   /--
@@ -403,8 +457,8 @@ inductive Term where
   /-- Write `v` as element `i` of the array `a`. `k` says whether `i` is
   compared with the length of `a` first. -/
   | aset (k : Bounds) (a i v : Term)
-  /-- The array at address `l` of the store. No program is written with one;
-  they appear as a program runs. -/
+  /-- The array, record or variant at address `l` of the store. No program is
+  written with one; they appear as a program runs. -/
   | loc (l : Nat)
   | roll (e : Term)
   | unroll (e : Term)
@@ -425,7 +479,9 @@ def Term.rename : Term → (Nat → Nat) → Term
   | .let_ e b, ξ => .let_ (e.rename ξ) (b.rename (upRen ξ))
   | .recNil, _ => .recNil
   | .recCons l e r, ξ => .recCons l (e.rename ξ) (r.rename ξ)
+  | .argCons l e r, ξ => .argCons l (e.rename ξ) (r.rename ξ)
   | .proj e l, ξ => .proj (e.rename ξ) l
+  | .rset e l v, ξ => .rset (e.rename ξ) l (v.rename ξ)
   | .inj l e, ξ => .inj l (e.rename ξ)
   | .vcase e l b r, ξ => .vcase (e.rename ξ) l (b.rename (upRen ξ)) (r.rename (upRen ξ))
   | .absurd e, ξ => .absurd (e.rename ξ)
@@ -459,7 +515,9 @@ def Term.subst : Term → (Nat → Term) → Term
   | .let_ e b, σ => .let_ (e.subst σ) (b.subst (upTm σ))
   | .recNil, _ => .recNil
   | .recCons l e r, σ => .recCons l (e.subst σ) (r.subst σ)
+  | .argCons l e r, σ => .argCons l (e.subst σ) (r.subst σ)
   | .proj e l, σ => .proj (e.subst σ) l
+  | .rset e l v, σ => .rset (e.subst σ) l (v.subst σ)
   | .inj l e, σ => .inj l (e.subst σ)
   | .vcase e l b r, σ => .vcase (e.subst σ) l (b.subst (upTm σ)) (r.subst (upTm σ))
   | .absurd e, σ => .absurd (e.subst σ)

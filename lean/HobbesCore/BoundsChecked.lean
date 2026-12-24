@@ -19,7 +19,9 @@ def Term.boundsChecked : Term → Bool
   | .let_ e b => e.boundsChecked && b.boundsChecked
   | .recNil => true
   | .recCons _ e r => e.boundsChecked && r.boundsChecked
+  | .argCons _ e r => e.boundsChecked && r.boundsChecked
   | .proj e _ => e.boundsChecked
+  | .rset e _ v => e.boundsChecked && v.boundsChecked
   | .inj _ e => e.boundsChecked
   | .vcase e _ b r => e.boundsChecked && b.boundsChecked && r.boundsChecked
   | .absurd e => e.boundsChecked
@@ -35,13 +37,50 @@ def Term.boundsChecked : Term → Bool
   | .pack e => e.boundsChecked
   | .unpack e b => e.boundsChecked && b.boundsChecked
 
-/-- Every value written to an array of the store has only checked indexes. -/
+/-- Every value written to the cells has only checked indexes. -/
+def cellsChecked : Cells → Bool
+  | [] => true
+  | none :: cs => cellsChecked cs
+  | some v :: cs => v.boundsChecked && cellsChecked cs
+
+/-- Every value in the object has only checked indexes. -/
+def Obj.checked : Obj → Bool
+  | .array cs => cellsChecked cs
+  | .record _ cs => cellsChecked cs
+  | .variant _ v => v.boundsChecked
+
+/-- Every value in the store has only checked indexes. -/
 def StoreChecked (μ : Store) : Prop :=
-  ∀ (l : Nat) (cs : Cells) (k : Nat) (v : Term),
-    nth? μ l = some cs → nth? cs k = some (some v) → v.boundsChecked = true
+  ∀ (l : Nat) (o : Obj), nth? μ l = some o → o.checked = true
 
 theorem storeChecked_empty : StoreChecked [] :=
-  fun _ _ _ _ h => (nth?_nil h).elim
+  fun _ _ h => (nth?_nil h).elim
+
+theorem cellsChecked_nth : ∀ (cs : Cells) (k : Nat) (v : Term),
+    cellsChecked cs = true → nth? cs k = some (some v) → v.boundsChecked = true
+  | [], _, _, _, h => (nth?_nil h).elim
+  | none :: _, 0, _, _, h => by cases h
+  | some _ :: _, 0, _, hc, h => by
+    cases h
+    simp [cellsChecked] at hc
+    exact hc.1
+  | none :: cs, k + 1, v, hc, h => cellsChecked_nth cs k v hc h
+  | some _ :: cs, k + 1, v, hc, h => by
+    simp [cellsChecked] at hc
+    exact cellsChecked_nth cs k v hc.2 h
+
+theorem cellsChecked_setNth : ∀ (cs : Cells) (k : Nat) (c : Option Term),
+    cellsChecked cs = true → cellsChecked [c] = true → cellsChecked (setNth cs k c) = true
+  | [], _, _, _, _ => rfl
+  | d :: cs, 0, c, hc, h => by
+    cases d <;> cases c <;> simp_all [cellsChecked, setNth]
+  | d :: cs, k + 1, c, hc, h => by
+    have ih := cellsChecked_setNth cs k c
+    cases d <;> simp_all [cellsChecked, setNth]
+
+theorem cellsChecked_replicate : ∀ (n : Nat), cellsChecked (List.replicate n none) = true
+  | 0 => rfl
+  | n + 1 => cellsChecked_replicate n
 
 /--
 A term with only checked indexes is not about to read or write outside an
@@ -59,6 +98,7 @@ theorem boundsChecked_no_outOfBounds {q : FaultKind} {μ : Store} {e : Term} (h 
     · simp [Bounds.fault]
     · simp [Term.boundsChecked] at hc
   | readUnwritten _ _ _ => intro _; simp
+  | projUnwritten _ _ _ => intro _; simp
   | newNegative _ => intro _; simp
   | op2Undefined _ => intro _; simp
   | _ => intro hc; simp [Term.boundsChecked] at hc; simp_all
@@ -89,27 +129,87 @@ theorem boundsChecked_subst0 {b v : Term} (hb : b.boundsChecked = true)
     (hv : v.boundsChecked = true) : (b.subst0 v).boundsChecked = true :=
   boundsChecked_subst b _ (fun x => by cases x <;> simp [instTm, Term.boundsChecked, hv]) hb
 
-theorem boundsChecked_of_value_store {μ : Store} {l k : Nat} {cs : Cells} {v : Term}
-    (hμ : StoreChecked μ) (hcs : nth? μ l = some cs) (hk : nth? cs k = some (some v)) :
-    v.boundsChecked = true :=
-  hμ l cs k v hcs hk
-
-theorem StoreChecked.alloc {μ : Store} {cs : Cells} (hμ : StoreChecked μ)
-    (hcs : ∀ k v, nth? cs k = some (some v) → v.boundsChecked = true) :
-    StoreChecked (μ ++ [cs]) := by
-  intro l cs' k v hl hk
+theorem StoreChecked.alloc {μ : Store} {o : Obj} (hμ : StoreChecked μ)
+    (ho : o.checked = true) : StoreChecked (μ ++ [o]) := by
+  intro l o' hl
   by_cases hlt : l < μ.length
   · obtain ⟨c, hc⟩ := nth?_of_lt μ l hlt
-    rw [nth?_append_left μ [cs] l c hc] at hl
+    rw [nth?_append_left μ [o] l c hc] at hl
     cases hl
-    exact hμ l _ k v hc hk
+    exact hμ l _ hc
   · have hlen := nth?_lt _ _ _ hl
     simp at hlen
     have : l = μ.length := by omega
     subst this
     rw [nth?_append_length] at hl
     cases hl
-    exact hcs k v hk
+    exact ho
+
+theorem StoreChecked.set {μ : Store} {l : Nat} {o : Obj} (hμ : StoreChecked μ)
+    (ho : o.checked = true) : StoreChecked (setNth μ l o) := by
+  intro l' o' hl'
+  rcases nth?_setNth _ _ _ l' o' hl' with ⟨_, h2⟩ | hold
+  · subst h2
+    exact ho
+  · exact hμ _ _ hold
+
+theorem StoreChecked.setCell {μ : Store} {l k : Nat} {c : Option Term} (hμ : StoreChecked μ)
+    (hc : cellsChecked [c] = true) : StoreChecked (setCell μ l k c) := by
+  unfold HobbesCore.setCell
+  split
+  · next o ho =>
+    refine hμ.set ?_
+    have := hμ _ _ ho
+    cases o with
+    | array cs => exact cellsChecked_setNth cs k c this hc
+    | record ls cs => exact cellsChecked_setNth cs k c this hc
+    | variant l v => exact this
+  · exact hμ
+
+/-- Storing values with only checked indexes leaves a store of such values. -/
+theorem CopyAll.checked {μ μ' : Store} {ds ss rs : Cells} (h : CopyAll μ ds ss μ' rs) :
+    StoreChecked μ → cellsChecked ss = true → StoreChecked μ' ∧ cellsChecked rs = true := by
+  induction h with
+  | nil => intro hμ _; exact ⟨hμ, rfl⟩
+  | unwritten _ ih => intro hμ hc; exact ih hμ hc
+  | shared _ _ ih =>
+    intro hμ hc
+    simp [cellsChecked] at hc
+    obtain ⟨h1, h2⟩ := ih hμ hc.2
+    exact ⟨h1, by simp [cellsChecked, hc.1, h2]⟩
+  | recNew hs _ _ ih1 ih2 =>
+    intro hμ hc
+    simp [cellsChecked] at hc
+    obtain ⟨h1, h2⟩ := ih1 hμ (hμ _ _ hs)
+    obtain ⟨h3, h4⟩ := ih2 (h1.alloc h2) hc.2
+    exact ⟨h3, by simp [cellsChecked, Term.boundsChecked, h4]⟩
+  | recInto hs _ _ _ ih1 ih2 =>
+    intro hμ hc
+    simp [cellsChecked] at hc
+    obtain ⟨h1, h2⟩ := ih1 hμ (hμ _ _ hs)
+    obtain ⟨h3, h4⟩ := ih2 (h1.set h2) hc.2
+    exact ⟨h3, by simp [cellsChecked, Term.boundsChecked, h4]⟩
+  | varNew hs _ _ ih1 ih2 =>
+    intro hμ hc
+    simp [cellsChecked] at hc
+    have hv := hμ _ _ hs
+    obtain ⟨h1, h2⟩ := ih1 hμ (by simpa [cellsChecked, Obj.checked] using hv)
+    obtain ⟨h3, h4⟩ := ih2 (h1.alloc (by simpa [cellsChecked, Obj.checked] using h2)) hc.2
+    exact ⟨h3, by simp [cellsChecked, Term.boundsChecked, h4]⟩
+  | varInto hs _ _ _ ih1 ih2 =>
+    intro hμ hc
+    simp [cellsChecked] at hc
+    have hv := hμ _ _ hs
+    obtain ⟨h1, h2⟩ := ih1 hμ (by simpa [cellsChecked, Obj.checked] using hv)
+    obtain ⟨h3, h4⟩ := ih2 (h1.set (by simpa [cellsChecked, Obj.checked] using h2)) hc.2
+    exact ⟨h3, by simp [cellsChecked, Term.boundsChecked, h4]⟩
+  | varOver hs _ _ _ _ ih1 ih2 =>
+    intro hμ hc
+    simp [cellsChecked] at hc
+    have hv := hμ _ _ hs
+    obtain ⟨h1, h2⟩ := ih1 hμ (by simpa [cellsChecked, Obj.checked] using hv)
+    obtain ⟨h3, h4⟩ := ih2 (h1.alloc (by simpa [cellsChecked, Obj.checked] using h2)) hc.2
+    exact ⟨h3, by simp [cellsChecked, Term.boundsChecked, h4]⟩
 
 /--
 One step keeps it so: it leaves a term with only checked indexes, and a store
@@ -135,38 +235,44 @@ theorem Step.boundsChecked {μ μ' : Store} {e e' : Term} (hs : Step μ e μ' e'
   | letV _ =>
     intro hc hμ; simp [Term.boundsChecked] at hc
     exact ⟨boundsChecked_subst0 hc.2 hc.1, hμ⟩
-  | projHere _ _ => intro hc hμ; simp [Term.boundsChecked] at hc; exact ⟨hc.1, hμ⟩
-  | projThere _ _ _ =>
-    intro hc hμ; simp [Term.boundsChecked] at hc; exact ⟨by simp [Term.boundsChecked, hc.2], hμ⟩
-  | caseHere _ =>
+  | mkRecNil => intro _ hμ; exact ⟨rfl, hμ.alloc rfl⟩
+  | mkRecCons _ hr hcp =>
     intro hc hμ; simp [Term.boundsChecked] at hc
-    exact ⟨boundsChecked_subst0 hc.1.2 hc.1.1, hμ⟩
+    have hcs := hμ _ _ hr
+    obtain ⟨h1, h2⟩ := hcp.checked hμ (by simpa [cellsChecked, Obj.checked, hc] using hcs)
+    exact ⟨rfl, h1.alloc h2⟩
+  | mkArgCons _ hr =>
+    intro hc hμ; simp [Term.boundsChecked] at hc
+    have hcs := hμ _ _ hr
+    exact ⟨rfl, hμ.alloc (by simpa [cellsChecked, Obj.checked, hc] using hcs)⟩
+  | projRead hr _ hk => intro _ hμ; exact ⟨cellsChecked_nth _ _ _ (hμ _ _ hr) hk, hμ⟩
+  | projWrite _ _ _ _ hcp =>
+    intro hc hμ; simp [Term.boundsChecked] at hc
+    obtain ⟨h1, h2⟩ := hcp.checked hμ (by simp [cellsChecked, hc])
+    exact ⟨rfl, h1.setCell h2⟩
+  | mkInj _ hcp =>
+    intro hc hμ; simp [Term.boundsChecked] at hc
+    obtain ⟨h1, h2⟩ := hcp.checked hμ (by simp [cellsChecked, hc])
+    exact ⟨rfl, h1.alloc (by simpa [cellsChecked, Obj.checked] using h2)⟩
+  | caseHere hp =>
+    intro hc hμ; simp [Term.boundsChecked] at hc
+    exact ⟨boundsChecked_subst0 hc.1 (hμ _ _ hp), hμ⟩
   | caseThere _ _ =>
     intro hc hμ; simp [Term.boundsChecked] at hc
-    exact ⟨boundsChecked_subst0 hc.2 (by simp [Term.boundsChecked, hc.1.1]), hμ⟩
-  | mkNil =>
-    intro _ hμ
-    exact ⟨rfl, hμ.alloc (fun _ _ h => (nth?_nil h).elim)⟩
-  | mkCons _ hcs =>
+    exact ⟨boundsChecked_subst0 hc.2 rfl, hμ⟩
+  | mkNil => intro _ hμ; exact ⟨rfl, hμ.alloc rfl⟩
+  | mkCons _ hl hcp =>
     intro hc hμ; simp [Term.boundsChecked] at hc
-    refine ⟨rfl, hμ.alloc (fun k w h => ?_)⟩
-    cases k with
-    | zero => simp [nth?] at h; subst h; exact hc
-    | succ k => exact hμ _ _ k w hcs h
-  | newArray _ =>
-    intro _ hμ
-    exact ⟨rfl, hμ.alloc (fun _ _ h => (nth?_replicate_none _ _ _ h).elim)⟩
-  | read hcs _ hk => intro _ hμ; exact ⟨hμ _ _ _ _ hcs hk, hμ⟩
+    have hcs := hμ _ _ hl
+    obtain ⟨h1, h2⟩ := hcp.checked hμ (by simpa [cellsChecked, Obj.checked, hc] using hcs)
+    exact ⟨rfl, h1.alloc h2⟩
+  | newArray _ => intro _ hμ; exact ⟨rfl, hμ.alloc (cellsChecked_replicate _)⟩
+  | read hcs _ hk => intro _ hμ; exact ⟨cellsChecked_nth _ _ _ (hμ _ _ hcs) hk, hμ⟩
   | length _ => intro _ hμ; exact ⟨rfl, hμ⟩
-  | write _ hcs _ _ =>
+  | write _ _ _ _ hcp =>
     intro hc hμ; simp [Term.boundsChecked] at hc
-    refine ⟨rfl, fun l' cs' k w hl' hk => ?_⟩
-    rcases nth?_setNth _ _ _ l' cs' hl' with ⟨_, h2⟩ | hold
-    · subst h2
-      rcases nth?_setNth _ _ _ k _ hk with ⟨_, hv'⟩ | hold
-      · cases hv'; exact hc.2
-      · exact hμ _ _ _ _ hcs hold
-    · exact hμ _ _ _ _ hold hk
+    obtain ⟨h1, h2⟩ := hcp.checked hμ (by simp [cellsChecked, hc])
+    exact ⟨rfl, h1.setCell h2⟩
   | unrollRoll _ => intro hc hμ; simp [Term.boundsChecked] at hc; exact ⟨hc, hμ⟩
   | unpackPack _ =>
     intro hc hμ; simp [Term.boundsChecked] at hc

@@ -1032,18 +1032,15 @@ MStatePtr makeRegexState(MDFA* dfa, const PatternRows& ps, size_t c) {
   const CRegexes&                            regexFn = colFn->fn;
 
   // open a char array on the match value (usually this will be a no-op)
-  // then call the regex function to get the set of continuation rows to follow and a buffer for captured data
+  // then call the regex function to get the set of continuation rows to follow
   std::string oarrayVar   = switchVar + ".a";
-  std::string rcaptureVar = switchVar + ".rgxcapture";
   std::string rcheckVar   = switchVar + ".rgxcheck";
 
   LoadVars::Defs ds;
   ds.push_back(LoadVars::Def(oarrayVar, openArray(dfa, switchVar)));
-  ds.push_back(LoadVars::Def(rcaptureVar, regexFn.captureBuffer));
   ds.push_back(LoadVars::Def(rcheckVar,
     fncall(
       var(regexFn.fname, dfa->rootLA), list(
-        var(rcaptureVar, dfa->rootLA),
         var(oarrayVar, dfa->rootLA),
         constant(static_cast<long>(0), dfa->rootLA),
         fncall(var("size", dfa->rootLA), list(var(oarrayVar, dfa->rootLA)), dfa->rootLA),
@@ -1109,8 +1106,9 @@ MStatePtr makeRegexState(MDFA* dfa, const PatternRows& ps, size_t c) {
         unpack.push_back(rowRegexIdx[r]);
 
         auto cvars = regexFn.captureVarsAt.find(rowRegexIdx[r]);
-        if (cvars != regexFn.captureVarsAt.end()) {
-          loads += cvars->second.size();
+        if (cvars != regexFn.captureVarsAt.end() && !cvars->second.empty()) {
+          // (and one more for what the groups are found in)
+          loads += cvars->second.size() + 1;
           for (const auto& vn : cvars->second) {
             chargeName(dfa, vn);
           }
@@ -1121,7 +1119,7 @@ MStatePtr makeRegexState(MDFA* dfa, const PatternRows& ps, size_t c) {
 
     CVarDefs cvds;
     for (auto rgx : unpack) {
-      CVarDefs rcvds = unpackCaptureVars(switchVar, rcaptureVar, regexFn, rgx, dfa->rootLA, regexCaptureVarPrefix(switchVar, rgx));
+      CVarDefs rcvds = unpackCaptureVars(switchVar, oarrayVar, switchVar + ".spans" + str::from(rgx), regexFn, rgx, dfa->rootLA, regexCaptureVarPrefix(switchVar, rgx));
       cvds.insert(cvds.end(), rcvds.begin(), rcvds.end());
     }
 
@@ -1722,9 +1720,9 @@ stateidx_t makeColPivotDFAState(MDFA* dfa, const PatternRows& ps) {
 //
 // And these are not, so the count is not of everything a match costs:
 //
-//   * the three values every state that tests a regex column loads (the
-//     string as an array, the capture buffer and the result of the column's
-//     function): the state was charged for its table, of at least a cell;
+//   * the two values every state that tests a regex column loads (the
+//     string as an array and the result of the column's function): the
+//     state was charged for its table, of at least a cell;
 //   * an array of chars in a column that it shares with regexes, which is
 //     matched as a regex of two terms for each of its characters;
 //   * what the column's function costs to make. That is the business of the

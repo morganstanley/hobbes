@@ -31,6 +31,7 @@
 #include <memory>
 #include <mutex>
 #include <random>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -663,7 +664,7 @@ TEST(Hog, AppendingLeavesAFileThatAnotherWriterHasAsItIs) {
   // writeFile, that has just made it and not yet written to it) has to be
   // found to be taken before that, not after.
   TempDir tmpDir("/tmp/hobbes-hog-held-XXXXXX");
-  const std::string held = tmpDir.str() + "/held.log";
+  const std::string held = tmpDir.str() + "/-7.log"; // (a name that hog gives a file here)
 
   struct Fd {
     int fd;
@@ -1834,6 +1835,77 @@ TEST(Hog, AValueThatCantBeReadEndsItsTransactionOnly) {
   EXPECT_EQ(storedArrays(tmpDir.str() + "/m").second, size_t{100});
 }
 
+TEST(Hog, AnUnknownStatementEndsItsTransactionAndIsSaidOnce) {
+  // a statement has no length of its own in a transaction, so nothing after one
+  // that the session doesn't have can be read: a line used to be printed for it,
+  // and for every four bytes after it
+  using namespace hobbes;
+  const storage::statements ints = {statementOf("x", 0, primty("int"))};
+  // (compressed storage takes records only)
+  const storage::statements records = {statementOf("x", 0, MonoTypePtr(Record::make({Record::Member("v", primty("int"))})))};
+
+  auto entry = [](uint32_t id, int x) {
+    std::vector<uint8_t> r;
+    appendValue(&r, id);
+    appendValue(&r, x);
+    return r;
+  };
+  auto join = [](std::vector<uint8_t> a, const std::vector<uint8_t>& b) { a.insert(a.end(), b.begin(), b.end()); return a; };
+
+  std::vector<uint8_t> unknownOnly;
+  for (size_t i = 0; i < 1000; ++i) { appendValue(&unknownOnly, uint32_t{0xffffffff}); }
+  const std::vector<std::vector<uint8_t>> txns = {
+    entry(0, 0),
+    join(join(entry(0, 1), entry(7, 100)), entry(0, 101)), // what follows statement 7 isn't read
+    unknownOnly,
+    join(entry(1, 102), entry(0, 103)),
+    {0, 0, 0, 0, 9},                                       // a value that is cut short
+    join(entry(0, 2), {0, 0, 0, 0, 9, 9}),                 // (and another)
+  };
+
+  auto count = [](const std::string& text, const std::string& what) {
+    size_t n = 0;
+    for (size_t p = 0; (p = text.find(what, p)) != std::string::npos; p += what.size()) { ++n; }
+    return n;
+  };
+
+  TempDir tmpDir("/tmp/hobbes-hog-unknown-XXXXXX");
+  size_t n = 0;
+  for (auto sm : {StoredSeries::Raw, StoredSeries::Compressed}) {
+    for (auto cm : {storage::AutoCommit, storage::ManualCommit}) {
+      const std::string dir = tmpDir.str() + "/" + std::to_string(n++);
+      auto sessions = newSessionGroup(false, sm);
+      auto store = openSession(sessions, dir + "/", sm == StoredSeries::Raw ? ints : records, cm);
+
+      // (hog writes what it has to say to its standard output)
+      std::ostringstream said;
+      struct Capture {
+        explicit Capture(std::ostream& to) : was(std::cout.rdbuf(to.rdbuf())) { }
+        ~Capture() { std::cout.rdbuf(was); }
+        Capture(const Capture&) = delete;
+        Capture& operator=(const Capture&) = delete;
+        std::streambuf* was;
+      };
+      {
+        Capture capture(said);
+        for (const auto& txn : txns) {
+          storage::Transaction t(txn.data(), txn.size());
+          store(t);
+        }
+      }
+      EXPECT_EQ(count(said.str(), "got bad log id #7 "), size_t{1});
+      EXPECT_EQ(count(said.str(), "bad log id"), size_t{1});
+      // (and so is a value that can't be read)
+      EXPECT_EQ(count(said.str(), "couldn't read a value"), size_t{1});
+      EXPECT_EQ(count(said.str(), "\n"), size_t{2});
+
+      if (sm == StoredSeries::Raw) {
+        EXPECT_TRUE(storedValues(dir) == valuesUpTo(3));
+      }
+    }
+  }
+}
+
 TEST(Hog, OnlyWhatWasSentIsStored) {
   // a variant takes the size of its largest constructor, and is stored whole
   using namespace hobbes;
@@ -2062,6 +2134,218 @@ TEST(Hog, SessionCostLimitCanBeSetAtRuntime) {
   }
   const char* local[] = {"hog", "--max-session-cost", "5"};
   EXPECT_EXCEPTION_MSG(hog::config(3, local), std::runtime_error, "only valid in receive mode");
+}
+
+TEST(Hog, ASessionGoesOnWithItsOwnFilesOnly) {
+  // hog names a log file '<path>-<number>.log', and looked for '<path>*.log'
+  // to go on with: the files of any path that starts the same way, and
+  // whatever the path matches when it's read as a pattern
+  TempDir tmpDir("/tmp/hobbes-hog-names-XXXXXX");
+  const hobbes::storage::statements stmts = {statementOf("x", 0, hobbes::primty("int"))};
+
+  int next = 0;
+  auto log = [&](const std::string& path) {
+    auto sessions = newSessionGroup(true);
+    auto store = openSession(sessions, tmpDir.str() + "/" + path, stmts);
+    std::vector<uint8_t> txn;
+    appendValue(&txn, uint32_t{0});
+    appendValue(&txn, next++);
+    hobbes::storage::Transaction t(txn.data(), txn.size());
+    store(t);
+  };
+  auto valuesIn = [&](const std::string& file) {
+    std::vector<int> r;
+    hobbes::fregion::reader f(tmpDir.str() + "/" + file);
+    auto& xs = f.series<int>("x");
+    int x = 0;
+    while (xs.next(&x)) { r.push_back(x); }
+    std::sort(r.begin(), r.end());
+    return r;
+  };
+  using Values = std::vector<int>;
+
+  log("orders_x");
+  log("orders");
+  log("orders"); // (its own file is the one it goes on with)
+  EXPECT_EQ(logFilesIn(tmpDir.str()), size_t{2});
+  EXPECT_TRUE(valuesIn("orders_x-0.log") == Values({0}));
+  EXPECT_TRUE(valuesIn("orders-0.log") == Values({1, 2}));
+
+  // a path is no pattern
+  log("ord*");
+  log("ord*");
+  log("[o]rders");
+  log("orders-0"); // (the files of 'orders' aren't this one's either)
+  log("orders");
+  EXPECT_EQ(logFilesIn(tmpDir.str()), size_t{5});
+  EXPECT_TRUE(valuesIn("orders_x-0.log") == Values({0}));
+  EXPECT_TRUE(valuesIn("ord*-0.log") == Values({3, 4}));
+  EXPECT_TRUE(valuesIn("[o]rders-0.log") == Values({5}));
+  EXPECT_TRUE(valuesIn("orders-0-0.log") == Values({6}));
+  EXPECT_TRUE(valuesIn("orders-0.log") == Values({1, 2, 7}));
+
+  EXPECT_TRUE(hobbes::isUniqueFilename("a/b-0.log", "a/b", ".log"));
+  EXPECT_TRUE(hobbes::isUniqueFilename("a/b-1234567890.log", "a/b", ".log"));
+  EXPECT_TRUE(!hobbes::isUniqueFilename("a/b-.log", "a/b", ".log"));
+  EXPECT_TRUE(!hobbes::isUniqueFilename("a/b.log", "a/b", ".log"));
+  EXPECT_TRUE(!hobbes::isUniqueFilename("a/b-1-0.log", "a/b", ".log"));
+  EXPECT_TRUE(!hobbes::isUniqueFilename("a/b_x-0.log", "a/b", ".log"));
+  EXPECT_TRUE(!hobbes::isUniqueFilename("a/b-0.logs", "a/b", ".log"));
+  EXPECT_TRUE(!hobbes::isUniqueFilename("a/b-0", "a/b", ".log"));
+  EXPECT_TRUE(!hobbes::isUniqueFilename("a/b-+1.log", "a/b", ".log"));
+}
+
+TEST(Hog, AFileWhoseSeriesHaveOtherTypesIsNotGoneOnWith) {
+  // a file is matched to a session by what it has as 'log' (or 'transactions'),
+  // and a statement can have that name. A manual-commit session with a
+  // statement 'log' that looks like the log of {x:int} left a file that matched
+  // every auto-commit session of {x:int}, which then couldn't be opened in it:
+  // the session ended, and so did each one after it
+  using namespace hobbes;
+  TempDir tmpDir("/tmp/hobbes-hog-exact-XXXXXX");
+  const std::string dir = tmpDir.str() + "/";
+  const storage::statements stmts = {statementOf("x", 0, primty("int"))};
+  const MonoTypePtr likeItsLog = Variant::make({Variant::Member("x", primty("int"), 0)});
+
+  { auto sessions = newSessionGroup(true); openSession(sessions, dir, {statementOf("log", 0, likeItsLog)}, storage::ManualCommit); }
+  EXPECT_EQ(logFilesIn(tmpDir.str()), size_t{1});
+
+  // (twice: the second goes on with the file that the first made)
+  for (size_t i = 0; i < 2; ++i) {
+    auto sessions = newSessionGroup(true);
+    openSession(sessions, dir, stmts);
+  }
+  EXPECT_EQ(logFilesIn(tmpDir.str()), size_t{2});
+
+  // (and where the file has the session's statement as well, its 'log' is still not the session's)
+  const std::string dir2 = tmpDir.str() + "/both/";
+  { auto sessions = newSessionGroup(true); openSession(sessions, dir2, {statementOf("x", 0, primty("int")), statementOf("log", 1, likeItsLog)}, storage::ManualCommit); }
+  EXPECT_EQ(logFilesIn(dir2), size_t{1});
+  for (size_t i = 0; i < 2; ++i) {
+    auto sessions = newSessionGroup(true);
+    openSession(sessions, dir2, stmts);
+  }
+  EXPECT_EQ(logFilesIn(dir2), size_t{2});
+}
+
+TEST(Hog, AStatementOfLargeValuesGetsShortBatches) {
+  // a series takes the space for a batch of values when it's made: 10000 of
+  // them, whatever their size, so that declaring a statement was enough to have
+  // up to 2GB allocated for it
+  using namespace hobbes;
+  TempDir tmpDir("/tmp/hobbes-hog-batch-XXXXXX");
+  auto bytes = [](long n) { return MonoTypePtr(FixedArray::make(primty("byte"), MonoTypePtr(TLong::make(n)))); };
+  auto logFileIn = [](const std::string& dir) {
+    for (const auto& e : std::filesystem::recursive_directory_iterator(dir)) {
+      if (e.path().extension() == ".log") { return e.path().string(); }
+    }
+    throw std::runtime_error("no log file in " + dir);
+  };
+  auto countIn = [](const std::string& file, const std::string& series) {
+    cc c;
+    c.define("f", "inputFile :: (LoadFile \"" + file + "\" w) => w");
+    return static_cast<size_t>(c.compileFn<long()>("size(f." + series + "[:0])")());
+  };
+  auto logTo = [](const hog::ProcessTxnF& store, size_t valueSize, size_t count) {
+    for (size_t i = 0; i < count; ++i) {
+      std::vector<uint8_t> txn;
+      appendValue(&txn, uint32_t{0});
+      txn.resize(txn.size() + valueSize, static_cast<uint8_t>(i));
+      storage::Transaction t(txn.data(), txn.size());
+      store(t);
+    }
+  };
+
+  // values of 100KB: 10 to a batch, and a file of a few MB at most where it was 1GB
+  {
+    const std::string dir = tmpDir.str() + "/large";
+    auto sessions = newSessionGroup(false);
+    auto store = openSession(sessions, dir + "/", {statementOf("big", 0, bytes(100000))});
+    const std::string file = logFileIn(dir);
+    EXPECT_TRUE(std::filesystem::file_size(file) < 8 * 1024 * 1024);
+
+    // (and more of them than a batch has room for are stored)
+    logTo(store, 100000, 25);
+    sessions.reset();
+    EXPECT_EQ(countIn(file, "big"), size_t{25});
+    EXPECT_EQ(countIn(file, "log"), size_t{25});
+  }
+
+  // a value that is more than a batch may be is refused, before a file is made for it
+  {
+    const std::string dir = tmpDir.str() + "/huge";
+    std::filesystem::create_directory(dir);
+    auto sessions = newSessionGroup(false);
+    EXPECT_EXCEPTION_MSG(openSession(sessions, dir + "/", {statementOf("huge", 0, bytes(2 * 1024 * 1024))}), std::runtime_error, "at most");
+    EXPECT_EQ(logFilesIn(dir), size_t{0});
+  }
+
+  // values of more than half of what a batch may take get a batch each
+  {
+    const std::string dir = tmpDir.str() + "/each";
+    auto sessions = newSessionGroup(false);
+    auto store = openSession(sessions, dir + "/", {statementOf("big", 0, bytes(600000))});
+    const std::string file = logFileIn(dir);
+    logTo(store, 600000, 3);
+    sessions.reset();
+    EXPECT_EQ(countIn(file, "big"), size_t{3});
+    fregion::reader f(file);
+    EXPECT_EQ(fregion::inferBatchSize(f.fileData()->bindings.find("big")->second.type), size_t{1});
+  }
+
+  // values of no size are stored as they were too
+  {
+    const std::string dir = tmpDir.str() + "/none";
+    auto sessions = newSessionGroup(false);
+    openSession(sessions, dir + "/", {statementOf("u", 0, primty("unit"))});
+    sessions.reset();
+    fregion::reader f(logFileIn(dir));
+    EXPECT_EQ(fregion::inferBatchSize(f.fileData()->bindings.find("u")->second.type), size_t{10000});
+  }
+
+  // small values are stored as they were, 10000 to a batch
+  {
+    const std::string dir = tmpDir.str() + "/small";
+    auto sessions = newSessionGroup(false);
+    openSession(sessions, dir + "/", {statementOf("x", 0, primty("int"))});
+    sessions.reset();
+    fregion::reader f(logFileIn(dir));
+    EXPECT_EQ(fregion::inferBatchSize(f.fileData()->bindings.find("x")->second.type), size_t{10000});
+  }
+
+  // a file from before batches were bounded has series of 10000 values of any
+  // size, and a consolidating session still goes on with it
+  {
+    const std::string dir = tmpDir.str() + "/old";
+    std::filesystem::create_directory(dir);
+    const std::string file = dir + "/-0.log";
+    const MonoTypePtr t = bytes(200);
+    {
+      cc c;
+      writer w(file);
+      StoredSeries big(&c, &w, "big", t, 10000);
+      StoredSeries log(&c, &w, "log", Variant::make({Variant::Member("big", fileRefTy(big.storageType()), 0)}), 10000);
+    }
+    {
+      auto sessions = newSessionGroup(true);
+      auto store = openSession(sessions, dir + "/", {statementOf("big", 0, t)});
+      logTo(store, 200, 3);
+    }
+    EXPECT_EQ(logFilesIn(dir), size_t{1});
+    EXPECT_EQ(countIn(file, "big"), size_t{3});
+
+    // (and one made now has shorter batches, and is gone on with as well)
+    const std::string dir2 = tmpDir.str() + "/new";
+    for (size_t i = 0; i < 2; ++i) {
+      auto sessions = newSessionGroup(true);
+      auto store = openSession(sessions, dir2 + "/", {statementOf("big", 0, t)});
+      logTo(store, 200, 3);
+    }
+    EXPECT_EQ(logFilesIn(dir2), size_t{1});
+    EXPECT_EQ(countIn(logFileIn(dir2), "big"), size_t{6});
+    fregion::reader f(logFileIn(dir2));
+    EXPECT_EQ(fregion::inferBatchSize(f.fileData()->bindings.find("big")->second.type), size_t{5242});
+  }
 }
 
 TEST(Hog, AConsolidatedSessionCanBeJoinedWhileAnotherIsPrepared) {

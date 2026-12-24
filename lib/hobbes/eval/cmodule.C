@@ -638,6 +638,14 @@ private:
                                  {"newPrim", {"newPrim", {}}},
                                  {"newPrimZ", {"newPrimZ", {}}},
                                  {"unsafeCast", {"unsafeCast", {}}},
+                                 // what finds a regex's capture groups reads
+                                 // a table that the compiler made, wherever
+                                 // the table says to, and writes where its
+                                 // program says to: handed a table that a
+                                 // program made instead, it reads and writes
+                                 // anywhere
+                                 {"regexCaptureSpans", {"regexCaptureSpans", {}}},
+                                 {"regexCaptureSpansOf", {"regexCaptureSpansOf", {}}},
                                  // 'element' above is rewritten to elementM,
                                  // which bounds the index (boot/amapping.hob:
                                  // elementM x i = getElementByIndex(x, saelem,

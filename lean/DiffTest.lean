@@ -88,6 +88,7 @@ def toPrim : String → Option Prim
   | "short" => some .short
   | "int" => some .int
   | "long" => some .long
+  | "int128" => some .int128
   | "float" => some .float
   | "double" => some .double
   | _ => none
@@ -118,7 +119,7 @@ end
 /-- The type prefix of a built-in operator's name, as in `iadd` or `dlt`. -/
 def opPrims : List (String × Prim) :=
   [("c", .char), ("b", .byte), ("s", .short), ("i", .int), ("l", .long),
-   ("f", .float), ("d", .double)]
+   ("i16", .int128), ("f", .float), ("d", .double)]
 
 /--
 The model's operator for a built-in the compiler binds under `name`
@@ -155,6 +156,7 @@ def toOp1 : String → Option Op1
   | "sneg" => some (.neg .short)
   | "ineg" => some (.neg .int)
   | "lneg" => some (.neg .long)
+  | "i16neg" => some (.neg .int128)
   | "fneg" => some (.neg .float)
   | "dneg" => some (.neg .double)
   | "b2i" => some (.conv .b2i)
@@ -164,6 +166,8 @@ def toOp1 : String → Option Op1
   | "i2l" => some (.conv .i2l)
   | "l2d" => some (.conv .l2d)
   | "l2f" => some (.conv .l2f)
+  | "l2i16" => some (.conv .l2i16)
+  | "ti162l" => some (.conv .ti162l)
   | "s2i" => some (.conv .s2i)
   | "f2d" => some (.conv .f2d)
   | "tl2i" => some (.conv .tl2i)
@@ -182,13 +186,35 @@ def toConst : Sexp → Except String (Option Const)
   | .list [.atom "short", .atom n] => return some (.short (Int16.ofInt (← toInt n)))
   | .list [.atom "int", .atom n] => return some (.int (Int32.ofInt (← toInt n)))
   | .list [.atom "long", .atom n] => return some (.long (Int64.ofInt (← toInt n)))
+  | .list [.atom "int128", .atom n] => return some (.int128 (BitVec.ofInt 128 (← toInt n)))
   | .list [.atom "float", .atom n] => return some (.float (Float32.ofBits (UInt32.ofNat (← toNat n))))
   | .list [.atom "double", .atom n] => return some (.double (Float.ofBits (UInt64.ofNat (← toNat n))))
   | _ => pure none
 
+/-- What `newPrimZ` gives at a type: a zero, or a record of zeros. -/
+partial def zeroTerm : Ty → Except String ATerm
+  | .prim .unit => pure (.lit .unit)
+  | .prim .bool => pure (.lit (.bool false))
+  | .prim .char => pure (.lit (.char 0))
+  | .prim .byte => pure (.lit (.byte 0))
+  | .prim .short => pure (.lit (.short 0))
+  | .prim .int => pure (.lit (.int 0))
+  | .prim .long => pure (.lit (.long 0))
+  | .prim .int128 => pure (.lit (.int128 0))
+  | .prim .float => pure (.lit (.float (Float32.ofBits 0)))
+  | .prim .double => pure (.lit (.double (Float.ofBits 0)))
+  | .record R => zeroRow R
+  | _ => .error "a zeroed value at a type that is not primitive or a record of such"
+where
+  zeroRow : Ty → Except String ATerm
+    | .rowCons l t r => return .recCons l (← zeroTerm t) (← zeroRow r)
+    | _ => pure .recNil
+
 partial def toTerm (s : Sexp) : Except String ATerm := do
   if let some c ← toConst s then
     return .lit c
+  if let .list [.atom "rzero", t] := s then
+    return ← zeroTerm (← toTy t)
   match s with
   | .list [.atom "v", .atom n] => return .var (← toNat n)
   | .list [.atom "op1", .str name, a] =>
@@ -206,7 +232,9 @@ partial def toTerm (s : Sexp) : Except String ATerm := do
   | .list [.atom "let", e, b] => return .let_ (← toTerm e) (← toTerm b)
   | .list [.atom "rnil"] => return .recNil
   | .list [.atom "rcons", .str l, e, r] => return .recCons l (← toTerm e) (← toTerm r)
+  | .list [.atom "arg", .str l, e, r] => return .argCons l (← toTerm e) (← toTerm r)
   | .list [.atom "proj", e, .str l] => return .proj (← toTerm e) l
+  | .list [.atom "rset", e, .str l, v] => return .rset (← toTerm e) l (← toTerm v)
   | .list [.atom "inj", t, .str l, e] =>
     match ← toTy t with
     | .variant r => return .inj r l (← toTerm e)
@@ -248,6 +276,7 @@ def sameConst : Const → Const → Bool
   | .short a, .short b => a == b
   | .int a, .int b => a == b
   | .long a, .long b => a == b
+  | .int128 a, .int128 b => a == b
   | .float a, .float b => a.toBits == b.toBits
   | .double a, .double b => a.toBits == b.toBits
   | _, _ => false
@@ -260,6 +289,7 @@ def showConst : Const → String
   | .short n => toString n
   | .int n => toString n
   | .long n => s!"{n}L"
+  | .int128 n => s!"{n.toInt}H"
   | .float x => toString x
   | .double x => toString x
 
@@ -341,6 +371,7 @@ def bumpConst : Const → Option Const
   | .short n => some (.short (n + 1))
   | .int n => some (.int (n + 1))
   | .long n => some (.long (n + 1))
+  | .int128 n => some (.int128 (n + 1))
   | .float x => some (.float (x + 1))
   | .double x => some (.double (x + 1))
 
@@ -406,7 +437,9 @@ partial def mutants : ATerm → List (String × ATerm)
   | .let_ e b => sub e (.let_ · b) ++ sub b (.let_ e ·)
   | .recNil => []
   | .recCons l e r => sub e (.recCons l · r) ++ sub r (.recCons l e ·)
+  | .argCons l e r => sub e (.argCons l · r) ++ sub r (.argCons l e ·)
   | .proj e l => sub e (.proj · l)
+  | .rset e l v => sub e (.rset · l v) ++ sub v (.rset e l ·)
   | .inj R l e => sub e (.inj R l ·)
   | .vcase e l b r => sub e (.vcase · l b r) ++ sub b (.vcase e l · r) ++ sub r (.vcase e l b ·)
   | .absurd T e => sub e (.absurd T ·)
@@ -521,7 +554,8 @@ def oneOf [Inhabited α] (xs : List α) : Gen α := return xs[(← below xs.leng
 
 def primName : Prim → String
   | .unit => "unit" | .bool => "bool" | .char => "char" | .byte => "byte" | .short => "short"
-  | .int => "int" | .long => "long" | .float => "float" | .double => "double"
+  | .int => "int" | .long => "long" | .int128 => "int128" | .float => "float"
+  | .double => "double"
 
 partial def showRow : Ty → String
   | .rowCons l t r => s!" (\"{l}\" {showTy t}){showRow r}"
@@ -548,6 +582,7 @@ def showConstS : Const → String
   | .short n => s!"(short {n.toInt})"
   | .int n => s!"(int {n.toInt})"
   | .long n => s!"(long {n.toInt})"
+  | .int128 n => s!"(int128 {n.toInt})"
   | .float x => s!"(float {x.toBits.toNat})"
   | .double x => s!"(double {x.toBits.toNat})"
 
@@ -559,6 +594,7 @@ def op1Name : Op1 → String
   | .neg p => primPrefix p ++ "neg"
   | .conv .b2i => "b2i" | .conv .b2l => "b2l" | .conv .i2d => "i2d" | .conv .i2f => "i2f"
   | .conv .i2l => "i2l" | .conv .l2d => "l2d" | .conv .l2f => "l2f" | .conv .s2i => "s2i"
+  | .conv .l2i16 => "l2i16" | .conv .ti162l => "ti162l"
   | .conv .f2d => "f2d" | .conv .tl2i => "tl2i" | .conv .ti2s => "ti2s" | .conv .ti2b => "ti2b"
   | .conv .tl2b => "tl2b" | .conv .c2l => "c2l"
 
@@ -583,7 +619,9 @@ partial def showTerm : ATerm → String
   | .let_ e b => s!"(let {showTerm e} {showTerm b})"
   | .recNil => "(rnil)"
   | .recCons l e r => s!"(rcons \"{l}\" {showTerm e} {showTerm r})"
+  | .argCons l e r => s!"(arg \"{l}\" {showTerm e} {showTerm r})"
   | .proj e l => s!"(proj {showTerm e} \"{l}\")"
+  | .rset e l v => s!"(rset {showTerm e} \"{l}\" {showTerm v})"
   | .inj R l e => s!"(inj {showTy (.variant R)} \"{l}\" {showTerm e})"
   | .vcase e l b r => s!"(vcase {showTerm e} \"{l}\" {showTerm b} {showTerm r})"
   | .absurd T e => s!"(absurd {showTy T} {showTerm e})"
@@ -611,7 +649,7 @@ def tupleRow (ts : List Ty) : Ty :=
   rowOf (ts.zipIdx.map fun (t, i) => (s!".f{i}", t))
 
 def genPrim : Gen Prim :=
-  oneOf [.int, .int, .int, .long, .long, .bool, .bool, .short, .byte, .char, .double]
+  oneOf [.int, .int, .int, .long, .long, .bool, .bool, .short, .byte, .char, .double, .int128]
 
 /-- A type of values to bind or pass: `d` bounds how deep it nests. -/
 partial def genTy (d : Nat) : Gen Ty := do
@@ -642,7 +680,8 @@ def allOp2 : List Op2 :=
 
 def allOp1 : List Op1 :=
   .not :: (opPrims.map fun (_, p) => Op1.neg p)
-    ++ ([.b2i, .b2l, .i2d, .i2l, .l2d, .s2i, .tl2i, .ti2s, .ti2b, .tl2b].map Op1.conv)
+    ++ ([.b2i, .b2l, .i2d, .i2l, .l2d, .l2i16, .s2i, .tl2i, .ti162l, .ti2s, .ti2b, .tl2b].map
+      Op1.conv)
 
 /-- The operators that give a `r`, each with the type of its arguments. Nothing with `float`. -/
 def op2sFor (r : Prim) : List (Op2 × Prim) :=
@@ -673,6 +712,11 @@ def genConst (p : Prim) : Gen Const := do
   | .short => return .short (if k == 0 then Int16.minValue else if k == 1 then Int16.maxValue else Int16.ofInt small)
   | .int => return .int (if k == 0 then Int32.minValue else if k == 1 then Int32.maxValue else Int32.ofInt small)
   | .long => return .long (if k == 0 then Int64.minValue else if k == 1 then Int64.maxValue else Int64.ofInt small)
+  | .int128 =>
+    -- the ends of the type, the ends of a long (where the top half starts to matter), or small
+    let n : Int := if k == 0 then -(2 ^ 127) else if k == 1 then 2 ^ 127 - 1
+      else if k == 2 then 2 ^ 63 else if k == 3 then -(2 ^ 63) - 1 else small
+    return .int128 (BitVec.ofInt 128 n)
   | .float => return .float 0
   | .double => return .double (Float.ofInt small / (if k % 2 == 0 then 1 else 2))
 
@@ -715,7 +759,8 @@ partial def genTerm (d : Nat) (Γ : List Ty) (T : Ty) : Gen ATerm := do
     let ts ← (List.range n).mapM fun _ => genTy 1
     let A := Ty.record (tupleRow ts)
     let f ← genTerm (d - 1) Γ (.fn A T)
-    return .app f (← genValue (d - 1) Γ A)
+    let es ← (rowFields (tupleRow ts)).mapM fun (l, t) => return (l, ← genTerm (d - 1) Γ t)
+    return .app f (es.foldr (fun (l, e) r => .argCons l e r) .recNil)
   | 7 =>
     -- a member of a record
     let n := 1 + (← below 3)
@@ -748,12 +793,12 @@ partial def genTerm (d : Nat) (Γ : List Ty) (T : Ty) : Gen ATerm := do
     let inside := A :: .rowNil :: outside Γ
     let base ← genTerm (d - 1) inside T
     let again := ATerm.app (.var 1)
-      (.recCons ".f0" (.op2 (.arith .sub .long) count (.lit (.long 1)))
-        (.recCons ".f1" (.proj (.var 0) ".f1") .recNil))
+      (.argCons ".f0" (.op2 (.arith .sub .long) count (.lit (.long 1)))
+        (.argCons ".f1" (.proj (.var 0) ".f1") .recNil))
     let step ← genTerm (d - 1) (T :: inside) T
     let body := ATerm.ite (.op2 (.cmp .lte .long) count (.lit (.long 0))) base (.let_ again step)
-    let start := ATerm.recCons ".f0" (.lit (.long (Int64.ofNat (← below 6))))
-      (.recCons ".f1" (← genTerm (d - 1) Γ extra) .recNil)
+    let start := ATerm.argCons ".f0" (.lit (.long (Int64.ofNat (← below 6))))
+      (.argCons ".f1" (← genTerm (d - 1) Γ extra) .recNil)
     return .app (.fixfn A T body) start
   | _ => genValue d Γ T
 
@@ -804,7 +849,7 @@ def generate (count seed : Nat) : IO UInt32 := do
   while made < count do
     tried := tried + 1
     let ((p, a), state') := (do
-      let p ← oneOf [Prim.int, .int, .long, .long, .bool, .short, .byte, .char, .double]
+      let p ← oneOf [Prim.int, .int, .long, .long, .bool, .short, .byte, .char, .double, .int128]
       return (p, ← genTerm (3 + (← below 4)) [] (.prim p))).run state
     state := state'
     if infer [] a ≠ some (.prim p) then

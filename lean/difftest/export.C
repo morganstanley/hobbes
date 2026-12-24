@@ -46,14 +46,17 @@
  * the translation here, so it is kept mechanical:
  *
  *   - a function of n arguments becomes a function of one record with
- *     members .f0 .. .f(n-1), and a reference to argument i a projection;
+ *     members .f0 .. .f(n-1), a reference to argument i a projection, and
+ *     the arguments of a call that record, made without copying them;
  *   - a record or array literal becomes a chain of single extensions;
  *   - a case over a variant becomes a chain of single-constructor tests in
  *     the order of the variant type's constructors, with the default branch,
  *     if there is one, at each constructor the case does not name;
  *   - a switch becomes its value bound once and a chain of equality tests;
  *   - newArray(n) becomes a new array at its element type, and an assignment
- *     to an array element a write; any other assignment is outside the model;
+ *     to an array element or to a record member a write; any other assignment
+ *     is outside the model;
+ *   - newPrimZ() at a record type becomes the record of zeros;
  *   - a function the compiler wrote for a type class instance becomes a
  *     recursive function, written out at each place that refers to it;
  *   - a variable becomes the number of binders between it and its own;
@@ -142,7 +145,7 @@ std::string argumentRow(const MonoTypes& ps, TyEnv& tenv) {
 
 std::string modelType(const MonoTypePtr& t, TyEnv& tenv) {
   if (const Prim* p = is<Prim>(t)) {
-    static const std::set<std::string> prims = {"unit", "bool", "char", "byte", "short", "int", "long", "float", "double"};
+    static const std::set<std::string> prims = {"unit", "bool", "char", "byte", "short", "int", "long", "int128", "float", "double"};
     if (!p->representation() && prims.count(p->name()) != 0) {
       return p->name();
     }
@@ -282,6 +285,24 @@ std::string bits(T x) {
 }
 
 std::string term(const ExprPtr& e, Scope& s);
+bool zeroable(const MonoTypePtr& t);
+
+// an int128 as the model writes one, in decimal with its sign
+std::string decimal(int128_t x) {
+  std::ostringstream ss;
+  printInt128(ss, x);
+  return ss.str();
+}
+
+int128_t fromDecimal(const std::string& s) {
+  // (built up as a negative number, so that the least one is read too)
+  const bool neg = !s.empty() && s[0] == '-';
+  int128_t   x   = 0;
+  for (size_t i = neg ? 1 : 0; i < s.size(); ++i) {
+    x = x * 10 - (s[i] - '0');
+  }
+  return neg ? x : -x;
+}
 
 // the built-in operators the model has, by the names the compiler binds them
 // to (DiffTest.lean gives each its meaning). every other global is outside
@@ -290,21 +311,21 @@ std::string term(const ExprPtr& e, Scope& s);
 // effect
 const std::set<std::string>& modelOperators1() {
   static const std::set<std::string> ops = {
-    "not", "sneg", "ineg", "lneg", "fneg", "dneg",
-    "b2i", "b2l", "i2d", "i2f", "i2l", "l2d", "l2f", "s2i", "f2d", "tl2i", "ti2s", "ti2b", "tl2b"};
+    "not", "sneg", "ineg", "lneg", "i16neg", "fneg", "dneg",
+    "b2i", "b2l", "i2d", "i2f", "i2l", "l2d", "l2f", "l2i16", "s2i", "f2d", "tl2i", "ti162l", "ti2s", "ti2b", "tl2b"};
   return ops;
 }
 
 const std::set<std::string>& modelOperators2() {
   static const std::set<std::string> ops = [] {
     // (no crem, bdiv or brem: the model has no division at char and byte yet)
-    std::set<std::string> r = {"fdiv", "ddiv", "sdiv", "idiv", "ldiv", "srem", "irem", "lrem"};
-    for (const char* p : {"b", "i", "l"}) {
+    std::set<std::string> r = {"fdiv", "ddiv", "sdiv", "idiv", "ldiv", "i16div", "srem", "irem", "lrem", "i16rem"};
+    for (const char* p : {"b", "i", "l", "i16"}) {
       for (const char* o : {"and", "or", "xor", "shl", "lshr", "ashr"}) {
         r.insert(std::string(p) + o);
       }
     }
-    for (const char* p : {"c", "b", "s", "i", "l", "f", "d"}) {
+    for (const char* p : {"c", "b", "s", "i", "l", "i16", "f", "d"}) {
       for (const char* o : {"add", "sub", "mul", "eq", "neq", "lt", "lte", "gt", "gte"}) {
         r.insert(std::string(p) + o);
       }
@@ -428,7 +449,7 @@ std::string switchChain(const Switch* sw, Scope& s) {
   if (!sw->defaultExpr()) {
     throw Outside("a switch without a default branch");
   }
-  static const std::map<std::string, std::string> eqs = {{"char", "ceq"}, {"byte", "beq"}, {"short", "seq"}, {"int", "ieq"}, {"long", "leq"}};
+  static const std::map<std::string, std::string> eqs = {{"char", "ceq"}, {"byte", "beq"}, {"short", "seq"}, {"int", "ieq"}, {"long", "leq"}, {"int128", "i16eq"}};
   const Prim* p  = is<Prim>(typeOf(sw->expr()));
   auto        eq = (p == nullptr || p->representation()) ? eqs.end() : eqs.find(p->name());
   if (eq == eqs.end()) {
@@ -492,6 +513,13 @@ std::string apply(const App* a, Scope& s) {
         if (pt != nullptr && pt->name() == "unit" && !pt->representation()) {
           return "(let " + term(args[0], s) + " (unit))";
         }
+        // a zeroed record is the record of its members' zeros
+        if (name == "newPrimZ" && ft != nullptr && is<Record>(ft->result()) != nullptr) {
+          if (!zeroable(ft->result())) {
+            throw Outside("a zeroed value of the type " + show(ft->result()));
+          }
+          return "(let " + term(args[0], s) + " (rzero " + modelType(ft->result(), s.tenv) + "))";
+        }
         throw Outside("the global " + name);
       }
       if (name == "packLong" && args.size() == 8) {
@@ -516,9 +544,66 @@ std::string apply(const App* a, Scope& s) {
 
   std::string args = "(rnil)";
   for (size_t i = a->args().size(); i > 0; --i) {
-    args = "(rcons " + quote(".f" + std::to_string(i - 1)) + " " + term(a->args()[i - 1], s) + " " + args + ")";
+    args = "(arg " + quote(".f" + std::to_string(i - 1)) + " " + term(a->args()[i - 1], s) + " " + args + ")";
   }
   return "(app " + term(fn, s) + " " + args + ")";
+}
+
+// The model's recursive function refers to itself alone, and a letrec may bind
+// several functions that can each refer to any of them. Where none refers to
+// another that refers back to it, they can be bound one at a time, each after
+// the ones it refers to: this is that order. (The pattern-match compiler
+// makes such letrecs, one function for each row's result.)
+std::vector<size_t> letrecOrder(const LetRec* l) {
+  const auto&                   bs = l->bindings();
+  std::vector<std::set<size_t>> uses(bs.size());
+  for (size_t i = 0; i < bs.size(); ++i) {
+    VarSet fvs = freeVars(bs[i].second);
+    for (size_t j = 0; j < bs.size(); ++j) {
+      if (j != i && fvs.count(bs[j].first) != 0) {
+        uses[i].insert(j);
+      }
+    }
+  }
+
+  std::vector<size_t> order;
+  std::vector<bool>   placed(bs.size(), false);
+  while (order.size() < bs.size()) {
+    size_t before = order.size();
+    for (size_t i = 0; i < bs.size(); ++i) {
+      bool ready = !placed[i];
+      for (size_t j : uses[i]) {
+        ready = ready && placed[j];
+      }
+      if (ready) {
+        placed[i] = true;
+        order.push_back(i);
+      }
+    }
+    if (order.size() == before) {
+      throw Outside("functions that are defined in terms of each other");
+    }
+  }
+  return order;
+}
+
+// the functions of a letrec from the i-th of that order on, each bound for
+// the ones after it and for the letrec's body
+std::string letrecChain(const LetRec* l, const std::vector<size_t>& order, size_t i, Scope& s) {
+  if (i == order.size()) {
+    return term(l->bodyExpr(), s);
+  }
+  const auto& b  = l->bindings()[order[i]];
+  ExprPtr     be = stripAssumptions(b.second);
+  const Fn*   f  = is<Fn>(be);
+  if (f == nullptr) {
+    throw Outside("a letrec of something other than a function");
+  }
+  Bind        self(s.env, Binder{b.first, {}});
+  std::string argTy;
+  std::string resTy;
+  std::string body = function(f, typeOf(be), s, &argTy, &resTy);
+  return "(let (fix " + argTy + " " + resTy + " " + body + ") " + letrecChain(l, order, i + 1, s) + ")";
 }
 
 // whether the compiler that made the expression compares an index with the
@@ -526,6 +611,22 @@ std::string apply(const App* a, Scope& s) {
 // index, aidx and aset that do and aidxU and asetU that do not
 bool indexIsChecked() {
   return exporting() == nullptr || exporting()->checkArrayBounds();
+}
+
+// whether the model has what newPrimZ gives at a type: a zero of a primitive
+// type, or a record of such
+bool zeroable(const MonoTypePtr& t) {
+  if (const Prim* p = is<Prim>(t)) {
+    static const std::set<std::string> prims = {"unit", "bool", "char", "byte", "short", "int", "long", "int128", "float", "double"};
+    return !p->representation() && prims.count(p->name()) != 0;
+  }
+  if (const Record* r = is<Record>(t)) {
+    for (const auto& m : r->members()) {
+      if (!zeroable(m.type)) { return false; }
+    }
+    return true;
+  }
+  return false;
 }
 
 std::string term(const ExprPtr& ae, Scope& s) {
@@ -538,6 +639,7 @@ std::string term(const ExprPtr& ae, Scope& s) {
   if (const Short*  x = is<Short>(e))  { return "(short " + std::to_string(x->value()) + ")"; }
   if (const Int*    x = is<Int>(e))    { return "(int " + std::to_string(x->value()) + ")"; }
   if (const Long*   x = is<Long>(e))   { return "(long " + std::to_string(x->value()) + ")"; }
+  if (const Int128* x = is<Int128>(e)) { return "(int128 " + decimal(x->value()) + ")"; }
   if (const Float*  x = is<Float>(e))  { return "(float " + bits<float, uint32_t>(x->value()) + ")"; }
   if (const Double* x = is<Double>(e)) { return "(double " + bits<double, uint64_t>(x->value()) + ")"; }
 
@@ -557,20 +659,7 @@ std::string term(const ExprPtr& ae, Scope& s) {
     return "(let " + bound + " " + term(l->bodyExpr(), s) + ")";
   }
   if (const LetRec* l = is<LetRec>(e)) {
-    if (l->bindings().size() != 1) {
-      throw Outside("a letrec of several functions");
-    }
-    const auto& b  = l->bindings()[0];
-    ExprPtr     be = stripAssumptions(b.second);
-    const Fn*   f  = is<Fn>(be);
-    if (f == nullptr) {
-      throw Outside("a letrec of something other than a function");
-    }
-    Bind        self(s.env, Binder{b.first, {}});
-    std::string argTy;
-    std::string resTy;
-    std::string body = function(f, typeOf(be), s, &argTy, &resTy);
-    return "(let (fix " + argTy + " " + resTy + " " + body + ") " + term(l->bodyExpr(), s) + ")";
+    return letrecChain(l, letrecOrder(l), 0, s);
   }
   if (const Fn* f = is<Fn>(e)) {
     std::string argTy;
@@ -641,9 +730,13 @@ std::string term(const ExprPtr& ae, Scope& s) {
     return "(unpack " + package + " " + body + ")";
   }
   if (const Assign* as = is<Assign>(e)) {
-    const AIndex* cell = is<AIndex>(stripAssumptions(as->left()));
+    ExprPtr left = stripAssumptions(as->left());
+    if (const Proj* member = is<Proj>(left)) {
+      return "(rset " + term(member->record(), s) + " " + quote(member->field()) + " " + term(as->right(), s) + ")";
+    }
+    const AIndex* cell = is<AIndex>(left);
     if (cell == nullptr) {
-      throw Outside("assignment to something other than an array element");
+      throw Outside("assignment to something other than an array element or a record member");
     }
     return std::string(indexIsChecked() ? "(aset " : "(asetU ") + term(cell->array(), s) + " " + term(cell->index(), s) + " " + term(as->right(), s) + ")";
   }
@@ -674,6 +767,7 @@ std::string run(void* code, const MonoTypePtr& t) {
   if (n == "short")  { return "(short " + std::to_string(call<short>(code)) + ")"; }
   if (n == "int")    { return "(int " + std::to_string(call<int>(code)) + ")"; }
   if (n == "long")   { return "(long " + std::to_string(call<long>(code)) + ")"; }
+  if (n == "int128") { return "(int128 " + decimal(call<int128_t>(code)) + ")"; }
   if (n == "float")  { return "(float " + bits<float, uint32_t>(call<float>(code)) + ")"; }
   if (n == "double") { return "(double " + bits<double, uint64_t>(call<double>(code)) + ")"; }
   return "(none)";
@@ -1110,6 +1204,7 @@ struct Back {
     if (t.isList("short", 2)) { return ExprPtr(new Short(static_cast<short>(std::stol(t.items[1].text)), la)); }
     if (t.isList("int", 2)) { return ExprPtr(new Int(static_cast<int>(std::stol(t.items[1].text)), la)); }
     if (t.isList("long", 2)) { return ExprPtr(new Long(std::stol(t.items[1].text), la)); }
+    if (t.isList("int128", 2)) { return ExprPtr(new Int128(fromDecimal(t.items[1].text), la)); }
     if (t.isList("float", 2)) {
       auto  b = static_cast<uint32_t>(std::stoul(t.items[1].text));
       float x;
@@ -1194,7 +1289,7 @@ struct Back {
     if (t.isList("app", 3)) {
       Exprs       args;
       const Sexp* r = &t.items[2];
-      while (r->isList("rcons", 4) && r->items[1].text == ".f" + std::to_string(args.size())) {
+      while (r->isList("arg", 4) && r->items[1].text == ".f" + std::to_string(args.size())) {
         args.push_back(term(r->items[2]));
         r = &r->items[3];
       }
@@ -1304,6 +1399,13 @@ struct Back {
     if (t.isList("aset", 4) || t.isList("asetU", 4)) {
       ExprPtr cell(new AIndex(term(t.items[1]), term(t.items[2]), la));
       return ExprPtr(new Assign(cell, term(t.items[3]), la));
+    }
+    if (t.isList("rzero", 2)) {
+      return assume(call("newPrimZ", list(ExprPtr(new Unit(la)))), type(t.items[1]), la);
+    }
+    if (t.isList("rset", 4)) {
+      ExprPtr member(new Proj(term(t.items[1]), t.items[2].text, la));
+      return ExprPtr(new Assign(member, term(t.items[3]), la));
     }
     if (t.isList("roll", 3)) {
       return assume(call(".cast", list(term(t.items[2]))), type(t.items[1]), la);
