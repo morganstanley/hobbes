@@ -6,6 +6,7 @@
 #include <chrono>
 #include <ctime>
 #include <future>
+#include <initializer_list>
 #include <hobbes/hobbes.H>
 #include <hobbes/util/perf.H>
 #include <hobbes/util/rmap.H>
@@ -3598,21 +3599,26 @@ TEST(Matching, localVariablesPassedToStatesAreCharged) {
 // Which strings a regex matches. Each regex below is compiled once and asked
 // about strings it should match and strings it should not; what comes back
 // names every string it got wrong, so a failure says which regex and string.
+//
+// (The strings are taken as a list of literals rather than as a vector of
+// std::string: built from a braced list in the caller and destroyed there,
+// such a vector has GCC 16 report -Wfree-nonheap-object from inside
+// std::vector's destructor once it has inlined both.)
 static std::string regexMismatches(const std::string &regex,
-                                   const std::vector<std::string> &matching,
-                                   const std::vector<std::string> &others) {
+                                   std::initializer_list<const char *> matching,
+                                   std::initializer_list<const char *> others) {
   auto f = c().compileFn<bool(const std::string &)>(
       "x", "match x with | '" + regex + "' -> true | _ -> false");
 
   std::string bad;
-  for (const auto &s : matching) {
+  for (const char *s : matching) {
     if (!f(s)) {
-      bad += "'" + regex + "' should match \"" + s + "\"; ";
+      bad += "'" + regex + "' should match \"" + std::string(s) + "\"; ";
     }
   }
-  for (const auto &s : others) {
+  for (const char *s : others) {
     if (f(s)) {
-      bad += "'" + regex + "' should not match \"" + s + "\"; ";
+      bad += "'" + regex + "' should not match \"" + std::string(s) + "\"; ";
     }
   }
   return bad;
@@ -3758,7 +3764,8 @@ TEST(Matching, regexLoopsOverBodiesThatCanBeEmpty) {
 // still refuses is in epsilonClosureIsBounded.)
 TEST(Matching, regexLongEpsCycleIsCheap) {
   const std::string loop = "(" + repeated("a?", 400) + ")*";
-  EXPECT_EQ(regexMismatches(loop + "b", {"b", "ab", repeated("a", 1000) + "b"},
+  const std::string longRun = repeated("a", 1000) + "b";
+  EXPECT_EQ(regexMismatches(loop + "b", {"b", "ab", longRun.c_str()},
                             {"", "a", "ba", "abb"}),
             "");
 }
