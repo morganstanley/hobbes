@@ -9,6 +9,7 @@
 #include <hobbes/util/time.H>
 
 #include "batchsend.H"
+#include "queuesession.H"
 #include "config.H"
 #include "out.H"
 #include "recovery.H"
@@ -236,7 +237,9 @@ static void restartReaderSender(const RecoveryTask& recoveryTask, const RunMode&
   std::atomic<bool> isConnected;
   isConnected = false;
 
-  hobbes::storage::QueueConnection qc = hobbes::storage::consumeQueue(recoveryTask.shmName);
+  // (the segment is let go of when its reader is done, or when it can't be started)
+  const HeldQueue held(hobbes::storage::consumeQueue(recoveryTask.shmName));
+  const hobbes::storage::QueueConnection& qc = held.forReaders();
 
   StatFile::instance().log(ReaderRegistration{hobbes::now(), sessionHash, recoveryTask.writerId, recoveryTask.readerId, qc.shmname, recoveryTask.groupName});
 

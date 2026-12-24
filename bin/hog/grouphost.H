@@ -1,0 +1,107 @@
+/*
+ * grouphost : accept the queues that producers register for a group, and start and end their readers
+ */
+
+#ifndef HOG_GROUPHOST_H_INCLUDED
+#define HOG_GROUPHOST_H_INCLUDED
+
+#include <algorithm>
+#include <atomic>
+#include <functional>
+#include <map>
+#include <memory>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <sys/types.h>
+
+#include <hobbes/storage.H>
+
+#include "config.H"
+#include "session.H"
+
+namespace hog {
+
+// the thread that reads one queue. 'done' is the last thing that the thread
+// sets, so the event loop can tell when joining it will not wait.
+struct QueueReader {
+  std::string                        queue; // the name of its shared memory
+  std::shared_ptr<std::atomic<bool>> done;
+  std::thread                        thread;
+};
+
+struct RegInfo {
+  // shared with this connection's readers, which poll it to learn that the
+  // connection has gone, and may still be doing so after this is erased
+  std::shared_ptr<std::atomic<bool>> connected{std::make_shared<std::atomic<bool>>(false)};
+  std::vector<QueueReader> readers;
+  uid_t peerUid = 0;
+  hobbes::storage::SharedMemAccess access = hobbes::storage::SharedMemAccess::Owner;
+
+  // The version word (4 bytes) and each registration message (17 bytes) used to
+  // be read with blocking fdreads inside the single-threaded event loop, so a
+  // client that connected and then sent fewer bytes than a whole field -- a
+  // port scan, a stalled process, a half-written message -- parked the loop
+  // until it went away, and every other group's connections stalled with it
+  // (STRFR-434002, the hog registration-socket leg). Both fields are fixed
+  // size, so read progress is just how many of the current field's bytes are in
+  // yet; the partial field waits here between event-loop wake-ups.
+  bool        versioned = false; // has the 4-byte version been read and accepted?
+  std::string buf;               // bytes of the field currently being read
+};
+
+// The readers of connections that have closed. A reader ends when it has seen
+// that its connection has gone and has nothing left that it can read, and when
+// that happens is up to its producer: a queue that stays busy keeps it
+// reading. Closing a connection used to join its readers on the event loop,
+// which kept every group waiting for as long as one reader took. They are
+// kept here instead, and joined when they say that they are done (a byte on
+// 'wake' has the event loop look).
+//
+// The join also kept a queue from getting a second reader while its first was
+// still emptying it, when a producer registered again after its connection
+// was dropped. Such a registration now waits here until that reader has
+// ended.
+struct RetiredReaders {
+  struct Deferred {
+    std::string                        queue;
+    std::shared_ptr<std::atomic<bool>> connected; // of the connection that asked
+    std::function<void()>              registerF;
+  };
+
+  int                      wake[2] = {-1, -1};
+  std::vector<QueueReader> readers;
+  std::vector<Deferred>    deferred;
+
+  bool reading(const std::string& queue) const {
+    return std::any_of(this->readers.begin(), this->readers.end(), [&](const QueueReader& r) { return r.queue == queue; });
+  }
+};
+
+// the connections to one group's socket, by descriptor
+using GroupConnections = std::map<int, RegInfo>;
+
+// make the pipe that readers say they are done on, and have the event loop
+// join retired readers when one does
+void watchRetiredReaders(RetiredReaders&);
+
+// join the retired readers that have ended, then make the registrations that
+// were waiting for them (the event loop does this, see watchRetiredReaders)
+void reapRetiredReaders(RetiredReaders&);
+
+// Listen for producers of 'groupName' and start a reader in 'sg' for each
+// queue that one registers. Returns the socket that is listened on, which the
+// event loop has a handler for. 'm', 'reg' and 'retired' are used by that
+// handler, so have to outlive it.
+int hostGroup(SessionGroup* sg, size_t sessionHash, const std::string& groupName, const RunMode& m, GroupConnections& reg, RetiredReaders& retired);
+
+// as hostGroup, with a session group made for the purpose
+int runGroupHost(size_t sessionHash, const std::string& groupName, const RunMode& m, GroupConnections& reg, RetiredReaders& retired);
+
+// close a producer's connection and retire its readers
+void teardownGroupHostConn(int c, GroupConnections& reg, RetiredReaders& retired);
+
+}
+
+#endif

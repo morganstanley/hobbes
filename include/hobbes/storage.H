@@ -2553,18 +2553,40 @@ public:
     truncMapFile(sb.st_size == 0 ? /*1MB*/1048576 : sb.st_size);
   }
 
+  // (a persistent transaction lets go of its file. A reader's session makes
+  // one, so each session that ended used to leave a descriptor and a mapping
+  // of at least 10MB behind for as long as its process ran)
+  ~Transaction() {
+    if (this->fd >= 0) {
+      if (this->data != nullptr && this->data != MAP_FAILED) {
+        ::munmap(this->data - sizeof(size_t), this->map_size);
+      }
+      ::close(this->fd);
+    }
+  }
+  Transaction(const Transaction&) = delete;
+  Transaction& operator=(const Transaction&) = delete;
+
   // a non-persistent transaction over constant data (just used by remote consumers)
-  Transaction(const uint8_t* d, size_t len) : fd(-1), file_size(len), map_size(len), data(const_cast<uint8_t*>(d)), data_size(nullptr), wi(0), ri(0) {
+  Transaction(const uint8_t* d, size_t len) : fd(-1), file_size(len), map_size(len), data(const_cast<uint8_t*>(d)), data_size(nullptr), wi(len), ri(0) {
     this->data_size = &this->map_size;
   }
 
   bool canRead(size_t x) const {
-    // ri+x (rather than x <= data_size-ri) would overflow and wrap back
-    // below data_size when x is huge -- notably when a caller has cast a
-    // negative, untrusted count to size_t (STRFR-433920). ri is always
-    // <= *data_size here: it only advances via skip(), which callers may
-    // only invoke after a canRead() that already bounded the advance.
-    return x <= (*this->data_size - this->ri);
+    // ri+x (rather than x <= wi-ri) would overflow and wrap back below wi
+    // when x is huge -- notably when a caller has cast a negative, untrusted
+    // count to size_t (STRFR-433920). ri is always <= wi here: it only
+    // advances via skip(), which callers may only invoke after a canRead()
+    // that already bounded the advance.
+    //
+    // The bound is this object's own count of the bytes that it has read in
+    // (wi), not the size word at *data_size. For a persistent transaction
+    // that word is the start of a file named for the queue and mapped
+    // shared, so every other Transaction made for that name stores to it as
+    // well, as can anything else that can write the file. Held to it, a
+    // reader was left with a size below its read position when another one
+    // cleared its transaction: the subtraction wrapped and any length passed.
+    return x <= (this->wi - this->ri);
   }
 
   const uint8_t* ptr() const {
@@ -2594,8 +2616,9 @@ public:
       return v;
     }
 
+  // (this object's own count, for the same reason as in canRead)
   size_t size() const {
-    return *this->data_size;
+    return this->wi;
   }
 
   void clear() {
