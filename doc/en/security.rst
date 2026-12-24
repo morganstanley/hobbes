@@ -1168,6 +1168,18 @@ A type description can hold an expression (a type-level expression, as the
 type of a file reference names its file), and a decoded description is
 untrusted wherever it came from: a file, a ``hog`` producer or an RPC peer.
 
+* ``scripts/fregion.py`` evaluates the type descriptions in a file as it
+  opens the file, with type functions that the file supplies, and a function
+  that uses its parameter twice doubles the work at each level of
+  application. ``FRegion()`` counts its steps and refuses a file that asks for
+  more than ``fregion.maxTypeSteps`` (1,000,000) plus
+  ``fregion.maxTypeStepsPerNode`` (256) for each type decoded from the
+  descriptions of the file's variables (each type within a type counts; the
+  stored length of a description does not), with one budget for all of the
+  file's variables. Raise ``maxTypeSteps`` for a trusted file that needs more.
+  The budget covers opening a file only. Reading a value is not bounded by
+  it: a fixed-length array is read to the length that the file's type gives,
+  for one.
 * ``hobbes::fregion``'s typed reader (``hobbes::reader``) and ``hog`` refuse a
   stored or sent type with an expression anywhere in it. They can only do
   that once the description is decoded, and a decoded type stays known to the
