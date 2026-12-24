@@ -298,6 +298,12 @@ public:
     return constants.find(name) != constants.end();
   }
 
+  /// The function that \p name was defined as (f = g), or nothing
+  [[nodiscard]] std::string fnAliasTarget(llvm::StringRef name) const {
+    const auto fd = fnDecls.find(name);
+    return fd == fnDecls.end() ? std::string() : fd->second.name;
+  }
+
   void storeFnAddr(const std::string &name, llvm::Constant *funcAddr);
   void createGVDef(const std::string &name, llvm::Module &m,
                    llvm::Constant *initVal, const MonoTypePtr &mtype);
@@ -1241,6 +1247,15 @@ llvm::GlobalVariable* jitcc::lookupVarRef(const std::string& vn) {
 
 #if LLVM_VERSION_MAJOR >= 11
 llvm::Value* jitcc::loadConstant(const std::string& vn) {
+  // A name defined as another function is that function, declared as any use
+  // of it by its own name is (with how its arguments are extended, for one
+  // that is bound from C++).
+  const std::string fn = withContext([&](auto&) { return this->constants->fnAliasTarget(vn); });
+  if (!fn.empty()) {
+    if (llvm::Function* f = lookupFunction(fn)) {
+      return f;
+    }
+  }
   return withContext(
       [&](auto&) { return this->constants->loadConstant(vn, *this->module(), *builder()); });
 }
