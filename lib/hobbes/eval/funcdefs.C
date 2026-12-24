@@ -444,8 +444,16 @@ const array<char>* formatTimeV(const array<char>* fmt, long tus) {
   int64_t s   = tus / (1000 * 1000);
   int64_t us  = tus % (1000 * 1000);
   std::string sfmt = str::replace<char>(makeStdString(fmt), "%us", showUS(us));
-  static char buf[256];
-  strftime(buf, sizeof(buf), sfmt.c_str(), localtime(reinterpret_cast<time_t*>(&s)));
+  // a tm and a buffer of our own, so that threads formatting times at once can't read each other's
+  // (the buffer starts empty and stays terminated: strftime does not say what it leaves there
+  //  when the result doesn't fit)
+  tm   t;
+  char buf[256];
+  memset(buf, 0, sizeof(buf));
+  if (localTime(static_cast<time_t>(s), &t)) {
+    strftime(buf, sizeof(buf), sfmt.c_str(), &t);
+    buf[sizeof(buf) - 1] = '\0';
+  }
   return makeString(buf);
 }
 
@@ -501,7 +509,9 @@ const CTM* hlocaltime(datetimeT x) {
   static const size_t USECS = 1000*1000;
   time_t xt = x.value / USECS;
   struct tm xtm;
-  localtime_r(&xt, &xtm);
+  if (!localTime(xt, &xtm)) {
+    memset(&xtm, 0, sizeof(xtm)); // no such local time: all fields zero
+  }
   return mkCTM(x.value % USECS, xtm);
 }
 
@@ -509,14 +519,18 @@ const CTM* hgmtime(datetimeT x) {
   static const size_t USECS = 1000*1000;
   time_t xt = x.value / USECS;
   struct tm xtm;
-  gmtime_r(&xt, &xtm);
+  if (gmtime_r(&xt, &xtm) == nullptr) {
+    memset(&xtm, 0, sizeof(xtm)); // no such time: all fields zero
+  }
   return mkCTM(x.value % USECS, xtm);
 }
 
 timespanT gmtoffset(datetimeT x) {
   time_t xt = x.value / (1000*1000);
   struct tm xtm;
-  localtime_r(&xt, &xtm);
+  if (!localTime(xt, &xtm)) {
+    return 0; // no such local time
+  }
   return xtm.tm_gmtoff * (1000*1000);
 }
 

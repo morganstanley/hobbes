@@ -1,6 +1,7 @@
 #ifndef HOG_PATH_H_INCLUDED
 #define HOG_PATH_H_INCLUDED
 
+#include <ctime>
 #include <string>
 
 namespace hog {
@@ -24,7 +25,10 @@ inline bool isValidGroupName(const std::string& g) {
   return true;
 }
 
+// 'dir' with $GROUP replaced by the group name and $DATE by the local date (YYYY.MM.DD),
+// today's or the date that the time 'now' falls on
 std::string instantiateDir(const std::string& groupName, const std::string& dir);
+std::string instantiateDir(const std::string& groupName, const std::string& dir, time_t now);
 
 }
 

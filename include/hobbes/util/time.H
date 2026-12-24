@@ -108,6 +108,17 @@ inline std::string showTimespan(long ts) {
 }
 
 /*******
+ * the local calendar time at 's' seconds since the epoch, false if there is none to give
+ *
+ * (localtime_r so that threads don't share a result, and tzset first as localtime does, so that
+ *  a time zone changed while we run is picked up as before -- tzset is safe to call from many threads)
+ *******/
+inline bool localTime(time_t s, tm* out) {
+  tzset();
+  return localtime_r(&s, out) != nullptr;
+}
+
+/*******
  * times (microseconds since a base time)
  *
  *   e.g.: 01:00:00.000000, 15:34:57.123456, ...
@@ -149,8 +160,12 @@ inline std::string showTime(long x) {
     us += 1000L * 1000L;
   }
 
-  static char buf[256];
-  strftime(buf, sizeof(buf), "%H:%M:%S", localtime(reinterpret_cast<time_t*>(&s)));
+  // a tm and a buffer of our own, so that threads formatting times at once can't read each other's
+  tm   t;
+  char buf[256];
+  if (!localTime(static_cast<time_t>(s), &t) || strftime(buf, sizeof(buf), "%H:%M:%S", &t) == 0) {
+    return "";
+  }
 
   std::ostringstream uss;
   uss << us;
@@ -187,10 +202,10 @@ inline long mkDateTime(int y, int mon, int d, int h, int min, int s, int u) {
 inline long timeFromDateTime(long x) {
   int64_t s  = x / (1000L * 1000L);
   int64_t us = x % (1000L * 1000L);
-  tm*     t  = localtime(reinterpret_cast<time_t*>(&s));
+  tm      t;
 
-  if (t != nullptr) {
-    return mkTime(t->tm_hour, t->tm_min, t->tm_sec, us);
+  if (localTime(static_cast<time_t>(s), &t)) {
+    return mkTime(t.tm_hour, t.tm_min, t.tm_sec, us);
   } else {
     return mkTime(0, 0, 0, 0);
   }
@@ -199,8 +214,11 @@ inline long timeFromDateTime(long x) {
 inline long dateFromDateTime(long x) {
   int64_t s  = x / (1000L * 1000L);
   tm t;
-  localtime_r(reinterpret_cast<time_t*>(&s), &t);
-  
+  if (!localTime(static_cast<time_t>(s), &t)) {
+    // no such local time: answer as timeFromDateTime does, with the first local midnight
+    return mkDateTime(1970, 1, 1, 0, 0, 0, 0);
+  }
+
   t.tm_sec  = 0;
   t.tm_min  = 0;
   t.tm_hour = 0;
@@ -236,8 +254,12 @@ inline std::string showDateTime(long x) {
     us += 1000L * 1000L;
   }
 
-  static char buf[256];
-  strftime(buf, sizeof(buf), "%Y-%m-%dT%H:%M:%S", localtime(reinterpret_cast<time_t*>(&s)));
+  // a tm and a buffer of our own, so that threads formatting times at once can't read each other's
+  tm   t;
+  char buf[256];
+  if (!localTime(static_cast<time_t>(s), &t) || strftime(buf, sizeof(buf), "%Y-%m-%dT%H:%M:%S", &t) == 0) {
+    return "";
+  }
 
   std::ostringstream uss;
   uss << us;
