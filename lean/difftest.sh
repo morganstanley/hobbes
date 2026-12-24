@@ -17,7 +17,9 @@
 # has the type and value the first had.
 # Last, it has the model make terms of its own, and checks that the compiler
 # accepts each and that the code returns the value the model gives it.
-# Apart from the expressions, it has every choice of a type class instance
+# Apart from the expressions, it has the model type every function the
+# compiler wrote for a member of a type class instance, and it has every
+# choice of a type class instance
 # that the compiler made on the way written out with the class's instances,
 # and has the model's search make the choice again.
 set -eu
@@ -45,6 +47,7 @@ cmake --build "$build" --target hobbes-lean-export hi mock-proc --parallel "$(ge
 # business and not this script's: what is checked here is what they compiled
 # (how each class chose its instances on the way is written too, for the last check below)
 (cd "$out" && HOBBES_LEAN_EXPORT="$out/tests.sexp" HOBBES_LEAN_RESOLUTIONS="$out/resolutions.sexp" \
+  HOBBES_LEAN_MEMBERS="$out/members.sexp" \
   "$build/hobbes-lean-export" > "$out/tests.log" 2>&1) ||
   echo "(some tests failed while their expressions were written: see hobbes-test)"
 (cd "$out" && HOBBES_LEAN_EXPORT="$out/divergences.sexp" HOBBES_LEAN_DIVERGENCES="$root/lean/difftest/divergences.txt" \
@@ -116,6 +119,11 @@ fi
 
 echo "== known divergences"
 lake exe difftest "$out/divergences.sexp" --expect-differ
+
+echo "== instance members"
+# each function the compiler wrote for a member of an instance it made, which
+# the model's rules have to give the type the compiler gave it
+lake exe difftest "$out/members.sexp" --min-agree 5000
 
 echo "== instances chosen"
 # each constraint a class was asked about while the tests ran, resolved again

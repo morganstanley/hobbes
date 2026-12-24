@@ -42,6 +42,12 @@
  * ('difftest --generate'), in the file HOBBES_LEAN_GENERATED names: each has
  * to compile, and return the value the model gave it.
  *
+ * With HOBBES_LEAN_MEMBERS naming a second file, each function the compiler
+ * generates for a member of a type class instance (see 'Generated' below) is
+ * written there the same way, whether or not an expression that is written
+ * uses it, under the name of the member and the instance: (case ...) with no
+ * value if it is closed, (open ...) if it uses names from outside it.
+ *
  * What this file does is not verified, and the comparison is only as good as
  * the translation here, so it is kept mechanical:
  *
@@ -64,6 +70,7 @@
  *     function of the model, as any other function does.
  */
 #include <hobbes/hobbes.H>
+#include <hobbes/lang/preds/class.H>
 #include "test.H"
 
 #include <cctype>
@@ -390,6 +397,10 @@ bool generatedTerm(const std::string& name, std::string* out) {
     } catch (Outside& o) {
       g.state  = Generated::Excluded;
       g.reason = o.what();
+    } catch (...) {
+      // (not left in progress, which would have every later use of it read as a cycle)
+      g.state = Generated::Untranslated;
+      throw;
     }
   }
   if (g.state == Generated::Excluded) {
@@ -857,6 +868,13 @@ struct Export {
   std::set<std::string>         written;
   std::map<const cc*, size_t>   read; // how many of each compiler's generated definitions have been taken
 
+  // the functions written for instance members (HOBBES_LEAN_MEMBERS), and
+  // which member of which instance each generated function is, by the type
+  // environment of the compiler that generated it
+  std::ofstream                                            members;
+  std::set<std::string>                                    membersWritten;
+  std::map<std::pair<const TEnv*, std::string>, std::string> memberOf;
+
   // the last closed function written, for the round trip below
   bool        lastIsCase = false;
   std::string lastTerm;
@@ -876,13 +894,87 @@ void write(const std::string& line) {
   }
 }
 
+// an instance a generator made: remember which of its members each function
+// generated for it is
+TClass::ResolutionObserver& resolutionsBefore() {
+  static TClass::ResolutionObserver f;
+  return f;
+}
+void noteMembers(const TClass::Resolution& r) {
+  if (r.found.size() == 1 && r.found[0]->generatedBy >= 0) {
+    for (const auto& m : r.found[0]->memberMapping()) {
+      if (const Var* v = is<Var>(stripAssumptions(m.second))) {
+        exported().memberOf[std::make_pair(r.tenv->root(), v->value())] =
+          m.first + " of " + r.cls->name() + " " + str::cdelim(showNoSimpl(r.types), " ");
+      }
+    }
+  }
+  if (resolutionsBefore()) {
+    resolutionsBefore()(r);
+  }
+}
+
+// a function the compiler generated for an instance member, written as the
+// test expressions are but never run: (case ...) with no value if it is
+// closed, (open ...) if it uses names from outside it
+void exportMember(const cc* c, const std::string& name, const ExprPtr& tree) {
+  auto        of    = exported().memberOf.find(std::make_pair(c->typeEnv()->root(), name));
+  std::string label = of == exported().memberOf.end() ? std::string("a generated definition") : of->second;
+  std::string line;
+  try {
+    Globals globals;
+    Scope   s;
+    s.globals = &globals;
+
+    ExprPtr     e = stripAssumptions(tree);
+    std::string t;
+    std::string tty;
+    if (const Fn* f = is<Fn>(e)) {
+      // (it may call itself: see generatedTerm)
+      Bind        self(s.env, Binder{name, {}});
+      std::string argTy;
+      std::string resTy;
+      std::string body = function(f, typeOf(e), s, &argTy, &resTy);
+      t   = "(fix " + argTy + " " + resTy + " " + body + ")";
+      tty = "(fn " + argTy + " " + resTy + ")";
+    } else {
+      t   = term(e, s);
+      tty = modelType(typeOf(e), s.tenv);
+    }
+    if (globals.empty()) {
+      line = "(case " + quote(label) + " " + t + " " + tty + " (none))";
+    } else {
+      std::string gtys;
+      for (const auto& g : globals) {
+        gtys += (gtys.empty() ? "" : " ") + g.second;
+      }
+      line = "(open " + quote(label) + " (" + gtys + ") " + t + " " + tty + ")";
+    }
+  } catch (Outside& o) {
+    line = "(skip " + quote(label) + " " + quote(o.what()) + ")";
+  } catch (std::exception& ex) {
+    line = "(skip " + quote(label) + " " + quote(std::string("cannot be written: ") + ex.what()) + ")";
+  }
+  if (exported().membersWritten.insert(line).second) {
+    exported().members << line << std::endl;
+  }
+}
+
 void exportFunction(const cc::CompiledFunction& cf) {
   exported().lastIsCase = false;
   exported().lastWhy    = "it uses names from outside it";
   exporting() = cf.compiler;
   size_t& read = exported().read[cf.compiler];
+  const size_t first = read;
   for (const auto& gds = cf.compiler->generatedDefinitions(); read < gds.size(); ++read) {
     generated()[gds[read].first].tree = gds[read].second;
+  }
+  if (exported().members.is_open()) {
+    // (once all of them are known: one may refer to another)
+    const auto& gds = cf.compiler->generatedDefinitions();
+    for (size_t i = first; i < read; ++i) {
+      exportMember(cf.compiler, gds[i].first, gds[i].second);
+    }
   }
 
   // a function of no arguments is its body, and is run to see what it returns
@@ -1460,6 +1552,15 @@ struct Watch {
         std::exit(2);
       }
       cc::observeCompiledFunctions(&exportFunction);
+    }
+    const char* members = std::getenv("HOBBES_LEAN_MEMBERS");
+    if (path != nullptr && *path != '\0' && members != nullptr && *members != '\0') {
+      exported().members.open(members, std::ios::out | std::ios::trunc);
+      if (!exported().members) {
+        std::cerr << members << ": cannot write\n";
+        std::exit(2);
+      }
+      resolutionsBefore() = TClass::observeResolutions(&noteMembers);
     }
   }
 };

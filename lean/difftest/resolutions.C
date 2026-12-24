@@ -255,6 +255,19 @@ void writeLine(const std::string& line) {
   }
 }
 
+TClass::ResolutionObserver& resolutionsBefore() {
+  static TClass::ResolutionObserver f;
+  return f;
+}
+
+void exportResolution(const TClass::Resolution& r);
+void exportResolutionAndPass(const TClass::Resolution& r) {
+  exportResolution(r);
+  if (resolutionsBefore()) {
+    resolutionsBefore()(r);
+  }
+}
+
 void exportResolution(const TClass::Resolution& r) {
   UnqualifierPtr held;
   if (classNamed(r.tenv, r.cls->name(), &held) != r.cls) {
@@ -319,7 +332,9 @@ struct WatchResolutions {
         std::cerr << path << ": cannot write\n";
         std::exit(2);
       }
-      TClass::observeResolutions(&exportResolution);
+      // (export.C may be watching too, for the members of the instances: whichever
+      // of the two was set first is called by the other)
+      resolutionsBefore() = TClass::observeResolutions(&exportResolutionAndPass);
     }
   }
 };
