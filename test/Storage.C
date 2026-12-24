@@ -5942,6 +5942,19 @@ TEST(Storage, CorruptQueueSegmentsAreRejected) {
     EXPECT_EXCEPTION(s.readOneValue());
   }
 
+  // metadata size arithmetic must not wrap before the control block is checked
+  {
+    TestQueueSegment s(64, 4, 16);
+    s.header()->metasz = std::numeric_limits<size_t>::max();
+    EXPECT_EXCEPTION(s.readOneValue());
+  }
+
+  // the shared indexes cannot represent a queue with more than 32-bit slots
+  {
+    TestQueueSegment s(1, size_t(std::numeric_limits<uint32_t>::max()) + 1, 16);
+    EXPECT_EXCEPTION(s.readOneValue());
+  }
+
   // a queue of no values divides by zero when the read index advances
   {
     TestQueueSegment s(64, 0, 16);
@@ -6138,6 +6151,149 @@ TEST(Storage, LeasedQueueSegmentDoesNotStallItsReader) {
   }
 }
 #endif
+
+TEST(Storage, QueueWriterRejectsOverflowingLayouts) {
+  const std::string name = "/hobbes-unittest-overflow." + str::from(getpid());
+  EXPECT_EXCEPTION(storage::writer(storage::bytes(), name, std::numeric_limits<size_t>::max(), 2, storage::WaitPolicy::Spin));
+  EXPECT_EXCEPTION(storage::writer(storage::bytes(), name, 1, size_t(std::numeric_limits<uint32_t>::max()) + 1, storage::WaitPolicy::Spin));
+}
+
+TEST(Storage, WriterRejectsOutOfRangeSharedReadIndex) {
+  const std::string name = "/hobbes-unittest-bad-ri." + str::from(getpid());
+  storage::writer w(storage::bytes(), name, 64, 4, storage::WaitPolicy::Spin);
+  *w.config().readerIndex = 0x10000000;
+  EXPECT_EXCEPTION_MSG(w.pollNext(), std::exception, "read index 268435456 out of range");
+  EXPECT_EXCEPTION_MSG(w.next(), std::exception, "read index 268435456 out of range");
+}
+
+TEST(Storage, HStoreRegistrationReconnectsAfterConsumerRestart) {
+  const auto access = storage::SharedMemAccess::Owner;
+  const std::string group = "rc-" + str::from(getpid());
+  const auto pt = storage::thisProcThread();
+  const std::string shmname = storage::sharedMemName(group, pt);
+  storage::writer producer(storage::bytes(), shmname, 64, 4, storage::WaitPolicy::Spin, access);
+  FdCloser host(storage::makeGroupHost(group, storage::defaultStoreDir(), access));
+  int producerSocket = -1;
+  storage::registerSHMAlloc(&producerSocket, group.c_str(), storage::WaitPolicy::Spin, false, pt);
+  auto acceptRegistration = [](int listener) {
+    pollfd pfd = {listener, POLLIN, 0};
+    if (poll(&pfd, 1, 5000) != 1) {
+      throw std::runtime_error("timed out waiting for local test registration");
+    }
+    int peer = accept(listener, nullptr, nullptr);
+    if (peer < 0) { throw std::runtime_error("failed to accept local test registration"); }
+    if (storage::localPeerUid(peer) != geteuid()) { close(peer); throw std::runtime_error("unexpected peer UID"); }
+    uint32_t version = 0;
+    storage::mqread(peer, reinterpret_cast<uint8_t*>(&version), sizeof(version));
+    if (version != HSTORE_VERSION) { close(peer); throw std::runtime_error("wrong hstore test version"); }
+    uint8_t registration[1 + sizeof(storage::ProcThread)];
+    storage::mqread(peer, registration, sizeof(registration));
+    return peer;
+  };
+  FdCloser consumer(acceptRegistration(host.fd));
+  consumer.reset();
+  host.reset();
+
+  FdCloser restartedHost(storage::makeGroupHost(group, storage::defaultStoreDir(), access));
+  storage::reconnectSHM(&producerSocket, group.c_str(), storage::WaitPolicy::Spin, {pt});
+  consumer.fd = acceptRegistration(restartedHost.fd);
+
+  *producer.next() = 0x41;
+  producer.push();
+  storage::QueueConnection qc = storage::consumeQueue(shmname, geteuid(), access);
+  uint8_t value = 0;
+  {
+    storage::reader reader(qc, storage::WaitPolicy::Spin);
+    value = *reader.next(0, []{});
+    reader.pop();
+  }
+  munmap(qc.data, qc.datasz);
+  EXPECT_EQ(value, 0x41);
+
+  consumer.reset();
+  close(producerSocket);
+  restartedHost.reset();
+  unlink((storage::defaultStoreDir() + "/hobbes-" + std::to_string(geteuid()) + "/hstore." + group + ".sk").c_str());
+}
+
+TEST(Storage, HStoreQueueCanReattachAfterProducerAndConsumerRestarts) {
+  const auto access = storage::SharedMemAccess::Owner;
+  const std::string name = "/hobbes-unittest-rec." + str::from(getpid());
+  auto consume = [&](uint8_t expected) {
+    storage::QueueConnection qc = storage::consumeQueue(name, geteuid(), access);
+    {
+      storage::reader rd(qc, storage::WaitPolicy::Spin);
+      EXPECT_EQ(*rd.next(0, []{}), expected);
+      rd.pop();
+    }
+    munmap(qc.data, qc.datasz);
+  };
+  {
+    storage::writer wr(storage::bytes(), name, 64, 4, storage::WaitPolicy::Spin, access);
+    *wr.next() = 0x31;
+    wr.push();
+    consume(0x31);
+    *wr.next() = 0x32;
+    wr.push();
+    consume(0x32);
+  }
+  {
+    storage::writer wr(storage::bytes(), name, 64, 4, storage::WaitPolicy::Spin, access);
+    *wr.next() = 0x33;
+    wr.push();
+    consume(0x33);
+  }
+}
+
+TEST(Storage, HStoreRegistrationDeniesADifferentUid) {
+  // a real peer of a different UID needs root to create; elsewhere the
+  // owner-mode mqconnect test covers rejection of kernel-reported credentials
+  if (geteuid() != 0) {
+    return;
+  }
+  const auto access = storage::SharedMemAccess::Owner;
+  char base[] = "/tmp/hobbes-peer-XXXXXX";
+  EXPECT_TRUE(mkdtemp(base) != nullptr);
+  EXPECT_EQ(chmod(base, 0755), 0);
+  const std::string group = "denied-" + str::from(getpid());
+  FdCloser host(storage::makeGroupHost(group, base, access));
+  const std::string publicSocket = std::string(base) + "/public.sk";
+  const std::string servicePath = std::string(base) + "/hobbes-0/hstore." + group + ".sk";
+  // a deliberately public socket lets the different UID reach the credential check
+  FdCloser pub(storage::mqlisten(publicSocket, 0666));
+
+  pid_t child = fork();
+  EXPECT_TRUE(child >= 0);
+  if (child == 0) {
+    if (setgid(65534) != 0 || setuid(65534) != 0) { _exit(1); }
+    // the service's 0700 directory keeps another UID from its socket
+    try {
+      FdCloser c(storage::mqconnect(servicePath));
+      _exit(2);
+    } catch (const std::exception&) {
+    }
+    try {
+      FdCloser c(storage::mqconnect(publicSocket));
+    } catch (const std::exception&) {
+      _exit(3);
+    }
+    _exit(0);
+  }
+
+  pollfd pfd = {pub.fd, POLLIN, 0};
+  EXPECT_EQ(poll(&pfd, 1, 5000), 1);
+  FdCloser accepted(accept(pub.fd, nullptr, nullptr));
+  EXPECT_TRUE(accepted.fd >= 0);
+  EXPECT_NEQ(storage::localPeerUid(accepted.fd), geteuid());
+  int status = 0;
+  EXPECT_EQ(waitpid(child, &status, 0), child);
+  EXPECT_TRUE(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+  accepted.reset();
+  pub.reset();
+  host.reset();
+  std::error_code ignored;
+  std::filesystem::remove_all(base, ignored);
+}
 
 // a binding as the environment of a file has it: 'offset' is where its data
 // is, and 'boffset' is where the environment keeps that offset
