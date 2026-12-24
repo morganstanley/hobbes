@@ -15,6 +15,7 @@
 #include <iostream>
 #include <condition_variable>
 #include <cstdlib>
+#include <exception>
 #include <functional>
 #include <limits>
 #include <memory>
