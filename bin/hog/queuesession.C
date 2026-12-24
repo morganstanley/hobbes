@@ -16,7 +16,7 @@ using namespace hobbes;
 // disconnects, and return how many there were
 //
 // (this doesn't wait for the queue to be empty, as a session does: there is
-// nothing to save, and a queue whose write index is corrupt never is empty.
+// nothing to save, and a queue that its producer keeps writing to never is.
 // It can stop in the middle of a transaction, which the queue takes note of
 // for its next reader: see storage::reader)
 static size_t discardQueue(const storage::QueueConnection& qc, storage::WaitPolicy wp, const std::atomic<bool>& conn) {

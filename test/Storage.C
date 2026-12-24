@@ -5960,6 +5960,27 @@ TEST(Storage, CorruptQueueSegmentsAreRejected) {
     EXPECT_EXCEPTION(s.readOneValue());
   }
 
+  // a write index past the end of the queue never equals the read index, which
+  // stays inside it: the queue was never empty, and the reader went around the
+  // same values for good. The last position in the queue is still a good one.
+  {
+    TestQueueSegment seg(64, 4, 16);
+    seg.control()->wi = 3;
+    seg.readOneValue();
+
+    seg.control()->wi = 4;
+    EXPECT_EXCEPTION_MSG(seg.readOneValue(), std::exception, "write index 4 out of range");
+
+    storage::QueueConnection qc = storage::consumeQueue(seg.name);
+    storage::reader rd(qc, storage::WaitPolicy::Spin);
+    EXPECT_EXCEPTION_MSG(rd.next(0, []{}), std::exception, "write index 4 out of range");
+
+    // (and where the read index is the same number, which made the queue look empty)
+    seg.control()->ri = 0xFFFFFFFF;
+    seg.control()->wi = 0xFFFFFFFF;
+    EXPECT_EXCEPTION_MSG(rd.next(0, []{}), std::exception, "out of range");
+  }
+
   // a page whose end word claims more bytes than the page holds: the count
   // sized a memcpy straight out of the mapping
   {
@@ -5974,6 +5995,147 @@ TEST(Storage, CorruptQueueSegmentsAreRejected) {
     EXPECT_EXCEPTION(p.read(buf.data(), buf.size(), &st, 0, []{}));
   }
 }
+
+TEST(Storage, UndecidedQueuePageDoesNotHoldTheReader) {
+  // An unreliable writer publishes a page as tentative and says how it ends a
+  // few instructions later. The state is the writer's to set, and a reader
+  // used to spin on a page that was never given one with no way to be
+  // stopped: the timeout function of the read was not called from that wait.
+  struct Stop { };
+  const size_t valsz = 64;
+
+  TestQueueSegment s(valsz, 4, 16);
+  auto* pend = reinterpret_cast<uint32_t*>(s.data() + valsz - sizeof(uint32_t));
+  *pend = (static_cast<uint32_t>(PRIV_HSTORE_PAGE_STATE_TENTATIVE) << 24) | 8;
+
+  storage::QueueConnection qc = storage::consumeQueue(s.name);
+  storage::reader rd(qc, storage::WaitPolicy::Spin);
+  EXPECT_TRUE(!rd.pageUndecided());
+
+  // reading a transaction
+  {
+    storage::rpipe p(&rd);
+    uint8_t buf[8];
+    uint8_t st = 0xFF;
+    size_t  timeouts = 0;
+    bool    undecided = false;
+    bool    stopped = false;
+    try {
+      p.read(buf, sizeof(buf), &st, 1000000, [&]() {
+        undecided = rd.pageUndecided();
+        if (++timeouts == 3) { throw Stop(); }
+      });
+    } catch (Stop&) {
+      stopped = true;
+    }
+    EXPECT_TRUE(stopped);
+    EXPECT_TRUE(undecided);
+    EXPECT_EQ(timeouts, size_t(3));
+    EXPECT_TRUE(!rd.pageUndecided());
+
+    // the page is still in the queue, for when its writer does decide
+    EXPECT_EQ(s.control()->ri, uint32_t(0));
+  }
+
+  // discarding pages, as hog does after an error in a session
+  {
+    bool stopped = false;
+    try {
+      rd.discardPage(1000000, [&]() {
+        if (rd.pageUndecided()) { throw Stop(); }
+      });
+    } catch (Stop&) {
+      stopped = true;
+    }
+    EXPECT_TRUE(stopped);
+    EXPECT_TRUE(!rd.pageUndecided());
+    EXPECT_EQ(s.control()->ri, uint32_t(0));
+  }
+
+  // once the writer has decided, the page reads as usual
+  *pend = (static_cast<uint32_t>(PRIV_HSTORE_PAGE_STATE_COMMIT) << 24) | 8;
+  {
+    storage::rpipe p(&rd);
+    uint8_t buf[8];
+    uint8_t st = 0xFF;
+    bool    waited = false;
+    EXPECT_EQ(p.read(buf, sizeof(buf), &st, 1000000, [&]() { waited = true; }), sizeof(buf));
+    EXPECT_TRUE(!waited);
+    EXPECT_EQ(st, PRIV_HSTORE_PAGE_STATE_COMMIT);
+    EXPECT_EQ(s.control()->ri, uint32_t(1));
+  }
+}
+
+#if defined(__linux__)
+TEST(Storage, QueueReaderAllocatesNothingOfASparseSegment) {
+  // The size of a segment is whatever its producer made the file, and
+  // extending a file costs the producer nothing. A reader that populated its
+  // mapping allocated every page the producer had not, as much as there was
+  // room for in shared memory, before it had looked at the header.
+  const size_t sparse = 64 * 1024 * 1024;
+
+  TestQueueSegment s(64, 4, 16);
+  EXPECT_EQ(ftruncate(s.fd, static_cast<off_t>(sparse)), 0);
+
+  storage::QueueConnection qc = storage::consumeQueue(s.name);
+  EXPECT_EQ(qc.datasz, sparse);
+
+  storage::reader rd(qc, storage::WaitPolicy::Spin);
+  EXPECT_TRUE(rd.pollNext() != nullptr);
+
+  struct stat sb;
+  EXPECT_EQ(fstat(s.fd, &sb), 0);
+  EXPECT_TRUE(static_cast<size_t>(sb.st_blocks) * 512 < sparse / 2);
+
+  munmap(qc.data, qc.datasz);
+}
+#endif
+
+#if defined(__linux__) && defined(F_SETLEASE)
+TEST(Storage, LeasedQueueSegmentDoesNotStallItsReader) {
+  // A segment is a file that its producer owns, and the owner of a file may
+  // take a lease on it. An open of a leased file waits until the holder gives
+  // the lease up or the kernel takes it away (lease-break-time, 45 seconds by
+  // default), and hog opens segments on the thread that serves every group.
+  // So the open has to fail instead of waiting.
+  const std::string name = "/hobbes-unittest-lease." + str::from(getpid());
+  shm_unlink(name.c_str());
+
+  // (a lease to write is only given on a file that nothing else has open)
+  int fd = shm_open(name.c_str(), O_RDWR | O_CREAT, 0600);
+  EXPECT_TRUE(fd >= 0);
+  EXPECT_EQ(ftruncate(fd, 4 * sysconf(_SC_PAGESIZE)), 0);
+
+  // (the segment is not a queue, so this fails either way: what is checked is
+  // that it fails at the open, and at once)
+
+  // the kernel asks the holder for the lease with SIGIO, and this one ignores it
+  auto old = signal(SIGIO, SIG_IGN);
+
+  // (not every filesystem gives leases: there is nothing to check where this one does not)
+  const bool leased = fcntl(fd, F_SETLEASE, F_WRLCK) == 0;
+  bool refused = false;
+  const auto t0 = std::chrono::steady_clock::now();
+  if (leased) {
+    try {
+      storage::consumeQueue(name);
+    } catch (std::exception& ex) {
+      refused = std::string(ex.what()).find("Failed to open shared memory") != std::string::npos;
+    }
+    fcntl(fd, F_SETLEASE, F_UNLCK);
+  }
+  const auto dt = std::chrono::steady_clock::now() - t0;
+  signal(SIGIO, old);
+  close(fd);
+  shm_unlink(name.c_str());
+
+  EXPECT_TRUE(!leased || refused);
+  EXPECT_TRUE(dt < std::chrono::seconds(10));
+  if (!leased) {
+    std::cout << "    (no lease was given on a shared memory segment here, so nothing was checked)" << std::endl;
+  }
+}
+#endif
 
 // a binding as the environment of a file has it: 'offset' is where its data
 // is, and 'boffset' is where the environment keeps that offset

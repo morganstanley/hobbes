@@ -1027,7 +1027,20 @@ inline QueueConnection consumeQueue(const std::string& shmname, std::optional<ui
 
   // see if we can open this shared memory region
   // (this never creates the segment, so it has no mode to give)
+  //
+  // On Linux the segment is a file that its producer owns, and the owner of a
+  // file may take a lease on it. An open of a leased file waits for the lease
+  // to be given up, or for the kernel to take it away (lease-break-time, 45
+  // seconds by default). hog opens segments on the thread that serves every
+  // group, so the open must fail instead of waiting, which is what O_NONBLOCK
+  // asks for. The flag means nothing else for a shared memory segment. It is
+  // not passed elsewhere, where there are no leases and where shm_open need
+  // not accept it.
+#if defined(__linux__)
+  int shfd = shm_open(shmname.c_str(), O_RDWR | O_NONBLOCK, 0);
+#else
   int shfd = shm_open(shmname.c_str(), O_RDWR, 0);
+#endif
   if (shfd == -1) {
     throw std::runtime_error("Failed to open shared memory for '" + shmname + "': " + strerror(errno));
   }
@@ -1049,7 +1062,16 @@ inline QueueConnection consumeQueue(const std::string& shmname, std::optional<ui
   }
 
   // map memory for this data, ensure it is in a good state
-  auto* mem = reinterpret_cast<uint8_t*>(mmap(nullptr, msb.st_size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, shfd, 0));
+  //
+  // (without MAP_POPULATE: the size is whatever the producer made its file,
+  // and nothing in the file has been checked yet. Populating a shared mapping
+  // allocates every page that the file does not have, and a file can be
+  // extended to any size for nothing, so a segment with one page written had
+  // this process allocate as much shared memory as there was, on the thread
+  // that called. A writer populates its own queue when it makes it, so for
+  // its segment this costs the reader a minor fault on its first use of each
+  // page and no more.)
+  auto* mem = reinterpret_cast<uint8_t*>(mmap(nullptr, msb.st_size, PROT_READ | PROT_WRITE, MAP_SHARED, shfd, 0));
   if (mem == MAP_FAILED) {
     close(shfd);
     throw std::runtime_error("Failed to map bytes out of shared memory for '" + shmname + "': " + strerror(errno));
@@ -1161,6 +1183,24 @@ private:
   }
   inline uint32_t           nextIndex(volatile uint32_t* i) const { return (*i + 1) % this->cfg.count; }
 
+  // The write index is only compared with the read index, to tell whether the
+  // queue is empty, and pop() keeps the read index inside the queue. A write
+  // index at or past the end of the queue never equalled it: the queue was
+  // never empty, and its reader went around the same pages for good with
+  // nothing more from the writer. So it is held to the queue where it is
+  // loaded, as value() holds the read index. A writer only ever publishes a
+  // position inside the queue (writer::push).
+  inline uint32_t           writePosition()                 const {
+    const uint32_t wi = *writeIndex();
+    if (PRIV_HSTORE_UNLIKELY(wi >= this->cfg.count)) {
+      throw std::runtime_error("queue write index " + std::to_string(wi) + " out of range for a queue of " + std::to_string(this->cfg.count) + " values");
+    }
+    return wi;
+  }
+
+  // is a read waiting for the writer to say how a page that it has published ends?
+  bool undecided = false;
+
   // A reader can stop part way through a transaction that takes several pages
   // (on an error, or when its producer disconnects). The pages it has read are
   // gone from the queue, and to the next reader of that queue the rest of them
@@ -1215,7 +1255,7 @@ public:
 
     unsigned count = PRIV_HSTORE_SPIN_MIN;
   
-    while (PRIV_HSTORE_UNLIKELY(*writeIndex() == ri)) {
+    while (PRIV_HSTORE_UNLIKELY(writePosition() == ri)) {
       if (count < PRIV_HSTORE_SPIN_MAX) {
         // try back-off the reader
         count = spin(count);
@@ -1231,7 +1271,7 @@ public:
             // we previously were unblocked
             // make sure that we still need to block the reader (in case the write index moved while we were getting here)
             // then block while we're in reader-wait state
-            if (*writeIndex() == ri) {
+            if (writePosition() == ri) {
               (*waitFn)(waitState(), PRIV_HSTORE_STATE_READER_WAITING, timeoutNS, timeoutF);
             }
             break;
@@ -1249,7 +1289,7 @@ public:
 
   // get the next value in the queue if one is present, else null
   uint8_t* pollNext() {
-    if (PRIV_HSTORE_UNLIKELY(*writeIndex() == *readIndex())) {
+    if (PRIV_HSTORE_UNLIKELY(writePosition() == *readIndex())) {
       return nullptr;
     } else {
       return value(*readIndex());
@@ -1286,6 +1326,55 @@ public:
     }
   }
 
+  // Wait for the writer to say how a page ends, given the page's end word,
+  // and return that word.
+  //
+  // An unreliable producer publishes a page as tentative and decides what
+  // state it is in a few instructions later (wpipe::stepPage), so this is
+  // normally over at the first look. But the state is the producer's to set,
+  // and one that never sets it (it was killed in between, or it is not a
+  // wpipe at all) would hold its reader here for good. So the timeout
+  // function is called from this wait as it is from the wait on an empty
+  // queue, and pageUndecided() tells it which of the two it was called from.
+  // (With no timeout there is nothing to call, and the wait has no end.)
+  //
+  // The time is counted here, across every change to the word: the rest of
+  // the word is the producer's as well, and a wait that started again when
+  // any of it changed could be kept from ever reaching its timeout.
+  uint32_t waitForPageState(const volatile uint32_t* pend, size_t timeoutNS, const std::function<void()>& timeoutF) {
+    uint32_t end = *pend;
+    if (PRIV_HSTORE_UNLIKELY((end >> 24) == PRIV_HSTORE_PAGE_STATE_TENTATIVE)) {
+      struct Waiting {
+        bool* undecided;
+        explicit Waiting(bool* u) : undecided(u) { *undecided = true; }
+        ~Waiting() { *undecided = false; }
+      } waiting(&this->undecided);
+
+      long t0 = (timeoutNS != 0) ? internal::spin::poll_tickNS() : 0;
+      while (true) {
+        for (size_t c = 0; c < 4096; ++c) {
+          end = *pend;
+          if ((end >> 24) != PRIV_HSTORE_PAGE_STATE_TENTATIVE) {
+            return end;
+          }
+        }
+        if (timeoutNS != 0) {
+          const long t1 = internal::spin::poll_tickNS();
+          if (static_cast<size_t>(t1 - t0) >= timeoutNS) {
+            timeoutF();
+            t0 = t1;
+          }
+        }
+      }
+    }
+    return end;
+  }
+
+  // is a read held up on a page whose writer has not said how it ends? A
+  // timeout function can't tell from the wait state, which is only set to
+  // "reader waiting" for an empty queue.
+  bool pageUndecided() const { return this->undecided; }
+
   // wait for the next page in the queue and remove it without reading it
   void discardPage(size_t timeoutNS, const std::function<void()>& timeoutF) {
     if (this->cfg.valuesz <= sizeof(uint32_t)) {
@@ -1295,12 +1384,7 @@ public:
 
     // (an unreliable producer publishes a page before it has decided what state the page is in)
     const volatile uint32_t* pend = reinterpret_cast<const uint32_t*>(page + this->cfg.valuesz - sizeof(uint32_t));
-    uint32_t end = *pend;
-    while ((end >> 24) == PRIV_HSTORE_PAGE_STATE_TENTATIVE) {
-      internal::spin::waitForUpdate(const_cast<volatile uint32_t*>(pend), static_cast<int>(end), timeoutNS, timeoutF);
-      end = *pend;
-    }
-    popPage(static_cast<uint8_t>(end >> 24));
+    popPage(static_cast<uint8_t>(waitForPageState(pend, timeoutNS, timeoutF) >> 24));
   }
 };
 
@@ -1362,8 +1446,7 @@ public:
       // if we've hit the end of the page, mark it done and then try for the next one
       if (this->offset == rpagesz) {
         // wait for the producer to decide what state the page is in
-        while ((*pend >> 24) == PRIV_HSTORE_PAGE_STATE_TENTATIVE);
-        uint8_t ps = *pend >> 24;
+        uint8_t ps = static_cast<uint8_t>(this->rq->waitForPageState(pend, timeoutNS, timeoutF) >> 24);
         if (state != nullptr) *state = ps;
 
         // if this page is just a continuation, continue reading

@@ -776,8 +776,9 @@ void pushLocalData(const hobbes::storage::QueueConnection& qc, const size_t sess
   }
 
   auto timeoutF = [&](const hobbes::storage::reader& reader) {
-    if (!conn && *reader.config().wstate == PRIV_HSTORE_STATE_READER_WAITING) {
+    if (!conn && (*reader.config().wstate == PRIV_HSTORE_STATE_READER_WAITING || reader.pageUndecided())) {
       // if we are here, the client is disconnected and the queue is drained
+      // (or its next page was never given a state, so can't be read)
       // detach tcp send session synchronously and shut down the reader
       SenderGroup::detach(sn);
       throw ShutdownException("SHM reader shutting down, name: " + qc.shmname);
