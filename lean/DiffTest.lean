@@ -877,12 +877,81 @@ needs: what a constraint resolves to then spells out every instance that was
 used on the way, and the number at its head is the instance chosen.
 -/
 
-/-- A type as resolutions.C writes it: a tree of constructors, kept as a row for each. -/
+/-- A constructor applied to types, kept as a row. -/
+def conTy (name : String) (args : List Ty) : Ty :=
+  .rowCons name (args.foldr (fun a r => .rowCons "" a r) .rowNil) .rowNil
+
+def unitTy : Ty := conTy "prim unit" []
+
+/-!
+Taking a record type apart does not give a shorter record type. What is left
+of `{a:int, b:long}` after `a` is `{.pa:int, b:long}`: the same members, the
+first of them hidden (named with `.p` in front), so that it is laid out as
+before. What is left when no member is in sight is unit. A variant type is
+taken apart the same way, down to void, and a tuple's remaining members are
+named for their positions again (`tailMembers` in `lang/type.C`).
+
+So a record type is kept here as its first member in sight, with the hidden
+members before it, in front of what is left after it.
+-/
+
+/-- The hidden members of a record or variant type, in order. -/
+def hiddenTy (hidden : List (String × Ty)) : Ty :=
+  conTy "hidden" (hidden.map fun h => conTy ("string " ++ h.1) [h.2])
+
+def recordCons (hidden label head tail : Ty) : Ty := conTy "record cons" [hidden, label, head, tail]
+def tupleCons (hidden head tail : Ty) : Ty := conTy "tuple cons" [hidden, head, tail]
+def variantCons (hidden name head tail : Ty) : Ty := conTy "variant cons" [hidden, name, head, tail]
+
+def isHidden (name : String) : Bool := name.startsWith ".p"
+
+/-- A record type from its members: the members already hidden, then the rest. -/
+def recordTy (tuple : Bool) : List (String × Ty) → List (String × Ty) → Ty
+  | _, [] => unitTy
+  | hidden, (name, t) :: rest =>
+    if isHidden name then recordTy tuple (hidden ++ [(name, t)]) rest
+    else if tuple then
+      -- (the first member in sight of a tuple is always the one at position 0)
+      tupleCons (hiddenTy hidden) t (recordTy tuple (hidden ++ [(".p.f0", t)]) rest)
+    else
+      recordCons (hiddenTy hidden) (conTy ("string " ++ name) []) t
+        (recordTy tuple (hidden ++ [(".p" ++ name, t)]) rest)
+
+def variantTy : List (String × Ty) → List (String × Ty) → Ty
+  | _, [] => conTy "prim void" []
+  | hidden, (name, t) :: rest =>
+    if isHidden name then variantTy (hidden ++ [(name, t)]) rest
+    else variantCons (hiddenTy hidden) (conTy ("string " ++ name) []) t
+      (variantTy (hidden ++ [(".p" ++ name, t)]) rest)
+
+/--
+A type as resolutions.C writes it: a tree of constructors, with record,
+tuple and variant types kept as above. A variant's constructors are kept
+without their numbers: the compiler compares what is left of a variant type
+with them counted again from the start.
+-/
 partial def treeTy : Sexp → Except String Ty
   | .list [.atom "v", .atom n] => return .var (← toNat n)
+  | .list (.atom "c" :: .str "record" :: fields) => do
+    let fields ← fields.mapM fun
+      | .list [.atom "c", .str name, t] => do
+        if !name.startsWith "field " then throw "a record member that is not a field"
+        return (name.drop 6, ← treeTy t)
+      | _ => throw "a record member that is not a field"
+    -- (a tuple is a record whose members are named for their positions: `dec` in consrecord.C)
+    let visible := fields.filter fun f => !isHidden f.1
+    return recordTy (visible.getLast?.any (·.1.startsWith ".f")) [] fields
+  | .list (.atom "c" :: .str "variant" :: ctors) => do
+    let ctors ← ctors.mapM fun
+      | .list [.atom "c", .str name, t] => do
+        match name.splitOn " " with
+        | ["constructor", n, _] => return (n, ← treeTy t)
+        | _ => throw "a variant member that is not a constructor"
+      | _ => throw "a variant member that is not a constructor"
+    return variantTy [] ctors
   | .list (.atom "c" :: .str name :: args) => do
     let as ← args.mapM treeTy
-    return .rowCons name (as.foldr (fun a r => .rowCons "" a r) .rowNil) .rowNil
+    return conTy name as
   | _ => .error "a type that is neither (c ...) nor (v ...)"
 
 partial def tyVars : Ty → List Nat
@@ -963,16 +1032,59 @@ def readWorld (classes : List Sexp) : Except String ClassTable := do
         match item with
         | .list (.atom "inst" :: tys) =>
           let pats ← tys.mapM treeTy
-          insts := insts.push ⟨cls, 0, pats, [], [], [instMark (2 * declared) 0]⟩
+          insts := insts.push ⟨cls, 0, pats, [], [], [], [instMark (2 * declared) 0]⟩
           declared := declared + 1
         | .list (.atom "gen" :: .atom vars :: .list tys :: needs) =>
-          let vars ← toNat vars
+          let mut vars ← toNat vars
           let pats ← tys.mapM treeTy
           let bound := pats.flatMap tyVars
           let mut why := 0
           let mut ns : Array Constraint := #[]
           let mut apart : Array (Ty × Ty) := #[]
+          -- a record type taken apart says that two types are the same, and binds the
+          -- variables of one from the other, whichever way round has them known. They are
+          -- gone through until none binds any more, as the compiler refines until nothing
+          -- changes; one that never has a side known is left, and counts as unbound below
+          let mut bound := bound
+          let mut same : Array (Ty × Ty) := #[]
+          let mut eqs : List (Ty × Ty) := []
           for need in needs do
+            if let .list [.atom "consrecord", .atom kind, r, l, h, t] := need then
+              let r ← treeTy r
+              let l ← treeTy l
+              let h ← treeTy h
+              let t ← treeTy t
+              -- (the hidden members in front are whatever the type has: a variable of its own)
+              let hidden := Ty.var vars
+              vars := vars + 1
+              if kind == "tuple" then
+                eqs := eqs ++ [(r, tupleCons hidden h t), (conTy "string .f0" [], l)]
+              else
+                eqs := eqs ++ [(r, recordCons hidden l h t)]
+            if let .list [.atom "consvariant", v, l, h, t] := need then
+              let hidden := Ty.var vars
+              vars := vars + 1
+              eqs := eqs ++
+                [(← treeTy v, variantCons hidden (← treeTy l) (← treeTy h) (← treeTy t))]
+          let mut progress := true
+          while progress do
+            progress := false
+            let mut left : List (Ty × Ty) := []
+            for (a, b) in eqs do
+              if (tyVars a).all bound.contains then
+                same := same.push (a, b)
+                bound := bound ++ tyVars b
+                progress := true
+              else if (tyVars b).all bound.contains then
+                same := same.push (b, a)
+                bound := bound ++ tyVars a
+                progress := true
+              else left := left ++ [(a, b)]
+            eqs := left
+          if !eqs.isEmpty && why == 0 then why := 3
+          for need in needs do
+            if let .list (.atom "consrecord" :: _) := need then continue
+            if let .list (.atom "consvariant" :: _) := need then continue
             if let .list [.atom "apart", a, b] := need then
               let a ← treeTy a
               let b ← treeTy b
@@ -990,8 +1102,9 @@ def readWorld (classes : List Sexp) : Except String ClassTable := do
           -- (with no variable the search would take it for a declared instance)
           insts := insts.push <|
             if why == 0 then
-              ⟨cls, max vars 1, pats, ns.toList, apart.toList, [instMark (2 * gens + 1) ns.size]⟩
-            else ⟨cls, max vars 1, pats, [], [], [outsideMark why]⟩
+              ⟨cls, max vars 1, pats, ns.toList, apart.toList, same.toList,
+                [instMark (2 * gens + 1) ns.size]⟩
+            else ⟨cls, max vars 1, pats, [], [], [], [outsideMark why]⟩
           gens := gens + 1
         | _ => throw "a class entry that is neither (inst ...) nor (gen ...)"
       cls := cls + 1
