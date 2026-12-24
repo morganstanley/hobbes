@@ -253,6 +253,11 @@ template <typename K, typename V, typename Ord>
       return r;
     }
 
+    // the ranges of this map and those of trs (each sorted and disjoint), cut
+    // where either has a boundary: every range returned is either inside or
+    // apart from each range of both, so lookupRangeSubset finds a value for it
+    // in every map whose ranges were folded in this way and that maps any key
+    // of it
     ranges disjointRanges(const ranges& trs) const {
       ranges lrs = this->rs;
       ranges rrs = trs;
@@ -311,21 +316,24 @@ template <typename K, typename V, typename Ord>
           ++i;
           rr.first=Ord::succ(lr.second);
           break;
+        // two ranges that partly overlap split in three: the part only the
+        // first has, the part they share, and the part only the second has.
+        // The shared part runs to the end of the range that ends first,
+        // inclusive, and what is left of the other starts after it. (It used
+        // to stop one short, with the last shared key left on the front of
+        // the remainder: for b-c against a-b that gave a and b-c rather than
+        // a, b and c, and b-c is neither inside a-b nor apart from it.)
         case LRLR:
           r.push_back(range(lr.first, Ord::pred(rr.first)));
-          if (rr.first != lr.second) {
-            r.push_back(range(rr.first, Ord::pred(lr.second)));
-          }
+          r.push_back(range(rr.first, lr.second));
           ++i;
-          rr.first = lr.second;
+          rr.first = Ord::succ(lr.second);
           break;
         case RLRL:
           r.push_back(range(rr.first, Ord::pred(lr.first)));
-          if (lr.first != rr.second) {
-            r.push_back(range(lr.first, Ord::pred(rr.second)));
-          }
+          r.push_back(range(lr.first, rr.second));
           ++j;
-          lr.first = rr.second;
+          lr.first = Ord::succ(rr.second);
           break;
         }
       }
