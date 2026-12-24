@@ -669,6 +669,20 @@ std::string withUniqueFilenameBy(const std::string& fprefix, const std::string& 
   }
 }
 
+bool isUniqueFilename(const std::string& path, const std::string& fprefix, const std::string& fsuffix) {
+  // (as withUniqueFilenameBy writes it)
+  const size_t n = fprefix.size() + 1 + fsuffix.size();
+  if (path.size() <= n || path.compare(0, fprefix.size(), fprefix) != 0 || path[fprefix.size()] != '-' || path.compare(path.size() - fsuffix.size(), fsuffix.size(), fsuffix) != 0) {
+    return false;
+  }
+  for (size_t i = fprefix.size() + 1; i < path.size() - fsuffix.size(); ++i) {
+    if (path[i] < '0' || path[i] > '9') {
+      return false;
+    }
+  }
+  return true;
+}
+
 // generate a new file with a given prefix & suffix
 std::string uniqueFilename(const std::string& fprefix, const std::string& fsuffix) {
   return withUniqueFilenameBy(fprefix, fsuffix, [](const std::string& newpath) {

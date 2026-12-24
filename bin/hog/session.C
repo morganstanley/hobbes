@@ -132,6 +132,26 @@ static void markFreshFileAsWritten(writer* f, const std::string& path) {
   }
 }
 
+// how many values a batch of a series has room for
+static const size_t seriesBatchLength = 10000;
+
+// the series that says which statements were logged, and in what order
+//   auto-commit   -- 'log', with an entry for each statement logged
+//   manual-commit -- 'transactions', with a record for each transaction and the entries logged in it
+static std::string indexSeriesName(storage::CommitMethod cm) {
+  return cm == storage::AutoCommit ? "log" : "transactions";
+}
+static MonoTypePtr indexSeriesType(cc* c, storage::CommitMethod cm, const Variant::Members& txnEntries) {
+  if (cm == storage::AutoCommit) {
+    return Variant::make(txnEntries);
+  } else {
+    Record::Members txnRecord;
+    txnRecord.push_back(Record::Member("time",    lift<datetimeT>::type(*c)));
+    txnRecord.push_back(Record::Member("entries", arrayty(Variant::make(txnEntries))));
+    return Record::make(txnRecord);
+  }
+}
+
 // a basic transactional file allocation method -- just start a fresh file
 class AllocFreshFile {
 public:
@@ -203,10 +223,30 @@ private:
   std::string tmpPath;
   writer*     f;
 
+  // The files that a session can go on with are the ones that hog made for its
+  // path: '<path>-<number>.log' (see moveToUniqueFilename). The path has the
+  // name of the group in it, which is a producer's to choose, so
+  //  * a file is taken by its whole name, not by how it starts: where groups
+  //    share a directory ('-d logs/$GROUP'), the files of 'orders_x' start
+  //    as those of 'orders' do
+  //  * the path is searched for as it is written: '*', '?', '[' and a
+  //    backslash in it stand for themselves
   static writer* findMatchingFile(const std::string& dirPfx, storage::CommitMethod cm, const storage::statements& stmts) {
+    std::string pattern;
+    for (char ch : dirPfx) {
+      if (ch == '*' || ch == '?' || ch == '[' || ch == ']' || ch == '\\') {
+        pattern += '\\';
+      }
+      pattern += ch;
+    }
+    pattern += "-*.log";
+
     glob_t g;
-    if (glob((dirPfx + "*.log").c_str(), GLOB_NOSORT, nullptr, &g) == 0) {
+    if (glob(pattern.c_str(), GLOB_NOSORT, nullptr, &g) == 0) {
       for (size_t i = 0; i < g.gl_pathc; ++i) {
+        if (!isUniqueFilename(g.gl_pathv[i], dirPfx, ".log")) {
+          continue;
+        }
         writer* f = nullptr;
         try {
           // only append to a file that has no other writer (see lockForWriting)
@@ -215,6 +255,8 @@ private:
           //  then asked for again, because a file that can't be locked at all still opens, and is left alone)
           f = new writer(g.gl_pathv[i], WriterAccess::exclusive);
           if (lockForWriting(f) && fileMatchesStatements(f, cm, stmts)) {
+            // (this throws, and so goes on to the next file, if the session can't be opened in this one)
+            requireSessionSeries(f, cm, stmts);
             globfree(&g);
             return f;
           } else {
@@ -228,6 +270,28 @@ private:
     }
 
     return nullptr; // couldn't find any matching file
+  }
+
+  // The statements are matched with a file's log type less its file references,
+  // to undo what storage adds to the type of each statement. That takes away
+  // the ones that a statement's own type has too, and whatever has the name of
+  // the log is taken to be it (a statement can have that name). So a file can
+  // match and still have a series at another type than this session's.
+  //
+  // A session opens each of its series by its name and exact type, and ends if
+  // one is there at another type. A file like that would end every session with
+  // these statements for as long as it's there, so it isn't one to go on with:
+  // each series that the session opens has to be in the file, as it will be opened.
+  static void requireSessionSeries(writer* f, storage::CommitMethod cm, const storage::statements& stmts) {
+    cc* c = loggerCompiler();
+
+    Variant::Members txnEntries;
+    for (const auto& stmt : stmts) {
+      const MonoTypePtr pty = decode(stmt.type);
+      f->unsafeLookupOffset(stmt.name, StoredSeries::seriesTypeDesc(StoredSeries::Raw, c, pty, seriesBatchLength));
+      txnEntries.push_back(Variant::Member(stmt.name, fileRefTy(storeAs(c, pty)), stmt.id));
+    }
+    f->unsafeLookupOffset(indexSeriesName(cm), StoredSeries::seriesTypeDesc(StoredSeries::Raw, c, indexSeriesType(c, cm, txnEntries), seriesBatchLength));
   }
 
   static bool fileMatchesStatements(writer* f, storage::CommitMethod cm, const storage::statements& stmts) {
@@ -556,7 +620,7 @@ ProcessTxnF initStorageSession(const std::shared_ptr<Session>& s, const std::str
   // stays in this compiler. (What type classes generate to store a type they
   // accept stays too, and keeps that type, if a later statement is refused.)
   for (const auto& stmt : stmts) {
-    StoredSeries::seriesTypeDesc(sm, c, decode(stmt.type), 10000);
+    StoredSeries::seriesTypeDesc(sm, c, decode(stmt.type), seriesBatchLength);
   }
 
   FileAllocMethod sfileTxn(dirPfx, cm, stmts, sm);
@@ -575,7 +639,7 @@ ProcessTxnF initStorageSession(const std::shared_ptr<Session>& s, const std::str
       s->writeFns.resize(stmt.id + 1);
     }
 
-    auto ss = std::make_unique<StoredSeries>(c, s->db, stmt.name, pty, 10000, sm);
+    auto ss = std::make_unique<StoredSeries>(c, s->db, stmt.name, pty, seriesBatchLength, sm);
     std::string writefn = "write_" + str::from(hobbes::time()) + "_" + stmt.name;
     ss->bindAs(c, writefn);
 
@@ -586,18 +650,8 @@ ProcessTxnF initStorageSession(const std::shared_ptr<Session>& s, const std::str
   }
 
   if (sm != hobbes::StoredSeries::Compressed) {
-    if (cm == storage::AutoCommit) {
-      out << " ==> log :: <any of the above>" << std::endl;
-
-      s->streams.push_back(new StoredSeries(c, s->db, "log", Variant::make(txnEntries), 10000));
-    } else {
-      out << " ==> transactions :: <any of the above>" << std::endl;
-
-      Record::Members txnRecord;
-      txnRecord.push_back(Record::Member("time",    lift<datetimeT>::type(*c)));
-      txnRecord.push_back(Record::Member("entries", arrayty(Variant::make(txnEntries))));
-      s->streams.push_back(new StoredSeries(c, s->db, "transactions", Record::make(txnRecord), 10000));
-    }
+    out << " ==> " << indexSeriesName(cm) << " :: <any of the above>" << std::endl;
+    s->streams.push_back(new StoredSeries(c, s->db, indexSeriesName(cm), indexSeriesType(c, cm, txnEntries), seriesBatchLength));
   }
 
   // store extra statement 'metadata'
