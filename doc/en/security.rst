@@ -1021,8 +1021,11 @@ standard applies to the other listeners Hobbes ships:
   large arrays of optional values that are mostly absent. Like the limit
   on a segment, this is for each connection, and it isn't applied to ``hog -g``.
   A statement that would go past it isn't stored, and neither is one whose value
-  is cut short; ``hog`` says so and ignores the rest of that transaction, as it
-  can't tell where the next statement starts. Two kinds of type are refused when
+  is cut short; ``hog`` ignores the rest of that transaction, as it
+  can't tell where the next statement starts. It does the same at a statement
+  id that the session doesn't have (here and with ``hog -g``). It says so the
+  first time each of these happens in a session and not again, so what it
+  writes to its output doesn't grow with what a producer sends. Two kinds of type are refused when
   a session is opened over the network: one with an array of elements that have no data (``[()]``,
   or ``[:()|n:]``), since nothing that is sent limits how many there are, and one
   with values that can take more than 16 times what they have to be as sent and

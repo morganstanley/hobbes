@@ -108,6 +108,11 @@ struct Session {
   // scratch space to accumulate transaction descriptions
   // (just used for manual-commit sessions)
   std::vector<size_t> txnScratch;
+
+  // has it been said that part of a transaction was ignored? (once for each
+  // reason: a producer chooses how often these happen)
+  bool saidUnknownID = false;
+  bool saidUnreadValue = false;
 };
 
 // A log file must have exactly one writer: a series keeps its write position
@@ -491,15 +496,36 @@ static void checkStatements(const storage::statements& stmts) {
 //
 // (the compiled function that does it can't have an exception pass through it,
 //  so an error is kept until it has returned: see StoreErrors)
-static bool storeStatement(Session::WriteFn f, storage::Transaction* txn, uint32_t id) {
+//
+// That is said once for a session, and so is an unknown statement: how many
+// transactions end this way is up to the producer, and a line for each would
+// let it have hog write far more than it was sent.
+static bool storeStatement(Session* s, storage::Transaction* txn, uint32_t id) {
   StoreErrors errors;
-  const bool stored = f(txn);
+  const bool stored = s->writeFns[id](txn);
   resetMemoryPool();
   errors.rethrow();
-  if (!stored) {
-    out << "couldn't read a value for log id #" << id << " (it's incomplete, or would take too much memory), ignoring the rest of its transaction" << std::endl;
+  if (!stored && !s->saidUnreadValue) {
+    s->saidUnreadValue = true;
+    out << "couldn't read a value for log id #" << id << " (it's incomplete, or would take too much memory), ignoring the rest of its transaction (and any later one like it, without saying so again)" << std::endl;
   }
   return stored;
+}
+
+// is this a statement of the session's?
+//
+// A statement has no length of its own in a transaction, so after an id that
+// the session doesn't have there is no telling where the next one starts: the
+// caller ignores the rest of the transaction, as for a value that can't be read.
+static bool knownStatement(Session* s, uint32_t id) {
+  if (id < s->writeFns.size()) {
+    return true;
+  }
+  if (!s->saidUnknownID) {
+    s->saidUnknownID = true;
+    out << "got bad log id #" << id << " (the session has " << s->writeFns.size() << " statements), ignoring the rest of its transaction (and any later one like it, without saying so again)" << std::endl;
+  }
+  return false;
 }
 
 // initialize a storage session with a caller-defined file allocation method
@@ -603,12 +629,8 @@ ProcessTxnF initStorageSession(const std::shared_ptr<Session>& s, const std::str
       [s](storage::Transaction& txn) {
         while (txn.canRead(sizeof(uint32_t))) {
           uint32_t id = txn.read<uint32_t>();
-          if (id < s->writeFns.size()) {
-            if (!storeStatement(s->writeFns[id], &txn, id)) {
-              break;
-            }
-          } else {
-            out << "got bad log id #" << id << std::endl;
+          if (!knownStatement(s.get(), id) || !storeStatement(s.get(), &txn, id)) {
+            break;
           }
         }
         resetMemoryPool();
@@ -619,16 +641,15 @@ ProcessTxnF initStorageSession(const std::shared_ptr<Session>& s, const std::str
       [s](storage::Transaction& txn) {
         while (txn.canRead(sizeof(uint32_t))) {
           uint32_t id = txn.read<uint32_t>();
-          if (id < s->writeFns.size()) {
-            // this is stored whole as a variant: a tag, padding and a file reference
-            struct { uint32_t tag, pad; long ref; } log = {id, 0, static_cast<long>(s->streams[id]->writePosition())};
-            if (!storeStatement(s->writeFns[id], &txn, id)) {
-              break;
-            }
-            s->streams.back()->record(&log, false);
-          } else {
-            out << "got bad log id #" << id << std::endl;
+          if (!knownStatement(s.get(), id)) {
+            break;
           }
+          // this is stored whole as a variant: a tag, padding and a file reference
+          struct { uint32_t tag, pad; long ref; } log = {id, 0, static_cast<long>(s->streams[id]->writePosition())};
+          if (!storeStatement(s.get(), &txn, id)) {
+            break;
+          }
+          s->streams.back()->record(&log, false);
         }
         resetMemoryPool();
         s->db->signalUpdate();
@@ -643,16 +664,15 @@ ProcessTxnF initStorageSession(const std::shared_ptr<Session>& s, const std::str
 
         while (txn.canRead(sizeof(uint32_t))) {
           uint32_t id = txn.read<uint32_t>();
-          if (id < s->writeFns.size()) {
-            const size_t ref = s->streams[id]->writePosition();
-            if (!storeStatement(s->writeFns[id], &txn, id)) {
-              break;
-            }
-            s->txnScratch.push_back(id);
-            s->txnScratch.push_back(ref);
-          } else {
-            out << "got bad log id #" << id << std::endl;
+          if (!knownStatement(s.get(), id)) {
+            break;
           }
+          const size_t ref = s->streams[id]->writePosition();
+          if (!storeStatement(s.get(), &txn, id)) {
+            break;
+          }
+          s->txnScratch.push_back(id);
+          s->txnScratch.push_back(ref);
         }
 
         s->txnScratch[0] = (s->txnScratch.size()-1) / 2;
