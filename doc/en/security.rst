@@ -1146,6 +1146,16 @@ interchange format for data from arbitrary sources.
   register one, and a segment that its producer makes shorter while it is
   being read, or one read when shared memory is full, still ends ``hog``
   with a bus error.
+* With ``-c``, a session goes on with a log file that an earlier session with
+  the same statements made, if there is one. Only a file that ``hog`` named
+  for the session's path is taken (``<path>-<number>.log``, with the name of
+  the group read as it is written and not as a pattern), so where groups share
+  a directory (``-d 'logs/$GROUP'``) a group whose name starts with another's
+  doesn't get its files. A file is also left alone unless it has each series
+  that the session opens, at the type it opens it with, so a producer can't
+  leave a file that ends the sessions of others; they get a file of their own.
+  Groups are still not kept apart from each other in any other way: a producer
+  that gives another group's name and statements writes to that group's file.
 * ``hog`` gives a queue segment one reader. A registration that names a
   segment which is being read is ignored and not tried again, whichever
   connection it arrives on, and the connection stays open. When a producer's

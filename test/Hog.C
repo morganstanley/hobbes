@@ -664,7 +664,7 @@ TEST(Hog, AppendingLeavesAFileThatAnotherWriterHasAsItIs) {
   // writeFile, that has just made it and not yet written to it) has to be
   // found to be taken before that, not after.
   TempDir tmpDir("/tmp/hobbes-hog-held-XXXXXX");
-  const std::string held = tmpDir.str() + "/held.log";
+  const std::string held = tmpDir.str() + "/-7.log"; // (a name that hog gives a file here)
 
   struct Fd {
     int fd;
@@ -2134,6 +2134,98 @@ TEST(Hog, SessionCostLimitCanBeSetAtRuntime) {
   }
   const char* local[] = {"hog", "--max-session-cost", "5"};
   EXPECT_EXCEPTION_MSG(hog::config(3, local), std::runtime_error, "only valid in receive mode");
+}
+
+TEST(Hog, ASessionGoesOnWithItsOwnFilesOnly) {
+  // hog names a log file '<path>-<number>.log', and looked for '<path>*.log'
+  // to go on with: the files of any path that starts the same way, and
+  // whatever the path matches when it's read as a pattern
+  TempDir tmpDir("/tmp/hobbes-hog-names-XXXXXX");
+  const hobbes::storage::statements stmts = {statementOf("x", 0, hobbes::primty("int"))};
+
+  int next = 0;
+  auto log = [&](const std::string& path) {
+    auto sessions = newSessionGroup(true);
+    auto store = openSession(sessions, tmpDir.str() + "/" + path, stmts);
+    std::vector<uint8_t> txn;
+    appendValue(&txn, uint32_t{0});
+    appendValue(&txn, next++);
+    hobbes::storage::Transaction t(txn.data(), txn.size());
+    store(t);
+  };
+  auto valuesIn = [&](const std::string& file) {
+    std::vector<int> r;
+    hobbes::fregion::reader f(tmpDir.str() + "/" + file);
+    auto& xs = f.series<int>("x");
+    int x = 0;
+    while (xs.next(&x)) { r.push_back(x); }
+    std::sort(r.begin(), r.end());
+    return r;
+  };
+  using Values = std::vector<int>;
+
+  log("orders_x");
+  log("orders");
+  log("orders"); // (its own file is the one it goes on with)
+  EXPECT_EQ(logFilesIn(tmpDir.str()), size_t{2});
+  EXPECT_TRUE(valuesIn("orders_x-0.log") == Values({0}));
+  EXPECT_TRUE(valuesIn("orders-0.log") == Values({1, 2}));
+
+  // a path is no pattern
+  log("ord*");
+  log("ord*");
+  log("[o]rders");
+  log("orders-0"); // (the files of 'orders' aren't this one's either)
+  log("orders");
+  EXPECT_EQ(logFilesIn(tmpDir.str()), size_t{5});
+  EXPECT_TRUE(valuesIn("orders_x-0.log") == Values({0}));
+  EXPECT_TRUE(valuesIn("ord*-0.log") == Values({3, 4}));
+  EXPECT_TRUE(valuesIn("[o]rders-0.log") == Values({5}));
+  EXPECT_TRUE(valuesIn("orders-0-0.log") == Values({6}));
+  EXPECT_TRUE(valuesIn("orders-0.log") == Values({1, 2, 7}));
+
+  EXPECT_TRUE(hobbes::isUniqueFilename("a/b-0.log", "a/b", ".log"));
+  EXPECT_TRUE(hobbes::isUniqueFilename("a/b-1234567890.log", "a/b", ".log"));
+  EXPECT_TRUE(!hobbes::isUniqueFilename("a/b-.log", "a/b", ".log"));
+  EXPECT_TRUE(!hobbes::isUniqueFilename("a/b.log", "a/b", ".log"));
+  EXPECT_TRUE(!hobbes::isUniqueFilename("a/b-1-0.log", "a/b", ".log"));
+  EXPECT_TRUE(!hobbes::isUniqueFilename("a/b_x-0.log", "a/b", ".log"));
+  EXPECT_TRUE(!hobbes::isUniqueFilename("a/b-0.logs", "a/b", ".log"));
+  EXPECT_TRUE(!hobbes::isUniqueFilename("a/b-0", "a/b", ".log"));
+  EXPECT_TRUE(!hobbes::isUniqueFilename("a/b-+1.log", "a/b", ".log"));
+}
+
+TEST(Hog, AFileWhoseSeriesHaveOtherTypesIsNotGoneOnWith) {
+  // a file is matched to a session by what it has as 'log' (or 'transactions'),
+  // and a statement can have that name. A manual-commit session with a
+  // statement 'log' that looks like the log of {x:int} left a file that matched
+  // every auto-commit session of {x:int}, which then couldn't be opened in it:
+  // the session ended, and so did each one after it
+  using namespace hobbes;
+  TempDir tmpDir("/tmp/hobbes-hog-exact-XXXXXX");
+  const std::string dir = tmpDir.str() + "/";
+  const storage::statements stmts = {statementOf("x", 0, primty("int"))};
+  const MonoTypePtr likeItsLog = Variant::make({Variant::Member("x", primty("int"), 0)});
+
+  { auto sessions = newSessionGroup(true); openSession(sessions, dir, {statementOf("log", 0, likeItsLog)}, storage::ManualCommit); }
+  EXPECT_EQ(logFilesIn(tmpDir.str()), size_t{1});
+
+  // (twice: the second goes on with the file that the first made)
+  for (size_t i = 0; i < 2; ++i) {
+    auto sessions = newSessionGroup(true);
+    openSession(sessions, dir, stmts);
+  }
+  EXPECT_EQ(logFilesIn(tmpDir.str()), size_t{2});
+
+  // (and where the file has the session's statement as well, its 'log' is still not the session's)
+  const std::string dir2 = tmpDir.str() + "/both/";
+  { auto sessions = newSessionGroup(true); openSession(sessions, dir2, {statementOf("x", 0, primty("int")), statementOf("log", 1, likeItsLog)}, storage::ManualCommit); }
+  EXPECT_EQ(logFilesIn(dir2), size_t{1});
+  for (size_t i = 0; i < 2; ++i) {
+    auto sessions = newSessionGroup(true);
+    openSession(sessions, dir2, stmts);
+  }
+  EXPECT_EQ(logFilesIn(dir2), size_t{2});
 }
 
 TEST(Hog, AConsolidatedSessionCanBeJoinedWhileAnotherIsPrepared) {

@@ -352,6 +352,10 @@ std::string uniqueFilename(const std::string& prefix, const std::string& suffix)
 // a utility function for safely moving to new files
 std::string moveToUniqueFilename(const std::string& oldpath, const std::string& fprefix, const std::string& fsuffix);
 
+// is this a name that uniqueFilename / moveToUniqueFilename make for a prefix & suffix?
+// (the prefix, a dash, a number and the suffix, and nothing else)
+bool isUniqueFilename(const std::string& path, const std::string& fprefix, const std::string& fsuffix);
+
 // a utility function for safely appending to existing files
 //   a writer assumes that it alone writes its file, but nothing in a file says that it is being written
 //   this takes the file for the writer (until the writer is destroyed) and returns true,
