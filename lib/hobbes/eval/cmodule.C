@@ -703,6 +703,7 @@ private:
                                  {"unsafeAppendClientReadFn", {"unsafeAppendClientReadFn", {}}},
                                  {".unsafeClientRead", {".unsafeClientRead", {}}},
                                  {".unsafeAppendClientReadFn", {".unsafeAppendClientReadFn", {}}},
+                                 {".unsafeRequireUsableClient", {".unsafeRequireUsableClient", {}}},
                                  {".printConnection", {".printConnection", {}}},
                                  {"pexec", {"pexec", {}}},
                                  {"writefile", {"writefile", {}}},

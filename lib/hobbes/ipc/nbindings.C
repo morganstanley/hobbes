@@ -464,6 +464,10 @@ private:
               ConstraintPtr outcst = std::make_shared<Constraint>("BlockCodec", list(tuplety(list(outty))));
               ExprPtr qinvokeFn =
                 fn(str::strings(".ch", ".expr", ".x"),
+                  // a connection that was retired since this was compiled is
+                  // refused here, before anything is written to it
+                  let(".u", fncall(var(".unsafeRequireUsableClient", functy(list(longt), unitt), la), list(constant(static_cast<long>(chv->value()), la)), la),
+
                   // write the 'invoke expression' indicator byte
                   let(".i0", fncall(var("fdWriteByte", qualtype(functy(list(intt, bytet), unitt)), la), list(constant(static_cast<int>(c->fd()), la), constant(static_cast<uint8_t>(2), la)), la),
 
@@ -480,7 +484,7 @@ private:
                            ), la),
 
                   // and then return the ID of this enqueued read function
-                  assume(fncall(var("unsafeCast", functy(list(longt), retty), la), list(var("r", longt, la)), la), retty, la), la), la), la), la), la);
+                  assume(fncall(var("unsafeCast", functy(list(longt), retty), la), list(var("r", longt, la)), la), retty, la), la), la), la), la), la), la);
 
               qinvokeFn->type(qualtype(list(incst, outcst), functy(list(tapp(primty("connection"), list(ch)), tapp(primty("quote"), list(expr)), inty), retty)));
               ExprPtr invokeFn = unqualifyTypes(tenv, assume(qinvokeFn, qinvokeFn->type(), la), ds);
@@ -734,6 +738,7 @@ void initNetworkDefs(cc& c) {
   c.typeEnv()->bind(ReceiveP::constraintName(), UnqualifierPtr(new ReceiveP()));
   c.bind(".unsafeAppendClientReadFn", &Client::unsafeAppendReadFn);
   c.bind(".unsafeClientRead",         &Client::unsafeRead);
+  c.bind(".unsafeRequireUsableClient", &Client::unsafeRequireUsable);
 
   // some basic utility functions
   c.bind(".printConnection", &printConnectionUF);

@@ -33,6 +33,8 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <sys/wait.h>
+#include <unwind.h>
 #include <unistd.h>
 
 using namespace hobbes;
@@ -2129,6 +2131,7 @@ TEST(Net, clientReadBridgesRejectForgedHandles) {
   const auto forged = static_cast<size_t>(0x1234);
   EXPECT_EXCEPTION(Client::unsafeRead(forged, 0));
   EXPECT_EXCEPTION(Client::unsafeAppendReadFn(forged, nullptr));
+  EXPECT_EXCEPTION(Client::unsafeRequireUsable(forged));
 }
 
 TEST(Net, clientReadBridgesAreDeniedInSafeMode) {
@@ -2137,7 +2140,8 @@ TEST(Net, clientReadBridgesAreDeniedInSafeMode) {
   // must reject them too
   auto la = LexicalAnnotation::null();
   for (const auto &n :
-       {".unsafeClientRead", ".unsafeAppendClientReadFn", ".printConnection"}) {
+       {".unsafeClientRead", ".unsafeAppendClientReadFn",
+        ".unsafeRequireUsableClient", ".printConnection"}) {
     EXPECT_EXCEPTION(
         translateExprWithOpts(str::strings("Safe"), var(n, la)));
   }
@@ -4269,6 +4273,286 @@ TEST(Net, aRetiredConnectionIsNotReusedForTheNextQuery) {
     EXPECT_TRUE(std::string(ex.what()).find("retired") != std::string::npos);
   }
   EXPECT_TRUE(threw);
+}
+
+namespace {
+// A peer for one connection: it answers the first type query with 'int',
+// reads a second and says nothing, and then counts whatever else it is sent
+// until it is told to stop.
+struct QuietAfterOneAnswer {
+  int               listener;
+  std::atomic<bool> readSecondQuery{false};
+  std::atomic<bool> stop{false};
+  std::atomic<long> sentAfterwards{0};
+  std::thread       t;
+
+  explicit QuietAfterOneAnswer(int listener) : listener(listener) {
+    this->t = std::thread([this] { this->serve(); });
+  }
+  ~QuietAfterOneAnswer() { finish(); ::close(this->listener); }
+
+  long finish() {
+    this->stop = true;
+    if (this->t.joinable()) { this->t.join(); }
+    return this->sentAfterwards.load();
+  }
+
+  void serve() {
+    // (waiting for a connection gives way to being told to stop, so that a
+    // test that fails before it connects does not wait here for ever)
+    for (;;) {
+      struct pollfd p;
+      p.fd      = this->listener;
+      p.events  = POLLIN;
+      p.revents = 0;
+      if (::poll(&p, 1, 10) > 0) { break; }
+      if (this->stop) { return; }
+    }
+    int c = ::accept(this->listener, nullptr, nullptr);
+    if (c < 0) { return; }
+    withIOTimeouts(c);
+
+    // (each read gives way to being told to stop, as the wait above does)
+    auto readN = [&](void* b, size_t n) {
+      size_t k = 0;
+      while (k < n) {
+        struct pollfd p;
+        p.fd      = c;
+        p.events  = POLLIN;
+        p.revents = 0;
+        if (::poll(&p, 1, 10) > 0) {
+          ssize_t r = ::recv(c, static_cast<char*>(b) + k, n - k, MSG_DONTWAIT);
+          if (r == 0 || (r < 0 && errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK)) { return false; }
+          if (r > 0) { k += static_cast<size_t>(r); }
+        } else if (this->stop) {
+          return false;
+        }
+      }
+      return true;
+    };
+    auto readSized = [&]() {
+      size_t n = 0;
+      if (!readN(&n, sizeof(n)) || n > (1 << 20)) { return false; }
+      std::string x(n, '\0');
+      return n == 0 || readN(&x[0], n);
+    };
+    auto readQuery = [&]() {
+      uint8_t cmd = 0;
+      exprid  eid = 0;
+      return readN(&cmd, sizeof(cmd)) && cmd == 1 && readN(&eid, sizeof(eid)) && readSized() && readSized();
+    };
+
+    uint32_t version = 0;
+    if (readN(&version, sizeof(version)) && readQuery() && sendRaw(c, typeReply(primty("int"))) && readQuery()) {
+      this->readSecondQuery = true;
+
+      // (once more after being told to stop, for what was sent just before)
+      for (bool last = false; !last;) {
+        last = this->stop.load();
+        struct pollfd p;
+        p.fd      = c;
+        p.events  = POLLIN;
+        p.revents = 0;
+        if (::poll(&p, 1, last ? 0 : 10) > 0) {
+          char    b[256];
+          ssize_t r = ::recv(c, b, sizeof(b), MSG_DONTWAIT);
+          if (r == 0) { break; }
+          if (r > 0) { this->sentAfterwards += static_cast<long>(r); last = false; }
+        }
+      }
+    }
+    ::close(c);
+  }
+};
+
+// Run a compiled invoke in a child process and say how it went. A child,
+// because the refusal is an exception thrown from a function that compiled
+// code calls, which ends the process on macOS and now and then on Linux
+// (see the corrupt-model reads in Storage). What the child writes to the
+// connection, if anything, reaches the peer in this process all the same.
+//
+// As there, an error that ends the child in its terminate handler counts as
+// a refusal only if the unwinder cannot walk from the handler to the frame
+// that made the call: if it can, something other than lost unwind info
+// stopped the error (it left a noexcept function, say) and that is a
+// failure. (Not on macOS, where a backtrace gets past compiled code that an
+// exception does not.)
+enum { InvokeRefused = 40, InvokeRefusedButNotDelivered, InvokeNotRefused, InvokeOtherError, InvokeStoppedShortOfCaller };
+
+// an address in the frame that makes the call (see ScriptReadChild in Storage)
+const char* retiredInvokeCallerMark = nullptr;
+
+#if !defined(__APPLE__)
+_Unwind_Reason_Code retiredInvokeReachesCaller(struct _Unwind_Context* ctx, void* reached) {
+  // (strictly above: a frame called from the marked one may start right at it)
+  if (reinterpret_cast<const char*>(_Unwind_GetCFA(ctx)) > retiredInvokeCallerMark) {
+    *static_cast<bool*>(reached) = true;
+    return _URC_NORMAL_STOP;
+  }
+  return _URC_NO_REASON;
+}
+#endif
+
+[[noreturn]] void retiredInvokeTerminated() {
+  int r = InvokeOtherError;
+  try {
+    if (auto e = std::current_exception()) std::rethrow_exception(e);
+  } catch (std::exception& ex) {
+    if (strstr(ex.what(), "retired") != nullptr) {
+      bool reached = false;
+#if !defined(__APPLE__)
+      _Unwind_Backtrace(&retiredInvokeReachesCaller, &reached);
+#endif
+      r = reached ? InvokeStoppedShortOfCaller : InvokeRefusedButNotDelivered;
+    }
+  } catch (...) {
+  }
+  _exit(r);
+}
+
+[[noreturn]] void runRetiredInvoke(void (*invoke)()) {
+  retiredInvokeCallerMark = static_cast<const char*>(__builtin_frame_address(0));
+  std::set_terminate(&retiredInvokeTerminated);
+  int r = InvokeOtherError;
+  try {
+    invoke();
+    r = InvokeNotRefused;
+  } catch (std::exception& ex) {
+    if (strstr(ex.what(), "retired") != nullptr) r = InvokeRefused;
+  } catch (...) {
+  }
+  _exit(r);
+}
+
+int invokeInAChild(void (*invoke)()) {
+  std::cout.flush();
+  std::cerr.flush();
+  pid_t pid = fork();
+  if (pid == -1) {
+    return -1;
+  }
+  if (pid == 0) {
+    runRetiredInvoke(invoke);
+  }
+
+  // (a child that hangs is a failure rather than a hung test run)
+  int ws = 0;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+  for (;;) {
+    pid_t w = waitpid(pid, &ws, WNOHANG);
+    if (w == pid) break;
+    if ((w == -1 && errno != EINTR) || std::chrono::steady_clock::now() >= deadline) {
+      kill(pid, SIGKILL);
+      while (waitpid(pid, &ws, 0) == -1 && errno == EINTR) { }
+      return -1;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  return WIFEXITED(ws) ? WEXITSTATUS(ws) : -1;
+}
+}
+
+TEST(Net, anInvokeCompiledBeforeItsConnectionWasRetiredWritesNothing) {
+  // The code compiled for an invoke wrote the command, the expression's id
+  // and the argument to the connection and then queued the read of the
+  // result, and none of that asked whether the connection could still be
+  // used. On one retired since the invoke was compiled, the call still went
+  // to the peer, and the error came only when the result was asked for. Now
+  // the compiled code asks first, and fails with nothing written.
+  SocketDir dir;
+  const std::string path = dir.file("retired.sock");
+  QuietAfterOneAnswer peer(allocateFileSocketServer(path));
+
+  hobbes::cc client;
+  client.enableRemoteConnections({path});
+  client.enableRemoteInvocation({path});
+  client.define("conn", "connection :: (Connect \"" + path + "\" p) => p");
+  auto invoke = client.compileFn<void()>("let x = invoke(conn, `(\\x.x+1)`, 41) in ()");
+
+  // the connection that was compiled against
+  const TApp* connty = is<TApp>(client.unsweetenExpression(client.readExpr("conn"))->type()->monoType());
+  EXPECT_TRUE(connty != nullptr && connty->args().size() == 1);
+  const TLong* handle = is<TLong>(connty->args()[0]);
+  EXPECT_TRUE(handle != nullptr);
+  auto* conn = reinterpret_cast<Client*>(handle->value());
+  EXPECT_TRUE(isAllocatedConnection(conn));
+
+  // retire it: a query that the peer reads and never answers
+  long prev = getRemoteTypeQueryTimeoutMS();
+  setRemoteTypeQueryTimeoutMS(50);
+  struct Restore {
+    long v;
+    ~Restore() { setRemoteTypeQueryTimeoutMS(this->v); }
+  } restore{prev};
+
+  auto la = LexicalAnnotation::null();
+  EXPECT_TRUE(whyNot([&] { conn->remoteExpr(var("y", la), primty("int")); }).find("did not answer") != std::string::npos);
+
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+  while (!peer.readSecondQuery && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  EXPECT_TRUE(peer.readSecondQuery.load());
+
+  // what the compiled code calls refuses the connection, by name
+  const auto h = static_cast<size_t>(handle->value());
+  EXPECT_TRUE(whyNot([&] { Client::unsafeRequireUsable(h); }).find("retired") != std::string::npos);
+  EXPECT_TRUE(whyNot([&] { Client::unsafeAppendReadFn(h, nullptr); }).find("retired") != std::string::npos);
+
+  // and the compiled invoke is refused before it has written anything
+  const int r = invokeInAChild(invoke);
+  if (r == InvokeRefusedButNotDelivered) {
+    std::cout << "      (invoke refused, but the error could not be thrown through compiled code)" << std::endl;
+  }
+  EXPECT_TRUE(r == InvokeRefused || r == InvokeRefusedButNotDelivered);
+  EXPECT_EQ(peer.finish(), 0L);
+}
+
+TEST(Net, aNewConnectionCannotInvokeWhatAClosedOnePrepared) {
+  // The server kept what a connection had prepared under the connection's
+  // descriptor, and kept it after the connection had gone. The next peer to
+  // be accepted is given the lowest free descriptor -- the one just closed --
+  // and could invoke the departed peer's expressions without preparing
+  // anything (and the entries were never freed).
+  const int port = testServerPort();
+  const std::string invocation = invocationOf(1, encodedInt(7)); // the id that prepareRequest() prepares
+
+  // a few connections that each prepare an expression and use it ...
+  std::vector<int> before;
+  for (int i = 0; i < 4; ++i) {
+    before.push_back(withIOTimeouts(connectSocket("localhost", port)));
+    EXPECT_TRUE(sendAll(before.back(), prepareRequest()));
+    EXPECT_EQ(recvStatus(before.back()), 1);
+    EXPECT_TRUE(sendAll(before.back(), invocation));
+    int reply = 0;
+    EXPECT_EQ(::recv(before.back(), &reply, sizeof(reply), MSG_WAITALL), ssize_t(sizeof(reply)));
+    EXPECT_EQ(reply, 7);
+  }
+  // ... and then go. The server has closed its end, and so freed the
+  // descriptor, by the time the end of its output is read here
+  for (int fd : before) {
+    ::shutdown(fd, SHUT_WR);
+    EXPECT_TRUE(closedByServer(fd));
+  }
+  for (int fd : before) {
+    ::close(fd);
+  }
+
+  // Now new connections, one at a time so that the server accepts each on
+  // the lowest descriptor it has free. Each invokes the same id having
+  // prepared nothing: it must be dropped, not answered. (They are kept open
+  // to the end, so that between them they take every descriptor freed above.)
+  const uint32_t version = 0x00010000;
+  std::vector<int> after;
+  for (int i = 0; i < 8; ++i) {
+    after.push_back(withIOTimeouts(connectSocket("localhost", port)));
+    EXPECT_TRUE(sendAll(after.back(), std::string(reinterpret_cast<const char*>(&version), sizeof(version)) + invocation));
+    int reply = 0;
+    EXPECT_EQ(::recv(after.back(), &reply, sizeof(reply), MSG_WAITALL), ssize_t(0));
+  }
+  for (int fd : after) {
+    ::close(fd);
+  }
 }
 
 // A quoted expression is evaluated by the peer it is sent to, in the peer's
