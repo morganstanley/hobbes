@@ -855,7 +855,7 @@ namespace {
 // a group's socket as hog serves it, on the event loop of this thread
 class TestGroupHost {
 public:
-  explicit TestGroupHost(const std::string& group) : group(group), base("/tmp/hobbes-hog-host-XXXXXX"), out("/tmp/hobbes-hog-hostout-XXXXXX"), sessions(hog::makeSessionGroup(false), &hog::destroySessionGroup) {
+  explicit TestGroupHost(const std::string& group, const hog::AcceptF& acceptF = hog::AcceptF()) : group(group), base("/tmp/hobbes-hog-host-XXXXXX"), out("/tmp/hobbes-hog-hostout-XXXXXX"), sessions(hog::makeSessionGroup(false), &hog::destroySessionGroup) {
     useOwnStatFile();
 
     this->mode.t              = hog::RunMode::local;
@@ -866,12 +866,11 @@ public:
     this->mode.storageMode    = hobbes::StoredSeries::Raw;
 
     hog::watchRetiredReaders(this->retired);
-    this->host = hog::hostGroup(this->sessions.get(), 0, group, this->mode, this->connections, this->retired);
+    this->host = hog::hostGroup(this->sessions.get(), 0, group, this->mode, this->connections, this->retired, acceptF);
   }
 
   ~TestGroupHost() {
-    hobbes::unregisterEventHandler(this->host);
-    ::close(this->host);
+    hog::closeGroupHost(this->host);
     while (!this->connections.empty()) {
       hog::teardownGroupHostConn(this->connections.begin()->first, this->connections, this->retired);
     }
@@ -2585,4 +2584,155 @@ TEST(Hog, SendFileGoesOnAfterASignal) {
   EXPECT_TRUE(received == expected);
   EXPECT_TRUE(s.ended());
   EXPECT_TRUE(s.succeeded());
+}
+
+TEST(Hog, GroupHostHoldsOffAfterAnAcceptThatFails) {
+  // A connection that accept() can't take (hog is out of descriptors, say)
+  // stays waiting, and its socket readable. The event loop called the handler
+  // again on every pass for as long as that lasted, and each call printed
+  // "new connection" for a connection that there wasn't.
+  //
+  // (accept() is made to fail here, rather than by using up descriptors. This
+  // is the last test of the group, as it leaves a timer on this thread that
+  // repeats every 100ms. On Linux a step of the event loop waits for the next
+  // timer and not for what it was asked to, so the tests that poll with one
+  // would take longer after this; when the whole suite is run in one process
+  // that goes for the groups after Hog as well, since the timer stays for as
+  // long as the main thread does)
+  int    failWith = EMFILE; // what accept() fails with, if not 0
+  bool   failOnce = false;
+  size_t failed   = 0;      // how many times it failed
+  size_t heldOff  = 0;      // and how many of those have the socket left for a while
+  const hog::AcceptF acceptF = [&](int s) {
+    if (failWith != 0) {
+      errno = failWith;
+      ++failed;
+      if (failWith != EINTR && failWith != ECONNABORTED) { ++heldOff; }
+      if (failOnce) { failWith = 0; }
+      return -1;
+    }
+    return ::accept(s, nullptr, nullptr);
+  };
+
+  // (hog writes what it has to say to its standard output)
+  std::ostringstream said;
+  struct Capture {
+    explicit Capture(std::ostream& to) : was(std::cout.rdbuf(to.rdbuf())) { }
+    ~Capture() { std::cout.rdbuf(was); }
+    Capture(const Capture&) = delete;
+    Capture& operator=(const Capture&) = delete;
+    std::streambuf* was;
+  } capture(said);
+  auto count = [&](const std::string& what) {
+    const std::string text = said.str();
+    size_t n = 0;
+    for (size_t i = text.find(what); i != std::string::npos; i = text.find(what, i + 1)) { ++n; }
+    return n;
+  };
+
+  // one pass of the event loop, with or without anything for it to do
+  auto pass = []() {
+    bool passed = false;
+    hobbes::stepEventLoop(0, [&]() { const bool stop = passed; passed = true; return stop; });
+  };
+
+  // How often a socket has been watched again since here. A failed accept()
+  // has the handler not called until then, so however long a pass of the loop
+  // takes there is at most one more failure than this, and a socket is watched
+  // again only after a failure.
+  const size_t watchedBefore = hog::groupHostsWatchedAgain();
+  auto watchedAgain = [&]() { return hog::groupHostsWatchedAgain() - watchedBefore; };
+
+  const std::string failure = "failed to accept a connection for 'hogtaccept': ";
+  const std::string again   = "accepting connections for 'hogtaccept' again";
+  {
+    TestGroupHost h("hogtaccept", acceptF);
+    TestRegistrar c(h);
+    EXPECT_TRUE(h.until([&]() { return failed >= 1; }));
+
+    // the connection is still waiting, and the loop goes round: a pass used to
+    // be a call, and a line (this many passes, so that it ends either way)
+    for (size_t i = 0; i < 20; ++i) {
+      pass();
+    }
+    EXPECT_TRUE(failed <= 1 + watchedAgain());
+    EXPECT_TRUE(watchedAgain() <= failed);
+    EXPECT_EQ(count("new connection"), size_t{0});
+
+    // the socket is watched again, and the connection is tried again, a few
+    // times: the handler is called only if it is, and that it failed is said once
+    EXPECT_TRUE(h.until([&]() { return failed >= 4; }));
+    EXPECT_TRUE(watchedAgain() >= 3);
+    EXPECT_TRUE(failed <= 1 + watchedAgain());
+    EXPECT_EQ(count(failure + strerror(EMFILE)), size_t{1});
+    EXPECT_EQ(count(failure), size_t{1});
+    EXPECT_TRUE(h.connections.empty());
+
+    // (and once more if it fails for another reason)
+    {
+      const size_t failedBefore = failed;
+      failWith = ENFILE;
+      EXPECT_TRUE(h.until([&]() { return failed >= failedBefore + 3; }));
+      EXPECT_EQ(count(failure + strerror(ENFILE)), size_t{1});
+      EXPECT_EQ(count(failure), size_t{2});
+      EXPECT_EQ(count(again), size_t{0});
+    }
+
+    // the connection is accepted once it can be, which is said as well
+    failWith = 0;
+    EXPECT_TRUE(h.until([&]() { return h.connections.size() == 1; }));
+    EXPECT_EQ(count("new connection for 'hogtaccept'"), size_t{1});
+    EXPECT_EQ(count(again), size_t{1});
+    EXPECT_EQ(count(failure), size_t{2});
+    EXPECT_TRUE(failed <= 1 + watchedAgain());
+    EXPECT_TRUE(watchedAgain() <= failed);
+
+    // an accept() that was interrupted, or found the connection gone, is just
+    // tried again: nothing is said and the socket stays watched
+    const size_t failedBefore = failed, watchedSoFar = watchedAgain();
+    for (int err : {EINTR, ECONNABORTED}) {
+      failWith = err;
+      failOnce = true;
+      TestRegistrar d(h);
+      EXPECT_TRUE(h.until([&]() { return h.connections.size() == 2; }));
+      d.disconnect();
+      EXPECT_TRUE(h.until([&]() { return h.connections.size() == 1; }));
+    }
+    EXPECT_EQ(failed, failedBefore + 2);
+    EXPECT_EQ(watchedAgain(), watchedSoFar);
+    EXPECT_EQ(count(failure), size_t{2});
+    EXPECT_EQ(count(again), size_t{1});
+    EXPECT_EQ(count("new connection for 'hogtaccept'"), size_t{3});
+  }
+
+  // a host that is closed while its socket is not watched is forgotten, and
+  // whatever has its descriptor next is left as it is
+  failWith = EMFILE;
+  failOnce = false;
+  {
+    const size_t failedBefore = failed;
+    TestGroupHost gone("hogtacceptgone", acceptF);
+    TestRegistrar c(gone);
+    EXPECT_TRUE(gone.until([&]() { return failed > failedBefore; }));
+  }
+  failWith = 0;
+  {
+    TestGroupHost next("hogtacceptnext", acceptF);
+    TestRegistrar c(next);
+    EXPECT_TRUE(next.until([&]() { return next.connections.size() == 1; }));
+    EXPECT_EQ(count("accepting connections for "), size_t{1});
+
+    // (ticks go by with the socket that was closed nowhere to be found, and
+    // this one is held off and watched again like the first)
+    failWith = EMFILE;
+    const size_t failedBefore = failed;
+    TestRegistrar d(next);
+    EXPECT_TRUE(next.until([&]() { return failed >= failedBefore + 3; }));
+    failWith = 0;
+    EXPECT_TRUE(next.until([&]() { return next.connections.size() == 2; }));
+    EXPECT_EQ(count("accepting connections for 'hogtacceptnext' again"), size_t{1});
+  }
+  // each time that a socket was watched again, it had been left for a failure
+  EXPECT_TRUE(watchedAgain() <= heldOff);
+  EXPECT_EQ(count("can't "), size_t{0});
 }

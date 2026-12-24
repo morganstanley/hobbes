@@ -94,7 +94,28 @@ void reapRetiredReaders(RetiredReaders&);
 // queue that one registers. Returns the socket that is listened on, which the
 // event loop has a handler for. 'm', 'reg' and 'retired' are used by that
 // handler, so have to outlive it.
-int hostGroup(SessionGroup* sg, size_t sessionHash, const std::string& groupName, const RunMode& m, GroupConnections& reg, RetiredReaders& retired);
+//
+// An accept() that fails for want of something (descriptors, memory) leaves
+// the connection waiting and the socket readable, and the event loop calls a
+// handler for as long as its socket is readable. So after such a failure the
+// socket is not watched until this thread's next tick, at most 100ms later:
+// one attempt for each tick, with the rest of the event loop served
+// meanwhile. The failure is said once for as long as the error stays the
+// same, and one line says when connections are accepted again.
+//
+// 'acceptF' takes a connection from the socket as accept() does (returning -1
+// and setting errno if it can't). It is accept() unless a test gives another.
+using AcceptF = std::function<int(int)>;
+int hostGroup(SessionGroup* sg, size_t sessionHash, const std::string& groupName, const RunMode& m, GroupConnections& reg, RetiredReaders& retired, const AcceptF& acceptF = AcceptF());
+
+// how many times this thread has gone back to watching a group's socket that
+// it had left after a failed accept() (a test counts what the handler does
+// against this)
+size_t groupHostsWatchedAgain();
+
+// stop listening for a group: take the handler of the socket that hostGroup
+// returned from the event loop, and close it (on the thread that hosts it)
+void closeGroupHost(int host);
 
 // as hostGroup, with a session group made for the purpose
 int runGroupHost(size_t sessionHash, const std::string& groupName, const RunMode& m, GroupConnections& reg, RetiredReaders& retired);
