@@ -555,6 +555,18 @@ void TClass::candidateTCInstFns(const TEnvPtr& tenv, const MonoTypes& mts, TCIns
             [] (const TCInstanceFnPtr& a, const TCInstanceFnPtr& b) { return a->order < b->order; });
 }
 
+// the observer of resolutions, if one is set (set and read under the lock that whoever compiles holds)
+static TClass::ResolutionObserver& resolutionObserver() {
+  static TClass::ResolutionObserver f;
+  return f;
+}
+
+TClass::ResolutionObserver TClass::observeResolutions(const ResolutionObserver& f) {
+  ResolutionObserver was = resolutionObserver();
+  resolutionObserver() = f;
+  return was;
+}
+
 TCInstances TClass::matches(const TEnvPtr& tenv, const MonoTypes& mts, MonoTypeUnifier* u, Definitions* ds) const {
   refreshResolutions();
 
@@ -591,6 +603,17 @@ TCInstances TClass::matches(const TEnvPtr& tenv, const MonoTypes& mts, MonoTypeU
     }
 
     this->testedInstances.insert(mts, false);
+  }
+
+  if (resolutionObserver() && !hasFreeVariables(mts)) {
+    // (a copy, so that an observer that sets another does not change the one being called)
+    ResolutionObserver observe = resolutionObserver();
+    Resolution         res;
+    res.cls   = this;
+    res.tenv  = tenv;
+    res.types = mts;
+    res.found = r;
+    observe(res);
   }
 
   return r;
@@ -1221,6 +1244,7 @@ bool TCInstanceFn::apply(const TEnvPtr& tenv, const MonoTypes& tys, const TClass
 
   // that's it, we've got a new ground type class instance
   *out = std::make_shared<TCInstance>(this->tcname, nitys, mm, la());
+  (*out)->generatedBy = static_cast<long>(this->order);
   return true;
 }
 

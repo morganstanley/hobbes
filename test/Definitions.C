@@ -262,3 +262,43 @@ TEST(Definitions, CompiledFunctionsAreReportedToAnObserver) {
     EXPECT_EQ(reinterpret_cast<int (*)(int)>(seen[1].code)(21), 42);
   }
 }
+
+// an observer set for the process is told how each class answers when it is asked for the instances at some
+// types: the instances found, each of which says whether it was declared or which generator made it
+TEST(Definitions, ResolutionsAreReportedToAnObserver) {
+  cc observed;
+  compile(&observed, observed.readModule(
+    "class Reported a where\n"
+    "  reported :: a -> int\n"
+    "instance Reported int where\n"
+    "  reported x = x\n"
+    "instance (Reported a) => Reported [a] where\n"
+    "  reported xs = if (length(xs) == 0L) then 0 else reported(xs[0L])\n"
+  ));
+
+  std::vector<TClass::Resolution> seen;
+  TClass::ResolutionObserver was = TClass::observeResolutions([&seen](const TClass::Resolution& r) {
+    if (r.cls->name() == "Reported") { seen.push_back(r); }
+  });
+  EXPECT_EQ(observed.compileFn<int()>("reported([[7]])")(), 7);
+
+  // with none set, nothing is reported
+  TClass::observeResolutions(TClass::ResolutionObserver());
+  size_t reports = seen.size();
+  EXPECT_EQ(observed.compileFn<int()>("reported([8])")(), 8);
+  EXPECT_EQ(seen.size(), reports);
+
+  // (whatever was watching before this test goes on watching)
+  TClass::observeResolutions(was);
+
+  bool declared = false, generated = false, nested = false;
+  for (const auto& r : seen) {
+    std::string at = show(r.types[0]);
+    if (at == "int" && r.found.size() == 1 && r.found[0]->generatedBy == -1) { declared = true; }
+    if (at == "[int]" && r.found.size() == 1 && r.found[0]->generatedBy == 0) { nested = true; }
+    if (at == "[[int]]" && r.found.size() == 1 && r.found[0]->generatedBy == 0) { generated = true; }
+  }
+  EXPECT_TRUE(declared);
+  EXPECT_TRUE(nested);
+  EXPECT_TRUE(generated);
+}
