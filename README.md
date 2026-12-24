@@ -270,6 +270,14 @@ the array is then undefined behaviour. The check covers `[a]` only: an index
 into a fixed-length array `[:a|n:]`, a `<std.string>`, a C string or a
 pointer is not checked.
 
+An array written with only constants in it, as `[1, 2, 3]` and `"foobar"`
+are (and `["ab", "cd"]` and `[(1, 2), (3, 4)]`, whose members are), is made once, when the code is compiled, and each evaluation of the
+literal gives that one array: a string compared in a loop is not copied each
+time around. So a write to such an array (`xs[0] <- v`) is there the next time
+the literal is evaluated. Copy the array first for one of its own. A record or
+a tuple of constants is not like this: `{f=1, g=2}` is a new record each time,
+as it is when a member is not a constant.
+
 `hobbesStringLiteral :: [char] -> [char]` renders a string as a complete,
 double-quoted Hobbes source literal. Use it to insert string values into
 generated Hobbes expressions or match patterns. It escapes double quotes,

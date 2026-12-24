@@ -333,13 +333,17 @@ void ConstantList::createGVDef(const std::string &name, llvm::Module &m,
                                llvm::Constant *initVal,
                                const MonoTypePtr &mtype) {
   llvm::Type *type = toLLVM(mtype);
-  new llvm::GlobalVariable(m, type, /*isConstant=*/true,
+  // A record or tuple that is defined as a constant is still one that can be
+  // written to (r.f <- x), so it is initialized data and not a constant: in
+  // read-only memory, the write is a fault.
+  const bool isConstant = !isLargeType(mtype);
+  new llvm::GlobalVariable(m, type, isConstant,
                            llvm::GlobalVariable::ExternalLinkage, initVal,
                            name);
 
-  const auto vf = [&, type, name](llvm::Module &m) -> llvm::GlobalVariable * {
+  const auto vf = [&, type, name, isConstant](llvm::Module &m) -> llvm::GlobalVariable * {
     return createGVDecl(
-        prepgv(new llvm::GlobalVariable(m, type, /*isConstant=*/true,
+        prepgv(new llvm::GlobalVariable(m, type, isConstant,
                                         llvm::GlobalVariable::ExternalLinkage,
                                         /*initializer=*/nullptr, name)),
         m, name);
@@ -1314,7 +1318,8 @@ void jitcc::defineGlobal(const std::string& vn, const ExprPtr& ue) {
       // functions are loaded by name rather than by constant value
       cv.ref = 0;
     } else {
-      cv.ref = new llvm::GlobalVariable(*module(), cv.type, true, llvm::GlobalVariable::ExternalLinkage, c, vname);
+      // (a record can be written to, so it is not a constant: see ConstantList::createGVDef)
+      cv.ref = new llvm::GlobalVariable(*module(), cv.type, !isLargeType(uety), llvm::GlobalVariable::ExternalLinkage, c, vname);
     }
 #endif
   } else {

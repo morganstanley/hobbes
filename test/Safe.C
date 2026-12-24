@@ -253,3 +253,47 @@ TEST(Safe, moduleOptionsDefaultToNoneSoEmbeddersAreUnaffected) {
   }
   EXPECT_TRUE(threw);
 }
+
+// A variant is stored in place, and 'match' binds what it holds by reference
+// where that is a record. Assigned over with another constructor, the storage
+// holds a value of another type that the bound name still refers to as the
+// first, so a number could be read as a pointer from code with no type error
+// in it and nothing Safe denies by name (#866). Under Safe, a value with such
+// a variant in it can't be assigned over.
+TEST(Safe, safeModeDeniesAssigningOverAVariantOfReferences) {
+  auto safe = [](const std::string& expr) {
+    return hobbes::translateExprWithOpts(std::vector<std::string>{"Safe"}, c().readExpr(expr));
+  };
+  const std::string vty = "|n:long, s:{p:[int]}|";
+  const std::string w   = "let w = {a=(|s={p=[n,2,3]}| :: " + vty + "), b=1} in ";
+
+  // the case reported, and without the match that makes it one
+  EXPECT_EXCEPTION(c().compileFn<long(int)>("n",
+    safe(w + "(match w.a with | |s=q| -> do { w.a <- (|n=4096L| :: " + vty + "); return length(q.p) } | _ -> 0L)")));
+  EXPECT_EXCEPTION(c().compileFn<int(int)>("n", safe(w + "do { w.a <- (|n=4096L| :: " + vty + "); return w.b }")));
+  // ... inside what is assigned
+  EXPECT_EXCEPTION(c().compileFn<int(int)>("n",
+    safe("let o = {w={a=(|s={p=[n,2,3]}| :: " + vty + "), b=1}, c=2} in do { o.w <- {a=(|n=1L| :: " + vty + "), b=3}; return o.w.b }")));
+
+  // ... where the record is a function's argument, and its type is not on the target to read
+  EXPECT_EXCEPTION(c().compileFn<long()>(
+    safe("(\\w.match w.a with | |s=q| -> do { w.a <- |n=4096L|; return length(q.p) } | _ -> 0L)({a=(|s={p=[1,2,3]}| :: " + vty + "), b=1})")));
+  EXPECT_EXCEPTION(c().compileFn<int(int)>("n", safe(w + "let f = (\\r v. r.a <- v) in do { f(w, |n=4096L|); return w.b }")));
+  // ... what is as much a variant for being written 'maybe'
+  EXPECT_EXCEPTION(c().compileFn<int()>(safe("let m = {a=just((1,2)), b=1} in do { m.a <- nothing; return m.b }")));
+  // ... and through the functions that assign to each member of a record they are given
+  EXPECT_EXCEPTION(safe(w + "convertInto({a=(|n=4096L| :: " + vty + "), b=1}, w)"));
+  EXPECT_EXCEPTION(safe(w + "selectInto({a=(|n=4096L| :: " + vty + ")}, w)"));
+  EXPECT_EQ(c().compileFn<long()>(safe("(convert({a=1, b=2}) :: {a:long, b:long}).b"))(), 2L);
+  EXPECT_EQ(c().compileFn<int()>(safe("let r = {a=1, b=2} in do { (\\x v. x.b <- v)(r, 3); return r.b }"))(), 3);
+
+  // what the variant holds by value is no such reference, and neither is a member that isn't the variant
+  EXPECT_EQ(c().compileFn<int(int)>("n", safe(w + "do { w.b <- n + 1; return w.b }"))(1), 2);
+  EXPECT_EQ(c().compileFn<long(long)>("n",
+    safe("let w = {a=(|n=n| :: |n:long, d:double, u:()|), b=1} in do { w.a <- (|d=2.0| :: |n:long, d:double, u:()|); w.a <- (|n=7L| :: |n:long, d:double, u:()|); return (match w.a with | |n=x| -> x | _ -> 0L) }"))(1L), 7L);
+  EXPECT_EQ(c().compileFn<long(int)>("n",
+    safe("let w = {a=[n,2,3], b=1} in do { w.a <- [4,5]; return length(w.a) }"))(1), 2L);
+
+  // with Safe off it is allowed, as it was
+  EXPECT_EQ(c().compileFn<int(int)>("n", w + "do { w.a <- (|n=4096L| :: " + vty + "); return w.b }")(1), 1);
+}

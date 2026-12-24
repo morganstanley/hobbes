@@ -1078,6 +1078,26 @@ in readFile + 1`` is rejected under ``Safe``. It fails closed, so this is a
 nuisance rather than a hole, but it is the reason to prefer distinctive names
 in code that has to compile with ``Safe`` on.
 
+One thing it refuses is not a name. A variant is stored in place, and
+``match`` binds what a constructor holds by reference where that is a record,
+a tuple or another variant. Assigned over with another constructor, the
+storage holds a value of another type, which the name the match bound still
+refers to as the first: ``match w.a with | |s=q| -> do { w.a <- |n=4096L|;
+return length(q.p) }`` reads a number as a pointer. So under ``Safe``, a value
+whose type has such a variant in it (by itself, or as a member of a record or
+an element of a fixed-length array) cannot be the target of ``<-``. A variant
+whose constructors hold only numbers, pointers or nothing can be, and so can
+an array or a value of a recursive type, which are pointers to storage of
+their own. This takes in ``maybe`` of a record or a tuple, which is such a
+variant: a member of that type can be set when its record is made, and not
+after. The check is made on assignments written under ``Safe``; a function
+compiled without it is not checked when code under ``Safe`` calls it, which
+is why ``convertInto`` and ``selectInto``, which assign to each member of a
+record they are given, are on the list of names (``convert`` is not: the
+record it fills in is one that nothing else refers to). With
+``Safe`` off the assignment is allowed, and keeping no such name across it is
+up to the code.
+
 It is **not** a security boundary. The language gives many routes to raw
 memory, files and the network that are not on the list, and modules can
 adjust the list with ``{-# SAFE name #-}``/``{-# UNSAFE name #-}`` pragmas.

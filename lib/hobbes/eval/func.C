@@ -1351,6 +1351,7 @@ void initDefOperators(cc* c) {
 
   BINDF("if",         new ifexp());
   BINDF("id",         new idexp());
+  BINDF(safeAssignMarker(), new idexp()); // what is assigned by an assignment written under Safe (see cexpr.C)
   BINDF(".cast",      new castexp());
   BINDF("unsafeCast", new castexp()); // perhaps qualify this so that 'memory-representation equivalence' can be decided safely at compile-time?
 

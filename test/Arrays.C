@@ -515,3 +515,31 @@ TEST(Arrays, AnElementThatIsARecordIsCopiedInAndReadByReference) {
   // an array in an array is not copied: the outer array has a reference to it
   EXPECT_EQ(c().compileFn<int()>("(\\n.let xs = [[n]]; ys = [xs[0]] in do { xs[0][0] <- 5; return ys[0][0] })(1)")(), 5);
 }
+
+// An array written with only constants in it is made when the code is compiled,
+// and used to be a constant, in memory that can't be written to: a write to an
+// element was a fault where that memory is protected (#865). It is one array
+// still -- a string in a loop is not copied each time around -- so a write to
+// it is there the next time the literal is evaluated.
+TEST(Arrays, AnArrayOfConstantsCanBeWrittenTo) {
+  EXPECT_EQ(c().compileFn<int()>("let xs = [1,2,3] in do { xs[0] <- 5; return xs[0] + xs[1] + xs[2] }")(), 10);
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char>*()>("let s = \"abc\" in do { s[0] <- 'x'; return s }")()), "xbc");
+  EXPECT_EQ(c().compileFn<int()>("let r = {a=[1,2,3], b=[[1,2],[3,4]]} in do { r.a[0] <- 5; r.b[1][0] <- 7; return r.a[0] + r.b[1][0] + r.b[0][1] }")(), 14);
+
+  auto f = c().compileFn<int()>("let xs = [1,2,3] in do { xs[0] <- xs[0] + 1; return xs[0] }");
+  EXPECT_EQ(f(), 2);
+  EXPECT_EQ(f(), 3);
+
+  // ... whatever the constants are: arrays, and records, which are in the array and not copies
+  auto g = c().compileFn<long()>("let xs = [\"ab\", \"cd\"] in do { n = length(xs[1]); xs[1] <- \"q\"; return n }");
+  EXPECT_EQ(g(), 2L);
+  EXPECT_EQ(g(), 1L);
+  auto h = c().compileFn<int()>("let xs = [(1,2),(3,4)] in do { xs[0].0 <- xs[0].0 + 1; return xs[0].0 + xs[1].1 }");
+  EXPECT_EQ(h(), 6);
+  EXPECT_EQ(h(), 7);
+  EXPECT_EQ(c().compileFn<int()>("let xs = [[1,2],[3,4]]; ys = [{a=1, b=\"x\"}, {a=2, b=\"yz\"}] in xs[1][0] + ys[1].a")(), 5);
+
+  c().define("arraysConstArr865", "[1,2,3]");
+  EXPECT_EQ(c().compileFn<int()>("do { arraysConstArr865[0] <- 5; return arraysConstArr865[0] }")(), 5);
+  EXPECT_EQ(c().compileFn<int()>("arraysConstArr865[0] + arraysConstArr865[1]")(), 7);
+}
