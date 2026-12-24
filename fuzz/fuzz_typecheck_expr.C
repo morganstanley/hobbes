@@ -1,7 +1,8 @@
 // Fuzz the compiler past the parser: type inference, type-class constraint
 // resolution, pattern-match compilation and desugaring, via
 // hobbes::cc::unsweetenExpression, and then the lowering of the result to
-// LLVM IR, via hobbes::cc::verifyCodeForExpr. Nothing is evaluated, and no
+// LLVM IR, via hobbes::cc::verifyCodeForExpr (or verifyCodeForFn, for an input
+// that uses an argument: see below). Nothing is evaluated, and no
 // machine code is made for the input.
 //
 // fuzz_parse_expr stops at readExpr, which is lexing and LALR parsing; a
@@ -32,6 +33,19 @@
 // members, for instance) that the compiler keeps and compiles for later use,
 // and a global initializer met while lowering can make machine code of its
 // own. That code is generated, never run.
+//
+// An input is compiled in one of two ways. Source text can't say which way it
+// is to be compiled, and one way has variables that the other does not: an
+// expression compiled as the body of a function with arguments (compileFn
+// with argument names) has local variables that are bound outside of it,
+// where every variable of an expression compiled alone is bound inside it or
+// is global. (A lambda that used an argument was once compiled without
+// capturing it, to IR that used a value of another function; nothing that
+// could be written in an input reached that.) So the harness has arguments of
+// a few types on offer, under the names in fnArgs below, and an input that
+// uses one of them as a free variable is compiled as the body of a function
+// of all of them (cc::verifyCodeForFn). Any other input would compile to the
+// same thing either way, and is compiled alone.
 //
 // Two things distinguish this from the parser harness.
 //
@@ -129,6 +143,43 @@ double slowInputSeconds() {
   return s;
 }
 
+// The arguments on offer to an input (see the note at the top). The names are
+// ones that the test suite's expressions, which the seeds are taken from, give
+// to arguments and variables, and none is a global of the prelude.
+struct FnArg { const char* name; const char* type; };
+const FnArg fnArgs[] = {
+  {"x",  "int"},
+  {"y",  "short"},
+  {"d",  "double"},
+  {"s",  "[char]"},
+  {"xs", "[int]"},
+  {"p",  "(int * double)"},
+  {"r",  "{a:int, b:[char]}"},
+  {"v",  "|a:int, b:[char]|"},
+};
+
+bool usesFnArg(const hobbes::ExprPtr& e) {
+  const hobbes::VarSet fvs = hobbes::freeVars(e);
+  for (const FnArg& a : fnArgs) {
+    if (fvs.count(a.name) != 0) return true;
+  }
+  return false;
+}
+
+std::string verify(hobbes::cc& c, const hobbes::ExprPtr& e) {
+  if (!usesFnArg(e)) {
+    return c.verifyCodeForExpr(e);
+  }
+
+  hobbes::str::seq  names;
+  hobbes::MonoTypes tys;
+  for (const FnArg& a : fnArgs) {
+    names.push_back(a.name);
+    tys.push_back(c.readMonoType(a.type));
+  }
+  return c.verifyCodeForFn(names, tys, e);
+}
+
 // Built in the slot's initializer rather than on first use: constructing a
 // cc also constructs the LLVM statics it depends on, and static destruction
 // runs in reverse order of construction, so a slot filled later would be
@@ -174,7 +225,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   std::string badIR;
   try {
     hobbes::cc& c = compiler();
-    badIR = c.verifyCodeForExpr(c.readExpr(src));
+    badIR = verify(c, c.readExpr(src));
   } catch (const std::exception&) {
     // rejecting source that does not parse or type check is the expected
     // behavior

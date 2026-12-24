@@ -1,0 +1,1 @@
+apply(\q.apply(\r.q+r+x+size(s)+s2i(y), 1), size(xs))

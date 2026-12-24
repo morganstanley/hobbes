@@ -334,6 +334,13 @@ public:
   // well-formed; an expression that fails to type check throws as usual)
   std::string verifyCodeForExpr(const ExprPtr &e);
 
+  // the same, for an expression that is the body of a function of the named
+  // arguments, as compileFn compiles one (the arguments are local variables
+  // of the body, where every variable of an expression verified above is
+  // bound inside it or is global). The type of the result is inferred.
+  std::string verifyCodeForFn(const str::seq &names, const MonoTypes &argTys,
+                              const ExprPtr &e);
+
   // keep track of C++ classes so that we can perform upcasts where necessary
   template <typename T> void addObj() {
     hlock _;

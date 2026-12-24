@@ -947,6 +947,10 @@ jitcc::bytes jitcc::machineCodeForExpr(const ExprPtr& e) {
 }
 
 std::string jitcc::verifyCodeForExpr(const ExprPtr& e) {
+  return verifyCodeForFn(str::seq(), MonoTypes(), e);
+}
+
+std::string jitcc::verifyCodeForFn(const str::seq& names, const MonoTypes& tys, const ExprPtr& e) {
   // lowering one expression can add several functions (one per lambda, match
   // and recursive binding in it), and only the new ones are to be checked and
   // taken out; drained definitions waiting for their machine code share the
@@ -993,7 +997,7 @@ std::string jitcc::verifyCodeForExpr(const ExprPtr& e) {
     }
   } discard{this, m, before};
 
-  compileFunction(".verify" + freshName(), str::seq(), MonoTypes(), e);
+  compileFunction(".verify" + freshName(), names, tys, e);
 
   std::string r;
   if (discard.stillOurs()) {
