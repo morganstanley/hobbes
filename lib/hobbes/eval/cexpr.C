@@ -920,9 +920,21 @@ public:
   llvm::Constant* with(const Double* v) const override { return cvalue(v->value()); }
 
   llvm::Constant* with(const Var* v) const override {
+    // Only a name for a function is a constant (and a name for unit, which has no value).
+    //
+    // A name for anything else is a global whose value is in memory, to be read when code runs.
+    // Read here, there is no function for that code to go in. And a global that is held by
+    // reference (a record, say) is named by its address, which is not what belongs in a record
+    // or an array that names it, or in a global defined as it: those hold such a value in place,
+    // so it has to be copied from that address when the definition is evaluated.
+    MonoTypePtr vty = requireMonotype(v->type());
+    if (!isUnit(vty) && (is<Func>(vty) == nullptr || this->c->lookupVarRef(v->value()) != nullptr)) {
+      return nullptr;
+    }
+
     // possible instructions created during compilation
     // remove them otherwise they may become dangling instructions
-    llvm::Value* x = this->c->lookupVar(v->value(), requireMonotype(v->type()));
+    llvm::Value* x = this->c->lookupVar(v->value(), vty);
     if (auto* inst = llvm::dyn_cast<llvm::Instruction>(x)) {
       inst->eraseFromParent();
       return nullptr;

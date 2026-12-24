@@ -464,6 +464,43 @@ TEST(Arrays, FixedArraysOfNoSize) {
   vc.compileFn<void()>("copyToSA(newPrim()::[:int|0:], [1,2,3], 0L)")();
 }
 
+// A definition that names an array defined before it is that array, not a copy of it, and a record
+// or an array defined with such a name in it refers to that array. (The name was read as a constant
+// where there was no function for the code that reads it, which crashed.)
+TEST(Arrays, ADefinitionNamingAnArrayRefersToIt) {
+  c().define("dnaInts",   "[1, 2, 3]");
+  c().define("dnaAlias",  "dnaInts");
+  c().define("dnaIn",     "{a=dnaInts, b=2}");
+  c().define("dnaNested", "[dnaInts, dnaAlias]");
+  c().define("dnaStr",    "\"abc\"");
+  c().define("dnaStrs",   "(dnaStr, dnaStr)");
+  c().define("dnaRec",    "{f=1, g=2}");
+  c().define("dnaRecs",   "[dnaRec, dnaRec]");
+  c().define("dnaRecsIn", "{a=dnaRecs, b=1}");
+
+  EXPECT_TRUE(c().compileFn<bool()>("dnaAlias == [1, 2, 3]")());
+  EXPECT_TRUE(c().compileFn<bool()>("dnaIn.a == [1, 2, 3] and dnaIn.b == 2")());
+  EXPECT_TRUE(c().compileFn<bool()>("dnaNested == [[1, 2, 3], [1, 2, 3]]")());
+  EXPECT_TRUE(c().compileFn<bool()>("dnaStrs.0 == \"abc\" and dnaStrs.1 == \"abc\"")());
+  EXPECT_EQ(c().compileFn<long()>("length(dnaRecs)")(), 2L);
+  EXPECT_EQ(c().compileFn<int()>("dnaRecs[0].f + dnaRecs[1].g")(), 3);
+  EXPECT_EQ(c().compileFn<int()>("dnaRecsIn.a[1].f + dnaRecsIn.a[0].g + dnaRecsIn.b")(), 4);
+
+  // the same, where what is named is not a constant
+  c().define("dnaMade",       "map(\\x.x*2, [1, 2, 3])");
+  c().define("dnaMadeAlias",  "dnaMade");
+  c().define("dnaMadeIn",     "(dnaMade, [dnaMadeAlias])");
+  c().define("dnaCount",      "length(dnaMade)");
+  c().define("dnaCountAlias", "dnaCount");
+  EXPECT_TRUE(c().compileFn<bool()>("dnaMadeAlias == [2, 4, 6]")());
+  EXPECT_TRUE(c().compileFn<bool()>("dnaMadeIn.0 == [2, 4, 6] and dnaMadeIn.1 == [[2, 4, 6]]")());
+  EXPECT_EQ(c().compileFn<long()>("dnaCountAlias")(), 3L);
+
+  // one array under each name: a write through one is read through the others
+  c().compileFn<void()>("dnaMadeAlias[0] <- 20")();
+  EXPECT_TRUE(c().compileFn<bool()>("dnaMade == [20, 4, 6]")());
+  EXPECT_TRUE(c().compileFn<bool()>("dnaMadeIn.0 == [20, 4, 6] and dnaMadeIn.1[0] == [20, 4, 6]")());}
+
 // An array has a copy of each record it is made with, an element that is a
 // record is read as a reference to it, and a record written to an element is
 // written over the one that is there. Each array here has an element that is
