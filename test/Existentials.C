@@ -133,3 +133,29 @@ TEST(Existentials, ClosuresStillApply) {
   EXPECT_EQ(c().compileFn<int()>("(\\k.lfoldlC(\\s x.s+x+k, 0, cons(1, cons(2, nil()))))(3)")(), 9);
 }
 
+
+// The arguments of a compiled function are local variables of its body, and a function nested in
+// the body that uses one captures it. (Closure conversion once saw the globals alone and took an
+// argument for one of them, so the nested function was compiled open, reading an argument of the
+// function around it: every expression below ended the process in the code generator.)
+TEST(Existentials, ClosuresCaptureCompiledFnArguments) {
+  EXPECT_EQ(c().compileFn<int(int)>("x", "apply(\\v.v+x, 1)")(10), 11);
+  EXPECT_EQ(c().compileFn<int(int)>("x", "sum(mapC(\\v.v+x, [1,2,3]))")(10), 36);
+  EXPECT_EQ(c().compileFn<int(int,int)>("x", "y", "lfoldlC(\\s v.s+v+y, x, cons(1, cons(2, nil())))")(7, 20), 50);
+  EXPECT_EQ(c().compileFn<int(int,int)>("x", "y", "apply(\\q.apply(\\r.q+r+x+y, 1), 2)")(300, 4000), 4303);
+
+  // whatever the argument's type
+  EXPECT_EQ(c().compileFn<int(short,short)>("x", "y", "apply(\\f.f(x), \\z.3)")(1, 3), 3);
+  EXPECT_EQ(c().compileFn<short(short,short)>("x", "y", "apply(\\f.f(sadd(x,y)), \\z.z)")(1, 3), 4);
+  EXPECT_EQ(c().compileFn<long(char,long)>("x", "y", "apply(\\u.y, x)")('a', 42L), 42L);
+  EXPECT_EQ(c().compileFn<double(double)>("x", "apply(\\v.v*x, 2.0)")(1.5), 3.0);
+  EXPECT_EQ(c().compileFn<int(const std::pair<int,int>&)>("p", "apply(\\v.v+p.0+p.1, 1)")(std::make_pair(20, 300)), 321);
+
+  // a function that uses no argument is not a closure, and is called as it was
+  EXPECT_EQ(c().compileFn<int(int)>("x", "(\\v.v+1)(x)")(10), 11);
+
+  // one that does is, and a closure is not called as a function is (as where it captures any other
+  // local variable): a compile error, where it was a crash
+  EXPECT_EXCEPTION(c().compileFn<int(short,short)>("x", "y", "(\\f.f(x))(\\z.3)"));
+  EXPECT_EXCEPTION(c().compileFn<int()>("(\\x.(\\f.f(x))(\\z.3))(1S)"));
+}

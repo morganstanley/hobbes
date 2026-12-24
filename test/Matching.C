@@ -3482,3 +3482,113 @@ TEST(Matching, rowVariablesReboundInResults) {
   EXPECT_EQ(c().compileFn<int()>("match 1 2 with | x y -> (case (|a=10|::|a:int,b:int|) of |a:x=(case (|a=20|::|a:int,b:int|) of |a:x=x,b:x=x|)+x+y,b:x=x|)+x")(), 33);
   EXPECT_EQ(c().compileFn<int()>("match 1 2 with | x y where (\\x.x==10)(10) and x==1 -> y | _ _ -> 0")(), 2);
 }
+
+// A state of a match that several others lead to is a function of the variables it uses, made
+// as the match is read, when a variable named like a global can't be told from the global: it
+// is left out of the function's parameters. Where the name is a local variable, the function
+// is given it as a parameter when closures are made, which is where local variables are known.
+// (It was made a closure instead, which the match can't call: each of these was a type error
+// but the first two, which compiled only for as long as an argument of a compiled function was
+// not captured by the functions inside it.)
+TEST(Matching, StatesUseLocalVariablesNamedLikeGlobals) {
+  cc mc;
+  mc.define("price", "3");
+
+  const char* m = "match x size with | 1 1 -> size | 2 1 -> size+2 | _ _ -> size+6";
+  auto check = [&](int (*f)(int, int)) {
+    EXPECT_EQ(f(1, 1), 1);
+    EXPECT_EQ(f(2, 1), 3);
+    EXPECT_EQ(f(5, 1), 7);
+    EXPECT_EQ(f(1, 2), 8);
+  };
+
+  // an argument of a compiled function
+  check(mc.compileFn<int(int,int)>("x", "size", m));
+  check(mc.compileFn<int(int,int)>("x", "price", "match x price with | 1 1 -> price | 2 1 -> price+2 | _ _ -> price+6"));
+
+  // a variable of a 'let', and an argument of a function
+  check(mc.compileFn<int(int,int)>("x", "y", std::string("let size = y in ") + m));
+  check(mc.compileFn<int(int,int)>("a", "b", std::string("(\\x size.") + m + ")(a, b)"));
+
+  // a match inside a state names its states as the match around it does
+  check(mc.compileFn<int(int,int)>("x", "size",
+    "match x size with | 1 1 -> (match size x with | 1 1 -> size | 2 1 -> size+2 | _ _ -> size+6) | 2 1 -> size+2 | _ _ -> size+6"));
+
+  // and where the name is the global, it still is
+  EXPECT_EQ(mc.compileFn<int(int,int)>("x", "y", "match x y with | 1 1 -> price | 2 1 -> price+2 | _ _ -> price+6")(2, 1), 5);
+  EXPECT_EQ(mc.compileFn<long(int,int)>("x", "y", "match x y with | 1 1 -> size(\"a\") | 2 1 -> size(\"ab\")+2 | _ _ -> size(\"abc\")+6")(2, 1), 4L);
+}
+
+// The same, where a table of the match is interpreted: the function made for the table is bound
+// with the states, and takes nothing from outside of its parameters
+TEST(Matching, InterpretedStatesUseLocalVariablesNamedLikeGlobals) {
+  cc mc;
+  mc.buildInterpretedMatches(true);
+  mc.alwaysLowerPrimMatchTables(true);
+  mc.define("price", "3L");
+
+  std::string big = "price";
+  for (size_t i = 1; i < 40; ++i) { big += "+price"; }
+  auto m = [&](const std::string& v) {
+    return "match [x] x " + v + " with | [1L] 1L 1L -> price | [1L] 2L 1L -> " + big + " | [_] 1L 1L -> price+1L | [_] 3L 1L -> " + big + "+1L | _ _ _ -> " + big + "+6L";
+  };
+
+  // 'price' is the second argument
+  auto check = [&](long (*f)(long, long)) {
+    EXPECT_EQ(f(1, 1), 1L);
+    EXPECT_EQ(f(3, 1), 41L);
+    EXPECT_EQ(f(5, 2), 86L);
+  };
+  check(mc.compileFn<long(long,long)>("x", "y", "let price = y in " + m("y")));
+  check(mc.compileFn<long(long,long)>("x", "price", m("price")));
+
+  // and where the name is the global, it still is
+  EXPECT_EQ(mc.compileFn<long(long,long)>("x", "y", m("y"))(3, 1), 121L);
+  EXPECT_EQ(mc.compileFn<long(long,long)>("x", "y", m("y"))(5, 2), 126L);
+}
+
+// The variables that closure conversion passes to the states of a match are counted against
+// what a match may pass between its states, as the ones that the match compiler passes are
+// (variablesPassedBetweenFoldedStatesAreCharged). The match compiler doesn't count these: it takes a
+// variable named like a global for the global. 1,200 states that each had 900 of them added
+// compiled, in 14 seconds and 2.5GB.
+TEST(Matching, localVariablesPassedToStatesAreCharged) {
+  auto compile = [](cc& mc, size_t rows, size_t vars) {
+    std::string params, args, sum = "0";
+    for (size_t i = 0; i < vars; ++i) {
+      const std::string g = "g" + str::from(i);
+      params += " " + g;
+      args   += ",y";
+      sum    += "," + g;
+    }
+    std::string m = "(\\x y" + params + ".match x y with | 0 0 where x >= 0 -> 0";
+    for (size_t i = 1; i < rows; ++i) {
+      m += " | " + str::from(i) + " " + str::from(i) + " -> " + str::from(i);
+    }
+    m += " | _ _ -> sum([" + sum + "]))(x,y" + args + ")";
+    return mc.compileFn<int(int,int)>("x", "y", m);
+  };
+
+  // within the budget, with the right answers
+  // (in 'shadowed', each variable of the match has the name of a global)
+  cc plain, shadowed;
+  for (size_t i = 0; i < 900; ++i) {
+    shadowed.forwardDeclare("g" + str::from(i), qualtype(primty("int")));
+  }
+  EXPECT_EQ(compile(shadowed, 40, 20)(7, 7), 7);
+  EXPECT_EQ(compile(shadowed, 40, 20)(7, 3), 60);
+  EXPECT_EQ(compile(plain, 40, 20)(7, 3), 60);
+
+  // and past it, whoever passes them
+  EXPECT_EXCEPTION_MSG(compile(plain, 1200, 900),    std::exception, "counting the variables that its shared states pass to each other");
+  EXPECT_EXCEPTION_MSG(compile(shadowed, 1200, 900), std::exception, "counting the local variables that its shared states have to be passed");
+
+  // That one is refused before anything is added, by what must be added at the least (a
+  // parameter and one argument for each variable of each state). Fewer states pass that, and
+  // are refused by the count of what is written: the calls of a state are more than one.
+  EXPECT_EXCEPTION_MSG(compile(shadowed, 800, 900), std::exception, "counting the local variables that its shared states have to be passed");
+
+  // and both compilers still work
+  EXPECT_EQ(compile(shadowed, 40, 20)(7, 3), 60);
+  EXPECT_EQ(compile(plain, 40, 20)(7, 3), 60);
+}
