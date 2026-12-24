@@ -108,6 +108,11 @@ struct Session {
   // scratch space to accumulate transaction descriptions
   // (just used for manual-commit sessions)
   std::vector<size_t> txnScratch;
+
+  // has it been said that part of a transaction was ignored? (once for each
+  // reason: a producer chooses how often these happen)
+  bool saidUnknownID = false;
+  bool saidUnreadValue = false;
 };
 
 // A log file must have exactly one writer: a series keeps its write position
@@ -124,6 +129,65 @@ struct Session {
 static void markFreshFileAsWritten(writer* f, const std::string& path) {
   if (!lockForWriting(f)) {
     out << "warning: unable to lock '" << path << "' for writing, log files here are not protected against a second writer" << std::endl;
+  }
+}
+
+// How many values a batch of a series has room for.
+//
+// A series takes the space for a whole batch when it is made, and again each
+// time one fills up. How large a value is, is for the producer to say, so a
+// batch of a statement's series is bounded in bytes as well: a session that
+// declared a statement with large values and logged nothing had 10000 of them
+// allocated, up to 2GB for each statement.
+static const size_t seriesBatchLength = 10000;
+static const size_t seriesBatchBytes  = 1024 * 1024;
+
+static size_t statementBatchLength(cc* c, const std::string& name, const MonoTypePtr& pty, hobbes::StoredSeries::StorageMode sm) {
+  if (sm != hobbes::StoredSeries::Raw) {
+    // (compressed storage doesn't make room by the size of a value)
+    return seriesBatchLength;
+  }
+  const size_t sz = storageSizeOf(storeAs(c, pty));
+  if (sz > seriesBatchBytes) {
+    throw std::runtime_error("rejected log session: a value of statement '" + name + "' is stored in " + str::from(sz) + " bytes, and can have " + str::from(seriesBatchBytes) + " at most");
+  }
+  return sz == 0 ? seriesBatchLength : std::min(seriesBatchLength, seriesBatchBytes / sz);
+}
+
+// ... and in a file that may have the series already: the length that a batch
+// has is part of a series' type, and the files of a hog that didn't bound
+// batches in bytes have series of 10000 that a session can still go on with
+static size_t statementBatchLength(writer* f, cc* c, const std::string& name, const MonoTypePtr& pty, hobbes::StoredSeries::StorageMode sm) {
+  const size_t n = statementBatchLength(c, name, pty, sm);
+  if (sm == hobbes::StoredSeries::Raw && n != seriesBatchLength) {
+    const auto b = f->fileData()->bindings.find(name);
+    if (b != f->fileData()->bindings.end()) {
+      try {
+        if (fregion::inferBatchSize(b->second.type) == seriesBatchLength) {
+          return seriesBatchLength;
+        }
+      } catch (std::exception&) {
+        // (it isn't a series: opening it will say so)
+      }
+    }
+  }
+  return n;
+}
+
+// the series that says which statements were logged, and in what order
+//   auto-commit   -- 'log', with an entry for each statement logged
+//   manual-commit -- 'transactions', with a record for each transaction and the entries logged in it
+static std::string indexSeriesName(storage::CommitMethod cm) {
+  return cm == storage::AutoCommit ? "log" : "transactions";
+}
+static MonoTypePtr indexSeriesType(cc* c, storage::CommitMethod cm, const Variant::Members& txnEntries) {
+  if (cm == storage::AutoCommit) {
+    return Variant::make(txnEntries);
+  } else {
+    Record::Members txnRecord;
+    txnRecord.push_back(Record::Member("time",    lift<datetimeT>::type(*c)));
+    txnRecord.push_back(Record::Member("entries", arrayty(Variant::make(txnEntries))));
+    return Record::make(txnRecord);
   }
 }
 
@@ -198,10 +262,30 @@ private:
   std::string tmpPath;
   writer*     f;
 
+  // The files that a session can go on with are the ones that hog made for its
+  // path: '<path>-<number>.log' (see moveToUniqueFilename). The path has the
+  // name of the group in it, which is a producer's to choose, so
+  //  * a file is taken by its whole name, not by how it starts: where groups
+  //    share a directory ('-d logs/$GROUP'), the files of 'orders_x' start
+  //    as those of 'orders' do
+  //  * the path is searched for as it is written: '*', '?', '[' and a
+  //    backslash in it stand for themselves
   static writer* findMatchingFile(const std::string& dirPfx, storage::CommitMethod cm, const storage::statements& stmts) {
+    std::string pattern;
+    for (char ch : dirPfx) {
+      if (ch == '*' || ch == '?' || ch == '[' || ch == ']' || ch == '\\') {
+        pattern += '\\';
+      }
+      pattern += ch;
+    }
+    pattern += "-*.log";
+
     glob_t g;
-    if (glob((dirPfx + "*.log").c_str(), GLOB_NOSORT, nullptr, &g) == 0) {
+    if (glob(pattern.c_str(), GLOB_NOSORT, nullptr, &g) == 0) {
       for (size_t i = 0; i < g.gl_pathc; ++i) {
+        if (!isUniqueFilename(g.gl_pathv[i], dirPfx, ".log")) {
+          continue;
+        }
         writer* f = nullptr;
         try {
           // only append to a file that has no other writer (see lockForWriting)
@@ -210,6 +294,8 @@ private:
           //  then asked for again, because a file that can't be locked at all still opens, and is left alone)
           f = new writer(g.gl_pathv[i], WriterAccess::exclusive);
           if (lockForWriting(f) && fileMatchesStatements(f, cm, stmts)) {
+            // (this throws, and so goes on to the next file, if the session can't be opened in this one)
+            requireSessionSeries(f, cm, stmts);
             globfree(&g);
             return f;
           } else {
@@ -223,6 +309,28 @@ private:
     }
 
     return nullptr; // couldn't find any matching file
+  }
+
+  // The statements are matched with a file's log type less its file references,
+  // to undo what storage adds to the type of each statement. That takes away
+  // the ones that a statement's own type has too, and whatever has the name of
+  // the log is taken to be it (a statement can have that name). So a file can
+  // match and still have a series at another type than this session's.
+  //
+  // A session opens each of its series by its name and exact type, and ends if
+  // one is there at another type. A file like that would end every session with
+  // these statements for as long as it's there, so it isn't one to go on with:
+  // each series that the session opens has to be in the file, as it will be opened.
+  static void requireSessionSeries(writer* f, storage::CommitMethod cm, const storage::statements& stmts) {
+    cc* c = loggerCompiler();
+
+    Variant::Members txnEntries;
+    for (const auto& stmt : stmts) {
+      const MonoTypePtr pty = decode(stmt.type);
+      f->unsafeLookupOffset(stmt.name, StoredSeries::seriesTypeDesc(StoredSeries::Raw, c, pty, statementBatchLength(f, c, stmt.name, pty, StoredSeries::Raw)));
+      txnEntries.push_back(Variant::Member(stmt.name, fileRefTy(storeAs(c, pty)), stmt.id));
+    }
+    f->unsafeLookupOffset(indexSeriesName(cm), StoredSeries::seriesTypeDesc(StoredSeries::Raw, c, indexSeriesType(c, cm, txnEntries), seriesBatchLength));
   }
 
   static bool fileMatchesStatements(writer* f, storage::CommitMethod cm, const storage::statements& stmts) {
@@ -491,15 +599,36 @@ static void checkStatements(const storage::statements& stmts) {
 //
 // (the compiled function that does it can't have an exception pass through it,
 //  so an error is kept until it has returned: see StoreErrors)
-static bool storeStatement(Session::WriteFn f, storage::Transaction* txn, uint32_t id) {
+//
+// That is said once for a session, and so is an unknown statement: how many
+// transactions end this way is up to the producer, and a line for each would
+// let it have hog write far more than it was sent.
+static bool storeStatement(Session* s, storage::Transaction* txn, uint32_t id) {
   StoreErrors errors;
-  const bool stored = f(txn);
+  const bool stored = s->writeFns[id](txn);
   resetMemoryPool();
   errors.rethrow();
-  if (!stored) {
-    out << "couldn't read a value for log id #" << id << " (it's incomplete, or would take too much memory), ignoring the rest of its transaction" << std::endl;
+  if (!stored && !s->saidUnreadValue) {
+    s->saidUnreadValue = true;
+    out << "couldn't read a value for log id #" << id << " (it's incomplete, or would take too much memory), ignoring the rest of its transaction (and any later one like it, without saying so again)" << std::endl;
   }
   return stored;
+}
+
+// is this a statement of the session's?
+//
+// A statement has no length of its own in a transaction, so after an id that
+// the session doesn't have there is no telling where the next one starts: the
+// caller ignores the rest of the transaction, as for a value that can't be read.
+static bool knownStatement(Session* s, uint32_t id) {
+  if (id < s->writeFns.size()) {
+    return true;
+  }
+  if (!s->saidUnknownID) {
+    s->saidUnknownID = true;
+    out << "got bad log id #" << id << " (the session has " << s->writeFns.size() << " statements), ignoring the rest of its transaction (and any later one like it, without saying so again)" << std::endl;
+  }
+  return false;
 }
 
 // initialize a storage session with a caller-defined file allocation method
@@ -530,7 +659,8 @@ ProcessTxnF initStorageSession(const std::shared_ptr<Session>& s, const std::str
   // stays in this compiler. (What type classes generate to store a type they
   // accept stays too, and keeps that type, if a later statement is refused.)
   for (const auto& stmt : stmts) {
-    StoredSeries::seriesTypeDesc(sm, c, decode(stmt.type), 10000);
+    const MonoTypePtr pty = decode(stmt.type);
+    StoredSeries::seriesTypeDesc(sm, c, pty, statementBatchLength(c, stmt.name, pty, sm));
   }
 
   FileAllocMethod sfileTxn(dirPfx, cm, stmts, sm);
@@ -549,7 +679,7 @@ ProcessTxnF initStorageSession(const std::shared_ptr<Session>& s, const std::str
       s->writeFns.resize(stmt.id + 1);
     }
 
-    auto ss = std::make_unique<StoredSeries>(c, s->db, stmt.name, pty, 10000, sm);
+    auto ss = std::make_unique<StoredSeries>(c, s->db, stmt.name, pty, statementBatchLength(s->db, c, stmt.name, pty, sm), sm);
     std::string writefn = "write_" + str::from(hobbes::time()) + "_" + stmt.name;
     ss->bindAs(c, writefn);
 
@@ -560,18 +690,8 @@ ProcessTxnF initStorageSession(const std::shared_ptr<Session>& s, const std::str
   }
 
   if (sm != hobbes::StoredSeries::Compressed) {
-    if (cm == storage::AutoCommit) {
-      out << " ==> log :: <any of the above>" << std::endl;
-
-      s->streams.push_back(new StoredSeries(c, s->db, "log", Variant::make(txnEntries), 10000));
-    } else {
-      out << " ==> transactions :: <any of the above>" << std::endl;
-
-      Record::Members txnRecord;
-      txnRecord.push_back(Record::Member("time",    lift<datetimeT>::type(*c)));
-      txnRecord.push_back(Record::Member("entries", arrayty(Variant::make(txnEntries))));
-      s->streams.push_back(new StoredSeries(c, s->db, "transactions", Record::make(txnRecord), 10000));
-    }
+    out << " ==> " << indexSeriesName(cm) << " :: <any of the above>" << std::endl;
+    s->streams.push_back(new StoredSeries(c, s->db, indexSeriesName(cm), indexSeriesType(c, cm, txnEntries), seriesBatchLength));
   }
 
   // store extra statement 'metadata'
@@ -603,12 +723,8 @@ ProcessTxnF initStorageSession(const std::shared_ptr<Session>& s, const std::str
       [s](storage::Transaction& txn) {
         while (txn.canRead(sizeof(uint32_t))) {
           uint32_t id = txn.read<uint32_t>();
-          if (id < s->writeFns.size()) {
-            if (!storeStatement(s->writeFns[id], &txn, id)) {
-              break;
-            }
-          } else {
-            out << "got bad log id #" << id << std::endl;
+          if (!knownStatement(s.get(), id) || !storeStatement(s.get(), &txn, id)) {
+            break;
           }
         }
         resetMemoryPool();
@@ -619,16 +735,15 @@ ProcessTxnF initStorageSession(const std::shared_ptr<Session>& s, const std::str
       [s](storage::Transaction& txn) {
         while (txn.canRead(sizeof(uint32_t))) {
           uint32_t id = txn.read<uint32_t>();
-          if (id < s->writeFns.size()) {
-            // this is stored whole as a variant: a tag, padding and a file reference
-            struct { uint32_t tag, pad; long ref; } log = {id, 0, static_cast<long>(s->streams[id]->writePosition())};
-            if (!storeStatement(s->writeFns[id], &txn, id)) {
-              break;
-            }
-            s->streams.back()->record(&log, false);
-          } else {
-            out << "got bad log id #" << id << std::endl;
+          if (!knownStatement(s.get(), id)) {
+            break;
           }
+          // this is stored whole as a variant: a tag, padding and a file reference
+          struct { uint32_t tag, pad; long ref; } log = {id, 0, static_cast<long>(s->streams[id]->writePosition())};
+          if (!storeStatement(s.get(), &txn, id)) {
+            break;
+          }
+          s->streams.back()->record(&log, false);
         }
         resetMemoryPool();
         s->db->signalUpdate();
@@ -643,16 +758,15 @@ ProcessTxnF initStorageSession(const std::shared_ptr<Session>& s, const std::str
 
         while (txn.canRead(sizeof(uint32_t))) {
           uint32_t id = txn.read<uint32_t>();
-          if (id < s->writeFns.size()) {
-            const size_t ref = s->streams[id]->writePosition();
-            if (!storeStatement(s->writeFns[id], &txn, id)) {
-              break;
-            }
-            s->txnScratch.push_back(id);
-            s->txnScratch.push_back(ref);
-          } else {
-            out << "got bad log id #" << id << std::endl;
+          if (!knownStatement(s.get(), id)) {
+            break;
           }
+          const size_t ref = s->streams[id]->writePosition();
+          if (!storeStatement(s.get(), &txn, id)) {
+            break;
+          }
+          s->txnScratch.push_back(id);
+          s->txnScratch.push_back(ref);
         }
 
         s->txnScratch[0] = (s->txnScratch.size()-1) / 2;

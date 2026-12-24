@@ -214,6 +214,15 @@ void makeTestData(const std::string& path) {
   hobbes::slmap<int, int> m5("slmap5", w);
   m5.insert(5, 50);
   m5.insert(-3, 8);
+
+  // a sequence of values with a type application in their type (here the
+  // strings, stored as file references), as every hog log has: fregion.py
+  // looks for the free variables of such a type when it substitutes it for the
+  // sequence's element type
+  auto& sps = w.series<std::pair<int, std::string>>("sps", 10);
+  for (int i = 0; i < 25; ++i) {
+    sps(std::make_pair(i, "chicken" + std::to_string(i)));
+  }
 }
 
 void makeTestScript(const std::string& path) {
@@ -304,6 +313,14 @@ if (f.ns != -42 or f.ni != -42 or f.nl != -42):
 
 if (f.slmap5[-3] != 8 or not(-3 in f.slmap5) or list(f.slmap5) != [(-3, 8), (5, 50)]):
   print("Expected slmap5 to map -3 to 8, ahead of 5: " + str(list(f.slmap5)))
+  sys.exit(-1)
+
+if ([(v[0], v[1]) for v in f.sps] != [(i, "chicken" + str(i)) for i in range(25)]):
+  print("Expected sps to hold 25 pairs of a number and its name: " + str([(v[0], v[1]) for v in f.sps]))
+  sys.exit(-1)
+
+if (fregion.typeStepsLeft() != None):
+  print("Expected no type steps to be counted once the file is open: " + str(fregion.typeStepsLeft()))
   sys.exit(-1)
 
 sys.exit(0)
@@ -418,3 +435,277 @@ TEST(Python, FRegionRejectsCorruptPageChains) {
 #endif
 }
 
+
+// fregion.py works out a layout and makes a reader for every variable as it
+// opens a file, by evaluating type descriptions that the file supplies. A type
+// function that uses its parameter twice doubles that work at each level of
+// application, and printing such a type into an error message doubles the text,
+// so a description of a few KB could keep FRegion() busy for good. It counts
+// its steps now and refuses a file that asks for too many.
+//
+// These files hold one small description each (none is evaluated here: the
+// descriptions are only encoded and stored).
+#if defined(PYTHON_EXECUTABLE) and defined(SCRIPT_DIR)
+static const size_t typeBudgetDepth = 40;
+
+// define a variable of any type, as 'sz' bytes that start with 'x'
+static void defineTyped(imagefile* f, const std::string& vn, const ty::desc& t, int64_t x = 42, size_t sz = sizeof(int64_t)) {
+  size_t dloc = findSpace(f, pagetype::data, sz, alignof(int64_t));
+  addBinding(f, vn, ty::encoding(t), dloc);
+  auto* p = reinterpret_cast<uint8_t*>(mapFileData(f, dloc, sz));
+  memset(p, 0, sz);
+  memcpy(p, &x, sizeof(x));
+  unmapFileData(f, p, sz);
+}
+
+// \t.{f0:t, f1:t}
+static ty::desc twiceFn() {
+  return ty::fn("t", ty::rec("f0", 0, ty::var("t"), "f1", 8, ty::var("t")));
+}
+
+// pn (pn (... (pn long))), 'depth' applications of a primitive that stands for 'fn'
+static ty::desc appChain(const std::string& pn, const ty::desc& fn, size_t depth) {
+  ty::desc t = ty::prim("long");
+  for (size_t i = 0; i < depth; ++i) {
+    t = ty::app(ty::prim(pn, fn), t);
+  }
+  return t;
+}
+
+// datetime<\t.datetime<\t. ... end ...>({f0:t,f1:t})>({f0:t,f1:t}) long
+//
+// Each function hands a record of two of its argument to the next one, so the
+// argument that reaches 'end' has 2^depth leaves though nothing has walked it:
+// it is one object used twice, in a record used twice, and so on. If 'end'
+// can't be applied to it, fregion.py prints it.
+static ty::desc sharedArgChain(const ty::desc& end, size_t depth) {
+  ty::desc two = ty::rec("f0", 0, ty::var("t"), "f1", 8, ty::var("t"));
+  ty::desc f   = end;
+  for (size_t i = 0; i < depth; ++i) {
+    f = ty::prim("datetime", ty::fn("t", ty::app(f, two)));
+  }
+  return ty::app(f, ty::prim("long"));
+}
+
+static const char* typeBudgetCases[] = {
+  "twice.datetime", "twice.slmap", "twice.fseq", "twice.fileref",
+  "print.unregistered", "print.arity", "end.fn",
+  "once", "many", "together", "plain", "padded", "redefined", nullptr
+};
+
+static void makeTypeBudgetData(const std::string& pfx) {
+  auto mk = [&](const std::string& c, const std::function<void(imagefile*)>& fill) {
+    imagefile* f = openFile(pfx + "." + c, false);
+    try { fill(f); } catch (...) { closeFile(f); throw; }
+    closeFile(f);
+  };
+  const size_t n = typeBudgetDepth;
+
+  // refused: the work doubles at each of 40 levels
+  mk("twice.datetime", [&](imagefile* f) { defineTyped(f, "v", appChain("datetime", twiceFn(), n)); });
+  mk("twice.slmap",    [&](imagefile* f) { defineTyped(f, "v", appChain("slmap",    twiceFn(), n)); });
+  mk("twice.fseq",     [&](imagefile* f) { defineTyped(f, "v", appChain("fseq",     twiceFn(), n)); });
+  // (a file reference reads its argument as well as its representation, so
+  // one use of the parameter is enough here)
+  mk("twice.fileref",  [&](imagefile* f) { defineTyped(f, "v", appChain("fileref",  ty::fn("t", ty::var("t")), n)); });
+
+  // refused: nothing to walk, but an error message that doubles at each level
+  mk("print.unregistered", [&](imagefile* f) { defineTyped(f, "v", sharedArgChain(ty::prim("NoSuchType", ty::fn("t", ty::prim("long"))), n)); });
+  mk("print.arity",        [&](imagefile* f) { defineTyped(f, "v", sharedArgChain(ty::prim("datetime",   ty::fn("t", "u", ty::prim("long"))), n)); });
+  // refused: the same argument, searched for free variables on its way into
+  // another function
+  mk("end.fn", [&](imagefile* f) { defineTyped(f, "v", sharedArgChain(ty::prim("datetime", ty::fn("t", ty::fn("u", ty::var("t")))), n)); });
+
+  // opens: 40 levels of a function that uses its parameter once
+  mk("once", [&](imagefile* f) { defineTyped(f, "v", appChain("Wrap", ty::fn("t", ty::var("t")), n)); });
+
+  // opens: many variables, each cheap (a few of them 6 levels of doubling)
+  mk("many", [&](imagefile* f) {
+    for (size_t i = 0; i < 400; ++i) {
+      if (i % 100 == 0) {
+        defineTyped(f, "v" + std::to_string(i), appChain("Wrap", twiceFn(), 6), static_cast<int64_t>(i), 64 * sizeof(int64_t));
+      } else {
+        defineTyped(f, "v" + std::to_string(i), ty::rec("x", 0, ty::prim("long"), "y", 8, ty::prim("double")), static_cast<int64_t>(i), 16);
+      }
+    }
+  });
+
+  // variables that each fit a budget that all of them together do not
+  mk("together", [&](imagefile* f) {
+    for (size_t i = 0; i < 20; ++i) {
+      defineTyped(f, "v" + std::to_string(i), appChain("Wrap", twiceFn(), 6), static_cast<int64_t>(i), 64 * sizeof(int64_t));
+    }
+  });
+
+  // one variable, and the same one where the file has more to say about it
+  // than its type: a description stored with 32KB after its end, and 2000
+  // definitions that the last one replaces
+  mk("plain", [&](imagefile* f) { defineTyped(f, "v", appChain("Wrap", twiceFn(), 6), 42, 64 * sizeof(int64_t)); });
+  mk("padded", [&](imagefile* f) {
+    size_t sz   = 64 * sizeof(int64_t);
+    size_t dloc = findSpace(f, pagetype::data, sz, alignof(int64_t));
+    bytes  td   = ty::encoding(appChain("Wrap", twiceFn(), 6));
+    td.resize(td.size() + 32768, 0);
+    addBinding(f, "v", td, dloc);
+    auto* p = reinterpret_cast<uint8_t*>(mapFileData(f, dloc, sz));
+    memset(p, 0, sz);
+    int64_t x = 42;
+    memcpy(p, &x, sizeof(x));
+    unmapFileData(f, p, sz);
+  });
+  mk("redefined", [&](imagefile* f) {
+    for (size_t i = 0; i < 2000; ++i) {
+      defineTyped(f, "v", ty::rec("x", 0, ty::prim("long"), "y", 8, ty::prim("double")), static_cast<int64_t>(i), 16);
+    }
+    defineTyped(f, "v", appChain("Wrap", twiceFn(), 6), 42, 64 * sizeof(int64_t));
+  });
+}
+
+static void makeTypeBudgetScript(const std::string& path) {
+  static const char script[] = R"SCRIPT(
+import sys
+import fregion
+
+pfx = sys.argv[1]
+
+class RepReader:
+  def __init__(self,renv,ty):
+    self.r = fregion.makeReader(renv,ty)
+  def read(self,m,o):
+    return self.r.read(m,o)
+fregion.FRegion.addType("Wrap", lambda renv, ty, repty: RepReader(renv,repty))
+
+# count the steps that opening a file takes
+steps = [0]
+charge = fregion.chargeTypeSteps
+def countingCharge(n):
+  steps[0] += n
+  charge(n)
+fregion.chargeTypeSteps = countingCharge
+
+def fopen(case):
+  steps[0] = 0
+  try:
+    return fregion.FRegion(pfx + '.' + case)
+  finally:
+    if (fregion.typeStepsLeft() != None):
+      print('FAIL ' + case + ' -> steps still counted after FRegion(): ' + str(fregion.typeStepsLeft())); sys.exit(1)
+
+def expect_refused(case):
+  try:
+    fopen(case)
+  except Exception as ex:
+    if (not('too complex' in str(ex) and 'maxTypeSteps' in str(ex))):
+      print('FAIL ' + case + ' -> ' + str(ex)[0:200]); sys.exit(1)
+    print('ok ' + case + ' -> refused after ' + str(steps[0]) + ' steps: ' + str(ex)); return
+  print('FAIL ' + case + ' -> opened'); sys.exit(1)
+
+def expect_opens(case):
+  try:
+    f = fopen(case)
+  except Exception as ex:
+    print('FAIL ' + case + ' -> ' + str(ex)[0:200]); sys.exit(1)
+  print('ok ' + case + ' -> opened in ' + str(steps[0]) + ' steps')
+  return f
+
+dflt = (fregion.maxTypeSteps, fregion.maxTypeStepsPerNode)
+
+# refused with the budget that a file gets by default
+expect_refused('twice.datetime')
+expect_refused('print.unregistered')
+
+# the others double the same way, so a smaller budget says as much in less time
+fregion.maxTypeSteps = 50000
+for case in ['twice.slmap', 'twice.fseq', 'twice.fileref', 'print.arity', 'end.fn']:
+  expect_refused(case)
+fregion.maxTypeSteps = dflt[0]
+
+f = expect_opens('once')
+if (f.v != 42):
+  print('FAIL once -> expected f.v=42 but f.v=' + str(f.v)); sys.exit(1)
+
+f = expect_opens('many')
+if (f.v101.x != 101 or f.v399.x != 399 or f.v300.f0.f0.f0.f0.f0.f0 != 300):
+  print('FAIL many -> unexpected values'); sys.exit(1)
+
+# nothing is counted when values are read
+steps[0] = 0
+if (f.v101.x != 101 or steps[0] != 0 or fregion.typeStepsLeft() != None):
+  print('FAIL many -> ' + str(steps[0]) + ' steps counted while reading'); sys.exit(1)
+
+# the budget is the module's to set: with next to none, the same file is refused
+fregion.maxTypeSteps, fregion.maxTypeStepsPerNode = (100, 0)
+expect_refused('many')
+fregion.maxTypeSteps, fregion.maxTypeStepsPerNode = dflt
+
+# there is one budget for a whole file, not one for each of its variables: 20
+# variables that take the same steps each are refused by a budget that would
+# do for 10 of them, and opened by one that does for all 20
+expect_opens('together')
+each = steps[0] // 20
+fregion.maxTypeSteps, fregion.maxTypeStepsPerNode = (10 * each, 0)
+expect_refused('together')
+fregion.maxTypeSteps = 21 * each
+expect_opens('together')
+fregion.maxTypeSteps, fregion.maxTypeStepsPerNode = dflt
+
+# the budget grows with the types decoded from a file, and with nothing else:
+# 32KB of padding after a description, or 2000 definitions that a later one
+# replaced, don't open a file that is refused without them
+f = expect_opens('plain')
+need = steps[0]
+nodes = fregion.meta(f).v.typeNodes
+for case in ['padded', 'redefined']:
+  f = expect_opens(case)
+  if (steps[0] != need or fregion.meta(f).v.typeNodes != nodes or f.v.f0.f0.f0.f0.f0.f0 != 42):
+    print('FAIL ' + case + ' -> expected to open as the plain file does, in ' + str(need) + ' steps: ' + str(steps[0])); sys.exit(1)
+
+# (enough for 4 steps for each type decoded, where the padding is more than a
+# byte for each step needed, and the replaced definitions more than a type for
+# each 4 steps needed)
+if (need < 8 * nodes or need > 32768 or need > 4 * 3 * 2000):
+  print('FAIL plain -> the test files do not suit ' + str(need) + ' steps and ' + str(nodes) + ' types'); sys.exit(1)
+fregion.maxTypeSteps, fregion.maxTypeStepsPerNode = (need - 4 * nodes - 1, 4)
+for case in ['plain', 'padded', 'redefined']:
+  expect_refused(case)
+fregion.maxTypeSteps = need - 4 * nodes
+for case in ['plain', 'padded', 'redefined']:
+  expect_opens(case)
+fregion.maxTypeSteps, fregion.maxTypeStepsPerNode = dflt
+
+print('type description budget enforced')
+sys.exit(0)
+)SCRIPT";
+
+  std::ofstream f(path.c_str());
+  f << script;
+}
+#endif
+
+TEST(Python, FRegionBoundsTypeDescriptionWork) {
+#if !defined(PYTHON_EXECUTABLE) or !defined(SCRIPT_DIR)
+  std::cout << "Warning: no python compatibility tests will be run" << std::endl;
+#else
+  auto pfx = mkFName("db");
+  auto py  = mkFName("py");
+  auto cleanup = [&]() {
+    unlink(py.c_str());
+    unlink(pfx.c_str());
+    for (const char** c = typeBudgetCases; *c != nullptr; ++c) {
+      unlink((pfx + "." + *c).c_str());
+    }
+  };
+  try {
+    makeTypeBudgetData(pfx);
+    makeTypeBudgetScript(py);
+
+    PythonProc p(DEF_STR(PYTHON_EXECUTABLE), DEF_STR(SCRIPT_DIR), py, pfx);
+    EXPECT_EQ(p.run(), 0);
+
+    cleanup();
+  } catch (...) {
+    cleanup();
+    throw;
+  }
+#endif
+}

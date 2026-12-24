@@ -350,6 +350,16 @@ hundred levels of nesting or more, so the nesting limit admits about ten of
 them in a row. Reading that takes time in the product of two parts of its
 input is a defect in the same way that a crash is.
 
+A source file (``cc::readModuleFile``, a script given to ``hi``) is read into
+memory whole and scanned from there, as a string is, so that a long token (a
+comment line, a string) is scanned once and not once for each block read from
+the file. The text is held in memory at least twice while it is parsed. A
+file with a NUL byte in it is refused, with an error at the byte's line and
+column: the scanner starts the token it is in over at each one. That is for
+files only: a string given to ``cc::readModule`` or ``cc::readExpr`` is cut
+at its first NUL, as before. A file of 2GB or more is refused, and a path
+that cannot be read (a directory) is an error and no longer ends the process.
+
 Two more limits apply to data rather than source text. They are process-wide
 and set from C++ (``hobbes/hobbes.H``):
 
@@ -1011,8 +1021,11 @@ standard applies to the other listeners Hobbes ships:
   large arrays of optional values that are mostly absent. Like the limit
   on a segment, this is for each connection, and it isn't applied to ``hog -g``.
   A statement that would go past it isn't stored, and neither is one whose value
-  is cut short; ``hog`` says so and ignores the rest of that transaction, as it
-  can't tell where the next statement starts. Two kinds of type are refused when
+  is cut short; ``hog`` ignores the rest of that transaction, as it
+  can't tell where the next statement starts. It does the same at a statement
+  id that the session doesn't have (here and with ``hog -g``). It says so the
+  first time each of these happens in a session and not again, so what it
+  writes to its output doesn't grow with what a producer sends. Two kinds of type are refused when
   a session is opened over the network: one with an array of elements that have no data (``[()]``,
   or ``[:()|n:]``), since nothing that is sent limits how many there are, and one
   with values that can take more than 16 times what they have to be as sent and
@@ -1145,6 +1158,34 @@ interchange format for data from arbitrary sources.
   register one, and a segment that its producer makes shorter while it is
   being read, or one read when shared memory is full, still ends ``hog``
   with a bus error.
+* ``hog`` makes room in a log file for a batch of each statement's values
+  when a session opens, before any are logged. With raw storage (the default)
+  that is 10000 values, or as many as take 1MB if that is fewer, and a
+  statement whose values are stored in more than 1MB each is refused. (It was
+  10000 of any size, up to 2GB for each statement of a session that logged
+  nothing.) Compressed storage (``-z``) doesn't make room by the size of a
+  value, and is as it was. The length of a batch is part of the type that a
+  series has in its file, so files made now have series of other lengths for
+  values of more than 104 bytes. Readers take the length from the file, and
+  with ``-c`` a file that an earlier ``hog`` made is gone on with as it is,
+  batches of 10000 included. An earlier ``hog`` can't go on with a file made
+  now that has such a series, though: with ``-c`` it matches the file and then
+  ends each session that would use it, so don't run one on the same directory,
+  and move such files away before going back to one. The number of statements
+  that a session declares isn't limited, except by the time that preparing
+  them may take, so a session can still have about 1MB allocated for each
+  statement that it declares; and what a producer logs isn't limited either:
+  ``hog`` has no quota for a producer or a group.
+* With ``-c``, a session goes on with a log file that an earlier session with
+  the same statements made, if there is one. Only a file that ``hog`` named
+  for the session's path is taken (``<path>-<number>.log``, with the name of
+  the group read as it is written and not as a pattern), so where groups share
+  a directory (``-d 'logs/$GROUP'``) a group whose name starts with another's
+  doesn't get its files. A file is also left alone unless it has each series
+  that the session opens, at the type it opens it with, so a producer can't
+  leave a file that ends the sessions of others; they get a file of their own.
+  Groups are still not kept apart from each other in any other way: a producer
+  that gives another group's name and statements writes to that group's file.
 * ``hog`` gives a queue segment one reader. A registration that names a
   segment which is being read is ignored and not tried again, whichever
   connection it arrives on, and the connection stays open. When a producer's
@@ -1170,6 +1211,18 @@ A type description can hold an expression (a type-level expression, as the
 type of a file reference names its file), and a decoded description is
 untrusted wherever it came from: a file, a ``hog`` producer or an RPC peer.
 
+* ``scripts/fregion.py`` evaluates the type descriptions in a file as it
+  opens the file, with type functions that the file supplies, and a function
+  that uses its parameter twice doubles the work at each level of
+  application. ``FRegion()`` counts its steps and refuses a file that asks for
+  more than ``fregion.maxTypeSteps`` (1,000,000) plus
+  ``fregion.maxTypeStepsPerNode`` (256) for each type decoded from the
+  descriptions of the file's variables (each type within a type counts; the
+  stored length of a description does not), with one budget for all of the
+  file's variables. Raise ``maxTypeSteps`` for a trusted file that needs more.
+  The budget covers opening a file only. Reading a value is not bounded by
+  it: a fixed-length array is read to the length that the file's type gives,
+  for one.
 * ``hobbes::fregion``'s typed reader (``hobbes::reader``) and ``hog`` refuse a
   stored or sent type with an expression anywhere in it. They can only do
   that once the description is decoded, and a decoded type stays known to the

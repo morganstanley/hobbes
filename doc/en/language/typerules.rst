@@ -7,12 +7,11 @@ This page states the typing rules for the core of the language, and how the
 terms of that core evaluate. It is generated from the Lean model in ``lean/``,
 where the rules are proved sound: a closed, well-typed term never reaches a
 state the rules give no meaning to. The failures the types do not rule out
-are listed under "Failures the types allow": they are about arrays, whose
-indices are not checked.
+are listed under "Failures the types allow".
 
 The model covers part of the language. Type classes and every other
-constraint, type inference, assignment to anything but an array element, and
-polymorphic top-level definitions are outside it; ``lean/README.md`` lists what is covered and how the model's
+constraint, type inference, assignment to anything but an array element or a
+record member, and polymorphic top-level definitions are outside it; ``lean/README.md`` lists what is covered and how the model's
 terms relate to the syntax you write.
 
 The rules describe a program after the compiler has resolved its overloaded
@@ -27,15 +26,20 @@ it does. ``Γ ⊢ e : T`` reads "in context ``Γ``, the term ``e`` has type
 ``T``"; a context lists the types of the variables in scope, and ``·`` is
 the empty one. ``e ⟶ e'`` reads "``e`` evaluates to ``e'`` in one step".
 
-Arrays can be written to, so they live in a store, ``μ``, and a term refers
-to one by its address, ``#l``. ``μ(#l) = cs`` says that the array at ``#l``
-has the cells ``cs``, and ``cs(n) = v`` that cell ``n`` holds ``v``; a cell of
-a new array is unwritten until something is assigned to it. A step that reads
-or changes the store is written ``μ | e ⟶ μ' | e'``, with the store before and
-after; a step written without one leaves the store as it was. ``μ, cs`` is
-``μ`` with one more array, whose address is ``#next(μ)``, and
-``μ[#l := cs]`` is ``μ`` with the array at ``#l`` replaced. In a typing rule,
-``S`` gives the element type of the array at each address; a program as you
+Arrays and records can be written to, and Hobbes passes them and variants
+around by reference. So they live in a store, ``μ``, and a term refers to one
+by its address, ``#l``. ``μ(#l) = array cs`` says that the object at ``#l`` is
+an array with the cells ``cs``, ``μ(#l) = record ls cs`` that it is a record
+whose members have the labels ``ls`` and the cells ``cs``, and
+``μ(#l) = |l = v|`` that it is a variant made with constructor ``l`` and
+payload ``v``. ``cs(n) = v`` says that cell ``n`` holds ``v``; a cell of a new
+array is unwritten until something is assigned to it, and is written ``_``. A
+step that reads or changes the store is written ``μ | e ⟶ μ' | e'``, with the
+store before and after; a step written without one leaves the store as it
+was. ``μ, o`` is ``μ`` with one more object, whose address is ``#next(μ)``,
+``μ[#l := o]`` is ``μ`` with the object at ``#l`` replaced, and
+``μ[#l.k := c]`` is ``μ`` with cell ``k`` of that object replaced. In a typing
+rule, ``S`` gives the type of the object at each address; a program as you
 write it has no addresses in it.
 
 The model has no variable names: a variable is the number of binders between
@@ -47,7 +51,8 @@ type variable that ``^t.T`` and ``exists t.T`` bind. ``e[v/x]`` is ``e`` with
 
 The model builds records and arrays one member at a time and takes variants
 apart one constructor at a time. ``{l = e, ..r}`` is the record ``r`` with
-member ``l`` added in front, ``[e, ..a]`` is the array ``a`` with ``e`` added
+member ``l`` added in front, ``(l = e, ..r)`` is the same for the arguments of
+a call, which a function takes as one record, ``[e, ..a]`` is the array ``a`` with ``e`` added
 in front, and ``case e of |l = x| b else x. r`` runs ``b`` when ``e`` was
 built with ``l`` and otherwise runs ``r`` with ``x`` bound to ``e``. The
 record, array and ``case`` forms you write are nestings of these.
@@ -159,6 +164,14 @@ Inside its own body a recursive function has the type it is given.
    ---------------------------
    Γ ⊢ {l = e, ..r} : {l:A, R}
 
+``argCons``
+
+.. code-block:: text
+
+   Γ ⊢ e : A     Γ ⊢ r : {R}
+   ---------------------------
+   Γ ⊢ (l = e, ..r) : {l:A, R}
+
 ``proj``
 
 .. code-block:: text
@@ -166,6 +179,16 @@ Inside its own body a recursive function has the type it is given.
    Γ ⊢ e : {R}     (l:A) in R
    --------------------------
    Γ ⊢ e.l : A
+
+``rset``
+
+A member is written with a value of the member's type.
+
+.. code-block:: text
+
+   Γ ⊢ e : {R}     (l:A) in R     Γ ⊢ v : A
+   ----------------------------------------
+   Γ ⊢ e.l <- v : ()
 
 ``inj``
 
@@ -246,15 +269,33 @@ A new array can be of any element type; nothing is in it yet.
    ------------------------------------------
    Γ ⊢ a[i] <- v : ()
 
-``loc``
+``locArr``
 
-The store typing ``S`` gives the element type of the array at each address.
+The store typing ``S`` gives the type of the array or record at each address.
 
 .. code-block:: text
 
-   S(l) = A
+   S(l) = [A]
    ------------
    Γ ⊢ #l : [A]
+
+``locRec``
+
+.. code-block:: text
+
+   S(l) = {R}
+   ------------
+   Γ ⊢ #l : {R}
+
+``locVar``
+
+For a variant, ``S`` gives the type with the one constructor it was made with. It has any variant type that gives that constructor its payload type.
+
+.. code-block:: text
+
+   S(p) = |l:A|     (l:A) in R
+   ---------------------------
+   Γ ⊢ #p : |R|
 
 ``roll``
 
@@ -318,29 +359,6 @@ A value is a term that is fully evaluated.
    ---------------------
    fix f.\x.b is a value
 
-``recNil``
-
-.. code-block:: text
-
-   -------------
-   {} is a value
-
-``recCons``
-
-.. code-block:: text
-
-   e is a value     r is a value
-   -----------------------------
-   {l = e, ..r} is a value
-
-``inj``
-
-.. code-block:: text
-
-   e is a value
-   ------------------
-   |l = e| is a value
-
 ``loc``
 
 .. code-block:: text
@@ -363,6 +381,139 @@ A value is a term that is fully evaluated.
    e is a value
    -----------------
    pack e is a value
+
+Storing a value
+===============
+
+A record or a variant that is put in an array, a record or a variant is
+stored there by value: what is stored is a copy. Compiled code keeps such a
+member inside the object it is a member of. Here the member is an object of
+its own that only that one cell refers to, which comes to the same thing.
+Everything else is *shared*: it is stored as it is.
+
+``ds <- ss ⟶ rs`` reads "storing the values ``ss`` in cells that hold ``ds``
+leaves them holding ``rs``". A cell that already holds a record has the new
+record written over it member by member, so a reference to that member taken
+earlier sees what was stored. A cell that holds a variant keeps its variant
+when the one stored has the same constructor.
+
+``lit``
+
+.. code-block:: text
+
+   -----------
+   c is shared
+
+``lam``
+
+.. code-block:: text
+
+   --------------
+   \x.b is shared
+
+``fixfn``
+
+.. code-block:: text
+
+   --------------------
+   fix f.\x.b is shared
+
+``roll``
+
+.. code-block:: text
+
+   -----------------
+   roll(e) is shared
+
+``pack``
+
+.. code-block:: text
+
+   ----------------
+   pack e is shared
+
+``arr``
+
+.. code-block:: text
+
+   μ(#l) = array cs
+   ----------------
+   #l is shared
+
+``nil``
+
+.. code-block:: text
+
+   ---------------
+   [] <- []  ⟶  []
+
+``unwritten``
+
+Nothing was written to the source cell: nothing is in the copy.
+
+.. code-block:: text
+
+   μ | ds <- ss  ⟶  μ' | rs
+   ---------------------------------------------
+   μ | [d, ..ds] <- [_, ..ss]  ⟶  μ' | [_, ..rs]
+
+``shared``
+
+.. code-block:: text
+
+   v is shared     μ | ds <- ss  ⟶  μ' | rs
+   ---------------------------------------------
+   μ | [d, ..ds] <- [v, ..ss]  ⟶  μ' | [v, ..rs]
+
+``recNew``
+
+A record stored in an unwritten cell is copied to a new record.
+
+.. code-block:: text
+
+   μ(#s) = record ls cs     μ | unwritten(cs) <- cs  ⟶  μ1 | cs1     μ1, record ls cs1 | ds <- ss  ⟶  μ' | rs
+   ----------------------------------------------------------------------------------------------------------
+   μ | [_, ..ds] <- [#s, ..ss]  ⟶  μ' | [#next(μ1), ..rs]
+
+``recInto``
+
+A record stored in a cell that holds one is copied over it.
+
+.. code-block:: text
+
+   μ(#s) = record ls cs     μ(#c) = record ls0 cs0     μ | cs0 <- cs  ⟶  μ1 | cs1     μ1[#c := record ls cs1] | ds <- ss  ⟶  μ' | rs
+   ---------------------------------------------------------------------------------------------------------------------------------
+   μ | [#c, ..ds] <- [#s, ..ss]  ⟶  μ' | [#c, ..rs]
+
+``varNew``
+
+A variant stored in an unwritten cell is copied to a new variant.
+
+.. code-block:: text
+
+   μ(#s) = |l = v|     μ | [_] <- [v]  ⟶  μ1 | [v1]     μ1, |l = v1| | ds <- ss  ⟶  μ' | rs
+   ----------------------------------------------------------------------------------------
+   μ | [_, ..ds] <- [#s, ..ss]  ⟶  μ' | [#next(μ1), ..rs]
+
+``varInto``
+
+A variant stored in a cell that holds one with the same constructor is copied over it.
+
+.. code-block:: text
+
+   μ(#s) = |l = v|     μ(#c) = |l = v0|     μ | [v0] <- [v]  ⟶  μ1 | [v1]     μ1[#c := |l = v1|] | ds <- ss  ⟶  μ' | rs
+   --------------------------------------------------------------------------------------------------------------------
+   μ | [#c, ..ds] <- [#s, ..ss]  ⟶  μ' | [#c, ..rs]
+
+``varOver``
+
+A variant stored in a cell that holds one with another constructor is copied to a new variant.
+
+.. code-block:: text
+
+   μ(#s) = |l = v|     μ(#c) = |l0 = v0|     l0 ≠ l     μ | [_] <- [v]  ⟶  μ1 | [v1]     μ1, |l = v1| | ds <- ss  ⟶  μ' | rs
+   -------------------------------------------------------------------------------------------------------------------------
+   μ | [#c, ..ds] <- [#s, ..ss]  ⟶  μ' | [#next(μ1), ..rs]
 
 Evaluation
 ==========
@@ -426,37 +577,82 @@ Computation
    -------------------------
    let x = v in b  ⟶  b[v/x]
 
-``projHere``
+``mkRecNil``
+
+The empty record is a new record with no members.
 
 .. code-block:: text
 
-   v is a value     r is a value
-   -----------------------------
-   {l = v, ..r}.l  ⟶  v
+   -------------------------------------
+   μ | {}  ⟶  μ, record [] [] | #next(μ)
 
-``projThere``
+``mkRecCons``
+
+Putting a member in front of a record makes a new record, with a copy of the member and of each member the record had.
 
 .. code-block:: text
 
-   l ≠ l'     v is a value     r is a value
-   ----------------------------------------
-   {l' = v, ..r}.l  ⟶  r.l
+   v is a value     μ(#r) = record ls cs     μ | [_, ..unwritten(cs)] <- [v, ..cs]  ⟶  μ' | cs'
+   --------------------------------------------------------------------------------------------
+   μ | {l = v, ..#r}  ⟶  μ', record [l, ..ls] cs' | #next(μ')
+
+``mkArgCons``
+
+An argument is passed as it is: a record or a variant by reference.
+
+.. code-block:: text
+
+   v is a value     μ(#r) = record ls cs
+   --------------------------------------------------------------
+   μ | (l = v, ..#r)  ⟶  μ, record [l, ..ls] [v, ..cs] | #next(μ)
+
+``projRead``
+
+A member that is a record or a variant is read as a reference to it: writing through what was read changes the member.
+
+.. code-block:: text
+
+   μ(#r) = record ls cs     l is member k of ls     cs(k) = v
+   ----------------------------------------------------------
+   #r.l  ⟶  v
+
+``projWrite``
+
+Writing a member changes the store, and every reference to the record sees it.
+
+.. code-block:: text
+
+   v is a value     μ(#r) = record ls cs     l is member k of ls     cs(k) = d     μ | [d] <- [v]  ⟶  μ' | [c]
+   -----------------------------------------------------------------------------------------------------------
+   μ | #r.l <- v  ⟶  μ'[#r.k := c] | ()
+
+``mkInj``
+
+A variant value is a new variant, with a copy of its payload.
+
+.. code-block:: text
+
+   v is a value     μ | [_] <- [v]  ⟶  μ' | [v']
+   ---------------------------------------------
+   μ | |l = v|  ⟶  μ', |l = v'| | #next(μ')
 
 ``caseHere``
 
+A payload that is a record or a variant is seen as a reference to it.
+
 .. code-block:: text
 
-   v is a value
-   ----------------------------------------------
-   case |l = v| of |l = x| b else x. r  ⟶  b[v/x]
+   μ(#p) = |l = v|
+   -----------------------------------------
+   case #p of |l = x| b else x. r  ⟶  b[v/x]
 
 ``caseThere``
 
 .. code-block:: text
 
-   l' ≠ l     v is a value
-   ------------------------------------------------------
-   case |l' = v| of |l = x| b else x. r  ⟶  r[|l' = v|/x]
+   μ(#p) = |l' = v|     l' ≠ l
+   ------------------------------------------
+   case #p of |l = x| b else x. r  ⟶  r[#p/x]
 
 ``mkNil``
 
@@ -464,18 +660,18 @@ The empty array is a new array with no cells.
 
 .. code-block:: text
 
-   ---------------------------
-   μ | []  ⟶  μ, [] | #next(μ)
+   ---------------------------------
+   μ | []  ⟶  μ, array [] | #next(μ)
 
 ``mkCons``
 
-Putting an element in front of an array makes a new array.
+Putting an element in front of an array makes a new array, with a copy of the element and of each element the array had.
 
 .. code-block:: text
 
-   v is a value     μ(#l) = cs
-   -----------------------------------------
-   μ | [v, ..#l]  ⟶  μ, [v, ..cs] | #next(μ)
+   v is a value     μ(#l) = array cs     μ | [_, ..unwritten(cs)] <- [v, ..cs]  ⟶  μ' | cs'
+   ----------------------------------------------------------------------------------------
+   μ | [v, ..#l]  ⟶  μ', array cs' | #next(μ')
 
 ``newArray``
 
@@ -484,24 +680,24 @@ A new array of ``n`` elements has ``n`` cells, none of them written.
 .. code-block:: text
 
    0 <= n
-   -----------------------------------------------
-   μ | newArray(n)  ⟶  μ, [n unwritten] | #next(μ)
+   -----------------------------------------------------
+   μ | newArray(n)  ⟶  μ, array [n unwritten] | #next(μ)
 
 ``read``
 
-Reading a cell that has been written gives what was written.
+Reading a cell that has been written gives what was written. An element that is a record or a variant is read as a reference to it.
 
 .. code-block:: text
 
-   μ(#l) = cs     0 <= n     cs(n) = v
-   -----------------------------------
+   μ(#l) = array cs     0 <= n     cs(n) = v
+   -----------------------------------------
    #l[n]  ⟶  v
 
 ``length``
 
 .. code-block:: text
 
-   μ(#l) = cs
+   μ(#l) = array cs
    -------------------------
    length(#l)  ⟶  length(cs)
 
@@ -511,9 +707,9 @@ Writing a cell changes the store, and every reference to the array sees it.
 
 .. code-block:: text
 
-   v is a value     μ(#l) = cs     0 <= n     n < length(cs)
-   ---------------------------------------------------------
-   μ | #l[n] <- v  ⟶  μ[#l := cs[n := v]] | ()
+   v is a value     μ(#l) = array cs     0 <= n     cs(n) = d     μ | [d] <- [v]  ⟶  μ' | [c]
+   ------------------------------------------------------------------------------------------
+   μ | #l[n] <- v  ⟶  μ'[#l.n := c] | ()
 
 ``unrollRoll``
 
@@ -606,6 +802,22 @@ Evaluation inside a term
    ---------------------------------------
    μ | {l = e, ..r}  ⟶  μ' | {l = e, ..r'}
 
+``argConsL``
+
+.. code-block:: text
+
+   μ | e  ⟶  μ' | e'
+   ---------------------------------------
+   μ | (l = e, ..r)  ⟶  μ' | (l = e', ..r)
+
+``argConsR``
+
+.. code-block:: text
+
+   e is a value     μ | r  ⟶  μ' | r'
+   ---------------------------------------
+   μ | (l = e, ..r)  ⟶  μ' | (l = e, ..r')
+
 ``proj``
 
 .. code-block:: text
@@ -613,6 +825,22 @@ Evaluation inside a term
    μ | e  ⟶  μ' | e'
    ---------------------
    μ | e.l  ⟶  μ' | e'.l
+
+``rsetE``
+
+.. code-block:: text
+
+   μ | e  ⟶  μ' | e'
+   -------------------------------
+   μ | e.l <- v  ⟶  μ' | e'.l <- v
+
+``rsetV``
+
+.. code-block:: text
+
+   e is a value     μ | v  ⟶  μ' | v'
+   ----------------------------------
+   μ | e.l <- v  ⟶  μ' | e.l <- v'
 
 ``inj``
 
@@ -763,25 +991,33 @@ the compiled code does then is not defined.
 
 .. code-block:: text
 
-   μ(#l) = cs     n < 0 or length(cs) <= n
-   ---------------------------------------
+   μ(#l) = array cs     n < 0 or length(cs) <= n
+   ---------------------------------------------
    #l[n] is outside the array
 
 ``readUnwritten``
 
 .. code-block:: text
 
-   μ(#l) = cs     0 <= n     cs(n) is unwritten
-   --------------------------------------------
+   μ(#l) = array cs     0 <= n     cs(n) is unwritten
+   --------------------------------------------------
    #l[n] reads what was never written
 
 ``writeIndex``
 
 .. code-block:: text
 
-   v is a value     μ(#l) = cs     n < 0 or length(cs) <= n
-   --------------------------------------------------------
+   v is a value     μ(#l) = array cs     n < 0 or length(cs) <= n
+   --------------------------------------------------------------
    #l[n] <- v is outside the array
+
+``projUnwritten``
+
+.. code-block:: text
+
+   μ(#r) = record ls cs     l is member k of ls     cs(k) is unwritten
+   -------------------------------------------------------------------
+   #r.l reads what was never written
 
 ``newNegative``
 
@@ -871,6 +1107,22 @@ the compiled code does then is not defined.
    ------------------------
    {l = e, ..r} fails
 
+``argConsL``
+
+.. code-block:: text
+
+   e fails
+   ------------------
+   (l = e, ..r) fails
+
+``argConsR``
+
+.. code-block:: text
+
+   e is a value     r fails
+   ------------------------
+   (l = e, ..r) fails
+
 ``proj``
 
 .. code-block:: text
@@ -878,6 +1130,22 @@ the compiled code does then is not defined.
    e fails
    ---------
    e.l fails
+
+``rsetE``
+
+.. code-block:: text
+
+   e fails
+   --------------
+   e.l <- v fails
+
+``rsetV``
+
+.. code-block:: text
+
+   e is a value     v fails
+   ------------------------
+   e.l <- v fails
 
 ``inj``
 
@@ -1010,16 +1278,18 @@ the compiled code does then is not defined.
 What is proved
 ==============
 
-A store *agrees with* ``S`` when it has an array at every address ``S`` gives
-a type to, and every cell that has been written holds a value of its array's
-element type.
+A store *agrees with* ``S`` when it has an object at every address ``S`` gives
+a type to, and the object is what the type says: an array whose written cells
+hold values of its element type, a record with a member of the right type for
+each member of its type, or a variant with a payload of its constructor's
+type.
 
 **Progress.** If ``· ⊢ e : T`` and the store agrees with ``S``, then ``e`` is
 a value, or takes a step, or fails.
 
 **Preservation.** If ``· ⊢ e : T``, the store agrees with ``S``, and ``e``
 takes a step, then the result has type ``T`` and the new store agrees with
-``S`` extended by the types of the arrays the step made.
+``S`` extended by the types of the objects the step made.
 
 **Type safety.** If ``· ⊢ e : T`` and ``e``, starting with an empty store,
 evaluates to ``e'`` in any number of steps, then ``e'`` is a value, or takes

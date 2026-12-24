@@ -499,5 +499,19 @@ TEST(Arrays, ADefinitionNamingAnArrayRefersToIt) {
   // one array under each name: a write through one is read through the others
   c().compileFn<void()>("dnaMadeAlias[0] <- 20")();
   EXPECT_TRUE(c().compileFn<bool()>("dnaMade == [20, 4, 6]")());
-  EXPECT_TRUE(c().compileFn<bool()>("dnaMadeIn.0 == [20, 4, 6] and dnaMadeIn.1[0] == [20, 4, 6]")());
+  EXPECT_TRUE(c().compileFn<bool()>("dnaMadeIn.0 == [20, 4, 6] and dnaMadeIn.1[0] == [20, 4, 6]")());}
+
+// An array has a copy of each record it is made with, an element that is a
+// record is read as a reference to it, and a record written to an element is
+// written over the one that is there. Each array here has an element that is
+// not a constant, so that the array is made when the code runs.
+TEST(Arrays, AnElementThatIsARecordIsCopiedInAndReadByReference) {
+  EXPECT_EQ(c().compileFn<int()>("(\\n.let r = {f=n, g=2}; xs = [r, r] in do { r.f <- 5; return xs[0].f })(1)")(), 1);
+  EXPECT_EQ(c().compileFn<int()>("(\\n.let r = {f=n, g=2}; xs = [r, r] in do { xs[0].f <- 5; return xs[1].f })(1)")(), 1);
+  EXPECT_EQ(c().compileFn<int()>("(\\n.let xs = [{f=n,g=2},{f=3,g=4}]; e = xs[0] in do { e.f <- 5; return xs[0].f })(1)")(), 5);
+  EXPECT_EQ(c().compileFn<int()>("(\\n.let xs = [{f=n,g=2},{f=3,g=4}]; e = xs[0] in do { xs[0] <- {f=7,g=8}; return e.f })(1)")(), 7);
+  EXPECT_EQ(c().compileFn<int()>("(\\n.let xs = [{f=n,g=2},{f=3,g=4}]; e = xs[0] in do { xs[0] <- xs[1]; xs[1].f <- 9; return e.f })(1)")(), 3);
+
+  // an array in an array is not copied: the outer array has a reference to it
+  EXPECT_EQ(c().compileFn<int()>("(\\n.let xs = [[n]]; ys = [xs[0]] in do { xs[0][0] <- 5; return ys[0][0] })(1)")(), 5);
 }

@@ -37,6 +37,15 @@
 #          def read(self, m, offset):
 #            pass
 #
+#    A file describes the types of its variables, and FRegion(P) makes a reader
+#    for each of them as it opens the file.  A short description can ask for a
+#    great deal of work, so opening a file is given a budget of steps:
+#    'fregion.maxTypeSteps', plus 'fregion.maxTypeStepsPerNode' for each type
+#    description (each type within a type counts) decoded from the file.  A file that needs more is refused with
+#    "Type description too complex to evaluate (see maxTypeSteps)".  Raise
+#    'fregion.maxTypeSteps' before opening a file that you trust and that needs
+#    more.  Reading values out of an open file is not counted.
+#
 ########################################################
 
 import os
@@ -46,6 +55,7 @@ import math
 import datetime
 import uuid
 import base64
+import threading
 
 #######
 #
@@ -101,6 +111,64 @@ def LazyRead(enable):
 
 #######
 #
+# A budget for the work done on a file's type descriptions
+#
+# The type descriptions in a file are evaluated while the file is opened:
+# FRegion() works out the layout of every variable and makes a reader for it.
+# A type application is evaluated by substituting its arguments into a type
+# function that the file itself supplies, and a function that uses its
+# parameter twice doubles the work at each level of nesting (as does 'fileref'
+# at one use), so a description of a few KB could keep FRegion() busy
+# indefinitely.  The same goes for printing such a type into an error message,
+# where each use of an argument is printed in full.
+#
+# So the steps taken are counted while FRegion() opens a file -- one for each
+# type description visited (TyCase.apply) and one for each character of a
+# composite type printed -- and the file is refused when they run out.  There
+# is one budget for the whole open, shared by every variable in the file, so
+# many moderately expensive variables can't add up to a long wait either.
+#
+# The budget is 'maxTypeSteps' plus 'maxTypeStepsPerNode' for each type
+# description decoded for the file's variables, where each type inside of a
+# type counts as one ({x:int, y:[char]} is 4).  It goes by what was decoded and
+# not by how long the stored descriptions are, so padding, long names and
+# definitions that a later one replaces buy nothing.  An honest description
+# takes 3 to 20 steps for each of its types when it is flat or nearly so (a
+# record of 5000 fields: 15000 to 90000 steps for 5001 to 25001 types; a
+# sequence of records as hog stores one: 7), and more as records are nested in
+# records: 140 at 12 deep, 250 at 16.  So the allowance keeps a file with a lot
+# of type description (thousands of variables, very wide or deeply nested
+# records) from being refused for its size, while the most a file can ask for
+# stays in proportion to what is in it.  Raise maxTypeSteps to open a file that
+# legitimately needs more.
+#
+# Nothing is counted outside of FRegion(), so reading values costs the same as
+# before.
+#
+#######
+
+maxTypeSteps        = 1000000
+maxTypeStepsPerNode = 256
+
+typeBudget = threading.local()
+
+def typeStepsLeft():
+  return getattr(typeBudget, 'left', None)
+
+def chargeTypeSteps(n):
+  left = getattr(typeBudget, 'left', None)
+  if (left != None):
+    left -= n
+    typeBudget.left = left
+    if (left < 0):
+      raise Exception("Type description too complex to evaluate (see maxTypeSteps)")
+
+def chargedStr(s):
+  chargeTypeSteps(len(s))
+  return s
+
+#######
+#
 # Type Descriptions
 #
 #######
@@ -123,13 +191,13 @@ class FixedArr:
     self.ty   = ty
     self.tlen = tlen
   def __eq__(self,x): return isinstance(x,FixedArr) and self.ty==x.ty and self.tlen==x.tlen
-  def __repr__(self): return '[:' + str(self.ty) + '|' + str(self.tlen) + ':]'
+  def __repr__(self): return chargedStr('[:' + str(self.ty) + '|' + str(self.tlen) + ':]')
 
 class Arr:
   def __init__(self, ty):
     self.ty = ty
   def __eq__(self,x): return isinstance(x,Arr) and self.ty==x.ty
-  def __repr__(self): return '[' + str(self.ty) + ']'
+  def __repr__(self): return chargedStr('[' + str(self.ty) + ']')
 
 class Variant:
   def __init__(self, ctors):
@@ -150,7 +218,7 @@ class Variant:
     for i in range(1, len(self.ctors)):
       s += '+' + str(self.ctors[i][2])
     s += ')'
-    return s
+    return chargedStr(s)
   def showAsVariant(self):
     s = '|'
     s += self.descCtor(self.ctors[0])
@@ -158,7 +226,7 @@ class Variant:
       s += ', '
       s += self.descCtor(self.ctors[i])
     s += '|'
-    return s
+    return chargedStr(s)
 
   def descCtor(self, ctor):
     return ctor[0] + ':' + str(ctor[2])
@@ -182,7 +250,7 @@ class Struct:
     for i in range(1,len(self.fields)):
       s += '*' + str(self.fields[i][2])
     s += ')'
-    return s
+    return chargedStr(s)
   def showAsStruct(self):
     s = '{'
     s += self.descField(self.fields[0])
@@ -190,7 +258,7 @@ class Struct:
       s += ', '
       s += self.descField(self.fields[i])
     s += '}'
-    return s
+    return chargedStr(s)
   def descField(self, field):
     return field[0] + ':' + str(field[2])
 
@@ -208,7 +276,7 @@ class App:
   def __repr__(self):
     if (isinstance(self.f,Prim)):
       if (self.f.name == "fileref" and len(self.args)>0):
-        return str(self.args[0])+"@?"
+        return chargedStr(str(self.args[0])+"@?")
     return self.showGeneric()
   def showGeneric(self):
     s = str(self.f) + '('
@@ -217,14 +285,14 @@ class App:
       for i in range(1,len(self.args)):
         s += ', ' + str(self.args[i])
     s += ')'
-    return s
+    return chargedStr(s)
 
 class Recursive:
   def __init__(self,vn,ty):
     self.vn = vn
     self.ty = ty
   def __repr__(self):
-    return '^' + self.vn + '.' + str(self.ty)
+    return chargedStr('^' + self.vn + '.' + str(self.ty))
 
 class Abs:
   def __init__(self,vns,ty):
@@ -237,12 +305,13 @@ class Abs:
       for i in range(1,len(self.vns)):
         s += ', ' + self.vns[i]
     s += '.' + str(self.ty)
-    return s
+    return chargedStr(s)
 
 class TyCase:
   def __init__(self, dtors):
     self.dtors = dtors
   def apply(self,ty):
+    chargeTypeSteps(1)
     if (isinstance(ty,Prim)):
       return self.dtors["prim"](ty)
     elif (isinstance(ty,Var)):
@@ -270,10 +339,12 @@ def fail(msg):
   raise Exception(msg)
 
 def dictWithout(m,k):
+  chargeTypeSteps(len(m))
   r=m.copy()
   r.pop(k,None)
   return r
 def dictWithouts(m,ks):
+  chargeTypeSteps(len(m)+len(ks))
   r=m.copy()
   for k in ks:
     r.pop(k,None)
@@ -290,7 +361,7 @@ def freeVarsInto(m,ty):
     "variant": lambda v:  [freeVarsInto(m,ctor[2]) for ctor in v.ctors],
     "struct":  lambda s:  [freeVarsInto(m,field[2]) for field in s.fields],
     "long":    lambda n:  None,
-    "app":     lambda a:  (freeVarsInto(m,a.f), [freeVarsInto(m,arg) for arg in f.args]),
+    "app":     lambda a:  (freeVarsInto(m,a.f), [freeVarsInto(m,arg) for arg in a.args]),
     "rec":     lambda r:  m.update(dictWithout(freeVars(r.ty),r.vn)),
     "abs":     lambda a:  m.update(dictWithouts(freeVars(a.ty),a.vns))
   }
@@ -309,6 +380,7 @@ def freeName(m):
   vn='t0'
   n=0
   while (True):
+    chargeTypeSteps(1)
     if (not(vn in m)):
       break
     else:
@@ -358,7 +430,7 @@ def substituteInAbs(m,a):
 def substitute(m,ty):
   tyDisp = {
     "prim":    lambda p:  Prim(p.name,substitute(m,p.rep)) if (p.rep != None) else p,
-    "var":     lambda v:  m[v.name] if (v.name in list(m.keys())) else v,
+    "var":     lambda v:  m[v.name] if (v.name in m) else v,
     "farr":    lambda fa: FixedArr(substitute(m,fa.ty), substitute(m,fa.tlen)),
     "arr":     lambda a:  Arr(substitute(m,a.ty)),
     "variant": lambda v:  substituteInVariant(m,v),
@@ -371,6 +443,7 @@ def substitute(m,ty):
   return TyCase(tyDisp).apply(ty)
 
 def expectFn(ty):
+  chargeTypeSteps(1)
   if (isinstance(ty,Prim)):
     if (ty.rep == None):
       if (ty.name == "fileref"):
@@ -386,6 +459,7 @@ def expectFn(ty):
 
 def evalApp(pf, args):
   f = expectFn(pf)
+  chargeTypeSteps(len(f.vns))
   if (len(args)!=len(f.vns)):
     raise Exception("Arity mismatch in application (expected " + str(len(f.vns)) + " arguments): " + str(App(pf,args)))
   m={}
@@ -500,7 +574,8 @@ def sizeOf(ty):
 # a cheap cursor
 class ReadPos:
   def __init__(self):
-    self.pos = 0
+    self.pos   = 0
+    self.nodes = 0 # how many type descriptions have been decoded here
   def __repr__(self): return str(self.pos)
 
 # type descriptions
@@ -538,6 +613,7 @@ def decodeStr(d, p):
 
 def decodeTypeDesc(d, p):
   c = decodeInt(d,p)
+  p.nodes += 1
   if (c == TYCTOR_PRIM):
     name = decodeStr(d, p)
     if (decodeBool(d, p)):
@@ -631,8 +707,9 @@ def availBytes(p):
 # a file variable definition
 class EnvEntry:
   def __init__(self, offset, ty):
-    self.offset = offset
-    self.ty     = ty
+    self.offset    = offset
+    self.ty        = ty
+    self.typeNodes = 0 # how many type descriptions 'ty' was decoded from
   def __repr__(self):
     return str(self.ty) + "@" + str(self.offset)
 
@@ -747,7 +824,12 @@ class FREnvelope:
     offset += 8
 
     if (len(vn) > 0 and vn[0] != '.' and tylen > 0):
-      env[vn] = EnvEntry(vpos, decodeTypeDesc(self.m[offset:offset+tylen], ReadPos()))
+      # count the type descriptions decoded, which is what the budget for
+      # evaluating them goes by (see maxTypeSteps): not the length of the
+      # record, which can be padded past what it decodes to
+      p = ReadPos()
+      env[vn] = EnvEntry(vpos, decodeTypeDesc(self.m[offset:offset+tylen], p))
+      env[vn].typeNodes = p.nodes
 
     offset += tylen
     return offset
@@ -1093,10 +1175,26 @@ def tableFormat(cs):
 
 class FRegion:
   def __init__(self, fpath):
-    self.rep = FREnvelope(fpath)
+    # one budget of steps for all of the work on this file's type descriptions
+    # (see maxTypeSteps), put back on the way out so that nothing is counted
+    # while values are read, and so that a file opened while another is being
+    # opened (by a custom reader, say) doesn't spend the outer file's budget
+    outerSteps = typeStepsLeft()
+    typeBudget.left = None
+    try:
+      self.rep = FREnvelope(fpath)
 
-    for vn, bind in list(self.rep.env.items()):
-      bind.reader = makeReader({}, bind.ty)
+      # (a definition that a later one of the same name replaced isn't in the
+      # environment, so it adds nothing to the budget)
+      typeNodes = 0
+      for vn, bind in list(self.rep.env.items()):
+        typeNodes += bind.typeNodes
+
+      typeBudget.left = maxTypeSteps + maxTypeStepsPerNode * typeNodes
+      for vn, bind in list(self.rep.env.items()):
+        bind.reader = makeReader({}, bind.ty)
+    finally:
+      typeBudget.left = outerSteps
 
   @staticmethod
   def addType(name, gen):

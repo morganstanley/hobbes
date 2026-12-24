@@ -191,9 +191,30 @@ def toConst : Sexp → Except String (Option Const)
   | .list [.atom "double", .atom n] => return some (.double (Float.ofBits (UInt64.ofNat (← toNat n))))
   | _ => pure none
 
+/-- What `newPrimZ` gives at a type: a zero, or a record of zeros. -/
+partial def zeroTerm : Ty → Except String ATerm
+  | .prim .unit => pure (.lit .unit)
+  | .prim .bool => pure (.lit (.bool false))
+  | .prim .char => pure (.lit (.char 0))
+  | .prim .byte => pure (.lit (.byte 0))
+  | .prim .short => pure (.lit (.short 0))
+  | .prim .int => pure (.lit (.int 0))
+  | .prim .long => pure (.lit (.long 0))
+  | .prim .int128 => pure (.lit (.int128 0))
+  | .prim .float => pure (.lit (.float (Float32.ofBits 0)))
+  | .prim .double => pure (.lit (.double (Float.ofBits 0)))
+  | .record R => zeroRow R
+  | _ => .error "a zeroed value at a type that is not primitive or a record of such"
+where
+  zeroRow : Ty → Except String ATerm
+    | .rowCons l t r => return .recCons l (← zeroTerm t) (← zeroRow r)
+    | _ => pure .recNil
+
 partial def toTerm (s : Sexp) : Except String ATerm := do
   if let some c ← toConst s then
     return .lit c
+  if let .list [.atom "rzero", t] := s then
+    return ← zeroTerm (← toTy t)
   match s with
   | .list [.atom "v", .atom n] => return .var (← toNat n)
   | .list [.atom "op1", .str name, a] =>
@@ -211,7 +232,9 @@ partial def toTerm (s : Sexp) : Except String ATerm := do
   | .list [.atom "let", e, b] => return .let_ (← toTerm e) (← toTerm b)
   | .list [.atom "rnil"] => return .recNil
   | .list [.atom "rcons", .str l, e, r] => return .recCons l (← toTerm e) (← toTerm r)
+  | .list [.atom "arg", .str l, e, r] => return .argCons l (← toTerm e) (← toTerm r)
   | .list [.atom "proj", e, .str l] => return .proj (← toTerm e) l
+  | .list [.atom "rset", e, .str l, v] => return .rset (← toTerm e) l (← toTerm v)
   | .list [.atom "inj", t, .str l, e] =>
     match ← toTy t with
     | .variant r => return .inj r l (← toTerm e)
@@ -414,7 +437,9 @@ partial def mutants : ATerm → List (String × ATerm)
   | .let_ e b => sub e (.let_ · b) ++ sub b (.let_ e ·)
   | .recNil => []
   | .recCons l e r => sub e (.recCons l · r) ++ sub r (.recCons l e ·)
+  | .argCons l e r => sub e (.argCons l · r) ++ sub r (.argCons l e ·)
   | .proj e l => sub e (.proj · l)
+  | .rset e l v => sub e (.rset · l v) ++ sub v (.rset e l ·)
   | .inj R l e => sub e (.inj R l ·)
   | .vcase e l b r => sub e (.vcase · l b r) ++ sub b (.vcase e l · r) ++ sub r (.vcase e l b ·)
   | .absurd T e => sub e (.absurd T ·)
@@ -594,7 +619,9 @@ partial def showTerm : ATerm → String
   | .let_ e b => s!"(let {showTerm e} {showTerm b})"
   | .recNil => "(rnil)"
   | .recCons l e r => s!"(rcons \"{l}\" {showTerm e} {showTerm r})"
+  | .argCons l e r => s!"(arg \"{l}\" {showTerm e} {showTerm r})"
   | .proj e l => s!"(proj {showTerm e} \"{l}\")"
+  | .rset e l v => s!"(rset {showTerm e} \"{l}\" {showTerm v})"
   | .inj R l e => s!"(inj {showTy (.variant R)} \"{l}\" {showTerm e})"
   | .vcase e l b r => s!"(vcase {showTerm e} \"{l}\" {showTerm b} {showTerm r})"
   | .absurd T e => s!"(absurd {showTy T} {showTerm e})"
@@ -732,7 +759,8 @@ partial def genTerm (d : Nat) (Γ : List Ty) (T : Ty) : Gen ATerm := do
     let ts ← (List.range n).mapM fun _ => genTy 1
     let A := Ty.record (tupleRow ts)
     let f ← genTerm (d - 1) Γ (.fn A T)
-    return .app f (← genValue (d - 1) Γ A)
+    let es ← (rowFields (tupleRow ts)).mapM fun (l, t) => return (l, ← genTerm (d - 1) Γ t)
+    return .app f (es.foldr (fun (l, e) r => .argCons l e r) .recNil)
   | 7 =>
     -- a member of a record
     let n := 1 + (← below 3)
@@ -765,12 +793,12 @@ partial def genTerm (d : Nat) (Γ : List Ty) (T : Ty) : Gen ATerm := do
     let inside := A :: .rowNil :: outside Γ
     let base ← genTerm (d - 1) inside T
     let again := ATerm.app (.var 1)
-      (.recCons ".f0" (.op2 (.arith .sub .long) count (.lit (.long 1)))
-        (.recCons ".f1" (.proj (.var 0) ".f1") .recNil))
+      (.argCons ".f0" (.op2 (.arith .sub .long) count (.lit (.long 1)))
+        (.argCons ".f1" (.proj (.var 0) ".f1") .recNil))
     let step ← genTerm (d - 1) (T :: inside) T
     let body := ATerm.ite (.op2 (.cmp .lte .long) count (.lit (.long 0))) base (.let_ again step)
-    let start := ATerm.recCons ".f0" (.lit (.long (Int64.ofNat (← below 6))))
-      (.recCons ".f1" (← genTerm (d - 1) Γ extra) .recNil)
+    let start := ATerm.argCons ".f0" (.lit (.long (Int64.ofNat (← below 6))))
+      (.argCons ".f1" (← genTerm (d - 1) Γ extra) .recNil)
     return .app (.fixfn A T body) start
   | _ => genValue d Γ T
 

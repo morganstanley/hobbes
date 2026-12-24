@@ -57,8 +57,15 @@ inductive HasType : Ctx → Ctx → Term → Ty → Prop
   | recCons {S Γ : Ctx} {l : String} {e r : Term} {A R : Ty} :
       HasType S Γ e A → HasType S Γ r (.record R) →
       HasType S Γ (.recCons l e r) (.record (.rowCons l A R))
+  | argCons {S Γ : Ctx} {l : String} {e r : Term} {A R : Ty} :
+      HasType S Γ e A → HasType S Γ r (.record R) →
+      HasType S Γ (.argCons l e r) (.record (.rowCons l A R))
   | proj {S Γ : Ctx} {e : Term} {l : String} {R A : Ty} :
       HasType S Γ e (.record R) → R.field? l = some A → HasType S Γ (.proj e l) A
+  /-- A member is written with a value of the member's type. -/
+  | rset {S Γ : Ctx} {e : Term} {l : String} {v : Term} {R A : Ty} :
+      HasType S Γ e (.record R) → R.field? l = some A → HasType S Γ v A →
+      HasType S Γ (.rset e l v) (.prim .unit)
   /-- A variant value has any variant type that gives its constructor its payload type. -/
   | inj {S Γ : Ctx} {l : String} {e : Term} {R A : Ty} :
       HasType S Γ e A → R.field? l = some A → HasType S Γ (.inj l e) (.variant R)
@@ -86,9 +93,16 @@ inductive HasType : Ctx → Ctx → Term → Ty → Prop
   | aset {S Γ : Ctx} {k : Bounds} {a i v : Term} {A : Ty} :
       HasType S Γ a (.arr A) → HasType S Γ i (.prim .long) → HasType S Γ v A →
       HasType S Γ (.aset k a i v) (.prim .unit)
-  /-- The store typing `S` gives the element type of the array at each address. -/
-  | loc {S Γ : Ctx} {l : Nat} {A : Ty} :
-      lookup S l = some A → HasType S Γ (.loc l) (.arr A)
+  /-- The store typing `S` gives the type of the array or record at each address. -/
+  | locArr {S Γ : Ctx} {l : Nat} {A : Ty} :
+      lookup S l = some (.arr A) → HasType S Γ (.loc l) (.arr A)
+  | locRec {S Γ : Ctx} {l : Nat} {R : Ty} :
+      lookup S l = some (.record R) → HasType S Γ (.loc l) (.record R)
+  /-- For a variant, `S` gives the type with the one constructor it was made
+  with. It has any variant type that gives that constructor its payload type. -/
+  | locVar {S Γ : Ctx} {p : Nat} {l : String} {A R : Ty} :
+      lookup S p = some (.variant (.rowCons l A .rowNil)) → R.field? l = some A →
+      HasType S Γ (.loc p) (.variant R)
   | roll {S Γ : Ctx} {e : Term} {T : Ty} :
       HasType S Γ e (T.subst0 (.mu T)) → HasType S Γ (.roll e) (.mu T)
   | unroll {S Γ : Ctx} {e : Term} {T : Ty} :
