@@ -1,0 +1,328 @@
+/*
+ * The other half of hobbes-lean-export (see export.C): how the compiler
+ * chooses type class instances, for the Lean model's resolver to choose
+ * again (lean/HobbesCore/Classes.lean).
+ *
+ * With HOBBES_LEAN_RESOLUTIONS naming a file, every answer a class gives for
+ * types without variables while the tests run (TClass::observeResolutions) is
+ * written as
+ *
+ *   (resolve WORLD "Class" (TYPE ...) ANSWER)
+ *
+ * where ANSWER is (inst i), the i-th instance declared for the class;
+ * (gen k), the k-th of the class's instance generators (an instance with
+ * type variables or constraints of its own); (none); or (many n). WORLD names
+ * a line written before it,
+ *
+ *   (world WORLD (class "Class" ARITY (reqs NEED ...) (inst TYPE ...) ... (gen VARS (TYPE ...) NEED ...) ...) ...)
+ *
+ * with the class asked and every class that can be reached from it through
+ * the constraints of its generators, as they stood when the answer was given.
+ * The reqs are the constraints the class itself states, over its parameters
+ * (class (Eq a) => Ord a). A NEED is (need "Class" TYPE ...) for a class
+ * constraint and (other "name") for any other kind.
+ *
+ * Choosing an instance only ever compares types, so a type is written as a
+ * tree of constructors and nothing more is said about what it means:
+ * (c "name" TYPE ...), or (v i) for the i-th type variable of a generator or
+ * the i-th parameter of a class.
+ * The variable a recursive or existential type binds is written by how many
+ * binders out it is bound, so that renaming it does not change the tree.
+ */
+#include <hobbes/hobbes.H>
+#include <hobbes/lang/preds/class.H>
+
+#include <cstdlib>
+#include <fstream>
+#include <functional>
+#include <iostream>
+#include <map>
+#include <memory>
+#include <set>
+#include <sstream>
+#include <string>
+#include <vector>
+
+using namespace hobbes;
+
+namespace {
+
+std::string quoted(const std::string& s) {
+  std::string r = "\"";
+  for (char c : s) {
+    if (c == '"' || c == '\\') {
+      r += '\\';
+    }
+    r += c;
+  }
+  return r + "\"";
+}
+
+// the type variables of a generator, numbered as they are met (null for a type that has none)
+using Vars = std::vector<std::string>;
+
+std::string con(const std::string& name, const std::string& args = "") {
+  return "(c " + quoted(name) + args + ")";
+}
+
+std::string tree(const MonoTypePtr& t, Vars* vars, std::vector<std::string>& bound) {
+  if (const auto* p = is<Prim>(t)) {
+    return con("prim " + p->name());
+  } else if (const auto* o = is<OpaquePtr>(t)) {
+    return con("opaque " + o->name());
+  } else if (const auto* v = is<TVar>(t)) {
+    for (size_t i = bound.size(); i > 0; --i) {
+      if (bound[i - 1] == v->name()) {
+        return con("bound " + std::to_string(bound.size() - i));
+      }
+    }
+    if (vars == nullptr) {
+      return con("free " + v->name());
+    }
+    size_t k = 0;
+    while (k < vars->size() && (*vars)[k] != v->name()) {
+      ++k;
+    }
+    if (k == vars->size()) {
+      vars->push_back(v->name());
+    }
+    return "(v " + std::to_string(k) + ")";
+  } else if (const auto* g = is<TGen>(t)) {
+    // (a parameter of a class, in a constraint the class states)
+    return "(v " + std::to_string(g->id()) + ")";
+  } else if (const auto* fa = is<FixedArray>(t)) {
+    return con("fixed array", " " + tree(fa->type(), vars, bound) + " " + tree(fa->length(), vars, bound));
+  } else if (const auto* a = is<Array>(t)) {
+    return con("array", " " + tree(a->type(), vars, bound));
+  } else if (const auto* vt = is<Variant>(t)) {
+    std::string ms;
+    for (const auto& m : vt->members()) {
+      ms += " " + con("constructor " + m.selector + " " + std::to_string(m.id), " " + tree(m.type, vars, bound));
+    }
+    return con("variant", ms);
+  } else if (const auto* r = is<Record>(t)) {
+    std::string ms;
+    for (const auto& m : r->members()) {
+      ms += " " + con("field " + m.field, " " + tree(m.type, vars, bound));
+    }
+    return con("record", ms);
+  } else if (const auto* f = is<Func>(t)) {
+    return con("function", " " + tree(f->argument(), vars, bound) + " " + tree(f->result(), vars, bound));
+  } else if (const auto* e = is<Exists>(t)) {
+    bound.push_back(e->absTypeName());
+    std::string b = tree(e->absType(), vars, bound);
+    bound.pop_back();
+    return con("exists", " " + b);
+  } else if (const auto* m = is<Recursive>(t)) {
+    bound.push_back(m->recTypeName());
+    std::string b = tree(m->recType(), vars, bound);
+    bound.pop_back();
+    return con("recursive", " " + b);
+  } else if (const auto* s = is<TString>(t)) {
+    return con("string " + s->value());
+  } else if (const auto* l = is<TLong>(t)) {
+    return con("long " + std::to_string(l->value()));
+  } else if (const auto* ab = is<TAbs>(t)) {
+    for (const auto& n : ab->args()) {
+      bound.push_back(n);
+    }
+    std::string b = tree(ab->body(), vars, bound);
+    for (size_t i = 0; i < ab->args().size(); ++i) {
+      bound.pop_back();
+    }
+    return con("abstraction " + std::to_string(ab->args().size()), " " + b);
+  } else if (const auto* ap = is<TApp>(t)) {
+    std::string as = " " + tree(ap->fn(), vars, bound);
+    for (const auto& x : ap->args()) {
+      as += " " + tree(x, vars, bound);
+    }
+    return con("application", as);
+  } else {
+    return con("other " + show(t));
+  }
+}
+
+std::string trees(const MonoTypes& ts, Vars* vars) {
+  std::string r;
+  std::vector<std::string> bound;
+  for (const auto& t : ts) {
+    r += (r.empty() ? "" : " ") + tree(t, vars, bound);
+  }
+  return r;
+}
+
+struct Resolutions {
+  std::ofstream         out;
+  std::set<std::string> written;
+
+  // what was last written for each class, and what the class looked like then
+  struct ClassText {
+    std::weak_ptr<Unqualifier> cls;
+    size_t                     instances = 0;
+    size_t                     generators = 0;
+    const void*                lastInstance = nullptr;
+    std::string                text;
+    std::set<std::string>      needs; // the classes its generators and its own constraints name
+  };
+  std::map<const TClass*, ClassText> classes;
+};
+Resolutions& resolutions() {
+  static Resolutions r;
+  return r;
+}
+
+bool wasMade(const TCInstancePtr& i, size_t* by) {
+  if (i->generatedBy < 0) {
+    return false;
+  }
+  *by = static_cast<size_t>(i->generatedBy);
+  return true;
+}
+
+const TClass* classNamed(const TEnvPtr& tenv, const std::string& name, UnqualifierPtr* held) {
+  try {
+    *held = tenv->lookupUnqualifier(name);
+  } catch (std::exception&) {
+    return nullptr;
+  }
+  return dynamic_cast<const TClass*>(held->get());
+}
+
+// a constraint that a generator or a class states
+std::string need(const TEnvPtr& tenv, const ConstraintPtr& n, Vars* vars) {
+  UnqualifierPtr held;
+  if (classNamed(tenv, n->name(), &held) != nullptr) {
+    return "(need " + quoted(n->name()) + " " + trees(n->arguments(), vars) + ")";
+  }
+  return "(other " + quoted(n->name()) + ")";
+}
+
+// the instances declared for a class. Declaring an instance again for the same
+// types replaces the one before (the class looks its instances up by their
+// types), so of those only the last is listed
+TCInstances declared(const TClass* c) {
+  TCInstances           r;
+  std::set<std::string> seen;
+  for (auto i = c->instances().rbegin(); i != c->instances().rend(); ++i) {
+    size_t by = 0;
+    if (!wasMade(*i, &by) && seen.insert(trees((*i)->types(), nullptr)).second) {
+      r.push_back(*i);
+    }
+  }
+  return TCInstances(r.rbegin(), r.rend());
+}
+
+const Resolutions::ClassText& classText(const TEnvPtr& tenv, const TClass* c, const UnqualifierPtr& held) {
+  Resolutions::ClassText& ct = resolutions().classes[c];
+  const void* last = c->instances().empty() ? nullptr : c->instances().back().get();
+  if (ct.cls.lock() == held && ct.instances == c->instances().size() && ct.generators == c->instanceFns().size() && ct.lastInstance == last) {
+    return ct;
+  }
+  ct.cls          = held;
+  ct.instances    = c->instances().size();
+  ct.generators   = c->instanceFns().size();
+  ct.lastInstance = last;
+  ct.needs.clear();
+
+  std::ostringstream ss;
+  ss << "(class " << quoted(c->name()) << " " << c->typeVars() << " (reqs";
+  for (const auto& req : c->constraints()) {
+    ss << " " << need(tenv, req, nullptr);
+    ct.needs.insert(req->name());
+  }
+  ss << ")";
+  for (const auto& i : declared(c)) {
+    ss << " (inst " << trees(i->types(), nullptr) << ")";
+  }
+  for (const auto& f : c->instanceFns()) {
+    Vars        vars;
+    std::string pats = trees(f->itys, &vars);
+    std::string needs;
+    for (const auto& n : f->constraints()) {
+      needs += " " + need(tenv, n, &vars);
+      ct.needs.insert(n->name());
+    }
+    ss << " (gen " << vars.size() << " (" << pats << ")" << needs << ")";
+  }
+  ss << ")";
+  ct.text = ss.str();
+  return ct;
+}
+
+void writeLine(const std::string& line) {
+  if (resolutions().written.insert(line).second) {
+    resolutions().out << line << "\n";
+  }
+}
+
+void exportResolution(const TClass::Resolution& r) {
+  UnqualifierPtr held;
+  if (classNamed(r.tenv, r.cls->name(), &held) != r.cls) {
+    return; // (a class that its environment does not know by its name)
+  }
+
+  // the class, and the classes that can be reached from it
+  std::map<std::string, std::string> world;
+  std::vector<std::string>           todo;
+  todo.push_back(r.cls->name());
+  while (!todo.empty()) {
+    std::string name = todo.back();
+    todo.pop_back();
+    if (world.count(name) != 0) {
+      continue;
+    }
+    UnqualifierPtr h;
+    const TClass*  c = classNamed(r.tenv, name, &h);
+    if (c == nullptr) {
+      continue;
+    }
+    const Resolutions::ClassText& ct = classText(r.tenv, c, h);
+    world[name] = ct.text;
+    todo.insert(todo.end(), ct.needs.begin(), ct.needs.end());
+  }
+  std::string text;
+  for (const auto& c : world) {
+    text += " " + c.second;
+  }
+  std::string id = std::to_string(std::hash<std::string>()(text));
+  writeLine("(world " + id + text + ")");
+
+  std::string answer;
+  if (r.found.empty()) {
+    answer = "(none)";
+  } else if (r.found.size() > 1) {
+    answer = "(many " + std::to_string(r.found.size()) + ")";
+  } else {
+    size_t by = 0;
+    if (wasMade(r.found[0], &by)) {
+      answer = "(gen " + std::to_string(by) + ")";
+    } else {
+      size_t i = 0;
+      for (const auto& inst : declared(r.cls)) {
+        if (inst == r.found[0]) {
+          break;
+        }
+        ++i;
+      }
+      answer = "(inst " + std::to_string(i) + ")";
+    }
+  }
+  writeLine("(resolve " + id + " " + quoted(r.cls->name()) + " (" + trees(r.types, nullptr) + ") " + answer + ")");
+}
+
+struct WatchResolutions {
+  WatchResolutions() {
+    const char* path = std::getenv("HOBBES_LEAN_RESOLUTIONS");
+    if (path != nullptr && *path != '\0') {
+      resolutions().out.open(path, std::ios::out | std::ios::trunc);
+      if (!resolutions().out) {
+        std::cerr << path << ": cannot write\n";
+        std::exit(2);
+      }
+      TClass::observeResolutions(&exportResolution);
+    }
+  }
+};
+WatchResolutions watchResolutions;
+
+} // namespace

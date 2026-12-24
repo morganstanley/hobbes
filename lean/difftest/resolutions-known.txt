@@ -1,0 +1,5 @@
+# Classes that a test gives an instance whose members do not type, on purpose
+# (test/TypeInf.C). The compiler drops such an instance when it types the
+# members, so the class has no instance where its table says it has one, and
+# the check of how instances are chosen reads the table alone.
+WbKA
