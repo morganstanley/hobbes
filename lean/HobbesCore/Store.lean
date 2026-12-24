@@ -1,10 +1,16 @@
 /-
-The store: where arrays live while a program runs.
+The store: where arrays, records and variants live while a program runs.
 
-An array is a row of cells at an address. A cell holds a value once one has
-been written to it; a new array's cells start out unwritten. Arrays are the
-only thing in the model that can be written to, so they are the only thing
-kept here.
+Hobbes passes an array, a record and a variant around by reference. Each is
+an object at an address here, and a value of one of those types is the
+address. An array is a row of cells, and a record is a row of cells with a
+label for each. A cell holds a value once one has been written to it; a new
+array's cells start out unwritten. A variant is a constructor and its
+payload.
+
+A record or variant that is a member of another object is stored inside it in
+compiled code. Here it is an object of its own that the member's cell holds
+the address of, and that no other cell holds.
 -/
 import HobbesCore.Syntax
 
@@ -22,11 +28,42 @@ def setNth {α : Type} : List α → Nat → α → List α
   | _ :: xs, 0, a => a :: xs
   | x :: xs, n + 1, a => x :: setNth xs n a
 
-/-- The cells of one array: `none` is a cell nothing has been written to. -/
+/-- A row of cells: `none` is a cell nothing has been written to. -/
 abbrev Cells := List (Option Term)
 
-/-- The arrays allocated so far, by address. -/
-abbrev Store := List Cells
+/-- What is at one address of the store. -/
+inductive Obj where
+  /-- An array and its elements. -/
+  | array (cs : Cells)
+  /-- A record: the labels of its members, and a cell for each. -/
+  | record (ls : List String) (cs : Cells)
+  /-- A variant: its constructor and payload. -/
+  | variant (l : String) (v : Term)
+
+/-- The objects allocated so far, by address. -/
+abbrev Store := List Obj
+
+/-- The position of the first label `l` in a list of labels, if it is there. -/
+def idx? : List String → String → Option Nat
+  | [], _ => none
+  | l' :: ls, l => if l = l' then some 0 else (idx? ls l).map Nat.succ
+
+/-- An object with cell `k` replaced, if it has one. -/
+def Obj.setCell : Obj → Nat → Option Term → Obj
+  | .array cs, k, c => .array (setNth cs k c)
+  | .record ls cs, k, c => .record ls (setNth cs k c)
+  | .variant l v, _, _ => .variant l v
+
+/-- A store with cell `k` of the object at address `l` replaced. -/
+def setCell (μ : Store) (l k : Nat) (c : Option Term) : Store :=
+  match nth? μ l with
+  | some o => setNth μ l (o.setCell k c)
+  | none => μ
+
+/-- As many cells, none of them written. -/
+def blank : Cells → Cells
+  | [] => []
+  | _ :: cs => none :: blank cs
 
 theorem nth?_nil {α : Type} {n : Nat} {a : α} (h : nth? ([] : List α) n = some a) : False := by
   have h' : (none : Option α) = some a := h

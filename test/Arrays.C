@@ -464,6 +464,21 @@ TEST(Arrays, FixedArraysOfNoSize) {
   vc.compileFn<void()>("copyToSA(newPrim()::[:int|0:], [1,2,3], 0L)")();
 }
 
+// An array has a copy of each record it is made with, an element that is a
+// record is read as a reference to it, and a record written to an element is
+// written over the one that is there. Each array here has an element that is
+// not a constant, so that the array is made when the code runs.
+TEST(Arrays, AnElementThatIsARecordIsCopiedInAndReadByReference) {
+  EXPECT_EQ(c().compileFn<int()>("(\\n.let r = {f=n, g=2}; xs = [r, r] in do { r.f <- 5; return xs[0].f })(1)")(), 1);
+  EXPECT_EQ(c().compileFn<int()>("(\\n.let r = {f=n, g=2}; xs = [r, r] in do { xs[0].f <- 5; return xs[1].f })(1)")(), 1);
+  EXPECT_EQ(c().compileFn<int()>("(\\n.let xs = [{f=n,g=2},{f=3,g=4}]; e = xs[0] in do { e.f <- 5; return xs[0].f })(1)")(), 5);
+  EXPECT_EQ(c().compileFn<int()>("(\\n.let xs = [{f=n,g=2},{f=3,g=4}]; e = xs[0] in do { xs[0] <- {f=7,g=8}; return e.f })(1)")(), 7);
+  EXPECT_EQ(c().compileFn<int()>("(\\n.let xs = [{f=n,g=2},{f=3,g=4}]; e = xs[0] in do { xs[0] <- xs[1]; xs[1].f <- 9; return e.f })(1)")(), 3);
+
+  // an array in an array is not copied: the outer array has a reference to it
+  EXPECT_EQ(c().compileFn<int()>("(\\n.let xs = [[n]]; ys = [xs[0]] in do { xs[0][0] <- 5; return ys[0][0] })(1)")(), 5);
+}
+
 // An array written with only constants in it is made when the code is compiled,
 // and used to be a constant, in memory that can't be written to: a write to an
 // element was a fault where that memory is protected (#865). It is one array

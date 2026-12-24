@@ -395,3 +395,16 @@ TEST(Variants, BytesThatAConstructorDoesNotUseAreCleared) {
   EXPECT_EQ(unusedBytes("(if (x == 0) then |0=()| else |1=convert(x)|)::(()+long)",         16, {{0, 4}, {8, 16}}), size_t{0});
   EXPECT_EQ(unusedBytes("(if (x == 0) then |0=1L| else |1=x|)::(long+int)",                 16, {{0, 4}, {8, 12}}), size_t{0});
 }
+
+// A variant gets a copy of a record it is made with, a case sees the payload
+// by reference, and a variant made a member of a record is copied into it.
+TEST(Variants, APayloadThatIsARecordIsCopiedInAndSeenByReference) {
+  const std::string made = "v = (|s=r| :: |n:int, s:{f:int,g:int}|)";
+  const std::string read = "(match v with | |s=q| -> q.f | _ -> 0)";
+  const std::string write = "(match v with | |s=q| -> q.f <- 7 | _ -> ())";
+  EXPECT_EQ(c().compileFn<int()>("(\\n.let r = {f=n, g=2}; " + made + " in do { r.f <- 5; return " + read + " })(1)")(), 1);
+  EXPECT_EQ(c().compileFn<int()>("(\\n.let r = {f=n, g=2}; " + made + " in do { " + write + "; return " + read + " })(1)")(), 7);
+  EXPECT_EQ(c().compileFn<int()>("(\\n.let r = {f=n, g=2}; " + made + " in do { " + write + "; return r.f })(1)")(), 1);
+  EXPECT_EQ(c().compileFn<int()>("(\\n.let r = {f=n, g=2}; " + made + "; x = {a=v, b=1} in do { " + write + "; return (match x.a with | |s=q| -> q.f | _ -> 0) })(1)")(), 1);
+  EXPECT_EQ(c().compileFn<int()>("(\\n.let r = {f=n, g=2}; " + made + "; x = {a=v, b=1}; u = x.a in do { (match u with | |s=q| -> q.f <- 7 | _ -> ()); return (match x.a with | |s=q| -> q.f | _ -> 0) })(1)")(), 7);
+}

@@ -375,6 +375,16 @@ def Ty.field? : Ty → String → Option Ty
   | .rowCons l' t r, l => if l = l' then some t else r.field? l
   | _, _ => none
 
+/-- The labels of a row's members, in order. -/
+def Ty.labels : Ty → List String
+  | .rowCons l _ r => l :: r.labels
+  | _ => []
+
+/-- The types of a row's members, in order. -/
+def Ty.tys : Ty → List Ty
+  | .rowCons _ t r => t :: r.tys
+  | _ => []
+
 /-! ## Terms -/
 
 /--
@@ -417,8 +427,14 @@ inductive Term where
   | recNil
   /-- The record `r` extended at the front with member `l = e`. -/
   | recCons (l : String) (e r : Term)
+  /-- The arguments `r` of a call with the argument `l = e` in front. A
+  function of several arguments is a function of one record, and this makes
+  that record: unlike `recCons` it has `e` itself, and not a copy. -/
+  | argCons (l : String) (e r : Term)
   /-- `e.l`. -/
   | proj (e : Term) (l : String)
+  /-- `e.l <- v`: write `v` as member `l` of the record `e`. -/
+  | rset (e : Term) (l : String) (v : Term)
   /-- The variant value `|l=e|`. -/
   | inj (l : String) (e : Term)
   /--
@@ -441,8 +457,8 @@ inductive Term where
   /-- Write `v` as element `i` of the array `a`. `k` says whether `i` is
   compared with the length of `a` first. -/
   | aset (k : Bounds) (a i v : Term)
-  /-- The array at address `l` of the store. No program is written with one;
-  they appear as a program runs. -/
+  /-- The array, record or variant at address `l` of the store. No program is
+  written with one; they appear as a program runs. -/
   | loc (l : Nat)
   | roll (e : Term)
   | unroll (e : Term)
@@ -463,7 +479,9 @@ def Term.rename : Term → (Nat → Nat) → Term
   | .let_ e b, ξ => .let_ (e.rename ξ) (b.rename (upRen ξ))
   | .recNil, _ => .recNil
   | .recCons l e r, ξ => .recCons l (e.rename ξ) (r.rename ξ)
+  | .argCons l e r, ξ => .argCons l (e.rename ξ) (r.rename ξ)
   | .proj e l, ξ => .proj (e.rename ξ) l
+  | .rset e l v, ξ => .rset (e.rename ξ) l (v.rename ξ)
   | .inj l e, ξ => .inj l (e.rename ξ)
   | .vcase e l b r, ξ => .vcase (e.rename ξ) l (b.rename (upRen ξ)) (r.rename (upRen ξ))
   | .absurd e, ξ => .absurd (e.rename ξ)
@@ -497,7 +515,9 @@ def Term.subst : Term → (Nat → Term) → Term
   | .let_ e b, σ => .let_ (e.subst σ) (b.subst (upTm σ))
   | .recNil, _ => .recNil
   | .recCons l e r, σ => .recCons l (e.subst σ) (r.subst σ)
+  | .argCons l e r, σ => .argCons l (e.subst σ) (r.subst σ)
   | .proj e l, σ => .proj (e.subst σ) l
+  | .rset e l v, σ => .rset (e.subst σ) l (v.subst σ)
   | .inj l e, σ => .inj l (e.subst σ)
   | .vcase e l b r, σ => .vcase (e.subst σ) l (b.subst (upTm σ)) (r.subst (upTm σ))
   | .absurd e, σ => .absurd (e.subst σ)

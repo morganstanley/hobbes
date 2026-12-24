@@ -44,28 +44,47 @@ example : HasType [] [] (.aidx .checked .arrNil (.lit (.long 0))) (.prim .unit) 
   .aidx .arrNil .lit
 
 /-- The empty array is made first: it is the array at the store's next address. -/
-example : Step [] .arrNil [[]] (.loc 0) :=
+example : Step [] .arrNil [.array []] (.loc 0) :=
   .mkNil
 
 /-- Reading it then is one of the failures that `progress` allows for: Hobbes
 stops with an error. -/
-example : Fault .error [[]] (.aidx .checked (.loc 0) (.lit (.long 0))) :=
+example : Fault .error [.array []] (.aidx .checked (.loc 0) (.lit (.long 0))) :=
   .readIndex (k := .checked) (cs := []) rfl (.inr (Nat.le_refl 0))
 
 /-- With the comparison left out, it reads memory that is not the array's. -/
-example : Fault .outOfBounds [[]] (.aidx .unchecked (.loc 0) (.lit (.long 0))) :=
+example : Fault .outOfBounds [.array []] (.aidx .unchecked (.loc 0) (.lit (.long 0))) :=
   .readIndex (k := .unchecked) (cs := []) rfl (.inr (Nat.le_refl 0))
 
 /-- So is reading an element of a new array before anything is written to it. -/
-example : Fault .unwritten [[none]] (.aidx .checked (.loc 0) (.lit (.long 0))) :=
+example : Fault .unwritten [.array [none]] (.aidx .checked (.loc 0) (.lit (.long 0))) :=
   .readUnwritten (cs := [none]) rfl (by decide) rfl
 
 /-- A write is seen through every reference to the array. -/
 example :
-    Step [[none]] (.aset .checked (.loc 0) (.lit (.long 0)) (.lit (.int 7)))
-      [[some (.lit (.int 7))]]
+    Step [.array [none]] (.aset .checked (.loc 0) (.lit (.long 0)) (.lit (.int 7)))
+      [.array [some (.lit (.int 7))]]
       (.lit .unit) :=
-  .write (cs := [none]) .lit rfl (by decide) (by decide)
+  .write (cs := [none]) (d := none) .lit rfl (by decide) rfl (.shared .lit .nil)
+
+/-- A record is made in the store, and a value of record type is its address. -/
+example : Step [] .recNil [.record [] []] (.loc 0) :=
+  .mkRecNil
+
+/-- A write to a member is seen through every reference to the record. -/
+example :
+    Step [.record ["x"] [some (.lit (.int 1))]] (.rset (.loc 0) "x" (.lit (.int 7)))
+      [.record ["x"] [some (.lit (.int 7))]]
+      (.lit .unit) :=
+  .projWrite (k := 0) (cs := [some (.lit (.int 1))]) .lit rfl rfl rfl (.shared .lit .nil)
+
+/-- A record that is made a member of another is copied: the new record's
+member is at address `2`, not `0`. -/
+example :
+    Step [.record [] [], .record [] []] (.recCons "a" (.loc 0) (.loc 1))
+      [.record [] [], .record [] [], .record [] [], .record ["a"] [some (.loc 2)]]
+      (.loc 3) :=
+  .mkRecCons (cs := []) .loc rfl (.recNew (cs := []) rfl .nil .nil)
 
 /-- The length of an array is a `long`, whatever its elements are. -/
 example : HasType [] [] (.alen (.arrCons (.lit (.int 7)) .arrNil)) (.prim .long) :=

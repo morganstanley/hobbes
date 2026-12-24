@@ -1,6 +1,7 @@
 /-
 How terms of the core calculus evaluate: call-by-value, left to right, one
-step at a time, against a store that holds the arrays made so far.
+step at a time, against a store that holds the arrays, records and variants
+made so far.
 
 Hobbes compiles to native code and has no interpreter to copy these rules
 from. They state what the generated code is meant to compute.
@@ -9,17 +10,81 @@ import HobbesCore.Store
 
 namespace HobbesCore
 
-/-- Fully evaluated terms. An array is its address in the store. -/
+/--
+Fully evaluated terms. An array, a record or a variant is its address in the
+store.
+-/
 inductive Value : Term → Prop
   | lit {c : Const} : Value (.lit c)
   | lam {b : Term} : Value (.lam b)
   | fixfn {b : Term} : Value (.fixfn b)
-  | recNil : Value .recNil
-  | recCons {l : String} {e r : Term} : Value e → Value r → Value (.recCons l e r)
-  | inj {l : String} {e : Term} : Value e → Value (.inj l e)
   | loc {l : Nat} : Value (.loc l)
   | roll {e : Term} : Value e → Value (.roll e)
   | pack {e : Term} : Value e → Value (.pack e)
+
+/--
+The values that are stored as they are: a constant, or a reference that the
+object it is stored in shares with whoever else holds it. A function, an
+array, and a value of recursive or existential type are those.
+-/
+inductive Shared (μ : Store) : Term → Prop
+  | lit {c : Const} : Shared μ (.lit c)
+  | lam {b : Term} : Shared μ (.lam b)
+  | fixfn {b : Term} : Shared μ (.fixfn b)
+  | roll {e : Term} : Shared μ (.roll e)
+  | pack {e : Term} : Shared μ (.pack e)
+  | arr {l : Nat} {cs : Cells} : nth? μ l = some (.array cs) → Shared μ (.loc l)
+
+/--
+`CopyAll μ ds ss μ' rs`: storing the values `ss` in cells that now hold `ds`
+leaves the store `μ'` and the cells holding `rs`.
+
+A record or a variant is stored in an object by value: the cell gets a copy
+that is the cell's own, and members that are records or variants are copied
+the same way. Where the cell already holds a record, the copy is written over
+that record, member by member, so a reference to it taken earlier sees what
+was stored. The same goes for a variant with the constructor the cell's
+variant has; one with another constructor gets a new object. Anything else is
+stored as it is.
+-/
+inductive CopyAll : Store → Cells → Cells → Store → Cells → Prop
+  | nil {μ : Store} : CopyAll μ [] [] μ []
+  /-- Nothing was written to the source cell: nothing is in the copy. -/
+  | unwritten {μ μ' : Store} {d : Option Term} {ds ss rs : Cells} :
+      CopyAll μ ds ss μ' rs → CopyAll μ (d :: ds) (none :: ss) μ' (none :: rs)
+  | shared {μ μ' : Store} {d : Option Term} {v : Term} {ds ss rs : Cells} :
+      Shared μ v → CopyAll μ ds ss μ' rs →
+      CopyAll μ (d :: ds) (some v :: ss) μ' (some v :: rs)
+  /-- A record stored in an unwritten cell is copied to a new record. -/
+  | recNew {μ μ1 μ' : Store} {s : Nat} {ls : List String} {cs cs1 ds ss rs : Cells} :
+      nth? μ s = some (.record ls cs) → CopyAll μ (blank cs) cs μ1 cs1 →
+      CopyAll (μ1 ++ [.record ls cs1]) ds ss μ' rs →
+      CopyAll μ (none :: ds) (some (.loc s) :: ss) μ' (some (.loc μ1.length) :: rs)
+  /-- A record stored in a cell that holds one is copied over it. -/
+  | recInto {μ μ1 μ' : Store} {s c : Nat} {ls ls0 : List String} {cs cs0 cs1 ds ss rs : Cells} :
+      nth? μ s = some (.record ls cs) → nth? μ c = some (.record ls0 cs0) →
+      CopyAll μ cs0 cs μ1 cs1 →
+      CopyAll (setNth μ1 c (.record ls cs1)) ds ss μ' rs →
+      CopyAll μ (some (.loc c) :: ds) (some (.loc s) :: ss) μ' (some (.loc c) :: rs)
+  /-- A variant stored in an unwritten cell is copied to a new variant. -/
+  | varNew {μ μ1 μ' : Store} {s : Nat} {l : String} {v v1 : Term} {ds ss rs : Cells} :
+      nth? μ s = some (.variant l v) → CopyAll μ [none] [some v] μ1 [some v1] →
+      CopyAll (μ1 ++ [.variant l v1]) ds ss μ' rs →
+      CopyAll μ (none :: ds) (some (.loc s) :: ss) μ' (some (.loc μ1.length) :: rs)
+  /-- A variant stored in a cell that holds one with the same constructor is
+  copied over it. -/
+  | varInto {μ μ1 μ' : Store} {s c : Nat} {l : String} {v v0 v1 : Term} {ds ss rs : Cells} :
+      nth? μ s = some (.variant l v) → nth? μ c = some (.variant l v0) →
+      CopyAll μ [some v0] [some v] μ1 [some v1] →
+      CopyAll (setNth μ1 c (.variant l v1)) ds ss μ' rs →
+      CopyAll μ (some (.loc c) :: ds) (some (.loc s) :: ss) μ' (some (.loc c) :: rs)
+  /-- A variant stored in a cell that holds one with another constructor is
+  copied to a new variant. -/
+  | varOver {μ μ1 μ' : Store} {s c : Nat} {l l0 : String} {v v0 v1 : Term} {ds ss rs : Cells} :
+      nth? μ s = some (.variant l v) → nth? μ c = some (.variant l0 v0) → l0 ≠ l →
+      CopyAll μ [none] [some v] μ1 [some v1] →
+      CopyAll (μ1 ++ [.variant l v1]) ds ss μ' rs →
+      CopyAll μ (some (.loc c) :: ds) (some (.loc s) :: ss) μ' (some (.loc μ1.length) :: rs)
 
 /--
 `Step μ e μ' e'`: with the store `μ`, `e` evaluates to `e'` in one step, and
@@ -37,36 +102,68 @@ inductive Step : Store → Term → Store → Term → Prop
   | betaFix {μ : Store} {b v : Term} :
       Value v → Step μ (.app (.fixfn b) v) μ (b.subst (instTm2 v (.fixfn b)))
   | letV {μ : Store} {v b : Term} : Value v → Step μ (.let_ v b) μ (b.subst0 v)
-  | projHere {μ : Store} {l : String} {v r : Term} :
-      Value v → Value r → Step μ (.proj (.recCons l v r) l) μ v
-  | projThere {μ : Store} {l l' : String} {v r : Term} :
-      l ≠ l' → Value v → Value r → Step μ (.proj (.recCons l' v r) l) μ (.proj r l)
-  | caseHere {μ : Store} {l : String} {v b r : Term} :
-      Value v → Step μ (.vcase (.inj l v) l b r) μ (b.subst0 v)
-  | caseThere {μ : Store} {l l' : String} {v b r : Term} :
-      l' ≠ l → Value v → Step μ (.vcase (.inj l' v) l b r) μ (r.subst0 (.inj l' v))
+  /-- The empty record is a new record with no members. -/
+  | mkRecNil {μ : Store} : Step μ .recNil (μ ++ [.record [] []]) (.loc μ.length)
+  /-- Putting a member in front of a record makes a new record, with a copy
+  of the member and of each member the record had. -/
+  | mkRecCons {μ μ' : Store} {l : String} {r : Nat} {ls : List String} {cs cs' : Cells}
+      {v : Term} :
+      Value v → nth? μ r = some (.record ls cs) →
+      CopyAll μ (none :: blank cs) (some v :: cs) μ' cs' →
+      Step μ (.recCons l v (.loc r)) (μ' ++ [.record (l :: ls) cs']) (.loc μ'.length)
+  /-- An argument is passed as it is: a record or a variant by reference. -/
+  | mkArgCons {μ : Store} {l : String} {r : Nat} {ls : List String} {cs : Cells} {v : Term} :
+      Value v → nth? μ r = some (.record ls cs) →
+      Step μ (.argCons l v (.loc r)) (μ ++ [.record (l :: ls) (some v :: cs)]) (.loc μ.length)
+  /-- A member that is a record or a variant is read as a reference to it:
+  writing through what was read changes the member. -/
+  | projRead {μ : Store} {l : String} {r k : Nat} {ls : List String} {cs : Cells} {v : Term} :
+      nth? μ r = some (.record ls cs) → idx? ls l = some k → nth? cs k = some (some v) →
+      Step μ (.proj (.loc r) l) μ v
+  /-- Writing a member changes the store, and every reference to the record
+  sees it. -/
+  | projWrite {μ μ' : Store} {l : String} {r k : Nat} {ls : List String} {cs : Cells}
+      {d c : Option Term} {v : Term} :
+      Value v → nth? μ r = some (.record ls cs) → idx? ls l = some k → nth? cs k = some d →
+      CopyAll μ [d] [some v] μ' [c] →
+      Step μ (.rset (.loc r) l v) (setCell μ' r k c) (.lit .unit)
+  /-- A variant value is a new variant, with a copy of its payload. -/
+  | mkInj {μ μ' : Store} {l : String} {v v' : Term} :
+      Value v → CopyAll μ [none] [some v] μ' [some v'] →
+      Step μ (.inj l v) (μ' ++ [.variant l v']) (.loc μ'.length)
+  /-- A payload that is a record or a variant is seen as a reference to it. -/
+  | caseHere {μ : Store} {l : String} {p : Nat} {v b r : Term} :
+      nth? μ p = some (.variant l v) → Step μ (.vcase (.loc p) l b r) μ (b.subst0 v)
+  | caseThere {μ : Store} {l l' : String} {p : Nat} {v b r : Term} :
+      nth? μ p = some (.variant l' v) → l' ≠ l →
+      Step μ (.vcase (.loc p) l b r) μ (r.subst0 (.loc p))
   /-- The empty array is a new array with no cells. -/
-  | mkNil {μ : Store} : Step μ .arrNil (μ ++ [[]]) (.loc μ.length)
-  /-- Putting an element in front of an array makes a new array. -/
-  | mkCons {μ : Store} {l : Nat} {cs : Cells} {v : Term} :
-      Value v → nth? μ l = some cs →
-      Step μ (.arrCons v (.loc l)) (μ ++ [some v :: cs]) (.loc μ.length)
+  | mkNil {μ : Store} : Step μ .arrNil (μ ++ [.array []]) (.loc μ.length)
+  /-- Putting an element in front of an array makes a new array, with a copy
+  of the element and of each element the array had. -/
+  | mkCons {μ μ' : Store} {l : Nat} {cs cs' : Cells} {v : Term} :
+      Value v → nth? μ l = some (.array cs) →
+      CopyAll μ (none :: blank cs) (some v :: cs) μ' cs' →
+      Step μ (.arrCons v (.loc l)) (μ' ++ [.array cs']) (.loc μ'.length)
   /-- A new array of `n` elements has `n` cells, none of them written. -/
   | newArray {μ : Store} {n : Int64} :
       0 ≤ n.toInt →
-      Step μ (.anew (.lit (.long n))) (μ ++ [List.replicate n.toInt.toNat none]) (.loc μ.length)
-  /-- Reading a cell that has been written gives what was written. -/
+      Step μ (.anew (.lit (.long n))) (μ ++ [.array (List.replicate n.toInt.toNat none)])
+        (.loc μ.length)
+  /-- Reading a cell that has been written gives what was written. An element
+  that is a record or a variant is read as a reference to it. -/
   | read {μ : Store} {k : Bounds} {l : Nat} {cs : Cells} {n : Int64} {v : Term} :
-      nth? μ l = some cs → 0 ≤ n.toInt → nth? cs n.toInt.toNat = some (some v) →
+      nth? μ l = some (.array cs) → 0 ≤ n.toInt → nth? cs n.toInt.toNat = some (some v) →
       Step μ (.aidx k (.loc l) (.lit (.long n))) μ v
   | length {μ : Store} {l : Nat} {cs : Cells} :
-      nth? μ l = some cs →
+      nth? μ l = some (.array cs) →
       Step μ (.alen (.loc l)) μ (.lit (.long (Int64.ofNat cs.length)))
   /-- Writing a cell changes the store, and every reference to the array sees it. -/
-  | write {μ : Store} {k : Bounds} {l : Nat} {cs : Cells} {n : Int64} {v : Term} :
-      Value v → nth? μ l = some cs → 0 ≤ n.toInt → n.toInt.toNat < cs.length →
-      Step μ (.aset k (.loc l) (.lit (.long n)) v)
-        (setNth μ l (setNth cs n.toInt.toNat (some v))) (.lit .unit)
+  | write {μ μ' : Store} {k : Bounds} {l : Nat} {cs : Cells} {n : Int64} {d c : Option Term}
+      {v : Term} :
+      Value v → nth? μ l = some (.array cs) → 0 ≤ n.toInt → nth? cs n.toInt.toNat = some d →
+      CopyAll μ [d] [some v] μ' [c] →
+      Step μ (.aset k (.loc l) (.lit (.long n)) v) (setCell μ' l n.toInt.toNat c) (.lit .unit)
   | unrollRoll {μ : Store} {v : Term} : Value v → Step μ (.unroll (.roll v)) μ v
   | unpackPack {μ : Store} {v b : Term} : Value v → Step μ (.unpack (.pack v) b) μ (b.subst0 v)
   -- evaluation inside a term
@@ -82,7 +179,15 @@ inductive Step : Store → Term → Store → Term → Prop
       Step μ e μ' e' → Step μ (.recCons l e r) μ' (.recCons l e' r)
   | recConsR {μ μ' : Store} {l : String} {e r r' : Term} :
       Value e → Step μ r μ' r' → Step μ (.recCons l e r) μ' (.recCons l e r')
+  | argConsL {μ μ' : Store} {l : String} {e e' r : Term} :
+      Step μ e μ' e' → Step μ (.argCons l e r) μ' (.argCons l e' r)
+  | argConsR {μ μ' : Store} {l : String} {e r r' : Term} :
+      Value e → Step μ r μ' r' → Step μ (.argCons l e r) μ' (.argCons l e r')
   | proj {μ μ' : Store} {e e' : Term} {l : String} : Step μ e μ' e' → Step μ (.proj e l) μ' (.proj e' l)
+  | rsetE {μ μ' : Store} {e e' : Term} {l : String} {v : Term} :
+      Step μ e μ' e' → Step μ (.rset e l v) μ' (.rset e' l v)
+  | rsetV {μ μ' : Store} {e : Term} {l : String} {v v' : Term} :
+      Value e → Step μ v μ' v' → Step μ (.rset e l v) μ' (.rset e l v')
   | inj {μ μ' : Store} {l : String} {e e' : Term} : Step μ e μ' e' → Step μ (.inj l e) μ' (.inj l e')
   | vcase {μ μ' : Store} {e e' : Term} {l : String} {b r : Term} :
       Step μ e μ' e' → Step μ (.vcase e l b r) μ' (.vcase e' l b r)
@@ -150,18 +255,23 @@ stops with an error. The fourth is an operator that is undefined at its
 arguments: an integer division or remainder by zero or of the least number by
 -1, and a shift by a distance outside its type. Hobbes checks for none of
 those; what the compiled code does there is up to the machine. The first
-five rules are those; the rest find one at the position that evaluates next.
+six rules are those (a record's member can be unwritten as an array's
+element can, though no term here makes such a record); the rest find one at
+the position that evaluates next.
 -/
 inductive Fault : FaultKind → Store → Term → Prop
   | readIndex {μ : Store} {k : Bounds} {l : Nat} {cs : Cells} {n : Int64} :
-      nth? μ l = some cs → n.toInt < 0 ∨ cs.length ≤ n.toInt.toNat →
+      nth? μ l = some (.array cs) → n.toInt < 0 ∨ cs.length ≤ n.toInt.toNat →
       Fault k.fault μ (.aidx k (.loc l) (.lit (.long n)))
   | readUnwritten {μ : Store} {k : Bounds} {l : Nat} {cs : Cells} {n : Int64} :
-      nth? μ l = some cs → 0 ≤ n.toInt → nth? cs n.toInt.toNat = some none →
+      nth? μ l = some (.array cs) → 0 ≤ n.toInt → nth? cs n.toInt.toNat = some none →
       Fault .unwritten μ (.aidx k (.loc l) (.lit (.long n)))
   | writeIndex {μ : Store} {k : Bounds} {l : Nat} {cs : Cells} {n : Int64} {v : Term} :
-      Value v → nth? μ l = some cs → n.toInt < 0 ∨ cs.length ≤ n.toInt.toNat →
+      Value v → nth? μ l = some (.array cs) → n.toInt < 0 ∨ cs.length ≤ n.toInt.toNat →
       Fault k.fault μ (.aset k (.loc l) (.lit (.long n)) v)
+  | projUnwritten {μ : Store} {l : String} {r k : Nat} {ls : List String} {cs : Cells} :
+      nth? μ r = some (.record ls cs) → idx? ls l = some k → nth? cs k = some none →
+      Fault .unwritten μ (.proj (.loc r) l)
   | newNegative {μ : Store} {n : Int64} :
       n.toInt < 0 → Fault .error μ (.anew (.lit (.long n)))
   | op2Undefined {μ : Store} {o : Op2} {c1 c2 : Const} :
@@ -176,7 +286,14 @@ inductive Fault : FaultKind → Store → Term → Prop
   | recConsL {q : FaultKind} {μ : Store} {l : String} {e r : Term} : Fault q μ e → Fault q μ (.recCons l e r)
   | recConsR {q : FaultKind} {μ : Store} {l : String} {e r : Term} :
       Value e → Fault q μ r → Fault q μ (.recCons l e r)
+  | argConsL {q : FaultKind} {μ : Store} {l : String} {e r : Term} : Fault q μ e → Fault q μ (.argCons l e r)
+  | argConsR {q : FaultKind} {μ : Store} {l : String} {e r : Term} :
+      Value e → Fault q μ r → Fault q μ (.argCons l e r)
   | proj {q : FaultKind} {μ : Store} {e : Term} {l : String} : Fault q μ e → Fault q μ (.proj e l)
+  | rsetE {q : FaultKind} {μ : Store} {e : Term} {l : String} {v : Term} :
+      Fault q μ e → Fault q μ (.rset e l v)
+  | rsetV {q : FaultKind} {μ : Store} {e : Term} {l : String} {v : Term} :
+      Value e → Fault q μ v → Fault q μ (.rset e l v)
   | inj {q : FaultKind} {μ : Store} {l : String} {e : Term} : Fault q μ e → Fault q μ (.inj l e)
   | vcase {q : FaultKind} {μ : Store} {e : Term} {l : String} {b r : Term} :
       Fault q μ e → Fault q μ (.vcase e l b r)
