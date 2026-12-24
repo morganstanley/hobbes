@@ -2228,6 +2228,126 @@ TEST(Hog, AFileWhoseSeriesHaveOtherTypesIsNotGoneOnWith) {
   EXPECT_EQ(logFilesIn(dir2), size_t{2});
 }
 
+TEST(Hog, AStatementOfLargeValuesGetsShortBatches) {
+  // a series takes the space for a batch of values when it's made: 10000 of
+  // them, whatever their size, so that declaring a statement was enough to have
+  // up to 2GB allocated for it
+  using namespace hobbes;
+  TempDir tmpDir("/tmp/hobbes-hog-batch-XXXXXX");
+  auto bytes = [](long n) { return MonoTypePtr(FixedArray::make(primty("byte"), MonoTypePtr(TLong::make(n)))); };
+  auto logFileIn = [](const std::string& dir) {
+    for (const auto& e : std::filesystem::recursive_directory_iterator(dir)) {
+      if (e.path().extension() == ".log") { return e.path().string(); }
+    }
+    throw std::runtime_error("no log file in " + dir);
+  };
+  auto countIn = [](const std::string& file, const std::string& series) {
+    cc c;
+    c.define("f", "inputFile :: (LoadFile \"" + file + "\" w) => w");
+    return static_cast<size_t>(c.compileFn<long()>("size(f." + series + "[:0])")());
+  };
+  auto logTo = [](const hog::ProcessTxnF& store, size_t valueSize, size_t count) {
+    for (size_t i = 0; i < count; ++i) {
+      std::vector<uint8_t> txn;
+      appendValue(&txn, uint32_t{0});
+      txn.resize(txn.size() + valueSize, static_cast<uint8_t>(i));
+      storage::Transaction t(txn.data(), txn.size());
+      store(t);
+    }
+  };
+
+  // values of 100KB: 10 to a batch, and a file of a few MB at most where it was 1GB
+  {
+    const std::string dir = tmpDir.str() + "/large";
+    auto sessions = newSessionGroup(false);
+    auto store = openSession(sessions, dir + "/", {statementOf("big", 0, bytes(100000))});
+    const std::string file = logFileIn(dir);
+    EXPECT_TRUE(std::filesystem::file_size(file) < 8 * 1024 * 1024);
+
+    // (and more of them than a batch has room for are stored)
+    logTo(store, 100000, 25);
+    sessions.reset();
+    EXPECT_EQ(countIn(file, "big"), size_t{25});
+    EXPECT_EQ(countIn(file, "log"), size_t{25});
+  }
+
+  // a value that is more than a batch may be is refused, before a file is made for it
+  {
+    const std::string dir = tmpDir.str() + "/huge";
+    std::filesystem::create_directory(dir);
+    auto sessions = newSessionGroup(false);
+    EXPECT_EXCEPTION_MSG(openSession(sessions, dir + "/", {statementOf("huge", 0, bytes(2 * 1024 * 1024))}), std::runtime_error, "at most");
+    EXPECT_EQ(logFilesIn(dir), size_t{0});
+  }
+
+  // values of more than half of what a batch may take get a batch each
+  {
+    const std::string dir = tmpDir.str() + "/each";
+    auto sessions = newSessionGroup(false);
+    auto store = openSession(sessions, dir + "/", {statementOf("big", 0, bytes(600000))});
+    const std::string file = logFileIn(dir);
+    logTo(store, 600000, 3);
+    sessions.reset();
+    EXPECT_EQ(countIn(file, "big"), size_t{3});
+    fregion::reader f(file);
+    EXPECT_EQ(fregion::inferBatchSize(f.fileData()->bindings.find("big")->second.type), size_t{1});
+  }
+
+  // values of no size are stored as they were too
+  {
+    const std::string dir = tmpDir.str() + "/none";
+    auto sessions = newSessionGroup(false);
+    openSession(sessions, dir + "/", {statementOf("u", 0, primty("unit"))});
+    sessions.reset();
+    fregion::reader f(logFileIn(dir));
+    EXPECT_EQ(fregion::inferBatchSize(f.fileData()->bindings.find("u")->second.type), size_t{10000});
+  }
+
+  // small values are stored as they were, 10000 to a batch
+  {
+    const std::string dir = tmpDir.str() + "/small";
+    auto sessions = newSessionGroup(false);
+    openSession(sessions, dir + "/", {statementOf("x", 0, primty("int"))});
+    sessions.reset();
+    fregion::reader f(logFileIn(dir));
+    EXPECT_EQ(fregion::inferBatchSize(f.fileData()->bindings.find("x")->second.type), size_t{10000});
+  }
+
+  // a file from before batches were bounded has series of 10000 values of any
+  // size, and a consolidating session still goes on with it
+  {
+    const std::string dir = tmpDir.str() + "/old";
+    std::filesystem::create_directory(dir);
+    const std::string file = dir + "/-0.log";
+    const MonoTypePtr t = bytes(200);
+    {
+      cc c;
+      writer w(file);
+      StoredSeries big(&c, &w, "big", t, 10000);
+      StoredSeries log(&c, &w, "log", Variant::make({Variant::Member("big", fileRefTy(big.storageType()), 0)}), 10000);
+    }
+    {
+      auto sessions = newSessionGroup(true);
+      auto store = openSession(sessions, dir + "/", {statementOf("big", 0, t)});
+      logTo(store, 200, 3);
+    }
+    EXPECT_EQ(logFilesIn(dir), size_t{1});
+    EXPECT_EQ(countIn(file, "big"), size_t{3});
+
+    // (and one made now has shorter batches, and is gone on with as well)
+    const std::string dir2 = tmpDir.str() + "/new";
+    for (size_t i = 0; i < 2; ++i) {
+      auto sessions = newSessionGroup(true);
+      auto store = openSession(sessions, dir2 + "/", {statementOf("big", 0, t)});
+      logTo(store, 200, 3);
+    }
+    EXPECT_EQ(logFilesIn(dir2), size_t{1});
+    EXPECT_EQ(countIn(logFileIn(dir2), "big"), size_t{6});
+    fregion::reader f(logFileIn(dir2));
+    EXPECT_EQ(fregion::inferBatchSize(f.fileData()->bindings.find("big")->second.type), size_t{5242});
+  }
+}
+
 TEST(Hog, AConsolidatedSessionCanBeJoinedWhileAnotherIsPrepared) {
   TempDir tmpDir("/tmp/hobbes-hog-join-XXXXXX");
   const std::string dir = tmpDir.str() + "/";

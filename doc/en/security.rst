@@ -1158,6 +1158,24 @@ interchange format for data from arbitrary sources.
   register one, and a segment that its producer makes shorter while it is
   being read, or one read when shared memory is full, still ends ``hog``
   with a bus error.
+* ``hog`` makes room in a log file for a batch of each statement's values
+  when a session opens, before any are logged. With raw storage (the default)
+  that is 10000 values, or as many as take 1MB if that is fewer, and a
+  statement whose values are stored in more than 1MB each is refused. (It was
+  10000 of any size, up to 2GB for each statement of a session that logged
+  nothing.) Compressed storage (``-z``) doesn't make room by the size of a
+  value, and is as it was. The length of a batch is part of the type that a
+  series has in its file, so files made now have series of other lengths for
+  values of more than 104 bytes. Readers take the length from the file, and
+  with ``-c`` a file that an earlier ``hog`` made is gone on with as it is,
+  batches of 10000 included. An earlier ``hog`` can't go on with a file made
+  now that has such a series, though: with ``-c`` it matches the file and then
+  ends each session that would use it, so don't run one on the same directory,
+  and move such files away before going back to one. The number of statements
+  that a session declares isn't limited, except by the time that preparing
+  them may take, so a session can still have about 1MB allocated for each
+  statement that it declares; and what a producer logs isn't limited either:
+  ``hog`` has no quota for a producer or a group.
 * With ``-c``, a session goes on with a log file that an earlier session with
   the same statements made, if there is one. Only a file that ``hog`` named
   for the session's path is taken (``<path>-<number>.log``, with the name of
