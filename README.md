@@ -1182,6 +1182,8 @@ match "foobar" with
 
 will evaluate to `"oo"` because it matches the second regular expression, which binds to the variable `os` the sub-sequence of the input matching `o*`.
 
+A regular expression has to match the whole array, and a group binds what it would for a matcher that backtracks: each `*`, `+` or `?` takes as much as it can and still leave a match (the earlier ones first), and the left side of a `|` is preferred to the right. So `'f(?<os>o*)obar'` binds `"o"` from `"foobar"`, and `'(?<a>x*)(?<b>x*)'` binds `"xxx"` and `""` from `"xxx"`. A group that the match did not go through (the other side of a `|`, say) is bound to the empty array, and a group inside a repetition to what its last turn matched. Two things differ from what other regex libraries do: a quantifier written right after a named group is part of what the group binds (`'(?<i>a)*b'` binds `"aaa"` from `"aaab"`; write `'((?<i>a))*b'` for the last `a`), and a repetition does not take a turn that matches nothing, so a group in one is left with its last turn that matched something.
+
 Finally, another way that match expressions generalize `switch` statements is that cases may contain a _guard expression_ which makes the final determination whether or not to follow a branch.  For example, this expression:
 
 ```
