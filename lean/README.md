@@ -115,7 +115,7 @@ Each typing rule is the declarative reading of one case of `expTypeInfF` in
 | `op1`, `op2` | `iadd(a, b)`, `not(a)` | `with(App*)` on a built-in from `eval/func.C` |
 | `var` | `x` | `with(Var*)` |
 | `lam` | `\x.b` | `with(Fn*)` |
-| `fixfn` | `letrec f = \x.b` | `with(LetRec*)` |
+| `fixfn` | `letrec f = \x.b`, and `letrec f = ...; g = ...` where they do not refer to each other in a circle | `with(LetRec*)` |
 | `app` | `f(a)` | `with(App*)` |
 | `let_` | `let x = e in b` | `with(Let*)` |
 | `recNil`, `recCons` | `{l = e, ...}` | `with(MkRecord*)` |
@@ -188,18 +188,18 @@ Today the tests compile 2,972 distinct expressions:
 
 | | Expressions |
 |---|---|
-| Agree on type and value | 287 |
+| Agree on type and value | 289 |
 | Agree on type; the result is not a primitive value to compare | 584 |
-| Agree on type; uses names its test binds, so there is nothing to run | 777 |
+| Agree on type; uses names its test binds, so there is nothing to run | 780 |
 | Differ | 0 |
-| Outside the model | 1,324 |
+| Outside the model | 1,319 |
 
-Of the 1,324 outside the model, 708 use a global the model has nothing for
-and 520 a type it does not have. Most of the 708 are `newPrim` (518) and
+Of the 1,319 outside the model, 716 use a global the model has nothing for
+and 520 a type it does not have. Most of the 716 are `newPrim` (518) and
 `newPrimZ` (50), which make a record or other value to be filled in by
 assignment; the model only assigns to array elements. The types are mostly
 ones a test binds from C++ (`<std.string>`, a storage file's type) and fixed
-length arrays. The rest use a `letrec` of several functions or
+length arrays. The rest
 assign to something other than an array element, and seven stop with an error
 when they are run, as they are meant to.
 
@@ -442,4 +442,7 @@ the arrays made on the way.
   either, and `bnot`.
 - **Fixed-length arrays**, opaque pointers, and type-level numbers, strings
   and functions.
-- **Mutually recursive `letrec`.** The model binds one function.
+- **Mutually recursive `letrec`.** The model binds one function. A `letrec`
+  of several functions is bound one function at a time when none refers to
+  another that refers back to it, which is how the pattern-match compiler
+  uses one; functions that do refer to each other are outside the model.
