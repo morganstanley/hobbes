@@ -692,6 +692,22 @@ TEST(Matching, determinizationStepsAreBounded) {
   EXPECT_TRUE(elapsed.count() < 20);
 }
 
+// The step budget is held to each time a step is charged, not only between
+// DFA states. This regex makes just two DFA states, and each of them costs
+// about 2.7M steps: 863 NFA states, the 26 char ranges that the single letters
+// split [a-z] into, and a successor closure of about 860 states for each of
+// the 260 optional terms that can take the next character. The first state
+// leaves the count under the budget of 4M and the second takes it to about
+// 5.4M. A check made only before each state never saw that total, so the
+// regex was accepted; now it is rejected partway through the second state.
+// No clock is needed to tell the two apart, and either outcome takes well
+// under a second.
+TEST(Matching, determinizationStepsAreBoundedWithinOneState) {
+  const std::string rx = "((a|b|c|d|e|f|g|h|i|j|k|l|m|n|o|p|q|r|s|t|u|v|w|x|y|z)?" + repeated("[a-z]?", 260) + ")*";
+  EXPECT_EXCEPTION_MSG(c().readExpr(matchRegex(rx)),
+                       std::exception, "determinization steps");
+}
+
 // eps* is kept as a set per NFA state, so a regex whose eps edges chain gives
 // every state a closure of the whole chain below it and the closures together
 // cost the square of the NFA's size. '+' expands the group it quantifies, so

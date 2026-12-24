@@ -889,9 +889,15 @@ void insert(stateset* o, const stateset& i) {
   o->insert(i.begin(), i.end());
 }
 
+// (defined with the budget itself, below)
+static void checkDisambiguationSteps(size_t steps);
+
 // find the set of NFA states we'd transition to from a char from within a set of states.
-// *steps counts every state carried into the union; disambiguate() bounds the
-// whole walk by that count.
+// *steps counts every state carried into the union, and the count is held to
+// the budget each time it grows: one DFA state can take most of the budget by
+// itself (its NFA states, times the char ranges they use, times the closures
+// of what they lead to), so a check made only between DFA states would let
+// the last one run as far past the budget as it liked.
 stateset nfaTransition(const NFA& nfa, const EpsClosure& ec, const stateset& ss, const CharRange& cr, size_t* steps) {
   stateset result;
   for (state s : ss) {
@@ -899,6 +905,7 @@ stateset nfaTransition(const NFA& nfa, const EpsClosure& ec, const stateset& ss,
       for (state t : *tss) {
         const stateset& cts = epsState(ec, t);
         *steps += cts.size();
+        checkDisambiguationSteps(*steps);
         insert(&result, cts);
       }
     }
