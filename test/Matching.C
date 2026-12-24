@@ -6,12 +6,15 @@
 #include <chrono>
 #include <ctime>
 #include <future>
+#include <initializer_list>
 #include <hobbes/hobbes.H>
 #include <hobbes/util/perf.H>
+#include <hobbes/util/rmap.H>
 #include <limits>
 #include <pthread.h>
 #include <set>
 #include <thread>
+#include <vector>
 
 // compile-time bounds are skipped in sanitized builds, where instrumentation
 // overhead swamps what those bounds measure
@@ -3698,4 +3701,178 @@ TEST(Matching, localVariablesPassedToStatesAreCharged) {
   // and both compilers still work
   EXPECT_EQ(compile(shadowed, 40, 20)(7, 3), 60);
   EXPECT_EQ(compile(plain, 40, 20)(7, 3), 60);
+}
+
+// Which strings a regex matches. Each regex below is compiled once and asked
+// about strings it should match and strings it should not; what comes back
+// names every string it got wrong, so a failure says which regex and string.
+//
+// (The strings are taken as a list of literals rather than as a vector of
+// std::string: built from a braced list in the caller and destroyed there,
+// such a vector has GCC 16 report -Wfree-nonheap-object from inside
+// std::vector's destructor once it has inlined both.)
+static std::string regexMismatches(const std::string &regex,
+                                   std::initializer_list<const char *> matching,
+                                   std::initializer_list<const char *> others) {
+  auto f = c().compileFn<bool(const std::string &)>(
+      "x", "match x with | '" + regex + "' -> true | _ -> false");
+
+  std::string bad;
+  for (const char *s : matching) {
+    if (!f(s)) {
+      bad += "'" + regex + "' should match \"" + std::string(s) + "\"; ";
+    }
+  }
+  for (const char *s : others) {
+    if (f(s)) {
+      bad += "'" + regex + "' should not match \"" + std::string(s) + "\"; ";
+    }
+  }
+  return bad;
+}
+
+// Character sets that partly overlap, reachable from one state: in
+// '[bc]*[ab]' a 'b' can be another turn of the loop or the last character.
+// Determinizing cuts the ranges of every NFA state in a set where any of them
+// has a boundary, and the cut of two partly overlapping ranges left their last
+// shared character on the range after it -- b-c against a-b came to a and
+// b-c, not a, b and c. b-c is not within a-b, so the transition for it left
+// out the state after '[ab]' and nothing ending in 'b' matched. Written as
+// alternations of single characters the ranges never partly overlap, which is
+// why '(b|c)*(a|b)' always worked.
+TEST(Matching, regexCharsetsThatPartlyOverlap) {
+  EXPECT_EQ(regexMismatches("[bc]*[ab]", {"a", "b", "bb", "cb", "bca", "ccbb"},
+                            {"", "c", "bc", "ab", "aa", "bd"}),
+            "");
+  EXPECT_EQ(regexMismatches("(b|c)*(a|b)", {"a", "b", "bb", "cb", "bca", "ccbb"},
+                            {"", "c", "bc", "ab", "aa", "bd"}),
+            "");
+  EXPECT_EQ(regexMismatches("[^a]*[ab]", {"a", "b", "bb", "xb", "xya", "bbb"},
+                            {"", "x", "ab", "aa", "bx"}),
+            "");
+  EXPECT_EQ(regexMismatches("[b-z]*[a-b]", {"a", "b", "bb", "zb", "bza", "bbb"},
+                            {"", "z", "ab", "aa", "bz"}),
+            "");
+
+  // the same overlap with the ranges the other way around, and with the
+  // shared part at either end or more than one character wide
+  EXPECT_EQ(regexMismatches("[ab]*[bc]", {"b", "c", "bb", "ab", "abc", "bbbb"},
+                            {"", "a", "ba", "cb", "cc"}),
+            "");
+  EXPECT_EQ(regexMismatches("[a-m]*[h-z]", {"h", "m", "z", "mm", "ahm", "hhhz"},
+                            {"", "a", "ha", "zm", "zz"}),
+            "");
+  EXPECT_EQ(regexMismatches("[h-z]*[a-m]", {"a", "h", "m", "mm", "zha", "hhhh"},
+                            {"", "z", "az", "aa", "mz"}),
+            "");
+  EXPECT_EQ(regexMismatches("[a-c]*[b-d]*[c-e]", {"c", "e", "cc", "abcde", "ccc", "ad"},
+                            {"", "a", "b", "ba", "ea", "dcb"}),
+            "");
+  EXPECT_EQ(regexMismatches("[0-5]*[3-9]+x?", {"3", "55", "0123456789", "33x", "5x"},
+                            {"", "0", "2", "x", "90", "3xx"}),
+            "");
+
+  // sets of several ranges each, overlapping at more than one place
+  EXPECT_EQ(regexMismatches("[^b]*[^a]", {"b", "c", "ab", "ac", "aaab", "ccc"},
+                            {"", "a", "ba", "bb", "aba"}),
+            "");
+  EXPECT_EQ(regexMismatches("[a-cx-z]*[b-y]", {"b", "y", "ab", "zy", "axm", "cc", "xx"},
+                            {"", "a", "z", "ma", "mm"}),
+            "");
+
+  // and across the rows of one match, which determinize together
+  auto f = c().compileFn<int(const std::string &)>(
+      "x", "match x with | '[bc]+' -> 1 | '[ab]+' -> 2 | '[a-d]+' -> 3 | _ -> 0");
+  EXPECT_EQ(f("bcb"), 1);
+  EXPECT_EQ(f("bb"), 1);
+  EXPECT_EQ(f("ab"), 2);
+  EXPECT_EQ(f("abc"), 3);
+  EXPECT_EQ(f("d"), 3);
+  EXPECT_EQ(f("e"), 0);
+  EXPECT_EQ(f(""), 0);
+}
+
+// the cut itself: every range that comes back is within or apart from each
+// range that went in, and together they cover the same keys
+TEST(Matching, regexCharRangesAreCutAtEveryBoundary) {
+  struct Ord {
+    static bool lt(int a, int b) { return a < b; }
+    static int pred(int x) { return x - 1; }
+    static int succ(int x) { return x + 1; }
+  };
+  using RM = range_map<int, int, Ord>;
+  using Ranges = RM::ranges;
+
+  auto cut = [](const Ranges &lhs, const Ranges &rhs) {
+    RM m;
+    for (const auto &r : lhs) {
+      m.insert(r, 0);
+    }
+    return m.disjointRanges(rhs);
+  };
+  auto R = [](int a, int b) { return RM::range(a, b); };
+
+  // partial overlap, each way around
+  EXPECT_TRUE(cut({R(2, 3)}, {R(1, 2)}) == Ranges({R(1, 1), R(2, 2), R(3, 3)}));
+  EXPECT_TRUE(cut({R(1, 2)}, {R(2, 3)}) == Ranges({R(1, 1), R(2, 2), R(3, 3)}));
+  EXPECT_TRUE(cut({R(1, 5)}, {R(3, 9)}) == Ranges({R(1, 2), R(3, 5), R(6, 9)}));
+  EXPECT_TRUE(cut({R(3, 9)}, {R(1, 5)}) == Ranges({R(1, 2), R(3, 5), R(6, 9)}));
+
+  // one range overlapping the ends of two
+  EXPECT_TRUE(cut({R(1, 4), R(6, 9)}, {R(3, 7)}) ==
+              Ranges({R(1, 2), R(3, 4), R(5, 5), R(6, 7), R(8, 9)}));
+  EXPECT_TRUE(cut({R(3, 7)}, {R(1, 4), R(6, 9)}) ==
+              Ranges({R(1, 2), R(3, 4), R(5, 5), R(6, 7), R(8, 9)}));
+
+  // the cases that were already right stay so
+  EXPECT_TRUE(cut({R(1, 9)}, {R(3, 5)}) == Ranges({R(1, 2), R(3, 5), R(6, 9)}));
+  EXPECT_TRUE(cut({R(1, 5)}, {R(1, 9)}) == Ranges({R(1, 5), R(6, 9)}));
+  EXPECT_TRUE(cut({R(1, 9)}, {R(5, 9)}) == Ranges({R(1, 4), R(5, 9)}));
+  EXPECT_TRUE(cut({R(1, 2)}, {R(4, 5)}) == Ranges({R(1, 2), R(4, 5)}));
+  EXPECT_TRUE(cut({R(1, 2)}, {R(1, 2)}) == Ranges({R(1, 2)}));
+}
+
+// A loop whose body can match nothing: the body's last state goes back to the
+// loop's by an eps edge and the loop's goes into the body by another, which
+// is a cycle of eps edges. The closure of a state on such a cycle used to be
+// whatever its successors had been given by the time it was combined, and the
+// one that led to it had been given nothing yet. So in '(a*)*' the inner
+// loop's state closed over the outer loop's but not over the accept state
+// after it, and no string with an 'a' in it matched.
+TEST(Matching, regexLoopsOverBodiesThatCanBeEmpty) {
+  EXPECT_EQ(regexMismatches("(a*)*", {"", "a", "aaa"}, {"b", "ab", "ba"}), "");
+  EXPECT_EQ(regexMismatches("(a*)+", {"", "a", "aaa"}, {"b", "ab", "ba"}), "");
+  EXPECT_EQ(regexMismatches("(a?)*", {"", "a", "aaa"}, {"b", "ab", "ba"}), "");
+  EXPECT_EQ(regexMismatches("(a*b*)*", {"", "a", "b", "abba", "bbaab"}, {"c", "abc", "cab"}), "");
+  EXPECT_EQ(regexMismatches("(a*|b)*c", {"c", "ac", "bc", "abbac"}, {"", "a", "ca", "abd"}), "");
+  EXPECT_EQ(regexMismatches("((a*)*)*b", {"b", "ab", "aaab"}, {"", "a", "ba", "bb"}), "");
+  EXPECT_EQ(regexMismatches("x(a*)*y", {"xy", "xay", "xaaay"}, {"", "x", "xa", "xby", "xyy"}), "");
+  EXPECT_EQ(regexMismatches("(a?b?c?)*", {"", "a", "cba", "abcabc", "ccc"}, {"d", "abd"}), "");
+  EXPECT_EQ(regexMismatches("(a*)*(b*)*", {"", "a", "b", "aabb"}, {"ba", "aba", "c"}), "");
+
+  // with captures in the loop
+  auto f = c().compileFn<long(const std::string &)>(
+      "x", "match x with | '(?<v>(a*)*)b' -> length(v) | _ -> -1L");
+  EXPECT_EQ(f("aaab"), 3L);
+  EXPECT_EQ(f("b"), 0L);
+  EXPECT_EQ(f("aaa"), -1L);
+
+  // a loop over a group that ends in a loop, whose first sets overlap what
+  // follows them
+  EXPECT_EQ(regexMismatches("([ab][^b][^a]*)+", {"aa", "ba", "aab", "aaba", "axbbbx", "aabab"},
+                            {"", "a", "ab", "abb", "caa", "aaa"}),
+            "");
+}
+
+// A cycle of eps edges can be as long as the regex: every state on it has the
+// same closure, the whole cycle and what follows it. They share one set, so a
+// long cycle costs its length and not the square of it. A loop over 'a' or
+// any of 800 empty alternatives is such a cycle, of about 1,600 states:
+// shared, its closure counts under 5,000 of the closure budget's two million,
+// and held once for each state on it, it would be 2.5 million and refused.
+TEST(Matching, regexLongEpsCycleIsCheap) {
+  const std::string loop = "(a" + repeated("|", 800) + ")*";
+  EXPECT_EQ(regexMismatches(loop + "b", {"b", "ab", "aaaab"},
+                            {"", "a", "ba", "abb"}),
+            "");
 }
