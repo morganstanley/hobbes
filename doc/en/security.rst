@@ -348,6 +348,16 @@ hundred levels of nesting or more, so the nesting limit admits about ten of
 them in a row. Reading that takes time in the product of two parts of its
 input is a defect in the same way that a crash is.
 
+A source file (``cc::readModuleFile``, a script given to ``hi``) is read into
+memory whole and scanned from there, as a string is, so that a long token (a
+comment line, a string) is scanned once and not once for each block read from
+the file. The text is held in memory at least twice while it is parsed. A
+file with a NUL byte in it is refused, with an error at the byte's line and
+column: the scanner starts the token it is in over at each one. That is for
+files only: a string given to ``cc::readModule`` or ``cc::readExpr`` is cut
+at its first NUL, as before. A file of 2GB or more is refused, and a path
+that cannot be read (a directory) is an error and no longer ends the process.
+
 Two more limits apply to data rather than source text. They are process-wide
 and set from C++ (``hobbes/hobbes.H``):
 
