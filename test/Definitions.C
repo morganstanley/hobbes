@@ -57,6 +57,24 @@ TEST(Definitions, FuncAliases) {
   EXPECT_EQ(c().compileFn<int()>("f2()")(), 42)
 }
 
+// A name defined as another function is still that function after a later definition has been
+// evaluated. (It was kept as the function in the module it was defined in, which is gone by then.)
+TEST(Definitions, FuncAliasesOutliveLaterDefinitions) {
+  c().define("faInc",    "(\\x.x+1)::int->int");
+  c().define("faAlias",  "faInc");
+  c().define("faAdd",    "iadd");
+  c().define("faMade",   "1+length([1,2])");
+  c().define("faRec",    "{a=1, b=2}");
+  c().define("faRecToo", "faRec");
+  c().define("faAgain",  "faAlias");
+  c().define("faIn",     "{f=faAlias, r=faRecToo}");
+
+  EXPECT_EQ(c().compileFn<int()>("faAlias(3)")(), 4);
+  EXPECT_EQ(c().compileFn<int()>("faAgain(4)")(), 5);
+  EXPECT_EQ(c().compileFn<int()>("faAdd(3, 4)")(), 7);
+  EXPECT_EQ(c().compileFn<int()>("faIn.f(faIn.r.b)")(), 3);
+}
+
 TEST(Definitions, StructsWithFns) {
   c().define("prof", "{x=[1,2,3], y=\\().putStrLn(\"hello world\")}");
   EXPECT_EQ(c().compileFn<int()>("sum(prof.x)")(), 6);

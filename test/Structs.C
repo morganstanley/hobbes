@@ -344,3 +344,43 @@ TEST(Structs, AnElementOfAConstantArrayIsCopiedAsItself) {
   EXPECT_EQ(c().compileFn<int()>(second(0, "a"))(), 1);
   EXPECT_EQ(c().compileFn<long()>(second(0, "b"))(), 2L);
 }
+
+// A definition that names a record defined before it has that record's value: a record of its
+// own, copied from the one named when the definition is evaluated. (Taken as a constant, the name
+// was the address of the record named, stored where the record belongs.)
+TEST(Structs, ADefinitionNamingARecordCopiesIt) {
+  c().define("dnrRec",   "{f=1, g=2}");
+  c().define("dnrAlias", "dnrRec");
+  c().define("dnrIn",    "{a=dnrRec, b=3}");
+  c().define("dnrTuple", "(dnrRec, 4)");
+  c().define("dnrDeep",  "{p=dnrIn, q=(dnrTuple, dnrAlias)}");
+
+  EXPECT_EQ(c().compileFn<int()>("dnrAlias.f")(), 1);
+  EXPECT_EQ(c().compileFn<int()>("dnrAlias.g")(), 2);
+  EXPECT_EQ(c().compileFn<int()>("dnrIn.a.f")(), 1);
+  EXPECT_EQ(c().compileFn<int()>("dnrIn.a.g")(), 2);
+  EXPECT_EQ(c().compileFn<int()>("dnrIn.b")(), 3);
+  EXPECT_EQ(c().compileFn<int()>("dnrTuple.0.f")(), 1);
+  EXPECT_EQ(c().compileFn<int()>("dnrTuple.0.g")(), 2);
+  EXPECT_EQ(c().compileFn<int()>("dnrTuple.1")(), 4);
+  EXPECT_EQ(c().compileFn<int()>("dnrDeep.p.a.g + dnrDeep.p.b + dnrDeep.q.0.0.f + dnrDeep.q.0.1 + dnrDeep.q.1.g")(), 2 + 3 + 1 + 4 + 2);
+  EXPECT_TRUE(c().compileFn<bool()>("show(dnrIn) == \"{a={f=1, g=2}, b=3}\"")());
+
+  // the same, where the record named is not a constant
+  c().define("dnrMade",      "{f=1+length([1,2]), g=\"made\"}");
+  c().define("dnrMadeAlias", "dnrMade");
+  c().define("dnrMadeIn",    "{a=dnrMade, b=dnrMade.f}");
+  EXPECT_EQ(c().compileFn<long()>("dnrMadeAlias.f")(), 3L);
+  EXPECT_TRUE(c().compileFn<bool()>("dnrMadeAlias.g == \"made\"")());
+  EXPECT_EQ(c().compileFn<long()>("dnrMadeIn.a.f + dnrMadeIn.b")(), 6L);
+  EXPECT_TRUE(c().compileFn<bool()>("dnrMadeIn.a.g == \"made\"")());
+
+  // each is a record of its own: a write to one is not a write to the record it was copied from
+  c().compileFn<void()>("do { dnrMadeAlias.f <- 20L; dnrMadeIn.a.f <- 30L; dnrIn.a.f <- 40; return () }")();
+  EXPECT_EQ(c().compileFn<long()>("dnrMade.f")(), 3L);
+  EXPECT_EQ(c().compileFn<long()>("dnrMadeAlias.f")(), 20L);
+  EXPECT_EQ(c().compileFn<long()>("dnrMadeIn.a.f")(), 30L);
+  EXPECT_EQ(c().compileFn<int()>("dnrRec.f")(), 1);
+  EXPECT_EQ(c().compileFn<int()>("dnrIn.a.f")(), 40);
+  EXPECT_EQ(c().compileFn<int()>("dnrDeep.p.a.f")(), 1);
+}

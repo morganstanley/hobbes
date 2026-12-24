@@ -279,6 +279,13 @@ class ConstantList {
   };
   llvm::StringMap<Constant> constants;
 
+  // the function that a name defined as a function stands for
+  struct FnDecl {
+    std::string name;
+    llvm::FunctionType *type = nullptr;
+  };
+  llvm::StringMap<FnDecl> fnDecls;
+
 public:
   ConstantList() = default;
   ConstantList(const ConstantList &) = delete;
@@ -304,6 +311,16 @@ public:
 void ConstantList::storeFnAddr(const std::string &name,
                                llvm::Constant *funcAddr) {
   constants[name] = Constant{.value = funcAddr, .ty = Ty::Function};
+
+  // A name defined as another function (f = g) is given here as that function
+  // in the module being made. The module goes to the JIT when it is compiled,
+  // so the name is kept as the function's own name and type, to declare it in
+  // whichever module the name is used from.
+  if (const auto *f = llvm::dyn_cast<llvm::Function>(funcAddr)) {
+    fnDecls[name] = FnDecl{f->getName().str(), f->getFunctionType()};
+  } else {
+    fnDecls.erase(name);
+  }
 }
 
 void ConstantList::createGVDef(const std::string &name, llvm::Module &m,
@@ -345,6 +362,12 @@ llvm::Value *ConstantList::loadConstant(llvm::StringRef name, llvm::Module &m,
   }
 
   if (it->second.ty == Ty::Function) {
+    const auto fd = fnDecls.find(name);
+    if (fd != fnDecls.end()) {
+      return withContext([&](auto &) -> llvm::Value * {
+        return m.getOrInsertFunction(fd->second.name, fd->second.type).getCallee();
+      });
+    }
     return *it->second.value.get<llvm::Constant *>();
   }
 
