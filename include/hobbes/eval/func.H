@@ -37,6 +37,14 @@ inline bool isLargeType(const MonoTypePtr& t) {
   }
 }
 
+// Under Safe, 'x <- e' is rewritten to 'x <- M(e)' for this M, which does
+// nothing to e: it is how the assignment is still known to have been written
+// under Safe once it has a type, when it is compiled (cexpr.C says what for).
+inline const std::string& safeAssignMarker() {
+  static const std::string n = ".safeAssign";
+  return n;
+}
+
 // bind standard operators
 class cc;
 void initDefOperators(cc*);

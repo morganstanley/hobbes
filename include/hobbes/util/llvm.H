@@ -586,10 +586,11 @@ inline llvm::Constant* constant(llvm::Value* v, bool globalPtrRefs) {
 //   convert a constant to a global reference to the constant
 inline llvm::Constant* liftAsGlobalRef(llvm::Module* m, llvm::Constant* c) {
   return
+    // (what is referred to this way is an array, which can be written to)
     new llvm::GlobalVariable(
       *m,
       c->getType(),
-      true,
+      false,
       llvm::GlobalVariable::InternalLinkage,
       c
     );
@@ -641,10 +642,11 @@ inline llvm::Value* tryMkConstVarArray(llvm::IRBuilder<>* b, llvm::Module* m, ll
 
     return
       cast(b, ptrType(caty),
+        // (initialized, but not a constant: an array can be written to)
         prepgv(new llvm::GlobalVariable(
           *m,
           saty,
-          true,
+          false,
           llvm::GlobalVariable::InternalLinkage,
           constArray(m, cs, elemTy)
         ))

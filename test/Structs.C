@@ -344,3 +344,27 @@ TEST(Structs, AnElementOfAConstantArrayIsCopiedAsItself) {
   EXPECT_EQ(c().compileFn<int()>(second(0, "a"))(), 1);
   EXPECT_EQ(c().compileFn<long()>(second(0, "b"))(), 2L);
 }
+
+// A record or tuple written with only constants in it is made from a constant,
+// which is in memory that can't be written to. The record is a copy of it:
+// writing to a member used to be a write to the constant itself, a fault where
+// that memory is protected (#865).
+TEST(Structs, ARecordOfConstantsCanBeWrittenTo) {
+  EXPECT_EQ(c().compileFn<int()>("let r = {f=1, g=2} in do { r.f <- 5; return r.f + r.g }")(), 7);
+  EXPECT_EQ(c().compileFn<int()>("let r = (1, 2) in do { r.0 <- 5; return r.0 + r.1 }")(), 7);
+  EXPECT_EQ(c().compileFn<int()>("let r = {a={f=1, g=2}, b=(3, 4)} in do { r.a.f <- 5; r.b.1 <- 6; return r.a.f + r.a.g + r.b.0 + r.b.1 }")(), 16);
+
+  // ... and each evaluation makes its own, as it does when a member is not a constant
+  auto f = c().compileFn<int()>("let r = {f=1, g=2} in do { r.f <- r.f + 1; return r.f }");
+  EXPECT_EQ(f(), 2);
+  EXPECT_EQ(f(), 2);
+  auto g = c().compileFn<int(int)>("n", "let r = {f=n, g=2} in do { r.f <- r.f + 1; return r.f }");
+  EXPECT_EQ(g(1), 2);
+  EXPECT_EQ(g(1), 2);
+
+  // a record defined by name is one record, which a write changes for whoever reads it next
+  c().define("structsConstRec865", "{f=1, g=2}");
+  EXPECT_EQ(c().compileFn<int()>("do { structsConstRec865.f <- 5; return structsConstRec865.f }")(), 5);
+  EXPECT_EQ(c().compileFn<int()>("structsConstRec865.f + structsConstRec865.g")(), 7);
+  EXPECT_EQ(c().compileFn<int()>("let r = {a=structsConstRec865, b=1} in do { r.a.f <- 9; return structsConstRec865.f + r.a.f }")(), 14);
+}
