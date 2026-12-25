@@ -963,7 +963,7 @@ def readWorld (classes : List Sexp) : Except String ClassTable := do
         match item with
         | .list (.atom "inst" :: tys) =>
           let pats ← tys.mapM treeTy
-          insts := insts.push ⟨cls, 0, pats, [], [instMark (2 * declared) 0]⟩
+          insts := insts.push ⟨cls, 0, pats, [], [], [instMark (2 * declared) 0]⟩
           declared := declared + 1
         | .list (.atom "gen" :: .atom vars :: .list tys :: needs) =>
           let vars ← toNat vars
@@ -971,7 +971,14 @@ def readWorld (classes : List Sexp) : Except String ClassTable := do
           let bound := pats.flatMap tyVars
           let mut why := 0
           let mut ns : Array Constraint := #[]
+          let mut apart : Array (Ty × Ty) := #[]
           for need in needs do
+            if let .list [.atom "apart", a, b] := need then
+              let a ← treeTy a
+              let b ← treeTy b
+              if (tyVars a ++ tyVars b).all bound.contains then apart := apart.push (a, b)
+              else if why == 0 then why := 3
+              continue
             match ← readNeed index need with
             | some c =>
               if !(c.tys.flatMap tyVars).all bound.contains then
@@ -982,8 +989,9 @@ def readWorld (classes : List Sexp) : Except String ClassTable := do
             | none => if why == 0 then why := 2
           -- (with no variable the search would take it for a declared instance)
           insts := insts.push <|
-            if why == 0 then ⟨cls, max vars 1, pats, ns.toList, [instMark (2 * gens + 1) ns.size]⟩
-            else ⟨cls, max vars 1, pats, [], [outsideMark why]⟩
+            if why == 0 then
+              ⟨cls, max vars 1, pats, ns.toList, apart.toList, [instMark (2 * gens + 1) ns.size]⟩
+            else ⟨cls, max vars 1, pats, [], [], [outsideMark why]⟩
           gens := gens + 1
         | _ => throw "a class entry that is neither (inst ...) nor (gen ...)"
       cls := cls + 1

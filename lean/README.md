@@ -404,14 +404,14 @@ it chooses with the one the compiler chose. Over the test suite:
 
 | | Constraints |
 |---|---|
-| Resolve to the instance the compiler chose | 25,926 |
-| Have no instance, as the compiler found | 360 |
+| Resolve to the instance the compiler chose | 26,779 |
+| Have no instance, as the compiler found | 381 |
 | Differ | 0 |
 | Differ as expected (the ill-typed instance below) | 1 |
-| Outside the search | 3,597 |
+| Outside the search | 3,713 |
 
-Of the 3,597, 3,218 reach a generator that needs a constraint which is not a
-class constraint, 78 one with a type variable that its pattern does not
+Of the 3,713, 3,334 reach a generator that needs a constraint which is not a
+class constraint (nor a pair of types to differ), 78 one with a type variable that its pattern does not
 bind, and for 301 the search does not end.
 
 What this compares is the choice, not the definitions: the members of an
@@ -428,9 +428,13 @@ A type is written for this as a bare tree of constructors, since choosing an
 instance only compares types. That takes in the types the calculus leaves out
 (fixed-length arrays, type-level numbers and strings, opaque pointers).
 
+An instance that asks for two types to differ (`a != b`, as the arithmetic
+classes' instances between two number types do) is covered: `Inst.apart`
+holds the pairs, and the instance is for the types where they differ.
+
 A constraint is outside the search when the search reaches a generator that
-needs a constraint which is not a class constraint (a member lookup, a type
-equality or inequality, one of the record and variant deconstructions), or
+needs any other constraint which is not a class constraint (a member lookup,
+a type equality, one of the record and variant deconstructions), or
 one with a type variable that its pattern does not bind and a functional
 dependency has to supply. So is one where the search does not end: the
 compiler resolves an instance for a recursive type by assuming the instance

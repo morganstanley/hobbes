@@ -20,7 +20,8 @@
  * the constraints of its generators, as they stood when the answer was given.
  * The reqs are the constraints the class itself states, over its parameters
  * (class (Eq a) => Ord a). A NEED is (need "Class" TYPE ...) for a class
- * constraint and (other "name") for any other kind.
+ * constraint, (apart TYPE TYPE) for two types that have to differ (a != b),
+ * and (other "name") for any other kind.
  *
  * Choosing an instance only ever compares types, so a type is written as a
  * tree of constructors and nothing more is said about what it means:
@@ -31,6 +32,7 @@
  */
 #include <hobbes/hobbes.H>
 #include <hobbes/lang/preds/class.H>
+#include <hobbes/lang/preds/not.H>
 
 #include <cstdlib>
 #include <fstream>
@@ -193,6 +195,9 @@ std::string need(const TEnvPtr& tenv, const ConstraintPtr& n, Vars* vars) {
   UnqualifierPtr held;
   if (classNamed(tenv, n->name(), &held) != nullptr) {
     return "(need " + quoted(n->name()) + " " + trees(n->arguments(), vars) + ")";
+  }
+  if (n->name() == NotEqualTypes::constraintName() && n->arguments().size() == 2) {
+    return "(apart " + trees(n->arguments(), vars) + ")";
   }
   return "(other " + quoted(n->name()) + ")";
 }
