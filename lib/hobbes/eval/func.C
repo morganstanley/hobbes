@@ -532,10 +532,27 @@ class saacopy : public op {
     llvm::Value* farr = c->compile(es[0]);
 
     llvm::Value* varr = c->compile(es[1]);
+    llvm::Value* len  = c->compile(es[2]);
+
+    // the number of elements to copy is compared with the length the fixed-length array's
+    // type gives and with the length the other array carries: neither is read or written
+    // past its end (jitcc::checkCount, and nothing is compared where indexes are not)
+    c->checkCount(es[2]->la(), len, cvalue(aty->requireLength()));
+    if (c->checkArrayBounds()) {
+      llvm::Value* vlen = withContext([&](auto&) -> llvm::Value* {
+#if LLVM_VERSION_MAJOR >= 18
+        return c->builder()->CreateLoad(longType(), structOffset(c->builder(), varArrayType(boolType()), varr, 0), false, "alen");
+#elif LLVM_VERSION_MAJOR >= 16
+        return c->builder()->CreateLoad(longType(), structOffset(c->builder(), varr, 0), false, "alen");
+#else
+        return c->builder()->CreateLoad(structOffset(c->builder(), varr, 0), false, "alen");
+#endif
+      });
+      c->checkCount(es[2]->la(), len, vlen);
+    }
 
     // (an array of no size is a unit, with no address to copy to)
     if (isUnit(tys[0])) {
-      c->compile(es[2]);
       return cvalue(true);
     }
 
@@ -546,7 +563,6 @@ class saacopy : public op {
       llvm::Value* vard = structOffset(c->builder(), varr, 1); // get the var-length array's 'data' pointer
 #endif
 
-      llvm::Value* len  = c->compile(es[2]);
       llvm::Value* lenb = c->builder()->CreateMul(len, cvalue(static_cast<long>(sizeOf(aty->type()))));
 
       memCopy(c->builder(), farr, 8, vard, 8, lenb);

@@ -491,6 +491,48 @@ TEST(Arrays, AnIndexOutsideAFixedLengthArrayIsRefused) {
   EXPECT_EQ(u.compileFn<int(long)>("i", r + "saelem(r.a, i) <- 99; return r.b }")(2), 99);
 }
 
+// saacopy(dst, src, n) compares n with the length of each array, so that it
+// reads no further than src has and writes no further than dst has. The error
+// is raised by failArrayCount (funcdefs.C), which is not in a header.
+namespace hobbes { [[noreturn]] void failArrayCount(const array<char>* file, long line, long n, long len); }
+
+TEST(Arrays, ACopyLongerThanEitherArrayIsRefused) {
+  // an array of two with an int after it in the one record, as above
+  const std::string r = "let r = {a = newPrimZ()::[:int|2:], b = 13} in do { ";
+
+  // a copy that both arrays have room for is made as before, the whole of each included
+  EXPECT_EQ(c().compileFn<int()>(r + "saacopy(r.a, [5, 6, 7], 2L); return saelem(r.a, 0L) + saelem(r.a, 1L) + r.b }")(), 24);
+  EXPECT_EQ(c().compileFn<int()>(r + "saacopy(r.a, [5], 1L); return saelem(r.a, 0L) + saelem(r.a, 1L) + r.b }")(), 18);
+  EXPECT_EQ(c().compileFn<int()>(r + "saacopy(r.a, [5, 6], 0L); return saelem(r.a, 0L) + r.b }")(), 13);
+
+  EXPECT_EXCEPTION_MSG(failArrayCount(makeString("f.hob"), 4, 3, 2), std::runtime_error,
+                       "Array length out of range: 3 elements of an array of length 2 at f.hob:4");
+
+#if !defined(__APPLE__)
+  // (not on macOS: see AnIndexOutsideAnArrayIsRefused)
+  auto cp = c().compileFn<int(const array<int>*, long)>("xs", "n", r + "saacopy(r.a, xs, n); return r.b }");
+  array<int>* xs = makeArray<int>(4);
+  for (int i = 0; i < 4; ++i) { xs->data[i] = 90 + i; }
+  EXPECT_EQ(cp(xs, 2), 13);
+  // more than the array that is written to has
+  EXPECT_EXCEPTION_MSG(cp(xs, 3), std::runtime_error, "Array length out of range: 3 elements of an array of length 2");
+  EXPECT_EXCEPTION(cp(xs, -1));
+  EXPECT_EXCEPTION(cp(xs, std::numeric_limits<long>::max()));
+  // more than the array that is read has
+  xs->size = 1;
+  EXPECT_EQ(cp(xs, 1), 13);
+  EXPECT_EXCEPTION_MSG(cp(xs, 2), std::runtime_error, "Array length out of range: 2 elements of an array of length 1");
+  // an array of no elements takes none
+  EXPECT_EXCEPTION(c().compileFn<int()>("do { saacopy(newPrim()::[:int|0:], [1], 1L); return 0 }")());
+  EXPECT_EQ(c().compileFn<int()>("do { saacopy(newPrim()::[:int|0:], [1], 0L); return 0 }")(), 0);
+#endif
+
+  // a compiler that was told not to check does not: the int after the array is written
+  cc u;
+  u.checkArrayBounds(false);
+  EXPECT_EQ(u.compileFn<int()>(r + "saacopy(r.a, [5, 6, 99], 3L); return r.b }")(), 99);
+}
+
 // an array of no size is a unit, and has no address to index from or copy to.
 // Code for arrays of any length is compiled for this one too, and the LLVM code
 // made for it was invalid (LLVM crashed on some of it).
