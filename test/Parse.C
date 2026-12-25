@@ -393,6 +393,13 @@ TEST(Parse, AFailedParseFreesWhatItMade) {
   EXPECT_EQ(varsLeftBy([&]() { c().readExprDefn("x = f(y) + (match 1 2 with | 1 -> 1)"); }, &error), size_t(0));
   EXPECT_TRUE(error.find("Invalid pattern match sequence") != std::string::npos);
 
+  // and when the action that throws is the last one of the module: an option that isn't supported is refused
+  // once everything after it has been read, with the whole module in that action's hands
+  EXPECT_EQ(varsLeftBy([&]() { c().readModule("option nosuch\nx = f(y)\ny = g(x, z)"); }, &error), size_t(0));
+  EXPECT_TRUE(error.find("Unsupported language option: nosuch") != std::string::npos);
+  EXPECT_EQ(varsLeftBy([&]() { c().readModule("option Safe\noption nosuch\nx = f(y)"); }, &error), size_t(0));
+  EXPECT_TRUE(error.find("Unsupported language option: nosuch") != std::string::npos);
+
   const std::string path = "./.hobbes-test-late-syntax-error-" + str::from(static_cast<long>(getpid())) + ".hob";
   {
     std::ofstream f(path.c_str());

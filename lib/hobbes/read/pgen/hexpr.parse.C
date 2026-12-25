@@ -3196,7 +3196,7 @@ yyreduce:
 
   case 6: /* module: "option" id module  */
 #line 647 "hexpr.y"
-                                 { (yyval.module) = (yyvsp[0].module); (yyval.module)->setOption(*(yyvsp[-1].string), m((yylsp[-2]))); }
+                                 { std::unique_ptr<Module> mod((yyvsp[0].module)); mod->setOption(*(yyvsp[-1].string), m((yylsp[-2]))); (yyval.module) = mod.release(); }
 #line 3200 "hexpr.parse.C"
     break;
 
