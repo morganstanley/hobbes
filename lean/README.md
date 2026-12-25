@@ -433,14 +433,14 @@ it chooses with the one the compiler chose. Over the test suite:
 
 | | Constraints |
 |---|---|
-| Resolve to the instance the compiler chose | 29,321 |
-| Have no instance, as the compiler found | 1,023 |
+| Resolve to the instance the compiler chose | 29,554 |
+| Have no instance, as the compiler found | 1,252 |
 | Differ | 0 |
 | Differ as expected (the ill-typed instance below) | 1 |
-| Outside the search | 699 |
+| Outside the search | 237 |
 
-The 699 come to a generator that needs a constraint the search does not
-cover.
+The 237 come to a generator that needs a constraint the search does not
+cover: `SizeOf`, the size of a type as it is laid out.
 
 What this compares is the choice, not the definitions: the members of an
 instance are not written out, and each instance is given a member that only
@@ -478,7 +478,7 @@ tree. A variant's constructors are written without their numbers, which the
 compiler counts again from the start in what is left.
 
 An instance can also need a type that the compiler works out from others,
-and three kinds of that are covered. The world has functions of types
+and these kinds of that are covered. The world has functions of types
 (`World.fns`), and an instance says which of its types is which function of
 which others (`Inst.finds`); `DiffTest.lean` has the functions, written from
 the compiler's:
@@ -497,11 +497,20 @@ the compiler's:
   to hold is the compiler's test (`RecordDeconstructor::satisfied`), and
   where the search looks for whichever of the two is not known is given
   apart from it (`Inst.guesses`), with no bearing on what a resolution is.
+- A variant type made of a constructor and what is left (`|lbl:h+t|=v`), the
+  same way (`VariantDeconstructor::satisfied`).
+- `VariantTrunc v e`: `e` is the variant type `v` with nothing in its
+  constructors (`truncEnumType`).
+- `HasField r l t` at a record or tuple type `r`: `t` is the type of its
+  member named `l`, or of the member in sight at place `l` when `l` is a
+  number. The other things a member can be looked up in (an array's length,
+  a file's variables, a type with a `SLookup` instance) are not covered: the
+  function has no answer there, so an instance the compiler chose through
+  one would show as a difference, and the tests have none.
 
 A constraint is outside the search when the search comes to a generator that
-needs any other constraint which is not a class constraint (a member lookup,
-the size of a type, a variant type made of a head and a tail), whether or not
-the generator would have been the one chosen.
+needs any other constraint which is not a class constraint (the size of a
+type), whether or not the generator would have been the one chosen.
 
 The constraints a class states for itself (`class (Eq a) => Ord a`) are
 covered. The compiler has them hold wherever an instance needs the class, so

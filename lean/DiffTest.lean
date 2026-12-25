@@ -1110,13 +1110,96 @@ def recordOk (tuple : Bool) (r label head tail : Ty) : Option Ty := do
       left == recordTy tuple [] (ms.filter fun m => !isHidden m.1) then some unitTy
   else none
 
+/-- The constructors of a variant type, the hidden ones among them. -/
+partial def variantMembers (t : Ty) : Option (List (String × Ty)) :=
+  if t == conTy "prim void" [] then some [] else
+  match conParts? t with
+  | some ("variant cons", [hidden, name, head, tail]) =>
+    let hs := hiddenList hidden
+    (variantMembers tail).map fun rest =>
+      hs ++ ((conParts? name).map (·.1.drop 7) |>.getD "", head) :: rest.drop (hs.length + 1)
+  | _ => none
+
+/--
+The variant type made of a constructor and what is left (`consMember` in
+`lang/type.C`): as for a record type. It is the type that, taken apart, gives
+them back, so nothing else has to hold of it.
+-/
+def variantMade (name head tail : Ty) : Option Ty := do
+  let nameParts ← conParts? name
+  let name := nameParts.1.drop 7
+  let ms ← variantMembers tail
+  let slot := (ms.reverse.findIdx? (·.1 == ".p" ++ name)).map (ms.length - 1 - ·)
+  let ms := match slot with
+    | some k => ms.take k ++ (name, head) :: ms.drop (k + 1)
+    | none => (name, head) :: ms
+  return variantTy [] ms
+
+/-- The first constructor in sight of a variant type, and those in sight after it. -/
+def variantHead (v : Ty) : Option ((String × Ty) × List (String × Ty)) := do
+  match (← variantMembers v).filter (fun m => !isHidden m.1) with
+  | m :: rest => some (m, rest)
+  | [] => none
+
+def variantHeadLabel (v : Ty) : Option Ty :=
+  (variantHead v).map fun p => conTy ("string " ++ p.1.1) []
+
+def variantHeadType (v : Ty) : Option Ty := (variantHead v).map (·.1.2)
+
+def variantTail (v : Ty) : Option Ty := (variantHead v).map fun p => variantTy [] p.2
+
+/--
+Whether a variant type is one made of a constructor and what is left
+(`VariantDeconstructor::satisfied`): its first constructor in sight is that
+one, and what is left of it has the same constructors in sight.
+-/
+def variantOk (v label head tail : Ty) : Option Ty := do
+  let (m, rest) ← variantHead v
+  let ms ← variantMembers tail
+  if conTy ("string " ++ m.1) [] == label && m.2 == head &&
+      rest == ms.filter (fun m => !isHidden m.1) then some unitTy
+  else none
+
+/--
+`VariantTrunc v e`: `e` is the variant type `v` with nothing in its
+constructors (`truncEnumType` in `lang/preds/vtrunc.C`).
+-/
+def variantTrunc (v : Ty) : Option Ty :=
+  match conParts? v with
+  | some ("variant cons", _) =>
+    (variantMembers v).map fun ms => variantTy [] (ms.map fun m => (m.1, unitTy))
+  | _ => none
+
+/--
+`HasField r l t` for a record type `r`: `t` is the type of its member named
+`l`, or at the place `l` if `l` is a number (`HFRecordEliminator` in
+`lang/preds/hasfield/record.C`). The members in sight of a tuple are named
+for their places.
+-/
+def recordField (r label : Ty) : Option Ty := do
+  let ms ← match conParts? r with
+    | some ("record cons", _) | some ("tuple cons", _) => recordMembers r
+    | _ => none
+  let l ← conParts? label
+  let name ←
+    if l.1.startsWith "string " then some (l.1.drop 7)
+    else if l.1.startsWith "long " then some (".f" ++ l.1.drop 5)
+    else none
+  let rec named (k : Nat) : List (String × Ty) → List (String × Ty)
+    | [] => []
+    | (n, t) :: rest =>
+      if isHidden n || !isTupleTy r then (n, t) :: named k rest
+      else (s!".f{k}", t) :: named (k + 1) rest
+  ((named 0 ms).find? (·.1 == name)).map (·.2)
+
 /--
 The functions of types that an instance can ask for, by name, and the
-functions, in the same order. The first two are kinds of constraint.
+functions, in the same order.
 -/
 def typeFnNames : List String :=
   ["Data", "IsoRecur", "record ok", "tuple ok", "head label", "head type", "tail",
-    "record made", "tuple made"]
+    "record made", "tuple made", "variant made", "VariantTrunc", "HasField",
+    "variant ok", "variant head label", "variant head type", "variant tail"]
 
 def typeFns (reps : Reps) : List (List Ty → Option Ty) :=
   [ fun | [t] => dataStep reps t | _ => none,
@@ -1127,7 +1210,14 @@ def typeFns (reps : Reps) : List (List Ty → Option Ty) :=
     fun | [r] => headType r | _ => none,
     fun | [r] => tailInSight r | _ => none,
     fun | [l, h, t] => recordMade false l h t | _ => none,
-    fun | [l, h, t] => recordMade true l h t | _ => none ]
+    fun | [l, h, t] => recordMade true l h t | _ => none,
+    fun | [l, h, t] => variantMade l h t | _ => none,
+    fun | [v] => variantTrunc v | _ => none,
+    fun | [r, l] => recordField r l | _ => none,
+    fun | [v, l, h, t] => variantOk v l h t | _ => none,
+    fun | [v] => variantHeadLabel v | _ => none,
+    fun | [v] => variantHeadType v | _ => none,
+    fun | [v] => variantTail v | _ => none ]
 
 /-- The one member of an instance here: a number that says which instance it is. -/
 def instMark (code : Nat) : Term := .lit (.long (Int64.ofNat code))
@@ -1264,19 +1354,34 @@ def readWorld (reps : Reps) (classes : List Sexp) : Except String ClassTable := 
               else
                 same := same.push (r, recordCons hidden l h t)
               continue
-            if let .list [.atom "consvariant", .atom "apart", v, l, h, t] := need then
-              let hidden := Ty.var vars
-              vars := vars + 1
-              same := same.push
-                (← treeTy v, variantCons hidden (← treeTy l) (← treeTy h) (← treeTy t))
+            if let .list [.atom "consvariant", .atom how, v, l, h, t] := need then
+              let v ← treeTy v
+              let l ← treeTy l
+              let h ← treeTy h
+              let t ← treeTy t
+              if how == "made" then
+                -- as for a record type made of a head and a tail
+                finds := finds.push (typeFnNames.idxOf "variant ok", [v, l, h, t], unitTy)
+                guesses := guesses ++ #[
+                  (typeFnNames.idxOf "variant head label", [v], l),
+                  (typeFnNames.idxOf "variant head type", [v], h),
+                  (typeFnNames.idxOf "variant tail", [v], t),
+                  (typeFnNames.idxOf "variant made", [l, h, t], v)]
+              else
+                let hidden := Ty.var vars
+                vars := vars + 1
+                same := same.push (v, variantCons hidden l h t)
               continue
             if let .list [.atom "apart", a, b] := need then
               apart := apart.push (← treeTy a, ← treeTy b)
               continue
             if let .list [.atom "other", .str kind, a, b] := need then
-              if let some f := (typeFnNames.take 2).idxOf? kind then
-                finds := finds.push (f, [← treeTy a], ← treeTy b)
+              if ["Data", "IsoRecur", "VariantTrunc"].contains kind then
+                finds := finds.push (typeFnNames.idxOf kind, [← treeTy a], ← treeTy b)
                 continue
+            if let .list [.atom "other", .str "HasField", _, r, l, t, _] := need then
+              finds := finds.push (typeFnNames.idxOf "HasField", [← treeTy r, ← treeTy l], ← treeTy t)
+              continue
             match ← readNeed index need with
             | some c =>
               match withReqs reqs 50 c with
