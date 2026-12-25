@@ -7422,3 +7422,111 @@ TEST(Storage, LoadFileWriteConstraintAllowlistIsPathSpecific) {
   EXPECT_TRUE(threw);
   EXPECT_TRUE(access(otherName.c_str(), F_OK) != 0);
 }
+
+// how many descriptors this process has open
+static size_t openDescriptorCount() {
+  struct rlimit lim;
+  long          maxfd = (::getrlimit(RLIMIT_NOFILE, &lim) == 0 && lim.rlim_cur != RLIM_INFINITY) ? static_cast<long>(lim.rlim_cur) : 65536;
+  size_t        n     = 0;
+  for (long fd = 0; fd < std::min<long>(maxfd, 65536); ++fd) {
+    if (::fcntl(static_cast<int>(fd), F_GETFD) != -1) {
+      ++n;
+    }
+  }
+  return n;
+}
+
+// A persistent transaction opens its file and then sizes and maps it. When
+// the second step failed, the constructor threw with the descriptor still
+// open, and no destructor runs for an object that was never made. A named
+// pipe stands in for a file that can be opened but not sized: nothing is
+// exhausted to make the step fail.
+TEST(Storage, TransactionClosesItsFileWhenItCannotBeMapped) {
+  const std::string name    = "/hobbes-unittest-txn-unmappable." + str::from(getpid());
+  // the transaction's file: "." + name + ".txn", with '/' as '_'
+  const std::string txnFile = "._" + name.substr(1) + ".txn";
+  unlink(txnFile.c_str());
+  EXPECT_EQ(::mkfifo(txnFile.c_str(), S_IRUSR | S_IWUSR), 0);
+
+  const size_t attempts = 20;
+  const size_t before   = openDescriptorCount();
+  size_t       threw    = 0;
+  for (size_t i = 0; i < attempts; ++i) {
+    try {
+      storage::Transaction txn(name);
+    } catch (std::exception&) {
+      ++threw;
+    }
+  }
+  const size_t after = openDescriptorCount();
+  const size_t left  = descriptorsOn(txnFile);
+  unlink(txnFile.c_str());
+
+  EXPECT_EQ(threw, attempts);
+  // none of this process's descriptors is on the pipe, and it has no more
+  // open than it had (other threads may open a few, but not one per attempt)
+  EXPECT_EQ(left, size_t(0));
+  EXPECT_TRUE(after < before + attempts);
+}
+
+// A transaction's file is mapped 10MB at a time, and a transaction that
+// outgrows its mapping gets a larger one in its place. The bytes read in
+// before that must still be there afterwards, and the ones that follow must
+// land after them.
+TEST(Storage, TransactionKeepsWhatItReadWhenItsMappingGrows) {
+  const size_t pageSize = 64 * 1024;
+  const size_t valSize  = pageSize + sizeof(uint32_t);
+  const size_t mapStep  = 10485760;
+
+  const std::string name    = "/hobbes-unittest-txn-grow." + str::from(getpid());
+  // the transaction's file: "." + name + ".txn", with '/' as '_'
+  const std::string txnFile = "._" + name.substr(1) + ".txn";
+  unlink(txnFile.c_str());
+
+  // each byte says where in the transaction it is (251 is prime, so the
+  // pattern does not line up with pages or blocks)
+  auto byteAt = [](size_t i) { return static_cast<uint8_t>(i % 251); };
+
+  {
+    storage::writer      w(storage::bytes(), name, valSize, 4, storage::WaitPolicy::Spin);
+    storage::reader      rd(storage::consumeQueue(name), storage::WaitPolicy::Spin);
+    storage::rpipe       p(&rd);
+    storage::Transaction txn(name);
+
+    // 162 pages of 64KB: a little over the first mapping, a page at a time
+    const size_t pages   = mapStep / pageSize + 2;
+    size_t       written = 0;
+    bool         done    = false;
+    for (size_t k = 0; k < pages; ++k) {
+      uint8_t* page = w.next();
+      for (size_t i = 0; i < pageSize; ++i) {
+        page[i] = byteAt(written + i);
+      }
+      written += pageSize;
+      const uint8_t  state = (k + 1 == pages) ? PRIV_HSTORE_PAGE_STATE_COMMIT : PRIV_HSTORE_PAGE_STATE_CONT;
+      const uint32_t end   = (static_cast<uint32_t>(state) << 24) | static_cast<uint32_t>(pageSize);
+      memcpy(page + pageSize, &end, sizeof(end));
+      w.push();
+
+      for (size_t i = 0; i < pageSize; i += 1024) {
+        done = txn.readToCompletion(p, 0, []{});
+      }
+    }
+    EXPECT_TRUE(done);
+    EXPECT_EQ(txn.size(), written);
+    EXPECT_TRUE(txn.canRead(written));
+
+    // the file is now longer than the first mapping was
+    struct stat sb;
+    EXPECT_EQ(::stat(txnFile.c_str(), &sb), 0);
+    EXPECT_TRUE(static_cast<size_t>(sb.st_size) > mapStep);
+
+    size_t         wrong = 0;
+    const uint8_t* got   = txn.ptr();
+    for (size_t i = 0; i < written; ++i) {
+      if (got[i] != byteAt(i)) { ++wrong; }
+    }
+    EXPECT_EQ(wrong, size_t(0));
+  }
+  unlink(txnFile.c_str());
+}

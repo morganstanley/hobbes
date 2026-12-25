@@ -369,7 +369,14 @@ inline addrinfo* lookupAddrInfo(const std::string& host, const std::string& port
 
 inline int makeConnection(const std::string& localAddr, const std::string& host, const std::string& port) {
   struct addrinfo* localAddrs = localAddr.empty() ? nullptr : lookupAddrInfo(localAddr, "");
-  struct addrinfo* addrs      = lookupAddrInfo(host, port);
+  struct addrinfo* addrs      = nullptr;
+  try {
+    addrs = lookupAddrInfo(host, port);
+  } catch (...) {
+    // (the local address list is not left behind when the host does not resolve)
+    if (localAddrs != nullptr) { freeaddrinfo(localAddrs); }
+    throw;
+  }
 
   for (auto *p = addrs; p != nullptr; p = p->ai_next) {
     int s = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
@@ -383,19 +390,28 @@ inline int makeConnection(const std::string& localAddr, const std::string& host,
         }
       }
     }
-    if (la == nullptr && localAddrs != nullptr) continue;
+    if (la == nullptr && localAddrs != nullptr) {
+      // no local address could be bound: the socket is closed before the next
+      // address is tried (it used to be left open), and the reason that the
+      // bind failed is kept for the error raised below
+      int bindErrno = errno;
+      close(s);
+      errno = bindErrno;
+      continue;
+    }
 
     if (connect(s, p->ai_addr, p->ai_addrlen) == -1) {
       close(s);
     } else {
       freeaddrinfo(addrs);
+      if (localAddrs != nullptr) { freeaddrinfo(localAddrs); }
       return s;
     }
   }
 
   std::string e = "Cannot connect to " + host + ":" + port + " (" + std::string(strerror(errno)) + ")";
   freeaddrinfo(addrs);
-  freeaddrinfo(localAddrs);
+  if (localAddrs != nullptr) { freeaddrinfo(localAddrs); }
   throw std::runtime_error(e);
 }
 
