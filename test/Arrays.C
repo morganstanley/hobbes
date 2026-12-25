@@ -464,6 +464,43 @@ TEST(Arrays, FixedArraysOfNoSize) {
   vc.compileFn<void()>("copyToSA(newPrim()::[:int|0:], [1,2,3], 0L)")();
 }
 
+// A definition that names an array defined before it is that array, not a copy of it, and a record
+// or an array defined with such a name in it refers to that array. (The name was read as a constant
+// where there was no function for the code that reads it, which crashed.)
+TEST(Arrays, ADefinitionNamingAnArrayRefersToIt) {
+  c().define("dnaInts",   "[1, 2, 3]");
+  c().define("dnaAlias",  "dnaInts");
+  c().define("dnaIn",     "{a=dnaInts, b=2}");
+  c().define("dnaNested", "[dnaInts, dnaAlias]");
+  c().define("dnaStr",    "\"abc\"");
+  c().define("dnaStrs",   "(dnaStr, dnaStr)");
+  c().define("dnaRec",    "{f=1, g=2}");
+  c().define("dnaRecs",   "[dnaRec, dnaRec]");
+  c().define("dnaRecsIn", "{a=dnaRecs, b=1}");
+
+  EXPECT_TRUE(c().compileFn<bool()>("dnaAlias == [1, 2, 3]")());
+  EXPECT_TRUE(c().compileFn<bool()>("dnaIn.a == [1, 2, 3] and dnaIn.b == 2")());
+  EXPECT_TRUE(c().compileFn<bool()>("dnaNested == [[1, 2, 3], [1, 2, 3]]")());
+  EXPECT_TRUE(c().compileFn<bool()>("dnaStrs.0 == \"abc\" and dnaStrs.1 == \"abc\"")());
+  EXPECT_EQ(c().compileFn<long()>("length(dnaRecs)")(), 2L);
+  EXPECT_EQ(c().compileFn<int()>("dnaRecs[0].f + dnaRecs[1].g")(), 3);
+  EXPECT_EQ(c().compileFn<int()>("dnaRecsIn.a[1].f + dnaRecsIn.a[0].g + dnaRecsIn.b")(), 4);
+
+  // the same, where what is named is not a constant
+  c().define("dnaMade",       "map(\\x.x*2, [1, 2, 3])");
+  c().define("dnaMadeAlias",  "dnaMade");
+  c().define("dnaMadeIn",     "(dnaMade, [dnaMadeAlias])");
+  c().define("dnaCount",      "length(dnaMade)");
+  c().define("dnaCountAlias", "dnaCount");
+  EXPECT_TRUE(c().compileFn<bool()>("dnaMadeAlias == [2, 4, 6]")());
+  EXPECT_TRUE(c().compileFn<bool()>("dnaMadeIn.0 == [2, 4, 6] and dnaMadeIn.1 == [[2, 4, 6]]")());
+  EXPECT_EQ(c().compileFn<long()>("dnaCountAlias")(), 3L);
+
+  // one array under each name: a write through one is read through the others
+  c().compileFn<void()>("dnaMadeAlias[0] <- 20")();
+  EXPECT_TRUE(c().compileFn<bool()>("dnaMade == [20, 4, 6]")());
+  EXPECT_TRUE(c().compileFn<bool()>("dnaMadeIn.0 == [20, 4, 6] and dnaMadeIn.1[0] == [20, 4, 6]")());}
+
 // An array has a copy of each record it is made with, an element that is a
 // record is read as a reference to it, and a record written to an element is
 // written over the one that is there. Each array here has an element that is
@@ -477,4 +514,32 @@ TEST(Arrays, AnElementThatIsARecordIsCopiedInAndReadByReference) {
 
   // an array in an array is not copied: the outer array has a reference to it
   EXPECT_EQ(c().compileFn<int()>("(\\n.let xs = [[n]]; ys = [xs[0]] in do { xs[0][0] <- 5; return ys[0][0] })(1)")(), 5);
+}
+
+// An array written with only constants in it is made when the code is compiled,
+// and used to be a constant, in memory that can't be written to: a write to an
+// element was a fault where that memory is protected (#865). It is one array
+// still -- a string in a loop is not copied each time around -- so a write to
+// it is there the next time the literal is evaluated.
+TEST(Arrays, AnArrayOfConstantsCanBeWrittenTo) {
+  EXPECT_EQ(c().compileFn<int()>("let xs = [1,2,3] in do { xs[0] <- 5; return xs[0] + xs[1] + xs[2] }")(), 10);
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char>*()>("let s = \"abc\" in do { s[0] <- 'x'; return s }")()), "xbc");
+  EXPECT_EQ(c().compileFn<int()>("let r = {a=[1,2,3], b=[[1,2],[3,4]]} in do { r.a[0] <- 5; r.b[1][0] <- 7; return r.a[0] + r.b[1][0] + r.b[0][1] }")(), 14);
+
+  auto f = c().compileFn<int()>("let xs = [1,2,3] in do { xs[0] <- xs[0] + 1; return xs[0] }");
+  EXPECT_EQ(f(), 2);
+  EXPECT_EQ(f(), 3);
+
+  // ... whatever the constants are: arrays, and records, which are in the array and not copies
+  auto g = c().compileFn<long()>("let xs = [\"ab\", \"cd\"] in do { n = length(xs[1]); xs[1] <- \"q\"; return n }");
+  EXPECT_EQ(g(), 2L);
+  EXPECT_EQ(g(), 1L);
+  auto h = c().compileFn<int()>("let xs = [(1,2),(3,4)] in do { xs[0].0 <- xs[0].0 + 1; return xs[0].0 + xs[1].1 }");
+  EXPECT_EQ(h(), 6);
+  EXPECT_EQ(h(), 7);
+  EXPECT_EQ(c().compileFn<int()>("let xs = [[1,2],[3,4]]; ys = [{a=1, b=\"x\"}, {a=2, b=\"yz\"}] in xs[1][0] + ys[1].a")(), 5);
+
+  c().define("arraysConstArr865", "[1,2,3]");
+  EXPECT_EQ(c().compileFn<int()>("do { arraysConstArr865[0] <- 5; return arraysConstArr865[0] }")(), 5);
+  EXPECT_EQ(c().compileFn<int()>("arraysConstArr865[0] + arraysConstArr865[1]")(), 7);
 }

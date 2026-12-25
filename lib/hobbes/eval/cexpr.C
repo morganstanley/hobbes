@@ -164,6 +164,19 @@ public:
     MonoTypePtr lty = requireMonotype(v->left()->type());
     MonoTypePtr rty = requireMonotype(v->right()->type());
 
+    // A variant is stored in place, and 'match' binds what it holds by reference where that is a
+    // record, a tuple or another variant. Assigned over with another constructor, the storage holds a
+    // value of another type that the name the match bound still refers to as the first: a number
+    // can be read as a pointer that way, from code with no type error in it. So under Safe, what is
+    // assigned over can't have such a variant in it.
+    // (Asked of both sides: they have one type, but where the target is a member of a function's
+    //  argument, the type on the target's node can be a variable still, and says nothing.)
+    if (assignedUnderSafe(v->right()) && (holdsVariantOfReferences(lty) || holdsVariantOfReferences(rty))) {
+      throw annotated_error(*v,
+        "A value of type " + show(holdsVariantOfReferences(lty) ? lty : rty) + " can't be assigned over under Safe: it has a variant in it, and a name that "
+        "a match has bound to what the variant holds would refer to what is assigned in its place");
+    }
+
     if (!isUnit(rty)) {
       llvm::Value* lhs = compileRef(v->left());
       llvm::Value* rhs = compile(v->right());
@@ -189,6 +202,15 @@ public:
       throw annotated_error(*v, "Internal compiler error -- can't make array out of non-array type: " + show(ty));
     }
 
+    // An array written out in full, of numbers, of records of them or of arrays of them, is made
+    // here whole. (Compiled a member at a time, a record in it is a copy of a constant, made when
+    // the code runs, and the array would be made again around the copies each time.)
+    if (!v->values().empty() && writtenAsConstants(v)) {
+      if (llvm::Constant* whole = toLLVMConstant(this->c, "", ExprPtr(const_cast<Expr*>(static_cast<const Expr*>(v)), [](Expr*) { }))) {
+        return whole;
+      }
+    }
+
     Values vs = switchOf(v->values(), compileExpF("", this->c));
 
     bool constants = true;
@@ -197,6 +219,10 @@ public:
     }
 
     if (llvm::Value* cr = constants ? compileConstArray(aty->type(), vs) : nullptr) {
+      // An array of constants is one array, made when the code is compiled, that every evaluation of
+      // the literal gives: a string in a loop is not copied each time around. It is not a constant,
+      // though. An array can be written to (where Safe is off), so it is in memory that can be, and
+      // a write to it is there for whoever evaluates the literal next.
       return cr;
     } else {
       bool         isStoredPtr = (is<OpaquePtr>(aty->type()) != nullptr) || (is<Func>(aty->type()) != nullptr); // consistent with ctype.C, store opaque ptrs and functions in arrays as pointers
@@ -324,7 +350,11 @@ public:
     }
 
     if (llvm::Value* cr = constants ? compileConstRecord(vs, rty) : nullptr) {
-      return cr;
+      // A record of constants is copied from one: the record can be written to, and each evaluation
+      // of the literal makes a record of its own (as it does when a member is not a constant).
+      llvm::Value* p = compileAllocStmt(sizeOf(mrty), alignment(mrty), toLLVM(mrty, true));
+      withContext([&](auto&) { memCopy(builder(), p, 8, cr, 1, sizeOf(mrty)); });
+      return p;
     } else {
       llvm::Value* p = compileAllocStmt(sizeOf(mrty), alignment(mrty), toLLVM(mrty, true));
 
@@ -707,6 +737,62 @@ private:
   jitcc*      c;
   std::string vname;
 
+  // whether an expression is only numbers and such, and records and arrays of them
+  static bool writtenAsConstants(const Expr* e) {
+    if (const auto* a = dynamic_cast<const Assump*>(e)) {
+      return writtenAsConstants(a->expr().get());
+    } else if (const auto* r = dynamic_cast<const MkRecord*>(e)) {
+      if (r->fields().empty()) { return false; }
+      for (const auto& f : r->fields()) {
+        if (!writtenAsConstants(f.second.get())) { return false; }
+      }
+      return true;
+    } else if (const auto* xs = dynamic_cast<const MkArray*>(e)) {
+      if (xs->values().empty()) { return false; }
+      for (const auto& x : xs->values()) {
+        if (!writtenAsConstants(x.get())) { return false; }
+      }
+      return true;
+    }
+    return dynamic_cast<const Primitive*>(e) != nullptr && dynamic_cast<const Unit*>(e) == nullptr;
+  }
+
+  // whether this is what an assignment written under Safe assigns (see func.H)
+  static bool assignedUnderSafe(const ExprPtr& rhs) {
+    if (const App* ap = is<App>(stripAssumpHead(rhs))) {
+      if (const Var* f = is<Var>(stripAssumpHead(ap->fn()))) {
+        return f->value() == safeAssignMarker();
+      }
+    }
+    return false;
+  }
+
+  // Whether a value of this type has in it, in place, a variant that a match would bind a reference
+  // into: one with a constructor for a record, a tuple, a fixed-length array or another variant.
+  // (What a variant holds that is a number or a pointer is bound by value. An array, and a value of
+  // a recursive type, is a pointer to storage of its own, which assigning over the pointer leaves.)
+  static bool holdsVariantOfReferences(const MonoTypePtr& t) {
+    MonoTypePtr rt = repType(t);
+    if (const Variant* vt = is<Variant>(rt)) {
+      for (const auto& m : vt->members()) {
+        if (!isUnit(m.type) && isLargeType(m.type)) {
+          return true;
+        }
+      }
+      return false;
+    } else if (const Record* r = is<Record>(rt)) {
+      for (const auto& m : r->members()) {
+        if (holdsVariantOfReferences(m.type)) {
+          return true;
+        }
+      }
+      return false;
+    } else if (const FixedArray* fa = is<FixedArray>(rt)) {
+      return holdsVariantOfReferences(fa->type());
+    }
+    return false;
+  }
+
   // Whether a compiled member of type 'ty' may go into a constant record or array.
   //
   // What makes those constants takes a member that is held by reference (a record, say) from the
@@ -920,9 +1006,21 @@ public:
   llvm::Constant* with(const Double* v) const override { return cvalue(v->value()); }
 
   llvm::Constant* with(const Var* v) const override {
+    // Only a name for a function is a constant (and a name for unit, which has no value).
+    //
+    // A name for anything else is a global whose value is in memory, to be read when code runs.
+    // Read here, there is no function for that code to go in. And a global that is held by
+    // reference (a record, say) is named by its address, which is not what belongs in a record
+    // or an array that names it, or in a global defined as it: those hold such a value in place,
+    // so it has to be copied from that address when the definition is evaluated.
+    MonoTypePtr vty = requireMonotype(v->type());
+    if (!isUnit(vty) && (is<Func>(vty) == nullptr || this->c->lookupVarRef(v->value()) != nullptr)) {
+      return nullptr;
+    }
+
     // possible instructions created during compilation
     // remove them otherwise they may become dangling instructions
-    llvm::Value* x = this->c->lookupVar(v->value(), requireMonotype(v->type()));
+    llvm::Value* x = this->c->lookupVar(v->value(), vty);
     if (auto* inst = llvm::dyn_cast<llvm::Instruction>(x)) {
       inst->eraseFromParent();
       return nullptr;
@@ -979,10 +1077,11 @@ public:
     
     return withContext([&](auto&) {
       return ccast(ptrType(caty),
+        // (not a constant: the array can be written to)
         prepgv(new llvm::GlobalVariable(
           *this->c->module(),
           saty,
-          true,
+          false,
           llvm::GlobalVariable::InternalLinkage,
           constArray(this->c->module(), cs, elemTy)
         ))

@@ -269,7 +269,7 @@ if(BUILD_TESTING)
   # the test suite again, with a file that watches what the tests compile and
   # writes each expression, as the compiler types it, for the Lean model in
   # lean/ to check (lean/difftest.sh); not part of a normal build
-  add_executable(hobbes-lean-export EXCLUDE_FROM_ALL ${test_files} bin/hi/www.C lean/difftest/export.C)
+  add_executable(hobbes-lean-export EXCLUDE_FROM_ALL ${test_files} bin/hi/www.C lean/difftest/export.C lean/difftest/resolutions.C)
   target_include_directories(hobbes-lean-export PRIVATE test)
   target_link_libraries(hobbes-lean-export PRIVATE hobbes hog-core)
   if(NOT HOBBES_FILESYSTEM_IN_LIBSTDCXX)

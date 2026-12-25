@@ -17,6 +17,9 @@
 # has the type and value the first had.
 # Last, it has the model make terms of its own, and checks that the compiler
 # accepts each and that the code returns the value the model gives it.
+# Apart from the expressions, it has every choice of a type class instance
+# that the compiler made on the way written out with the class's instances,
+# and has the model's search make the choice again.
 set -eu
 
 if [ $# -ne 1 ]; then
@@ -40,7 +43,9 @@ cmake --build "$build" --target hobbes-lean-export hi mock-proc --parallel "$(ge
 
 # the tests leave files where they run. Whether they pass is the test suite's
 # business and not this script's: what is checked here is what they compiled
-(cd "$out" && HOBBES_LEAN_EXPORT="$out/tests.sexp" "$build/hobbes-lean-export" > "$out/tests.log" 2>&1) ||
+# (how each class chose its instances on the way is written too, for the last check below)
+(cd "$out" && HOBBES_LEAN_EXPORT="$out/tests.sexp" HOBBES_LEAN_RESOLUTIONS="$out/resolutions.sexp" \
+  "$build/hobbes-lean-export" > "$out/tests.log" 2>&1) ||
   echo "(some tests failed while their expressions were written: see hobbes-test)"
 (cd "$out" && HOBBES_LEAN_EXPORT="$out/divergences.sexp" HOBBES_LEAN_DIVERGENCES="$root/lean/difftest/divergences.txt" \
   "$build/hobbes-lean-export" --tests LeanDivergences > "$out/divergences.log" 2>&1)
@@ -111,3 +116,9 @@ fi
 
 echo "== known divergences"
 lake exe difftest "$out/divergences.sexp" --expect-differ
+
+echo "== instances chosen"
+# each constraint a class was asked about while the tests ran, resolved again
+# by the model's search from the class's table (the floor is as above)
+lake exe difftest --resolutions "$out/resolutions.sexp" --known "$root/lean/difftest/resolutions-known.txt" \
+  --min-agree 20000

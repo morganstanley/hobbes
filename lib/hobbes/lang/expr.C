@@ -2069,65 +2069,127 @@ const ExprPtr& stripAssumpHead(const ExprPtr& e) {
 }
 
 // find the set of free variables in an expression
-struct freeVarF : public switchExprC<VarSet> {
-  VarSet withConst(const Expr*)        const override { return VarSet(); }
-  VarSet with     (const Var* v)       const override { return toSet(list(v->value())); }
-  VarSet with     (const Let* v)       const override { return setUnion(list(freeVars(v->varExpr()), setDifference(freeVars(v->bodyExpr()), toSet(list(v->var()))))); }
-  VarSet with     (const Fn* v)        const override { return setDifference(freeVars(v->body()), toSet(v->varNames())); }
-  VarSet with     (const App* v)       const override { return setUnion(cons(freeVars(v->fn()), switchOf(v->args(), *this))); }
-  VarSet with     (const Assign* v)    const override { return setUnion(list(freeVars(v->left()), freeVars(v->right()))); }
-  VarSet with     (const MkArray* v)   const override { return setUnion(switchOf(v->values(), *this)); }
-  VarSet with     (const MkVariant* v) const override { return freeVars(v->value()); }
-  VarSet with     (const MkRecord* v)  const override { return setUnion(switchOf(exprs(v->fields()), *this)); }
-  VarSet with     (const AIndex* v)    const override { return setUnion(list(freeVars(v->array()), freeVars(v->index()))); }
-  VarSet with     (const Proj* v)      const override { return freeVars(v->record()); }
-  VarSet with     (const Assump* v)    const override { return freeVars(v->expr()); }
-  VarSet with     (const Pack* v)      const override { return freeVars(v->expr()); }
-  VarSet with     (const Unpack* v)    const override { return setUnion(list(freeVars(v->package()), setDifference(freeVars(v->expr()), toSet(list(v->varName()))))); }
-  
-  VarSet with(const LetRec* v) const override {
-    std::vector<VarSet> fvs;
-    str::set            vns = toSet(v->varNames());
+//
+// this is one walk that adds names to one result set (making a set at each node and merging
+// the sets on the way up copies every name once per level of nesting)
+//
+// 'bound' counts, for each name, the binders for it that enclose the current point
+// (a count rather than a flag, so that a name bound again inside its own scope is still
+// bound when the inner binder is left)
+struct freeVarF : public switchExprC<UnitV> {
+  using BoundVars = std::map<std::string, size_t>;
 
-    for (const auto& b : v->bindings()) {
-      fvs.push_back(setDifference(freeVars(b.second), vns));
+  VarSet*    out;
+  BoundVars* bound;
+  freeVarF(VarSet* out, BoundVars* bound) : out(out), bound(bound) { }
+
+  void bind(const std::string& vn) const { ++(*this->bound)[vn]; }
+  void unbind(const std::string& vn) const { --(*this->bound)[vn]; }
+  void bind(const str::seq& vns) const { for (const auto& vn : vns) { bind(vn); } }
+  void unbind(const str::seq& vns) const { for (const auto& vn : vns) { unbind(vn); } }
+
+  void walk(const ExprPtr& e) const { switchOf(e, *this); }
+  void walk(const Exprs& es) const { for (const auto& e : es) { walk(e); } }
+
+  UnitV withConst(const Expr*) const override { return unitv; }
+
+  UnitV with(const Var* v) const override {
+    auto b = this->bound->find(v->value());
+    if (b == this->bound->end() || b->second == 0) {
+      this->out->insert(v->value());
     }
-    fvs.push_back(setDifference(freeVars(v->bodyExpr()), vns));
-
-    return setUnion(fvs);
+    return unitv;
   }
 
-  VarSet with(const Case* v) const override {
-    std::vector<VarSet> fvs;
-    fvs.push_back(freeVars(v->variant()));
-    for (const auto &b : v->bindings()) {
-      fvs.push_back(setDifference(freeVars(b.exp), toSet(list(b.vname))));
+  // the bound expression is outside of the scope of the name that it's bound to
+  UnitV with(const Let* v) const override {
+    walk(v->varExpr());
+    bind(v->var());
+    walk(v->bodyExpr());
+    unbind(v->var());
+    return unitv;
+  }
+
+  // every bound expression is inside of the scope of every name bound here
+  UnitV with(const LetRec* v) const override {
+    str::seq vns = v->varNames();
+    bind(vns);
+    for (const auto& b : v->bindings()) {
+      walk(b.second);
+    }
+    walk(v->bodyExpr());
+    unbind(vns);
+    return unitv;
+  }
+
+  UnitV with(const Fn* v) const override {
+    bind(v->varNames());
+    walk(v->body());
+    unbind(v->varNames());
+    return unitv;
+  }
+
+  UnitV with(const App* v)       const override { walk(v->fn()); walk(v->args()); return unitv; }
+  UnitV with(const Assign* v)    const override { walk(v->left()); walk(v->right()); return unitv; }
+  UnitV with(const MkArray* v)   const override { walk(v->values()); return unitv; }
+  UnitV with(const MkVariant* v) const override { walk(v->value()); return unitv; }
+  UnitV with(const AIndex* v)    const override { walk(v->array()); walk(v->index()); return unitv; }
+  UnitV with(const Proj* v)      const override { walk(v->record()); return unitv; }
+  UnitV with(const Assump* v)    const override { walk(v->expr()); return unitv; }
+  UnitV with(const Pack* v)      const override { walk(v->expr()); return unitv; }
+
+  UnitV with(const MkRecord* v) const override {
+    for (const auto& f : v->fields()) {
+      walk(f.second);
+    }
+    return unitv;
+  }
+
+  // the package is outside of the scope of the name that it's unpacked to
+  UnitV with(const Unpack* v) const override {
+    walk(v->package());
+    bind(v->varName());
+    walk(v->expr());
+    unbind(v->varName());
+    return unitv;
+  }
+
+  // each case binds its name in its own result only (not in the variant, another case or the default)
+  UnitV with(const Case* v) const override {
+    walk(v->variant());
+    for (const auto& b : v->bindings()) {
+      bind(b.vname);
+      walk(b.exp);
+      unbind(b.vname);
     }
     if (v->defaultExpr().get() != nullptr) {
-      fvs.push_back(freeVars(v->defaultExpr()));
+      walk(v->defaultExpr());
     }
-    return setUnion(fvs);
+    return unitv;
   }
 
-  VarSet with(const Switch* v) const override {
-    std::vector<VarSet> fvs;
-    fvs.push_back(freeVars(v->expr()));
+  // a switch binds no names
+  UnitV with(const Switch* v) const override {
+    walk(v->expr());
     for (const auto& sb : v->bindings()) {
-      fvs.push_back(freeVars(sb.exp));
+      walk(sb.exp);
     }
     if (v->defaultExpr()) {
-      fvs.push_back(freeVars(v->defaultExpr()));
+      walk(v->defaultExpr());
     }
-    return setUnion(fvs);
+    return unitv;
   }
 };
 
 VarSet freeVars(const ExprPtr& e) {
-  return switchOf(e, freeVarF());
+  return freeVars(*e);
 }
 
 VarSet freeVars(const Expr& e) {
-  return switchOf(e, freeVarF());
+  VarSet              r;
+  freeVarF::BoundVars bound;
+  switchOf(e, freeVarF(&r, &bound));
+  return r;
 }
 
 // find the set of type variables in an expression

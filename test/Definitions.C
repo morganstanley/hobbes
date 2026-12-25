@@ -57,6 +57,33 @@ TEST(Definitions, FuncAliases) {
   EXPECT_EQ(c().compileFn<int()>("f2()")(), 42)
 }
 
+// an unsigned short is a hobbes short, and only the C++ function says which
+static int faWidenUShort(unsigned short x) { return x; }
+
+// A name defined as another function is still that function after a later definition has been
+// evaluated. (It was kept as the function in the module it was defined in, which is gone by then.)
+TEST(Definitions, FuncAliasesOutliveLaterDefinitions) {
+  c().bind("faWidenUShort", &faWidenUShort);
+  c().define("faWiden", "faWidenUShort");
+  c().define("faInc",    "(\\x.x+1)::int->int");
+  c().define("faAlias",  "faInc");
+  c().define("faAdd",    "iadd");
+  c().define("faMade",   "1+length([1,2])");
+  c().define("faRec",    "{a=1, b=2}");
+  c().define("faRecToo", "faRec");
+  c().define("faAgain",  "faAlias");
+  c().define("faIn",     "{f=faAlias, r=faRecToo}");
+
+  EXPECT_EQ(c().compileFn<int()>("faAlias(3)")(), 4);
+  EXPECT_EQ(c().compileFn<int()>("faAgain(4)")(), 5);
+  EXPECT_EQ(c().compileFn<int()>("faAdd(3, 4)")(), 7);
+  EXPECT_EQ(c().compileFn<int()>("faIn.f(faIn.r.b)")(), 3);
+
+  // a function bound from C++ is called through its other name as it is through its own
+  EXPECT_EQ(c().compileFn<int(short, short)>("x", "y", "faWiden(ssub(x, y))")(1, 3), 0xfffe);
+  EXPECT_EQ(c().compileFn<int(short, short)>("x", "y", "if (faWiden(ssub(x, y)) == 0) then 0 else faWidenUShort(ssub(x, y))")(1, 3), 0xfffe);
+}
+
 TEST(Definitions, StructsWithFns) {
   c().define("prof", "{x=[1,2,3], y=\\().putStrLn(\"hello world\")}");
   EXPECT_EQ(c().compileFn<int()>("sum(prof.x)")(), 6);
@@ -234,4 +261,44 @@ TEST(Definitions, CompiledFunctionsAreReportedToAnObserver) {
     EXPECT_EQ(show(seen[1].argTypes[0]), std::string("int"));
     EXPECT_EQ(reinterpret_cast<int (*)(int)>(seen[1].code)(21), 42);
   }
+}
+
+// an observer set for the process is told how each class answers when it is asked for the instances at some
+// types: the instances found, each of which says whether it was declared or which generator made it
+TEST(Definitions, ResolutionsAreReportedToAnObserver) {
+  cc observed;
+  compile(&observed, observed.readModule(
+    "class Reported a where\n"
+    "  reported :: a -> int\n"
+    "instance Reported int where\n"
+    "  reported x = x\n"
+    "instance (Reported a) => Reported [a] where\n"
+    "  reported xs = if (length(xs) == 0L) then 0 else reported(xs[0L])\n"
+  ));
+
+  std::vector<TClass::Resolution> seen;
+  TClass::ResolutionObserver was = TClass::observeResolutions([&seen](const TClass::Resolution& r) {
+    if (r.cls->name() == "Reported") { seen.push_back(r); }
+  });
+  EXPECT_EQ(observed.compileFn<int()>("reported([[7]])")(), 7);
+
+  // with none set, nothing is reported
+  TClass::observeResolutions(TClass::ResolutionObserver());
+  size_t reports = seen.size();
+  EXPECT_EQ(observed.compileFn<int()>("reported([8])")(), 8);
+  EXPECT_EQ(seen.size(), reports);
+
+  // (whatever was watching before this test goes on watching)
+  TClass::observeResolutions(was);
+
+  bool declared = false, generated = false, nested = false;
+  for (const auto& r : seen) {
+    std::string at = show(r.types[0]);
+    if (at == "int" && r.found.size() == 1 && r.found[0]->generatedBy == -1) { declared = true; }
+    if (at == "[int]" && r.found.size() == 1 && r.found[0]->generatedBy == 0) { nested = true; }
+    if (at == "[[int]]" && r.found.size() == 1 && r.found[0]->generatedBy == 0) { generated = true; }
+  }
+  EXPECT_TRUE(declared);
+  EXPECT_TRUE(nested);
+  EXPECT_TRUE(generated);
 }

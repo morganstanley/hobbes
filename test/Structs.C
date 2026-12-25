@@ -345,6 +345,45 @@ TEST(Structs, AnElementOfAConstantArrayIsCopiedAsItself) {
   EXPECT_EQ(c().compileFn<long()>(second(0, "b"))(), 2L);
 }
 
+// A definition that names a record defined before it has that record's value: a record of its
+// own, copied from the one named when the definition is evaluated. (Taken as a constant, the name
+// was the address of the record named, stored where the record belongs.)
+TEST(Structs, ADefinitionNamingARecordCopiesIt) {
+  c().define("dnrRec",   "{f=1, g=2}");
+  c().define("dnrAlias", "dnrRec");
+  c().define("dnrIn",    "{a=dnrRec, b=3}");
+  c().define("dnrTuple", "(dnrRec, 4)");
+  c().define("dnrDeep",  "{p=dnrIn, q=(dnrTuple, dnrAlias)}");
+
+  EXPECT_EQ(c().compileFn<int()>("dnrAlias.f")(), 1);
+  EXPECT_EQ(c().compileFn<int()>("dnrAlias.g")(), 2);
+  EXPECT_EQ(c().compileFn<int()>("dnrIn.a.f")(), 1);
+  EXPECT_EQ(c().compileFn<int()>("dnrIn.a.g")(), 2);
+  EXPECT_EQ(c().compileFn<int()>("dnrIn.b")(), 3);
+  EXPECT_EQ(c().compileFn<int()>("dnrTuple.0.f")(), 1);
+  EXPECT_EQ(c().compileFn<int()>("dnrTuple.0.g")(), 2);
+  EXPECT_EQ(c().compileFn<int()>("dnrTuple.1")(), 4);
+  EXPECT_EQ(c().compileFn<int()>("dnrDeep.p.a.g + dnrDeep.p.b + dnrDeep.q.0.0.f + dnrDeep.q.0.1 + dnrDeep.q.1.g")(), 2 + 3 + 1 + 4 + 2);
+  EXPECT_TRUE(c().compileFn<bool()>("show(dnrIn) == \"{a={f=1, g=2}, b=3}\"")());
+
+  // the same, where the record named is not a constant
+  c().define("dnrMade",      "{f=1+length([1,2]), g=\"made\"}");
+  c().define("dnrMadeAlias", "dnrMade");
+  c().define("dnrMadeIn",    "{a=dnrMade, b=dnrMade.f}");
+  EXPECT_EQ(c().compileFn<long()>("dnrMadeAlias.f")(), 3L);
+  EXPECT_TRUE(c().compileFn<bool()>("dnrMadeAlias.g == \"made\"")());
+  EXPECT_EQ(c().compileFn<long()>("dnrMadeIn.a.f + dnrMadeIn.b")(), 6L);
+  EXPECT_TRUE(c().compileFn<bool()>("dnrMadeIn.a.g == \"made\"")());
+
+  // each is a record of its own: a write to one is not a write to the record it was copied from
+  c().compileFn<void()>("do { dnrMadeAlias.f <- 20L; dnrMadeIn.a.f <- 30L; dnrIn.a.f <- 40; return () }")();
+  EXPECT_EQ(c().compileFn<long()>("dnrMade.f")(), 3L);
+  EXPECT_EQ(c().compileFn<long()>("dnrMadeAlias.f")(), 20L);
+  EXPECT_EQ(c().compileFn<long()>("dnrMadeIn.a.f")(), 30L);
+  EXPECT_EQ(c().compileFn<int()>("dnrRec.f")(), 1);
+  EXPECT_EQ(c().compileFn<int()>("dnrIn.a.f")(), 40);
+  EXPECT_EQ(c().compileFn<int()>("dnrDeep.p.a.f")(), 1);}
+
 // A record is passed around by reference, and is stored in another record by
 // value. Each record here has a member that is not a constant, so that the
 // record is made when the code runs.
@@ -378,4 +417,28 @@ TEST(Structs, AZeroedRecordIsARecordOfZeros) {
   EXPECT_EQ(c().compileFn<int()>("let p = (newPrimZ()::{f:int,g:int}) in p.f + p.g")(), 0);
   EXPECT_EQ(c().compileFn<int()>("(\\n.let p = (newPrimZ()::{f:int,g:int}) in do { p.g <- n; return 10 * p.f + p.g })(7)")(), 7);
   EXPECT_EQ(c().compileFn<long()>("(\\n.let p = (newPrimZ()::{f:int,g:{h:long,i:bool}}); q = p.g in do { q.h <- n; return if p.g.i then 0L else p.g.h })(7L)")(), 7L);
+}
+
+// A record or tuple written with only constants in it is made from a constant,
+// which is in memory that can't be written to. The record is a copy of it:
+// writing to a member used to be a write to the constant itself, a fault where
+// that memory is protected (#865).
+TEST(Structs, ARecordOfConstantsCanBeWrittenTo) {
+  EXPECT_EQ(c().compileFn<int()>("let r = {f=1, g=2} in do { r.f <- 5; return r.f + r.g }")(), 7);
+  EXPECT_EQ(c().compileFn<int()>("let r = (1, 2) in do { r.0 <- 5; return r.0 + r.1 }")(), 7);
+  EXPECT_EQ(c().compileFn<int()>("let r = {a={f=1, g=2}, b=(3, 4)} in do { r.a.f <- 5; r.b.1 <- 6; return r.a.f + r.a.g + r.b.0 + r.b.1 }")(), 16);
+
+  // ... and each evaluation makes its own, as it does when a member is not a constant
+  auto f = c().compileFn<int()>("let r = {f=1, g=2} in do { r.f <- r.f + 1; return r.f }");
+  EXPECT_EQ(f(), 2);
+  EXPECT_EQ(f(), 2);
+  auto g = c().compileFn<int(int)>("n", "let r = {f=n, g=2} in do { r.f <- r.f + 1; return r.f }");
+  EXPECT_EQ(g(1), 2);
+  EXPECT_EQ(g(1), 2);
+
+  // a record defined by name is one record, which a write changes for whoever reads it next
+  c().define("structsConstRec865", "{f=1, g=2}");
+  EXPECT_EQ(c().compileFn<int()>("do { structsConstRec865.f <- 5; return structsConstRec865.f }")(), 5);
+  EXPECT_EQ(c().compileFn<int()>("structsConstRec865.f + structsConstRec865.g")(), 7);
+  EXPECT_EQ(c().compileFn<int()>("let r = {a=structsConstRec865, b=1} in do { r.a.f <- 9; return structsConstRec865.f + r.a.f }")(), 14);
 }

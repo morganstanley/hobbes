@@ -240,6 +240,7 @@ public:
 
   // only used by generated code
   static size_t unsafeAppendReadFn(size_t, ReadFn);
+  static void unsafeRequireUsable(size_t); // throws if the connection was retired
   static char* unsafeRead(size_t, size_t);
 private:
   using ReadFns = std::queue<ReadFn>;

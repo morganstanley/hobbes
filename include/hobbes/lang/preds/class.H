@@ -3,6 +3,7 @@
 #define HOBBES_LANG_TYPEPREDS_CLASS_HPP_INCLUDED
 
 #include <hobbes/lang/tyunqualify.H>
+#include <functional>
 #include <hobbes/lang/expr.H>
 #include <hobbes/lang/typemap.H>
 #include <memory>
@@ -53,6 +54,20 @@ public:
   // find the set of instances that match a given constraint
   TCInstances matches(const TEnvPtr& tenv, const ConstraintPtr& c, MonoTypeUnifier*, Definitions* ds) const;
   TCInstances matches(const TEnvPtr& tenv, const MonoTypes& mts, MonoTypeUnifier*, Definitions* ds) const;
+
+  // how 'matches' answered for some types without variables: the instances it found
+  struct Resolution {
+    const TClass* cls;
+    TEnvPtr       tenv;
+    MonoTypes     types;
+    TCInstances   found;
+  };
+  using ResolutionObserver = std::function<void(const Resolution&)>;
+
+  // have every class report each such answer, for a tool that checks how
+  // instances are chosen (an empty observer stops the reports). Returns the
+  // observer this one replaces, for a caller that means to put it back
+  static ResolutionObserver observeResolutions(const ResolutionObserver&);
 
   // the instance that matches a given constraint, iff exactly one does
   TCInstancePtr uniqueInstance(const TEnvPtr& tenv, const ConstraintPtr& c, Definitions* ds) const;
@@ -145,6 +160,10 @@ public:
 
   // show this instance definition
   void show(std::ostream&) const;
+
+  // where the instance generator that made this instance is in its class
+  // ('TCInstanceFn::order'), or -1 for an instance that was declared
+  long generatedBy = -1;
 private:
   std::string   tcname;
   MonoTypes     itys;

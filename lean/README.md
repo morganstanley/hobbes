@@ -88,6 +88,17 @@ prove it. It is about `a[i]` and `a[i] <- v` for an array of type `[a]`, the
 only indexes the model has: fixed-length arrays, `<std.string>`, C strings
 and pointers are read through other functions, which are not checked.
 
+About type classes (`HobbesCore/Classes.lean`):
+
+| Theorem | Statement |
+|---|---|
+| `Resolves.typed` | What a list of constraints resolves to has the types the classes state for their members, when every instance's members have the types its class states. |
+| `resolve_sound` | An expression typed with the names of its constraints, with what the constraints resolve to put for the names, is a closed term of the same type that the core rules accept. |
+| `resolve?_sound`, `resolve?_typed` | What the search `resolve?` finds is a resolution, so the same holds of an expression resolved by it. |
+
+These are about class constraints alone, and about a search that looks for
+an instance by matching types: see [Type classes](#type-classes).
+
 About the two programs that make the model something you can run:
 
 | Theorem | Statement |
@@ -112,6 +123,7 @@ rules accept, and the evaluator may stop where the calculus could go on.
 | `HobbesCore/Check.lean` | A type checker that runs (`infer`), proved sound |
 | `HobbesCore/Eval.lean` | An evaluator that runs (`step?`, `run`), proved sound |
 | `HobbesCore/Checked.lean` | The two together |
+| `HobbesCore/Classes.lean` | Type classes: what resolving a constraint is (`Resolves`), a search that does it (`resolve?`), and that the result types |
 | `HobbesCore/Examples.lean` | A few closed terms |
 | `HobbesCore/StringLiteral.lean` | Writing a string as a literal and reading it back; apart from the calculus (see [String literals](#string-literals)) |
 | `docgen/Rules.lean`, `gen-doc.sh` | Generate `doc/en/language/typerules.rst` from the rules |
@@ -199,7 +211,7 @@ nested function has already become a packed pair of code and environment.
 This checks the core rules on real compiler output. It does not check
 constraint resolution itself.
 
-Today the tests compile 2,998 distinct expressions:
+Today the tests compile 3,000 distinct expressions:
 
 | | Expressions |
 |---|---|
@@ -207,9 +219,9 @@ Today the tests compile 2,998 distinct expressions:
 | Agree on type; the result is not a primitive value to compare | 606 |
 | Agree on type; uses names its test binds, so there is nothing to run | 799 |
 | Differ | 0 |
-| Outside the model | 1,275 |
+| Outside the model | 1,277 |
 
-Of the 1,275 outside the model, 682 use a global the model has nothing for
+Of the 1,277 outside the model, 682 use a global the model has nothing for
 and 525 a type it does not have. Most of the 682 are `newPrim` (518), which
 makes a value with nothing written to it; nearly all of those are the code
 that reads a value from a network connection. The types are mostly ones a
@@ -353,6 +365,88 @@ what keeps `preservation` true, and rejects the expression. The compiler now
 gives each `unpack` a hidden type of its own and rejects it too
 (`Existentials` in `test/`).
 
+## Type classes
+
+The calculus describes a program after its constraints are resolved.
+`HobbesCore/Classes.lean` describes the step before, for class constraints.
+
+Hobbes does not pass dictionaries. An expression that uses an overloaded
+name has a constraint in its type, and once the constraint's types are known
+the compiler finds the instance they select and puts the instance's
+definition of the name where the name was. An instance with type variables
+or constraints of its own (`instance (Show a) => Show [a]`, an instance
+generator in the compiler's terms) is matched against the types, and its
+constraints are resolved the same way at the types the match gives.
+
+The model takes an overloaded name to be a term variable. An expression with
+constraints is a term typed in a context that has a variable for each member
+of each constraint; `Resolves W cs ds` says that the definitions `ds` are
+what the constraints `cs` resolve to in the classes and instances `W`; and
+resolving the expression is substituting them. `resolve_sound` is then the
+substitution lemma of the calculus, applied once the definitions are known
+to have the members' types, and that is by induction on how they were found
+rather than on a term.
+
+`resolve?` is a search for a resolution, in the order the compiler searches
+(`TClass::matches`): a declared instance for exactly the types first, which
+has to be the only one; otherwise the generators in the order they were
+stated, the first whose pattern matches and whose constraints resolve.
+
+### Checking the choice of instance
+
+`difftest.sh` also checks that search against the compiler. While the tests
+run, `difftest/resolutions.C` writes each answer a class gives when it is
+asked for the instance at some types (`TClass::observeResolutions`), together
+with the class's declared instances and generators and those of every class
+its generators need. `lake exe difftest --resolutions` builds the model's
+table from that, runs `resolve?` on the constraint, and compares the instance
+it chooses with the one the compiler chose. Over the test suite:
+
+| | Constraints |
+|---|---|
+| Resolve to the instance the compiler chose | 25,926 |
+| Have no instance, as the compiler found | 360 |
+| Differ | 0 |
+| Differ as expected (the ill-typed instance below) | 1 |
+| Outside the search | 3,597 |
+
+Of the 3,597, 3,218 reach a generator that needs a constraint which is not a
+class constraint, 78 one with a type variable that its pattern does not
+bind, and for 301 the search does not end.
+
+What this compares is the choice, not the definitions: the members of an
+instance are not written out, and each instance is given a member that only
+says which instance it is. So it does not check that the instances are well
+typed, which is what `resolve_sound` assumes. A class whose test declares an
+ill-typed instance on purpose is listed in `difftest/resolutions-known.txt`:
+the compiler drops such an instance when it types the members, and the table
+still has it.
+
+A type is written for this as a bare tree of constructors, since choosing an
+instance only compares types. That takes in the types the calculus leaves out
+(fixed-length arrays, type-level numbers and strings, opaque pointers).
+
+A constraint is outside the search when the search reaches a generator that
+needs a constraint which is not a class constraint (a member lookup, a type
+equality or inequality, one of the record and variant deconstructions), or
+one with a type variable that its pattern does not bind and a functional
+dependency has to supply. So is one where the search does not end: the
+compiler resolves an instance for a recursive type by assuming the instance
+while it makes it, and the model's search has no such step.
+
+The constraints a class states for itself (`class (Eq a) => Ord a`) are
+covered. The compiler has them hold wherever an instance needs the class, so
+they are added to what each such instance needs.
+
+Two things the check showed about the compiler, neither a fault:
+
+- Declaring an instance again for the same types replaces the earlier one
+  without a word. The compiler does it itself, for the `Convert` instances
+  it declares between a named type and the type it stands for (`cc.C`).
+- The order in which generators are stated seldom matters. Trying them in
+  the opposite order changed the instance chosen for 2 of the 12,284
+  constraints of the `Storage` tests.
+
 ## String literals
 
 `HobbesCore/StringLiteral.lean` is separate from the calculus. It is about
@@ -476,9 +570,10 @@ reference to the element, whose members are what has not been written.
   zeros.
 - **Type inference.** The rules say which typings are valid, not how
   `typeinf.C` finds one. Unification and principal types are not modelled.
-- **Qualified types.** Type classes, functional dependencies, and every
-  constraint other than the member and constructor lookups in `proj` and
-  `inj`. The model describes a program after its constraints are resolved.
+- **Qualified types**, apart from class constraints (see
+  [Type classes](#type-classes)): functional dependencies, and every other
+  kind of constraint but the member and constructor lookups in `proj` and
+  `inj`. The calculus describes a program after its constraints are resolved.
 - **Top-level polymorphism**, and with it `TGen`.
 - **`case` with a default branch**, `switch` on literals, and pattern
   matching, which Hobbes compiles to these. The differential test writes the

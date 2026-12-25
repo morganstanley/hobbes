@@ -10,3 +10,4 @@ import HobbesCore.Eval
 import HobbesCore.Checked
 import HobbesCore.Examples
 import HobbesCore.StringLiteral
+import HobbesCore.Classes

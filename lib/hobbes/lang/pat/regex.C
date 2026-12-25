@@ -732,12 +732,15 @@ void print(std::ostream& out, const NFA& nfa) {
 /**********************
  * find eps* for an NFA
  **********************/
-using EpsClosure = std::map<state, stateset>;
+// eps*(s) is every state reachable from s by eps edges alone, s included.
+// States that reach each other that way -- the states of an eps cycle, which
+// is what a loop makes when its body can match nothing, as in '(a*)*' -- have
+// the same closure, so they share one set rather than each holding a copy.
+using EpsClosure = std::vector<std::shared_ptr<const stateset>>;
 
-using statemarks = std::vector<bool>;
-
-// eps* is kept as a set per NFA state, so what it costs is the sum of those
-// sets' sizes -- and that is the square of the NFA's size for a regex whose
+// eps* is kept as a set for each NFA state that is on no eps cycle (and one
+// for each cycle), so what it costs is the sum of those sets' sizes -- and
+// that is the square of the NFA's size for a regex whose
 // eps edges make a chain, because then every state's closure is the whole
 // chain below it. `(a?a?...a?)+` is exactly that regex: 300 of the `a?` under
 // five nested '+' expand to 28,867 NFA states, every one of them closing over
@@ -751,93 +754,136 @@ using statemarks = std::vector<bool>;
 // state cap and maxDisambiguationSteps bound the subset construction, which
 // runs after eps* is already built. So the states carried into closures are
 // counted here and the regex rejected past a budget, the same way an
-// oversized DFA or an overlong determinization is. The margin is measured,
-// not guessed: across the whole test suite the costliest regex holds 6,105
-// states this way (the deliberately-huge Matching/
-// hugeRegexDFACompilesWithoutQuadraticBlowup one, whose 4,911-state NFA
-// closes over 1.24 states per state on average), and ordinary regexes hold
-// tens, so a budget of two million leaves legitimate regexes -- including
-// wide alternations, whose closures really are large -- a factor of a few
-// hundred of room while holding this phase to a couple of hundred MB.
+// oversized DFA or an overlong determinization is. What is counted is every
+// state put into a closure as it is built: the states of the cycle (or the
+// one state) the closure is for, and each successor's closure unioned into
+// it. That is the work done as well as the memory held, since a set unioned
+// in is counted whether or not it adds anything. Ordinary regexes count
+// tens to thousands this way. Of the regexes the Matching tests compile, the
+// deliberately huge one (hugeRegexDFACompilesWithoutQuadraticBlowup, a
+// 4,909-state NFA) counts 6,100 and the costliest
+// (manyCaptureGroupsAtOnePositionBind, 1,213 states) 184,225, so a
+// budget of two million leaves legitimate regexes -- including wide
+// alternations, whose closures really are large -- a factor of ten of room
+// at the least while holding this phase to a couple of hundred MB.
 static const size_t maxEpsClosureStates = 2000000;
 
-// the walk is iterative rather than one frame per eps edge: the descent below
-// reaches the end of a chain of eps edges before it closes over anything, so
-// a budget on what the closures hold cannot speak until the deepest frame is
-// already on the stack, and each frame carries a set of its own. The NFA can
-// have as many states as the regexes of a column expand to terms -- up to
+// eps edges can form cycles, and a closure built by combining a state's
+// successors after visiting them is wrong over one: a state on the cycle is
+// combined while the state that led to it is still in progress, so it is given
+// whatever that state's closure holds so far, which is nothing. '(a*)*' is the
+// smallest regex to show it -- the inner loop's state closed back to the outer
+// loop's but missed the accept state the outer loop goes on to, and so the
+// regex matched nothing but the empty string.
+//
+// So the states are grouped into strongly connected components first (Tarjan's
+// algorithm), and a closure is made per component rather than per state: every
+// state of a component reaches exactly the same states. A component is
+// finished only after every component it has an eps edge into, so its closure
+// is its own states and the finished closures of those successors, and it is
+// complete when it is made.
+//
+// The walk is iterative rather than one frame per eps edge: the NFA can have
+// as many states as the regexes of a column expand to terms -- up to
 // maxRegexExpandedSize for each of them, and for all of them together what
 // the match they are written in can be charged for (matchRegexTermCells in
-// dfa.C) -- which is far more chain than a stack holds. (The DFA walk in
-// disambiguate() was made iterative for the same reason.)
-//
-// Order is preserved exactly, and that matters because eps edges can form
-// cycles: a state on a cycle is combined while a state that reaches it is
-// still in progress, so neither this walk nor the recursion it replaces
-// computes a complete closure over a cycle -- what a closure ends up holding
-// depends on which of its descendants happen to be finished by the time it is
-// combined. The recursion descended into successors in the ascending order
-// std::set gave them and combined a state after returning from all of them,
-// so this pushes successors in reverse to pop them in that same order, and
-// combines a state only after the ones it descended into. The two therefore
-// arrive at the same incomplete closure rather than at two different ones.
-void findEpsClosure(const NFA& nfa, state s0, statemarks* sms, EpsClosure* ec, size_t* held) {
-  // false: visit this state and schedule its successors; true: combine it
-  std::vector<std::pair<state, bool>> walk(1, std::make_pair(s0, false));
+// dfa.C) -- and a chain of eps edges that long is far more than a stack holds.
+// (The DFA walk in disambiguate() is iterative for the same reason.)
+void findEpsClosure(const NFA& nfa, EpsClosure* ec) {
+  static const uint32_t unvisited = static_cast<uint32_t>(-1);
+  const size_t n = nfa.size();
 
-  while (!walk.empty()) {
-    const state s = walk.back().first;
+  ec->assign(n, std::shared_ptr<const stateset>());
 
-    if (!walk.back().second) {
-      if ((*sms)[s]) {
-        walk.pop_back();
+  // index[s] is the order s was first reached in, and low[s] the earliest
+  // index reachable from s among the states still open. A state is open from
+  // when it is reached until its component is finished: it has an index but no
+  // closure yet.
+  std::vector<uint32_t> index(n, unvisited);
+  std::vector<uint32_t> low(n, 0);
+  std::vector<state>    open;
+  uint32_t              reached = 0;
+  size_t                held    = 0;
+
+  // the states being visited, each with the next of its eps edges to follow
+  std::vector<std::pair<state, stateset::const_iterator>> walk;
+
+  auto enter = [&](state s) {
+    index[s] = low[s] = reached++;
+    open.push_back(s);
+    walk.push_back(std::make_pair(s, nfa[s].eps.begin()));
+  };
+
+  auto take = [&](size_t k) {
+    held += k;
+    if (held > maxEpsClosureStates) {
+      throw std::runtime_error("regex is too complex to compile (needs more than " + str::from(maxEpsClosureStates) + " epsilon-closure states)");
+    }
+  };
+
+  for (state s0 = 0; s0 < n; ++s0) {
+    if (index[s0] != unvisited) {
+      continue;
+    }
+    enter(s0);
+
+    while (!walk.empty()) {
+      const state s = walk.back().first;
+
+      if (walk.back().second != nfa[s].eps.end()) {
+        const state t = *walk.back().second;
+        ++walk.back().second;
+
+        if (index[t] == unvisited) {
+          enter(t);
+        } else if (!(*ec)[t]) {
+          low[s] = std::min(low[s], index[t]);
+        }
         continue;
       }
-      (*sms)[s] = true;
-      walk.back().second = true;
 
-      const stateset& ets = nfa[s].eps;
-      for (auto et = ets.rbegin(); et != ets.rend(); ++et) {
-        if (!(*sms)[*et]) {
-          walk.push_back(std::make_pair(*et, false));
+      walk.pop_back();
+      if (!walk.empty()) {
+        const state p = walk.back().first;
+        low[p] = std::min(low[p], low[s]);
+      }
+      if (low[s] != index[s]) {
+        continue;
+      }
+
+      // s was the first state of its component to be reached, and the rest of
+      // the component is every state opened since. An eps edge out of one of
+      // them goes either to another of them or to a finished component (an
+      // open state outside the component would have been reached before s,
+      // and then s would not be the first of its component).
+      auto first = open.end();
+      do { --first; } while (*first != s);
+
+      auto closure = std::make_shared<stateset>(first, open.end());
+      take(closure->size());
+
+      std::unordered_set<const stateset*> merged;
+      for (auto m = first; m != open.end(); ++m) {
+        for (state t : nfa[*m].eps) {
+          const std::shared_ptr<const stateset>& tc = (*ec)[t];
+          if (tc && merged.insert(tc.get()).second) {
+            take(tc->size());
+            closure->insert(tc->begin(), tc->end());
+          }
         }
       }
-    } else {
-      walk.pop_back();
 
-      stateset stes = (*ec)[s];
-      stes.insert(s);
-      for (auto et : nfa[s].eps) {
-        stes.insert(et);
-
-        const stateset& rstes = (*ec)[et];
-        stes.insert(rstes.begin(), rstes.end());
+      for (auto m = first; m != open.end(); ++m) {
+        (*ec)[*m] = closure;
       }
-
-      *held += stes.size();
-      if (*held > maxEpsClosureStates) {
-        throw std::runtime_error("regex is too complex to compile (needs more than " + str::from(maxEpsClosureStates) + " epsilon-closure states)");
-      }
-      (*ec)[s] = std::move(stes);
-    }
-  }
-}
-
-void findEpsClosure(const NFA& nfa, EpsClosure* ec) {
-  statemarks ms(nfa.size(), false);
-  size_t     held = 0;
-
-  for (state s = 0; s < nfa.size(); ++s) {
-    if (!ms[s]) {
-      findEpsClosure(nfa, s, &ms, ec, &held);
+      open.erase(first, open.end());
     }
   }
 }
 
 const stateset& epsState(const EpsClosure& ec, state s) {
-  auto eci = ec.find(s);
-  if (eci != ec.end()) {
-    return eci->second;
+  if (s < ec.size() && ec[s]) {
+    return *ec[s];
   } else {
     throw std::runtime_error("Internal error, NFA state not in eps*");
   }
@@ -866,9 +912,9 @@ void print(std::ostream& out, const stateset& ss) {
 }
 
 void print(std::ostream& out, const EpsClosure& ec) {
-  for (const auto& eset : ec) {
-    out << eset.first << " -> ";
-    print(out, eset.second);
+  for (state s = 0; s < ec.size(); ++s) {
+    out << s << " -> ";
+    print(out, epsState(ec, s));
     out << std::endl;
   }
 }
@@ -889,9 +935,15 @@ void insert(stateset* o, const stateset& i) {
   o->insert(i.begin(), i.end());
 }
 
+// (defined with the budget itself, below)
+static void checkDisambiguationSteps(size_t steps);
+
 // find the set of NFA states we'd transition to from a char from within a set of states.
-// *steps counts every state carried into the union; disambiguate() bounds the
-// whole walk by that count.
+// *steps counts every state carried into the union, and the count is held to
+// the budget each time it grows: one DFA state can take most of the budget by
+// itself (its NFA states, times the char ranges they use, times the closures
+// of what they lead to), so a check made only between DFA states would let
+// the last one run as far past the budget as it liked.
 stateset nfaTransition(const NFA& nfa, const EpsClosure& ec, const stateset& ss, const CharRange& cr, size_t* steps) {
   stateset result;
   for (state s : ss) {
@@ -899,6 +951,7 @@ stateset nfaTransition(const NFA& nfa, const EpsClosure& ec, const stateset& ss,
       for (state t : *tss) {
         const stateset& cts = epsState(ec, t);
         *steps += cts.size();
+        checkDisambiguationSteps(*steps);
         insert(&result, cts);
       }
     }

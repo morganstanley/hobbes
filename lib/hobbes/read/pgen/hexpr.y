@@ -644,7 +644,7 @@ s: "domodule" module        { yyParsedModule = $2;                     }
  | "doexpr"   l0expr        { yyParsedExpr   = $2;                     }
 
 /* modules */
-module: "option" id module       { $$ = $3; $$->setOption(*$2, m(@1)); }
+module: "option" id module       { std::unique_ptr<Module> mod($3); mod->setOption(*$2, m(@1)); $$ = mod.release(); } /* setOption throws on an option it doesn't know, and what an action is reducing when it throws is its own to free (see yyParseThrown) */
       | "module" id "where" defs { $$ = new Module(*$2, *$4); }
       | defs                     { $$ = new Module(freshName(), *$1); }
 

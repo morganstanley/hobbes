@@ -863,6 +863,231 @@ def generate (count seed : Nat) : IO UInt32 := do
   IO.eprintln s!"{made} terms from seed {seed}; {stopped} more were made and not kept, which stop without a value"
   return 0
 
+/-! ## How instances are chosen
+
+`difftest --resolutions FILE` reads what lean/difftest/resolutions.C writes:
+the classes and instances the compiler had, and which instance it chose for
+each constraint it was asked about. `resolve?` (HobbesCore/Classes.lean)
+makes the choice again from the same table, and the two have to agree.
+
+Only the choice is compared, so the members of an instance are not read.
+Each class is given one member, and each instance defines it as a number that
+says which instance it is, applied to the members of the constraints it
+needs: what a constraint resolves to then spells out every instance that was
+used on the way, and the number at its head is the instance chosen.
+-/
+
+/-- A type as resolutions.C writes it: a tree of constructors, kept as a row for each. -/
+partial def treeTy : Sexp → Except String Ty
+  | .list [.atom "v", .atom n] => return .var (← toNat n)
+  | .list (.atom "c" :: .str name :: args) => do
+    let as ← args.mapM treeTy
+    return .rowCons name (as.foldr (fun a r => .rowCons "" a r) .rowNil) .rowNil
+  | _ => .error "a type that is neither (c ...) nor (v ...)"
+
+partial def tyVars : Ty → List Nat
+  | .var n => [n]
+  | .rowCons _ a r => tyVars a ++ tyVars r
+  | _ => []
+
+/--
+The member of an instance that is outside what the model's search covers,
+with why: it needs a class that states a constraint which is not a class (1),
+it needs a constraint that is not a class (2), or it has a type variable that
+its pattern does not bind (3).
+-/
+def outsideMark (why : Nat) : Term := .lit (.long (-(Int64.ofNat why)))
+
+def instMark (code needs : Nat) : Term :=
+  (List.range needs).foldl (fun f i => .app f (.var i)) (.lit (.long (Int64.ofNat code)))
+
+partial def reachesOutside : Term → Option Nat
+  | .lit (.long n) => if n < 0 then some (-n).toNatClampNeg else none
+  | .app f a => (reachesOutside f).orElse fun _ => reachesOutside a
+  | _ => none
+
+partial def markOf : Term → Option Int
+  | .lit (.long n) => some n.toInt
+  | .app f _ => markOf f
+  | _ => none
+
+structure ClassTable where
+  world : World
+  index : Std.HashMap String Nat
+
+def readNeed (index : Std.HashMap String Nat) : Sexp → Except String (Option Constraint)
+  | .list (.atom "need" :: .str name :: tys) => do
+    let tys ← tys.mapM treeTy
+    return (index[name]?).map fun k => ⟨k, tys⟩
+  | _ => return none
+
+/--
+A constraint that an instance needs, and with it the constraints that its
+class states, and theirs: the compiler has those hold before it looks for an
+instance of the class (`TClass::satisfied`). `none` if one of them is not a
+class constraint.
+-/
+partial def withReqs (reqs : Array (Option (List Constraint))) (depth : Nat) (c : Constraint) :
+    Option (List Constraint) :=
+  if depth == 0 then none else
+  match reqs[c.cls]? with
+  | some (some rs) => do
+    let more ← (rs.map (·.subst (params c.tys))).mapM (withReqs reqs (depth - 1))
+    return c :: more.flatten
+  | _ => none
+
+def readWorld (classes : List Sexp) : Except String ClassTable := do
+  let mut index : Std.HashMap String Nat := {}
+  let mut n := 0
+  for c in classes do
+    match c with
+    | .list (.atom "class" :: .str name :: _) =>
+      index := index.insert name n
+      n := n + 1
+    | _ => throw "a world entry that is not a class"
+  let mut reqs : Array (Option (List Constraint)) := #[]
+  for c in classes do
+    match c with
+    | .list (.atom "class" :: .str _ :: .atom _ :: .list (.atom "reqs" :: rs) :: _) =>
+      let rs ← rs.mapM (readNeed index)
+      reqs := reqs.push (rs.mapM id)
+    | _ => throw "a class without its own constraints"
+  let mut insts : Array Inst := #[]
+  let mut cls := 0
+  for c in classes do
+    match c with
+    | .list (.atom "class" :: .str _ :: .atom _ :: .list _ :: items) =>
+      let mut declared := 0
+      let mut gens := 0
+      for item in items do
+        match item with
+        | .list (.atom "inst" :: tys) =>
+          let pats ← tys.mapM treeTy
+          insts := insts.push ⟨cls, 0, pats, [], [instMark (2 * declared) 0]⟩
+          declared := declared + 1
+        | .list (.atom "gen" :: .atom vars :: .list tys :: needs) =>
+          let vars ← toNat vars
+          let pats ← tys.mapM treeTy
+          let bound := pats.flatMap tyVars
+          let mut why := 0
+          let mut ns : Array Constraint := #[]
+          for need in needs do
+            match ← readNeed index need with
+            | some c =>
+              if !(c.tys.flatMap tyVars).all bound.contains then
+                if why == 0 then why := 3
+              else match withReqs reqs 50 c with
+                | some cs => ns := ns ++ cs.toArray
+                | none => if why == 0 then why := 1
+            | none => if why == 0 then why := 2
+          -- (with no variable the search would take it for a declared instance)
+          insts := insts.push <|
+            if why == 0 then ⟨cls, max vars 1, pats, ns.toList, [instMark (2 * gens + 1) ns.size]⟩
+            else ⟨cls, max vars 1, pats, [], [outsideMark why]⟩
+          gens := gens + 1
+        | _ => throw "a class entry that is neither (inst ...) nor (gen ...)"
+      cls := cls + 1
+    | _ => throw "a world entry that is not a class"
+  return ⟨⟨(List.range n).map fun _ => ⟨[.prim .unit]⟩, insts.toList⟩, index⟩
+
+def resolveFuel : Nat := 5000
+
+/--
+Whether the model chooses as the compiler did, or why the model's search does
+not cover the constraint (`.inl`: 0 where the search did not end).
+-/
+def checkResolution (t : ClassTable) (cls : String) (tys : List Sexp) (answer : Sexp) :
+    Except String (Nat ⊕ Option String) := do
+  let some k := t.index[cls]? | throw s!"the class {cls} is not in its world"
+  let tys ← tys.mapM treeTy
+  let expected : Option Int ← match answer with
+    | .list [.atom "inst", .atom i] => pure (some (2 * (← toNat i) : Nat))
+    | .list [.atom "gen", .atom g] => pure (some (2 * (← toNat g) + 1 : Nat))
+    | .list [.atom "none"] => pure none
+    | .list [.atom "many", .atom _] => pure none
+    | _ => throw "an answer that is none of (inst i), (gen k), (none), (many n)"
+  match resolve? t.world resolveFuel [⟨k, tys⟩] with
+  | .stuck => return .inl 0
+  | .no =>
+    return .inr (if expected.isNone then none else some "the model finds no instance")
+  | .ok [d] =>
+    if let some why := reachesOutside d then return .inl why
+    if markOf d == expected then return .inr none
+    return .inr (some (match markOf d with
+      | some m => if m % 2 == 0 then s!"the model chooses declared instance {m / 2}"
+                  else s!"the model chooses generator {m / 2}"
+      | none => "the model's answer cannot be read"))
+  | .ok _ => throw "a class with other than one member"
+
+def resolutions (path : String) (knownPath : Option String) (verbose : Bool) (minAgree : Nat) :
+    IO UInt32 := do
+  let lines := (← IO.FS.lines path).filter (fun l => !l.trim.isEmpty)
+  -- the classes that a test gives an instance whose members do not type: the compiler
+  -- drops such an instance, and nothing here reads the members to know
+  let knownClasses ← match knownPath with
+    | some p => pure ((← IO.FS.lines p).toList.filterMap fun l =>
+        let l := l.trim
+        if l.isEmpty || l.startsWith "#" then none else some l)
+    | none => pure []
+  let mut worlds : Std.HashMap String ClassTable := {}
+  let mut agree := 0
+  let mut agreeNone := 0
+  let mut differ := 0
+  let mut outside : Array Nat := #[0, 0, 0, 0]
+  let mut known := 0
+  let mut asked := 0
+  for line in lines do
+    let sexp ← match parseSexp line.toList with
+      | .ok (s, _) => pure s
+      | .error why =>
+        IO.eprintln s!"cannot read a line of {path}: {why}"
+        return 2
+    match sexp with
+    | .list (.atom "world" :: .atom id :: classes) =>
+      match readWorld classes with
+      | .ok t => worlds := worlds.insert id t
+      | .error why =>
+        IO.eprintln s!"cannot read a world of {path}: {why}"
+        return 2
+    | .list [.atom "resolve", .atom id, .str cls, .list tys, answer] =>
+      asked := asked + 1
+      let some t := worlds[id]?
+        | IO.eprintln s!"{path}: a constraint in a world that was not written"
+          return 2
+      match checkResolution t cls tys answer with
+      | .error why =>
+        IO.eprintln s!"cannot read a line of {path}: {why}\n  {line}"
+        return 2
+      | .ok (.inl why) => outside := outside.modify why (· + 1)
+      | .ok (.inr none) =>
+        match answer with
+        | .list [.atom "none"] | .list [.atom "many", _] => agreeNone := agreeNone + 1
+        | _ => agree := agree + 1
+        if verbose then IO.println s!"agree   {line}"
+      | .ok (.inr (some why)) =>
+        if knownClasses.contains cls then
+          known := known + 1
+        else
+          differ := differ + 1
+          IO.println s!"DIFFER  {line}\n          {why}"
+    | _ =>
+      IO.eprintln s!"{path}: a line that is neither a world nor a constraint"
+      return 2
+  IO.println s!"{asked} constraints"
+  IO.println s!"  {agree} resolve to the instance the compiler chose"
+  IO.println s!"  {agreeNone} have no instance, as the compiler found"
+  IO.println s!"  {differ} differ"
+  IO.println s!"  {known} differ as expected (a class whose test declares an instance that does not type)"
+  IO.println s!"  {outside.foldl (· + ·) 0} outside the model, where the search reaches an instance:"
+  IO.println s!"    {outside[1]!}  that needs a class which states a constraint that is not a class"
+  IO.println s!"    {outside[2]!}  that needs a constraint which is not a class"
+  IO.println s!"    {outside[3]!}  with a type variable that its pattern does not bind"
+  IO.println s!"    {outside[0]!}  (or does not end)"
+  if agree + agreeNone < minAgree then
+    IO.println s!"expected at least {minAgree} constraints inside the model to agree"
+    return 1
+  return if differ == 0 then 0 else 1
+
 /-- Group reasons that differ only in the name or type they mention. -/
 def reasonKind (why : String) : String :=
   let kinds := ["the global ", "the type ", "no operator ",
@@ -880,6 +1105,14 @@ def main (args : List String) : IO UInt32 := do
   let verbose := args.contains "--verbose"
   let expectDiffer := args.contains "--expect-differ"
   let minAgree := flagValue "--min-agree" args
+  if args.head? == some "--resolutions" then
+    let some path := args[1]?
+      | IO.eprintln "usage: difftest --resolutions FILE [--known FILE] [--verbose] [--min-agree N]"
+        return 2
+    let known := match args.dropWhile (· != "--known") with
+      | _ :: p :: _ => some p
+      | _ => none
+    return ← resolutions path known verbose minAgree
   if args.head? == some "--generate" then
     return ← generate (flagValue "--generate" args) (flagValue "--seed" args)
   let some path := args.head?

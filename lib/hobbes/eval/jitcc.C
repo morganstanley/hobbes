@@ -279,6 +279,13 @@ class ConstantList {
   };
   llvm::StringMap<Constant> constants;
 
+  // the function that a name defined as a function stands for
+  struct FnDecl {
+    std::string name;
+    llvm::FunctionType *type = nullptr;
+  };
+  llvm::StringMap<FnDecl> fnDecls;
+
 public:
   ConstantList() = default;
   ConstantList(const ConstantList &) = delete;
@@ -289,6 +296,12 @@ public:
 
   [[nodiscard]] bool contains(llvm::StringRef name) const {
     return constants.find(name) != constants.end();
+  }
+
+  /// The function that \p name was defined as (f = g), or nothing
+  [[nodiscard]] std::string fnAliasTarget(llvm::StringRef name) const {
+    const auto fd = fnDecls.find(name);
+    return fd == fnDecls.end() ? std::string() : fd->second.name;
   }
 
   void storeFnAddr(const std::string &name, llvm::Constant *funcAddr);
@@ -304,19 +317,33 @@ public:
 void ConstantList::storeFnAddr(const std::string &name,
                                llvm::Constant *funcAddr) {
   constants[name] = Constant{.value = funcAddr, .ty = Ty::Function};
+
+  // A name defined as another function (f = g) is given here as that function
+  // in the module being made. The module goes to the JIT when it is compiled,
+  // so the name is kept as the function's own name and type, to declare it in
+  // whichever module the name is used from.
+  if (const auto *f = llvm::dyn_cast<llvm::Function>(funcAddr)) {
+    fnDecls[name] = FnDecl{f->getName().str(), f->getFunctionType()};
+  } else {
+    fnDecls.erase(name);
+  }
 }
 
 void ConstantList::createGVDef(const std::string &name, llvm::Module &m,
                                llvm::Constant *initVal,
                                const MonoTypePtr &mtype) {
   llvm::Type *type = toLLVM(mtype);
-  new llvm::GlobalVariable(m, type, /*isConstant=*/true,
+  // A record or tuple that is defined as a constant is still one that can be
+  // written to (r.f <- x), so it is initialized data and not a constant: in
+  // read-only memory, the write is a fault.
+  const bool isConstant = !isLargeType(mtype);
+  new llvm::GlobalVariable(m, type, isConstant,
                            llvm::GlobalVariable::ExternalLinkage, initVal,
                            name);
 
-  const auto vf = [&, type, name](llvm::Module &m) -> llvm::GlobalVariable * {
+  const auto vf = [&, type, name, isConstant](llvm::Module &m) -> llvm::GlobalVariable * {
     return createGVDecl(
-        prepgv(new llvm::GlobalVariable(m, type, /*isConstant=*/true,
+        prepgv(new llvm::GlobalVariable(m, type, isConstant,
                                         llvm::GlobalVariable::ExternalLinkage,
                                         /*initializer=*/nullptr, name)),
         m, name);
@@ -345,6 +372,12 @@ llvm::Value *ConstantList::loadConstant(llvm::StringRef name, llvm::Module &m,
   }
 
   if (it->second.ty == Ty::Function) {
+    const auto fd = fnDecls.find(name);
+    if (fd != fnDecls.end()) {
+      return withContext([&](auto &) -> llvm::Value * {
+        return m.getOrInsertFunction(fd->second.name, fd->second.type).getCallee();
+      });
+    }
     return *it->second.value.get<llvm::Constant *>();
   }
 
@@ -1218,6 +1251,15 @@ llvm::GlobalVariable* jitcc::lookupVarRef(const std::string& vn) {
 
 #if LLVM_VERSION_MAJOR >= 11
 llvm::Value* jitcc::loadConstant(const std::string& vn) {
+  // A name defined as another function is that function, declared as any use
+  // of it by its own name is (with how its arguments are extended, for one
+  // that is bound from C++).
+  const std::string fn = withContext([&](auto&) { return this->constants->fnAliasTarget(vn); });
+  if (!fn.empty()) {
+    if (llvm::Function* f = lookupFunction(fn)) {
+      return f;
+    }
+  }
   return withContext(
       [&](auto&) { return this->constants->loadConstant(vn, *this->module(), *builder()); });
 }
@@ -1276,7 +1318,8 @@ void jitcc::defineGlobal(const std::string& vn, const ExprPtr& ue) {
       // functions are loaded by name rather than by constant value
       cv.ref = 0;
     } else {
-      cv.ref = new llvm::GlobalVariable(*module(), cv.type, true, llvm::GlobalVariable::ExternalLinkage, c, vname);
+      // (a record can be written to, so it is not a constant: see ConstantList::createGVDef)
+      cv.ref = new llvm::GlobalVariable(*module(), cv.type, !isLargeType(uety), llvm::GlobalVariable::ExternalLinkage, c, vname);
     }
 #endif
   } else {

@@ -661,6 +661,15 @@ private:
                                  // static length and touches no memory.)
                                  {"saelem", {"saelem", {}}},
                                  {"saacopy", {"saacopy", {}}},
+                                 // these assign to each member of a record
+                                 // they are given, whatever its type, from
+                                 // code that the check on assigning over a
+                                 // variant (cexpr.C) does not see: 'convert'
+                                 // and 'select', which give them a record
+                                 // nothing else refers to, are how to reach
+                                 // them
+                                 {"convertInto", {"convertInto", {}}},
+                                 {"selectInto", {"selectInto", {}}},
                                  // stdstrelem is the same shape for the
                                  // <std.string> Array instance: a bare GEP+load
                                  // at a caller-chosen index (func.C,
@@ -703,6 +712,7 @@ private:
                                  {"unsafeAppendClientReadFn", {"unsafeAppendClientReadFn", {}}},
                                  {".unsafeClientRead", {".unsafeClientRead", {}}},
                                  {".unsafeAppendClientReadFn", {".unsafeAppendClientReadFn", {}}},
+                                 {".unsafeRequireUsableClient", {".unsafeRequireUsableClient", {}}},
                                  {".printConnection", {".printConnection", {}}},
                                  {"pexec", {"pexec", {}}},
                                  {"writefile", {"writefile", {}}},
@@ -1187,9 +1197,14 @@ struct makeSafe : public switchExprC<ExprPtr> {
         new App(switchOf(v->fn(), *this), switchOf(v->args(), *this), v->la()));
   }
 
+  // (marked, so that what may not be assigned over under Safe is refused when
+  //  the assignment is compiled and its type is known: see func.H)
   ExprPtr with(const Assign *v) const override {
     return ExprPtr(new Assign(switchOf(v->left(), *this),
-                              switchOf(v->right(), *this), v->la()));
+                              fncall(var(safeAssignMarker(), v->la()),
+                                     list(switchOf(v->right(), *this)),
+                                     v->la()),
+                              v->la()));
   }
 
   ExprPtr with(const MkArray *v) const override {

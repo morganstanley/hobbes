@@ -6,12 +6,15 @@
 #include <chrono>
 #include <ctime>
 #include <future>
+#include <initializer_list>
 #include <hobbes/hobbes.H>
 #include <hobbes/util/perf.H>
+#include <hobbes/util/rmap.H>
 #include <limits>
 #include <pthread.h>
 #include <set>
 #include <thread>
+#include <vector>
 
 // compile-time bounds are skipped in sanitized builds, where instrumentation
 // overhead swamps what those bounds measure
@@ -690,6 +693,22 @@ TEST(Matching, determinizationStepsAreBounded) {
                        std::exception, "regex is too complex to compile");
   const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - t0);
   EXPECT_TRUE(elapsed.count() < 20);
+}
+
+// The step budget is held to each time a step is charged, not only between
+// DFA states. This regex makes just two DFA states, and each of them costs
+// about 2.7M steps: 863 NFA states, the 26 char ranges that the single letters
+// split [a-z] into, and a successor closure of about 860 states for each of
+// the 260 optional terms that can take the next character. The first state
+// leaves the count under the budget of 4M and the second takes it to about
+// 5.4M. A check made only before each state never saw that total, so the
+// regex was accepted; now it is rejected partway through the second state.
+// No clock is needed to tell the two apart, and either outcome takes well
+// under a second.
+TEST(Matching, determinizationStepsAreBoundedWithinOneState) {
+  const std::string rx = "((a|b|c|d|e|f|g|h|i|j|k|l|m|n|o|p|q|r|s|t|u|v|w|x|y|z)?" + repeated("[a-z]?", 260) + ")*";
+  EXPECT_EXCEPTION_MSG(c().readExpr(matchRegex(rx)),
+                       std::exception, "determinization steps");
 }
 
 // eps* is kept as a set per NFA state, so a regex whose eps edges chain gives
@@ -3698,4 +3717,544 @@ TEST(Matching, localVariablesPassedToStatesAreCharged) {
   // and both compilers still work
   EXPECT_EQ(compile(shadowed, 40, 20)(7, 3), 60);
   EXPECT_EQ(compile(plain, 40, 20)(7, 3), 60);
+}
+
+// Which strings a regex matches. Each regex below is compiled once and asked
+// about strings it should match and strings it should not; what comes back
+// names every string it got wrong, so a failure says which regex and string.
+//
+// (The strings are taken as a list of literals rather than as a vector of
+// std::string: built from a braced list in the caller and destroyed there,
+// such a vector has GCC 16 report -Wfree-nonheap-object from inside
+// std::vector's destructor once it has inlined both.)
+static std::string regexMismatches(const std::string &regex,
+                                   std::initializer_list<const char *> matching,
+                                   std::initializer_list<const char *> others) {
+  auto f = c().compileFn<bool(const std::string &)>(
+      "x", "match x with | '" + regex + "' -> true | _ -> false");
+
+  std::string bad;
+  for (const char *s : matching) {
+    if (!f(s)) {
+      bad += "'" + regex + "' should match \"" + std::string(s) + "\"; ";
+    }
+  }
+  for (const char *s : others) {
+    if (f(s)) {
+      bad += "'" + regex + "' should not match \"" + std::string(s) + "\"; ";
+    }
+  }
+  return bad;
+}
+
+// Character sets that partly overlap, reachable from one state: in
+// '[bc]*[ab]' a 'b' can be another turn of the loop or the last character.
+// Determinizing cuts the ranges of every NFA state in a set where any of them
+// has a boundary, and the cut of two partly overlapping ranges left their last
+// shared character on the range after it -- b-c against a-b came to a and
+// b-c, not a, b and c. b-c is not within a-b, so the transition for it left
+// out the state after '[ab]' and nothing ending in 'b' matched. Written as
+// alternations of single characters the ranges never partly overlap, which is
+// why '(b|c)*(a|b)' always worked.
+TEST(Matching, regexCharsetsThatPartlyOverlap) {
+  EXPECT_EQ(regexMismatches("[bc]*[ab]", {"a", "b", "bb", "cb", "bca", "ccbb"},
+                            {"", "c", "bc", "ab", "aa", "bd"}),
+            "");
+  EXPECT_EQ(regexMismatches("(b|c)*(a|b)", {"a", "b", "bb", "cb", "bca", "ccbb"},
+                            {"", "c", "bc", "ab", "aa", "bd"}),
+            "");
+  EXPECT_EQ(regexMismatches("[^a]*[ab]", {"a", "b", "bb", "xb", "xya", "bbb"},
+                            {"", "x", "ab", "aa", "bx"}),
+            "");
+  EXPECT_EQ(regexMismatches("[b-z]*[a-b]", {"a", "b", "bb", "zb", "bza", "bbb"},
+                            {"", "z", "ab", "aa", "bz"}),
+            "");
+
+  // the same overlap with the ranges the other way around, and with the
+  // shared part at either end or more than one character wide
+  EXPECT_EQ(regexMismatches("[ab]*[bc]", {"b", "c", "bb", "ab", "abc", "bbbb"},
+                            {"", "a", "ba", "cb", "cc"}),
+            "");
+  EXPECT_EQ(regexMismatches("[a-m]*[h-z]", {"h", "m", "z", "mm", "ahm", "hhhz"},
+                            {"", "a", "ha", "zm", "zz"}),
+            "");
+  EXPECT_EQ(regexMismatches("[h-z]*[a-m]", {"a", "h", "m", "mm", "zha", "hhhh"},
+                            {"", "z", "az", "aa", "mz"}),
+            "");
+  EXPECT_EQ(regexMismatches("[a-c]*[b-d]*[c-e]", {"c", "e", "cc", "abcde", "ccc", "ad"},
+                            {"", "a", "b", "ba", "ea", "dcb"}),
+            "");
+  EXPECT_EQ(regexMismatches("[0-5]*[3-9]+x?", {"3", "55", "0123456789", "33x", "5x"},
+                            {"", "0", "2", "x", "90", "3xx"}),
+            "");
+
+  // sets of several ranges each, overlapping at more than one place
+  EXPECT_EQ(regexMismatches("[^b]*[^a]", {"b", "c", "ab", "ac", "aaab", "ccc"},
+                            {"", "a", "ba", "bb", "aba"}),
+            "");
+  EXPECT_EQ(regexMismatches("[a-cx-z]*[b-y]", {"b", "y", "ab", "zy", "axm", "cc", "xx"},
+                            {"", "a", "z", "ma", "mm"}),
+            "");
+
+  // and across the rows of one match, which determinize together
+  auto f = c().compileFn<int(const std::string &)>(
+      "x", "match x with | '[bc]+' -> 1 | '[ab]+' -> 2 | '[a-d]+' -> 3 | _ -> 0");
+  EXPECT_EQ(f("bcb"), 1);
+  EXPECT_EQ(f("bb"), 1);
+  EXPECT_EQ(f("ab"), 2);
+  EXPECT_EQ(f("abc"), 3);
+  EXPECT_EQ(f("d"), 3);
+  EXPECT_EQ(f("e"), 0);
+  EXPECT_EQ(f(""), 0);
+}
+
+// the cut itself: every range that comes back is within or apart from each
+// range that went in, and together they cover the same keys
+TEST(Matching, regexCharRangesAreCutAtEveryBoundary) {
+  struct Ord {
+    static bool lt(int a, int b) { return a < b; }
+    static int pred(int x) { return x - 1; }
+    static int succ(int x) { return x + 1; }
+  };
+  using RM = range_map<int, int, Ord>;
+  using Ranges = RM::ranges;
+
+  auto cut = [](const Ranges &lhs, const Ranges &rhs) {
+    RM m;
+    for (const auto &r : lhs) {
+      m.insert(r, 0);
+    }
+    return m.disjointRanges(rhs);
+  };
+  auto R = [](int a, int b) { return RM::range(a, b); };
+
+  // partial overlap, each way around
+  EXPECT_TRUE(cut({R(2, 3)}, {R(1, 2)}) == Ranges({R(1, 1), R(2, 2), R(3, 3)}));
+  EXPECT_TRUE(cut({R(1, 2)}, {R(2, 3)}) == Ranges({R(1, 1), R(2, 2), R(3, 3)}));
+  EXPECT_TRUE(cut({R(1, 5)}, {R(3, 9)}) == Ranges({R(1, 2), R(3, 5), R(6, 9)}));
+  EXPECT_TRUE(cut({R(3, 9)}, {R(1, 5)}) == Ranges({R(1, 2), R(3, 5), R(6, 9)}));
+
+  // one range overlapping the ends of two
+  EXPECT_TRUE(cut({R(1, 4), R(6, 9)}, {R(3, 7)}) ==
+              Ranges({R(1, 2), R(3, 4), R(5, 5), R(6, 7), R(8, 9)}));
+  EXPECT_TRUE(cut({R(3, 7)}, {R(1, 4), R(6, 9)}) ==
+              Ranges({R(1, 2), R(3, 4), R(5, 5), R(6, 7), R(8, 9)}));
+
+  // the cases that were already right stay so
+  EXPECT_TRUE(cut({R(1, 9)}, {R(3, 5)}) == Ranges({R(1, 2), R(3, 5), R(6, 9)}));
+  EXPECT_TRUE(cut({R(1, 5)}, {R(1, 9)}) == Ranges({R(1, 5), R(6, 9)}));
+  EXPECT_TRUE(cut({R(1, 9)}, {R(5, 9)}) == Ranges({R(1, 4), R(5, 9)}));
+  EXPECT_TRUE(cut({R(1, 2)}, {R(4, 5)}) == Ranges({R(1, 2), R(4, 5)}));
+  EXPECT_TRUE(cut({R(1, 2)}, {R(1, 2)}) == Ranges({R(1, 2)}));
+}
+
+// A loop whose body can match nothing: the body's last state goes back to the
+// loop's by an eps edge and the loop's goes into the body by another, which
+// is a cycle of eps edges. The closure of a state on such a cycle used to be
+// whatever its successors had been given by the time it was combined, and the
+// one that led to it had been given nothing yet. So in '(a*)*' the inner
+// loop's state closed over the outer loop's but not over the accept state
+// after it, and no string with an 'a' in it matched.
+TEST(Matching, regexLoopsOverBodiesThatCanBeEmpty) {
+  EXPECT_EQ(regexMismatches("(a*)*", {"", "a", "aaa"}, {"b", "ab", "ba"}), "");
+  EXPECT_EQ(regexMismatches("(a*)+", {"", "a", "aaa"}, {"b", "ab", "ba"}), "");
+  EXPECT_EQ(regexMismatches("(a?)*", {"", "a", "aaa"}, {"b", "ab", "ba"}), "");
+  EXPECT_EQ(regexMismatches("(a*b*)*", {"", "a", "b", "abba", "bbaab"}, {"c", "abc", "cab"}), "");
+  EXPECT_EQ(regexMismatches("(a*|b)*c", {"c", "ac", "bc", "abbac"}, {"", "a", "ca", "abd"}), "");
+  EXPECT_EQ(regexMismatches("((a*)*)*b", {"b", "ab", "aaab"}, {"", "a", "ba", "bb"}), "");
+  EXPECT_EQ(regexMismatches("x(a*)*y", {"xy", "xay", "xaaay"}, {"", "x", "xa", "xby", "xyy"}), "");
+  EXPECT_EQ(regexMismatches("(a?b?c?)*", {"", "a", "cba", "abcabc", "ccc"}, {"d", "abd"}), "");
+  EXPECT_EQ(regexMismatches("(a*)*(b*)*", {"", "a", "b", "aabb"}, {"ba", "aba", "c"}), "");
+
+  // with captures in the loop
+  auto f = c().compileFn<long(const std::string &)>(
+      "x", "match x with | '(?<v>(a*)*)b' -> length(v) | _ -> -1L");
+  EXPECT_EQ(f("aaab"), 3L);
+  EXPECT_EQ(f("b"), 0L);
+  EXPECT_EQ(f("aaa"), -1L);
+
+  // a loop over a group that ends in a loop, whose first sets overlap what
+  // follows them
+  EXPECT_EQ(regexMismatches("([ab][^b][^a]*)+", {"aa", "ba", "aab", "aaba", "axbbbx", "aabab"},
+                            {"", "a", "ab", "abb", "caa", "aaa"}),
+            "");
+}
+
+// A cycle of eps edges can be as long as the regex: every state on it has the
+// same closure, the whole cycle and what follows it. They share one set, so a
+// long cycle costs its length and not the square of it. A loop over 'a' or
+// any of 800 empty alternatives is such a cycle, of about 1,600 states:
+// shared, its closure counts under 5,000 of the closure budget's two million,
+// and held once for each state on it, it would be 2.5 million and refused.
+TEST(Matching, regexLongEpsCycleIsCheap) {
+  const std::string loop = "(a" + repeated("|", 800) + ")*";
+  EXPECT_EQ(regexMismatches(loop + "b", {"b", "ab", "aaaab"},
+                            {"", "a", "ba", "abb"}),
+            "");
+}
+
+// freeVars made a set of names at every node of an expression and merged the
+// sets on the way up, so each name was copied once for every level of nesting
+// above it. The match compiler asks for the free variables of every state it
+// folds into a function, while the match is being parsed, so a match over
+// many names under deep nesting was slow to read. It is one walk now, which
+// adds names to one set and counts the binders around the point it is at.
+// The set it returns must be the same one for every expression: the way it
+// was worked out before is kept here to compare against.
+namespace {
+struct FreeVarsAsBefore : public switchExprC<VarSet> {
+  VarSet of(const ExprPtr& e) const { return switchOf(e, *this); }
+
+  VarSet withConst(const Expr*)        const override { return VarSet(); }
+  VarSet with     (const Var* v)       const override { return toSet(list(v->value())); }
+  VarSet with     (const Let* v)       const override { return setUnion(list(of(v->varExpr()), setDifference(of(v->bodyExpr()), toSet(list(v->var()))))); }
+  VarSet with     (const Fn* v)        const override { return setDifference(of(v->body()), toSet(v->varNames())); }
+  VarSet with     (const App* v)       const override { return setUnion(cons(of(v->fn()), switchOf(v->args(), *this))); }
+  VarSet with     (const Assign* v)    const override { return setUnion(list(of(v->left()), of(v->right()))); }
+  VarSet with     (const MkArray* v)   const override { return setUnion(switchOf(v->values(), *this)); }
+  VarSet with     (const MkVariant* v) const override { return of(v->value()); }
+  VarSet with     (const MkRecord* v)  const override { return setUnion(switchOf(exprs(v->fields()), *this)); }
+  VarSet with     (const AIndex* v)    const override { return setUnion(list(of(v->array()), of(v->index()))); }
+  VarSet with     (const Proj* v)      const override { return of(v->record()); }
+  VarSet with     (const Assump* v)    const override { return of(v->expr()); }
+  VarSet with     (const Pack* v)      const override { return of(v->expr()); }
+  VarSet with     (const Unpack* v)    const override { return setUnion(list(of(v->package()), setDifference(of(v->expr()), toSet(list(v->varName()))))); }
+
+  VarSet with(const LetRec* v) const override {
+    std::vector<VarSet> fvs;
+    str::set            vns = toSet(v->varNames());
+
+    for (const auto& b : v->bindings()) {
+      fvs.push_back(setDifference(of(b.second), vns));
+    }
+    fvs.push_back(setDifference(of(v->bodyExpr()), vns));
+
+    return setUnion(fvs);
+  }
+
+  VarSet with(const Case* v) const override {
+    std::vector<VarSet> fvs;
+    fvs.push_back(of(v->variant()));
+    for (const auto& b : v->bindings()) {
+      fvs.push_back(setDifference(of(b.exp), toSet(list(b.vname))));
+    }
+    if (v->defaultExpr().get() != nullptr) {
+      fvs.push_back(of(v->defaultExpr()));
+    }
+    return setUnion(fvs);
+  }
+
+  VarSet with(const Switch* v) const override {
+    std::vector<VarSet> fvs;
+    fvs.push_back(of(v->expr()));
+    for (const auto& sb : v->bindings()) {
+      fvs.push_back(of(sb.exp));
+    }
+    if (v->defaultExpr()) {
+      fvs.push_back(of(v->defaultExpr()));
+    }
+    return setUnion(fvs);
+  }
+};
+
+// the free variables of an expression, written "a b c" (in the set's order),
+// or a complaint if they aren't what they were worked out to be before
+std::string freeVarsOf(const ExprPtr& e) {
+  const VarSet now    = freeVars(e);
+  const VarSet before = FreeVarsAsBefore().of(e);
+  if (now != before || freeVars(*e) != before) {
+    return "differs from before: '" + str::cdelim(str::seq(now.begin(), now.end()), " ") + "' was '" + str::cdelim(str::seq(before.begin(), before.end()), " ") + "'";
+  }
+  return str::cdelim(str::seq(now.begin(), now.end()), " ");
+}
+
+// f(args...)
+ExprPtr callOf(const std::string& f, const str::seq& args) {
+  const LexicalAnnotation la = LexicalAnnotation::null();
+  Exprs as;
+  for (const auto& a : args) {
+    as.push_back(var(a, la));
+  }
+  return ExprPtr(new App(var(f, la), as, la));
+}
+}
+
+TEST(Matching, freeVarsOfEachKindOfExpression) {
+  const LexicalAnnotation la = LexicalAnnotation::null();
+  const auto ref = [&](const std::string& n) { return var(n, la); };
+
+  // terms that bind nothing
+  EXPECT_EQ(freeVarsOf(constant(1, la)), "");
+  EXPECT_EQ(freeVarsOf(mktunit(la)), "");
+  EXPECT_EQ(freeVarsOf(ref("x")), "x");
+  EXPECT_EQ(freeVarsOf(callOf("f", str::strings("b", "a", "b"))), "a b f");
+  EXPECT_EQ(freeVarsOf(ExprPtr(new Assign(ref("l"), ref("r"), la))), "l r");
+  EXPECT_EQ(freeVarsOf(ExprPtr(new MkArray(list(ref("b"), ref("a"), constant(2, la)), la))), "a b");
+  EXPECT_EQ(freeVarsOf(ExprPtr(new MkVariant("c", ref("x"), la))), "x");
+  EXPECT_EQ(freeVarsOf(ExprPtr(new AIndex(ref("xs"), ref("i"), la))), "i xs");
+  EXPECT_EQ(freeVarsOf(ExprPtr(new Proj(ref("r"), "fld", la))), "r");
+  EXPECT_EQ(freeVarsOf(ExprPtr(new Assump(ref("x"), qualtype(primty("int")), la))), "x");
+  EXPECT_EQ(freeVarsOf(ExprPtr(new Pack(ref("x"), la))), "x");
+
+  MkRecord::FieldDefs fds;
+  fds.push_back(MkRecord::FieldDef("p", ref("y")));
+  fds.push_back(MkRecord::FieldDef("q", ref("x")));
+  fds.push_back(MkRecord::FieldDef("y", constant(1, la)));
+  EXPECT_EQ(freeVarsOf(ExprPtr(new MkRecord(fds, la))), "x y");
+
+  // a switch binds nothing, in its rows or its default
+  Switch::Bindings sbs;
+  sbs.push_back(Switch::Binding(PrimitivePtr(new Int(1, la)), ref("a")));
+  sbs.push_back(Switch::Binding(PrimitivePtr(new Int(2, la)), ref("b")));
+  EXPECT_EQ(freeVarsOf(ExprPtr(new Switch(ref("s"), sbs, ref("d"), la))), "a b d s");
+
+  // (a switch on unit needs no default)
+  Switch::Bindings usbs;
+  usbs.push_back(Switch::Binding(PrimitivePtr(new Unit(la)), ref("a")));
+  EXPECT_EQ(freeVarsOf(ExprPtr(new Switch(ref("s"), usbs, la))), "a s");
+
+  // a function binds its arguments in its body
+  EXPECT_EQ(freeVarsOf(fn("x", callOf("f", str::strings("x", "y")), la)), "f y");
+  EXPECT_EQ(freeVarsOf(fn(str::strings("x", "y"), callOf("f", str::strings("x", "y")), la)), "f");
+  EXPECT_EQ(freeVarsOf(fn(str::strings("x", "x"), callOf("f", str::strings("x")), la)), "f");
+  EXPECT_EQ(freeVarsOf(fn(str::seq(), ref("x"), la)), "x");
+
+  // a let binds its name in its body, not in the expression it is bound to
+  EXPECT_EQ(freeVarsOf(ExprPtr(new Let("x", ref("y"), callOf("f", str::strings("x")), la))), "f y");
+  EXPECT_EQ(freeVarsOf(ExprPtr(new Let("x", ref("x"), ref("x"), la))), "x");
+  EXPECT_EQ(freeVarsOf(ExprPtr(new Let("x", ref("x"), ref("y"), la))), "x y");
+
+  // an unpack binds its name in its body, not in the package
+  EXPECT_EQ(freeVarsOf(ExprPtr(new Unpack("x", ref("p"), callOf("f", str::strings("x")), la))), "f p");
+  EXPECT_EQ(freeVarsOf(ExprPtr(new Unpack("x", ref("x"), ref("x"), la))), "x");
+
+  // a letrec binds all of its names in all of its bound expressions and its body
+  LetRec::Bindings lbs;
+  lbs.push_back(LetRec::Binding("even", fn("n", callOf("odd", str::strings("n", "k")), la)));
+  lbs.push_back(LetRec::Binding("odd", fn("n", callOf("even", str::strings("n", "odd")), la)));
+  EXPECT_EQ(freeVarsOf(ExprPtr(new LetRec(lbs, callOf("even", str::strings("odd", "z")), la))), "k z");
+  lbs.push_back(LetRec::Binding("even", ref("n")));
+  EXPECT_EQ(freeVarsOf(ExprPtr(new LetRec(lbs, ref("even"), la))), "k n");
+  EXPECT_EQ(freeVarsOf(ExprPtr(new LetRec(LetRec::Bindings(), ref("even"), la))), "even");
+
+  // a case row binds its name in its own result: not in the variant, another row or the default
+  Case::Bindings cbs;
+  cbs.push_back(Case::Binding("a", "x", callOf("f", str::strings("x", "y"))));
+  cbs.push_back(Case::Binding("b", "y", callOf("g", str::strings("x", "y"))));
+  EXPECT_EQ(freeVarsOf(ExprPtr(new Case(ref("x"), cbs, la))), "f g x y");
+  cbs[1].exp = ref("y");
+  EXPECT_EQ(freeVarsOf(ExprPtr(new Case(ref("v"), cbs, la))), "f v y");
+  cbs[0].exp = ref("x");
+  EXPECT_EQ(freeVarsOf(ExprPtr(new Case(ref("v"), cbs, la))), "v");
+  EXPECT_EQ(freeVarsOf(ExprPtr(new Case(ref("v"), cbs, ref("x"), la))), "v x");
+  EXPECT_EQ(freeVarsOf(ExprPtr(new Case(ref("v"), cbs, callOf("x", str::strings("y")), la))), "v x y");
+}
+
+TEST(Matching, freeVarsWhereNamesAreBoundMoreThanOnce) {
+  const LexicalAnnotation la = LexicalAnnotation::null();
+  const auto ref = [&](const std::string& n) { return var(n, la); };
+
+  // a name stays bound after a binder for it inside its scope is left:
+  //   \x.f((\x.x)(x), x)
+  const ExprPtr inner = ExprPtr(new App(fn("x", ref("x"), la), list(ref("x")), la));
+  EXPECT_EQ(freeVarsOf(fn("x", ExprPtr(new App(ref("f"), list(inner, ref("x")), la)), la)), "f");
+
+  // and is free again after the outermost binder for it is left:
+  //   g(\x.let x = x in x, x)
+  const ExprPtr rebound = fn("x", ExprPtr(new Let("x", ref("x"), ref("x"), la)), la);
+  EXPECT_EQ(freeVarsOf(ExprPtr(new App(ref("g"), list(rebound, ref("x")), la))), "g x");
+  EXPECT_EQ(freeVarsOf(ExprPtr(new App(ref("g"), list(ref("x"), rebound), la))), "g x");
+
+  // bound in one argument and free in the next (in either order)
+  EXPECT_EQ(freeVarsOf(ExprPtr(new MkArray(list(fn("a", ref("a"), la), ref("a")), la))), "a");
+  EXPECT_EQ(freeVarsOf(ExprPtr(new MkArray(list(ref("a"), fn("a", ref("a"), la)), la))), "a");
+  EXPECT_EQ(freeVarsOf(ExprPtr(new MkArray(list(fn("a", ref("a"), la), fn("a", ref("b"), la)), la))), "b");
+
+  // every kind of binder for one name, each inside the last, around a use of it
+  //   \x.let x = x in unpack x = x in letrec x = x in case x of |a=x.x
+  Case::Bindings cbs;
+  cbs.push_back(Case::Binding("a", "x", ref("x")));
+  LetRec::Bindings lbs;
+  lbs.push_back(LetRec::Binding("x", ref("x")));
+  const ExprPtr nest =
+    ExprPtr(new Let("x", ref("x"),
+      ExprPtr(new Unpack("x", ref("x"),
+        ExprPtr(new LetRec(lbs,
+          ExprPtr(new Case(ref("x"), cbs, la)), la)), la)), la));
+  EXPECT_EQ(freeVarsOf(nest), "x");
+  EXPECT_EQ(freeVarsOf(fn("x", nest, la)), "");
+  EXPECT_EQ(freeVarsOf(ExprPtr(new MkArray(list(fn("x", nest, la), nest), la))), "x");
+
+  // a let whose bound expression binds the same name and whose body uses another
+  EXPECT_EQ(freeVarsOf(ExprPtr(new Let("x", fn("y", callOf("x", str::strings("y")), la), callOf("x", str::strings("y")), la))), "x y");
+
+  // a chain of lets, each using the one before and a name of its own:
+  //   let v0 = f(u0, v0) in let v1 = f(u1, v0) in ... f(u300, v299)
+  // (the first refers to its own name, which is free there)
+  const size_t levels = 300;
+  ExprPtr chain = callOf("f", str::strings("u" + str::from(levels), "v" + str::from(levels - 1)));
+  std::string expected = "f";
+  for (size_t i = levels; i-- > 0;) {
+    chain = ExprPtr(new Let("v" + str::from(i), callOf("f", str::strings("u" + str::from(i), "v" + str::from(i == 0 ? 0 : i - 1))), chain, la));
+  }
+  VarSet names;
+  names.insert("f");
+  names.insert("v0");
+  for (size_t i = 0; i <= levels; ++i) {
+    names.insert("u" + str::from(i));
+  }
+  EXPECT_EQ(freeVarsOf(chain), str::cdelim(str::seq(names.begin(), names.end()), " "));
+}
+
+TEST(Matching, freeVarsWhereABinderRepeatsANameOrNamesNothing) {
+  const LexicalAnnotation la = LexicalAnnotation::null();
+  const auto ref = [&](const std::string& n) { return var(n, la); };
+
+  // a binder that gives one name twice binds it no longer than its own scope:
+  //   [\x x.x, x]
+  EXPECT_EQ(freeVarsOf(ExprPtr(new MkArray(list(fn(str::strings("x", "x"), ref("x"), la), ref("x")), la))), "x");
+  EXPECT_EQ(freeVarsOf(ExprPtr(new MkArray(list(ref("x"), fn(str::strings("x", "x"), ref("x"), la)), la))), "x");
+
+  //   [letrec x = 1; x = 2 in x, x]
+  LetRec::Bindings lbs;
+  lbs.push_back(LetRec::Binding("x", constant(1, la)));
+  lbs.push_back(LetRec::Binding("x", constant(2, la)));
+  const ExprPtr twice(new LetRec(lbs, ref("x"), la));
+  EXPECT_EQ(freeVarsOf(twice), "");
+  EXPECT_EQ(freeVarsOf(ExprPtr(new MkArray(list(twice, ref("x")), la))), "x");
+  EXPECT_EQ(freeVarsOf(ExprPtr(new MkArray(list(ref("x"), twice), la))), "x");
+
+  // the empty name is a name like any other, bound or free
+  //   \"".""
+  EXPECT_TRUE(freeVars(fn("", ref(""), la)).empty());
+  EXPECT_EQ(freeVarsOf(fn("", ref(""), la)), "");
+
+  //   [\"".y, ""]
+  const ExprPtr unnamed(new MkArray(list(fn("", ref("y"), la), ref("")), la));
+  VarSet both;
+  both.insert("");
+  both.insert("y");
+  EXPECT_TRUE(freeVars(unnamed) == both);
+  EXPECT_EQ(freeVarsOf(unnamed), " y");
+  EXPECT_TRUE(freeVars(ref("")).count("") == 1);
+}
+
+// a use of a bound name is not free wherever it is below the binder: once
+// for each kind of term that has terms inside it (a call is used throughout
+// the tests above), with a free name beside it
+TEST(Matching, freeVarsBelowABinderThroughEachKindOfTerm) {
+  const LexicalAnnotation la = LexicalAnnotation::null();
+  const auto ref = [&](const std::string& n) { return var(n, la); };
+  // \x.e, which should leave just "y" (or nothing) of what e uses
+  const auto below = [&](const ExprPtr& e) { return freeVarsOf(fn("x", e, la)); };
+
+  EXPECT_EQ(below(ExprPtr(new Assign(ref("x"), ref("y"), la))), "y");
+  EXPECT_EQ(below(ExprPtr(new Assign(ref("y"), ref("x"), la))), "y");
+  EXPECT_EQ(below(ExprPtr(new AIndex(ref("x"), ref("y"), la))), "y");
+  EXPECT_EQ(below(ExprPtr(new AIndex(ref("y"), ref("x"), la))), "y");
+  EXPECT_EQ(below(ExprPtr(new Proj(ref("x"), "fld", la))), "");
+  EXPECT_EQ(below(ExprPtr(new MkVariant("c", ref("x"), la))), "");
+  EXPECT_EQ(below(ExprPtr(new Assump(ref("x"), qualtype(primty("int")), la))), "");
+  EXPECT_EQ(below(ExprPtr(new Pack(ref("x"), la))), "");
+  EXPECT_EQ(below(ExprPtr(new MkArray(list(ref("x"), ref("y"), ref("x")), la))), "y");
+
+  MkRecord::FieldDefs fds;
+  fds.push_back(MkRecord::FieldDef("p", ref("x")));
+  fds.push_back(MkRecord::FieldDef("q", ref("y")));
+  fds.push_back(MkRecord::FieldDef("r", ref("x")));
+  EXPECT_EQ(below(ExprPtr(new MkRecord(fds, la))), "y");
+
+  // a switch: the value switched on, a row, the default, and with no default
+  Switch::Bindings xrow, yrow;
+  xrow.push_back(Switch::Binding(PrimitivePtr(new Int(1, la)), ref("x")));
+  yrow.push_back(Switch::Binding(PrimitivePtr(new Int(1, la)), ref("y")));
+  EXPECT_EQ(below(ExprPtr(new Switch(ref("x"), yrow, ref("y"), la))), "y");
+  EXPECT_EQ(below(ExprPtr(new Switch(ref("y"), xrow, ref("y"), la))), "y");
+  EXPECT_EQ(below(ExprPtr(new Switch(ref("y"), yrow, ref("x"), la))), "y");
+  EXPECT_EQ(below(ExprPtr(new Switch(ref("x"), xrow, ref("x"), la))), "");
+
+  Switch::Bindings uxrow;
+  uxrow.push_back(Switch::Binding(PrimitivePtr(new Unit(la)), ref("x")));
+  EXPECT_EQ(below(ExprPtr(new Switch(ref("y"), uxrow, la))), "y");
+  EXPECT_EQ(below(ExprPtr(new Switch(ref("x"), uxrow, la))), "");
+
+  // and the binders, where the name is not bound again
+  EXPECT_EQ(below(ExprPtr(new Let("z", ref("x"), callOf("y", str::strings("x", "z")), la))), "y");
+  EXPECT_EQ(below(ExprPtr(new Unpack("z", ref("x"), callOf("y", str::strings("x", "z")), la))), "y");
+  EXPECT_EQ(below(fn("z", callOf("y", str::strings("x", "z")), la)), "y");
+
+  LetRec::Bindings lbs;
+  lbs.push_back(LetRec::Binding("z", callOf("z", str::strings("x"))));
+  EXPECT_EQ(below(ExprPtr(new LetRec(lbs, callOf("y", str::strings("x", "z")), la))), "y");
+
+  Case::Bindings cbs;
+  cbs.push_back(Case::Binding("a", "z", callOf("y", str::strings("x", "z"))));
+  EXPECT_EQ(below(ExprPtr(new Case(ref("x"), cbs, ref("x"), la))), "y");
+}
+
+// a case row binds its name for itself alone: a row that binds x and another
+// that uses x (which is not the variant either)
+TEST(Matching, freeVarsOfACaseRowAreNotBoundByAnotherRow) {
+  const LexicalAnnotation la = LexicalAnnotation::null();
+  const auto ref = [&](const std::string& n) { return var(n, la); };
+
+  Case::Bindings cbs;
+  cbs.push_back(Case::Binding("a", "x", ref("x")));
+  cbs.push_back(Case::Binding("b", "y", ref("y")));
+  EXPECT_EQ(freeVarsOf(ExprPtr(new Case(ref("v"), cbs, la))), "v");
+
+  // (after the row that binds it, and before it)
+  cbs[1].exp = ref("x");
+  EXPECT_EQ(freeVarsOf(ExprPtr(new Case(ref("v"), cbs, la))), "v x");
+  std::swap(cbs[0], cbs[1]);
+  EXPECT_EQ(freeVarsOf(ExprPtr(new Case(ref("v"), cbs, la))), "v x");
+
+  // (and where the other row binds the name that this one does and uses x)
+  cbs[0].vname = "x";
+  cbs[0].exp   = ref("x");
+  EXPECT_EQ(freeVarsOf(ExprPtr(new Case(ref("v"), cbs, la))), "v");
+}
+
+// the same for what the reader and the compiler make of some source text:
+// matches are lowered to lets, cases, switches and state functions as they
+// are read, and closures to packages when types are inferred
+TEST(Matching, freeVarsOfReadExpressionsAreAsBefore) {
+  // (the first three are only read: "z" is not defined, and the array matches
+  //  are not given a type as they are written here)
+  const char* const sources[] = {
+    "\\x y.x + y + z",
+    "match (1, [2, 3]) with | (1, [a, b]) -> a + b | (x, _) -> x",
+    "match [1, 2, 3] with | [1, x, y] where x < y -> x + y | [n, _, _] -> n | _ -> 0",
+    "let x = 1; y = x + 1 in \\z.x + y + z",
+    "(\\f xs.[f(x) | x <- xs])(\\x.x * 2, [1, 2, 3])",
+    "match 'b' 2 with | 'a' 1 -> 0 | 'b' n -> n | c n -> if c == 'z' then 1 else n",
+    "match 1 2 with | 1 1 -> 0 | _ _ -> match 3 4 with | 3 x -> x | y _ -> (match y with | 3 -> 1 | z -> z + y)",
+    "(\\v.(case v of |0:x=x + 1, 1:y=if y then 1 else 0|))(|0=3|::int+bool)",
+    "let k = 3 in map(\\x.x + 1, [k, 2])",
+    "do { x = 1; y = x + 1; return (x, y) }",
+    "{a = 1, b = \\x.x + 1}.b(2)",
+  };
+  const size_t count = sizeof(sources) / sizeof(sources[0]);
+
+  size_t freeSomewhere = 0;
+  for (size_t i = 0; i < count; ++i) {
+    const ExprPtr read = c().readExpr(sources[i]);
+    const std::string names = freeVarsOf(read);
+    EXPECT_TRUE(names.find("differs") == std::string::npos);
+    freeSomewhere += names.empty() ? 0 : 1;
+
+    if (i >= 3) {
+      EXPECT_TRUE(freeVarsOf(c().unsweetenExpression(read)).find("differs") == std::string::npos);
+    }
+  }
+  // (they all use at least an operator)
+  EXPECT_EQ(freeSomewhere, count);
+
+  // 10 matches, each inside the last row of the one before, read and compile
+  std::string nested = "0";
+  for (size_t i = 0; i < 10; ++i) {
+    nested = "(match x y with | 1 " + str::from(i) + " -> x | a b -> a + b + " + nested + ")";
+  }
+  EXPECT_EQ(c().compileFn<int(int, int)>("x", "y", nested)(1, 9), 1);
+  EXPECT_EQ(c().compileFn<int(int, int)>("x", "y", nested)(2, 3), 10 * 5);
 }
