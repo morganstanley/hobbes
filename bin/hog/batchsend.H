@@ -25,7 +25,16 @@ std::string makeSessionDir(const std::string& groupDir, const hobbes::storage::P
 // Any other end is an error, and is thrown (see runQueueSession). What had
 // been read by then is still sent, but 'finalizeSenderF' is only called after
 // everything that was read without an error has been sent.
+//
+// When the producer has disconnected and everything has been sent, nothing is
+// kept for the session: the file it was writing is closed when its reader
+// ends (and removed, if nothing is in it), and the rest is let go of when its
+// sender does.
 void pushLocalData(const hobbes::storage::QueueConnection& qc, const size_t sessionHash, const std::string& groupName, const std::string& partialDir, const std::string& fullDir, const hobbes::storage::ProcThread& readerId, const hobbes::storage::WaitPolicy wp, const RunMode& runMode, std::atomic<bool>& conn, const std::function<void()>& finalizeSenderF = []() {});
+
+// how many sessions made by pushLocalData there are now: those that are still
+// being read, or still have something to send
+size_t batchSendSessions();
 
 }
 

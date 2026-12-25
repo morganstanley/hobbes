@@ -278,6 +278,32 @@ static void readWholeTransactions(const std::string& path, const std::function<v
   }
 }
 
+// Where a session's files are, which is all that another session has to know
+// about it: one that started later sends nothing until those that ended before
+// it have had everything sent. This is shared, so that it can be asked about
+// after the session itself is gone.
+struct SessionFiles {
+  std::string              dir;
+  std::vector<std::string> destdirs; // where each destination's files are
+
+  // is there nothing left to send?
+  bool completed() const {
+    return std::all_of(this->destdirs.begin(), this->destdirs.end(), [](const std::string& localdir) {
+      glob_t g;
+      auto ret = glob((localdir + "/segment-*.gz").c_str(), GLOB_NOSORT, nullptr, &g);
+      if (ret == 0) {
+        auto remaining = g.gl_pathc;
+        globfree(&g);
+        return remaining == 0;
+      }
+      return ret == GLOB_NOMATCH;
+    });
+  }
+};
+using SessionFilesPtr = std::shared_ptr<const SessionFiles>;
+
+static std::atomic<size_t> liveSessions{0};
+
 // The session's files: what has been read is written to a current file, which
 // is then published: given to each destination's directory under the name that
 // its sender looks for. An error leaves what was read in some file, and is
@@ -292,6 +318,11 @@ static void readWholeTransactions(const std::string& path, const std::function<v
 //   3. rename it to its final name at each destination
 // and so as long as the current file exists, no destination has been given it,
 // and once it doesn't, all that is left to do is the rest of the renaming.
+//
+// A session is used by the thread that reads its queue and by the one that
+// sends its files, and is destroyed when both are done with it. The reader
+// closes the file that it was writing when it ends, so a session that still
+// has files to send holds no descriptor for them.
 struct BatchSendSession {
   gzFile                   buffer;
   uint32_t                 c;        // the number of the next segment to publish
@@ -303,20 +334,24 @@ struct BatchSendSession {
   std::string              tempfilename;
   std::string              bufferfilename; // which of those two 'buffer' is writing
   std::vector<Destination> destinations;
-  std::thread              sendingThread;
+  SessionFilesPtr          files;
   bool                     initialized;  // has this reader published its init message?
   std::atomic<bool>        readerAlive;
   std::atomic<bool>        readerFailed;
   std::atomic<bool>        unpublished;  // has the reader left anything in the current file?
-  std::vector<const BatchSendSession*> detached;
+  std::vector<SessionFilesPtr> detached; // the sessions whose files are sent before this one's
   std::function<void()>    finalizer;
 
-  BatchSendSession(const size_t sessionHash, const std::string& groupName, const std::string& dir, size_t clevel, const std::vector<std::string>& sendto, const std::vector<const BatchSendSession*>& detached, const std::function<void()>& finalizer)
+  BatchSendSession(const std::string& groupName, const std::string& dir, size_t clevel, const std::vector<std::string>& sendto, const std::vector<SessionFilesPtr>& detached, const std::function<void()>& finalizer)
     : buffer(nullptr), c(1), sz(0), groupName(groupName), dir(dir), initialized(false), readerAlive(true), readerFailed(false), unpublished(false), detached(detached), finalizer(finalizer) {
+    SessionFiles fs;
+    fs.dir = dir;
     for (const auto & hostport : sendto) {
       auto localdir = ensureDirExists(dir + "/" + hostport + "/");
       destinations.emplace_back(localdir, hostport);
+      fs.destdirs.push_back(localdir);
     }
+    this->files = std::make_shared<const SessionFiles>(fs);
 
     this->clevel       = std::min<size_t>(9, std::max<size_t>(clevel, 1));
     this->initfilename = dir + "/.init.hstore.transactions";
@@ -341,44 +376,61 @@ struct BatchSendSession {
 
     allocFile(this->initfilename);
 
+    // (nothing after this throws: the sessions that are counted are those that will be destroyed)
+    ++liveSessions;
+  }
+
+  // Start the thread that sends this session's files. It is on its own from
+  // here: it keeps the session for as long as it runs, and ends when the
+  // reader is gone and there is nothing left to send.
+  //
+  // (It isn't joined. It may still be running as the process exits, and when
+  //  it ends before that, nobody is waiting who could be told.)
+  static void startSending(const std::shared_ptr<BatchSendSession>& self, const size_t sessionHash) {
+    BatchSendSession* s = self.get();
+    const std::string groupName = s->groupName;
+
     SenderFns fns;
-    fns.ready = [this]() {
-      return std::all_of(this->detached.begin(), this->detached.end(), [](const BatchSendSession* s) {
-        return s->completed();
+    fns.ready = [s]() {
+      return std::all_of(s->detached.begin(), s->detached.end(), [](const SessionFilesPtr& d) {
+        return d->completed();
       });
     };
-    fns.done = [this]() { return !this->readerAlive && completed(); };
-    fns.checkDone = [this, groupName]() {
-      if (!this->readerAlive && completed()) {
-        if (!this->readerFailed) {
-          this->finalizer();
+    fns.done = [s]() { return !s->readerAlive && s->completed(); };
+    fns.checkDone = [s, groupName]() {
+      if (!s->readerAlive && s->completed()) {
+        if (!s->readerFailed) {
+          s->finalizer();
         }
-        throw ShutdownException("Sender shutting down, group name: " + groupName + ", directory: " + this->dir);
+        throw ShutdownException("Sender shutting down, group name: " + groupName + ", directory: " + s->dir);
       }
     };
-    fns.closed = [this]() { return !this->unpublished; };
+    fns.closed = [s]() { return !s->unpublished; };
 
     const auto readerId = hobbes::storage::thisProcThread();
-    this->sendingThread = std::thread([this, sessionHash, groupName, readerId, fns]() {
+    // ('fns' refers to the session, which 'self' keeps for this thread)
+    std::thread([self, sessionHash, groupName, readerId, fns]() {
+      BatchSendSession* s = self.get();
       try {
         const auto senderId = hobbes::storage::thisProcThread();
         std::vector<std::string> senderqueue;
-        for (const auto *s : this->detached) {
-          senderqueue.push_back(s->dir);
+        for (const auto& d : s->detached) {
+          senderqueue.push_back(d->dir);
         }
-        StatFile::instance().tryLog(SenderRegistration{hobbes::now(), sessionHash, readerId, senderId, this->dir, senderqueue});
-        runSegmentSendingProcess(sessionHash, groupName, destinations, fns);
+        StatFile::instance().tryLog(SenderRegistration{hobbes::now(), sessionHash, readerId, senderId, s->dir, senderqueue});
+        runSegmentSendingProcess(sessionHash, groupName, s->destinations, fns);
       } catch (const std::exception& ex) {
         // this is the whole of a thread, so an exception that left it would terminate hog
-        out() << "error in batchsend process for group '" << groupName << "', segment files will accumulate in '" << this->dir << "': " << ex.what() << std::endl;
+        out() << "error in batchsend process for group '" << groupName << "', segment files will accumulate in '" << s->dir << "': " << ex.what() << std::endl;
       }
-    });
+    }).detach();
   }
 
   ~BatchSendSession() {
     if (this->buffer != nullptr) {
       gzclose(this->buffer);
     }
+    --liveSessions;
   }
 
   static bool exists(const std::string& path) {
@@ -625,21 +677,39 @@ struct BatchSendSession {
   }
 
   bool completed() const {
-    return std::all_of(destinations.begin(), destinations.end(), [](const Destination& d) {
-      glob_t g;
-      auto ret = glob((d.localdir + "/segment-*.gz").c_str(), GLOB_NOSORT, nullptr, &g);
-      if (ret == 0) {
-        auto remaining = g.gl_pathc;
-        globfree(&g);
-        return remaining == 0;
+    return this->files->completed();
+  }
+
+  // Let go of the file being written, to which nothing was written that could
+  // be sent.
+  //
+  // The current file is removed, and before it is closed: closing it writes
+  // the (few) bytes of an empty file of transactions, and a current file that
+  // has anything in it is taken by the next reader of this directory, after
+  // hog was killed, for transactions that weren't sent.
+  //
+  // If it can't be removed, it is closed where it is, and that reader puts it
+  // aside as a file that it can't read.
+  void discardFile() {
+    if (this->buffer != nullptr) {
+      if (this->bufferfilename == this->tempfilename && unlink(this->tempfilename.c_str()) != 0 && errno != ENOENT) {
+        out() << "failed to remove '" << this->tempfilename << "', which is empty (" << strerror(errno) << ")" << std::endl;
       }
-      return ret == GLOB_NOMATCH;
-    });
+      gzFile f = this->buffer;
+      this->buffer = nullptr;
+      gzclose(f);
+    }
   }
 
   void detach() {
     // wrap up and notify the sender
-    this->stepFile();
+    // (as when going on to another file, but there is nothing more to write to one)
+    if (this->sz > 0) {
+      closeFile();
+      publishSegment();
+    } else {
+      discardFile();
+    }
     this->readerAlive = false;
   }
 
@@ -648,6 +718,17 @@ struct BatchSendSession {
     // (until the init message is complete, the file being written isn't anything that could be sent)
     if (this->initialized) {
       try {
+        if (this->buffer != nullptr && this->sz == 0) {
+          // Nothing has been written to the current file since it was made,
+          // which was after the file before it had been published. (A
+          // transaction is written as its length and then its data, and 'sz'
+          // counts each of them once it is written: at most a part of a
+          // length is in the file, and no transaction.)
+          discardFile();
+          this->readerFailed = true;
+          this->readerAlive  = false;
+          return;
+        }
         if (this->buffer != nullptr) {
           gzFile f = this->buffer;
           this->buffer = nullptr;
@@ -663,6 +744,11 @@ struct BatchSendSession {
         this->unpublished = true;
         out() << "failed to send the last of what was read for group '" << this->groupName << "', it remains in '" << this->dir << "': " << ex.what() << std::endl;
       }
+    } else if (this->buffer != nullptr) {
+      // (nor is it anything to keep open)
+      gzFile f = this->buffer;
+      this->buffer = nullptr;
+      gzclose(f);
     }
     this->readerFailed = true;
     this->readerAlive  = false;
@@ -711,38 +797,41 @@ static void initNetSession(BatchSendSession* s, const std::string&, const std::s
 }
 
 struct SenderGroup {
-  // (never destroyed: the threads that use these are not joined, and may still be running as the process exits)
-  static std::vector<std::unique_ptr<BatchSendSession>>& senders;
-  static std::vector<const BatchSendSession*>& detached;
+  // the sessions whose readers have ended, in that order, from the first that may still have files to send
+  // (never destroyed: the threads that use this are not joined, and may still be running as the process exits)
+  static std::vector<SessionFilesPtr>& detached;
   static std::mutex& mutex;
 
-  static BatchSendSession* create(const size_t sessionHash, const std::string& name, const std::string& dir, size_t clevel, const std::vector<std::string>& sendto, const std::function<void()>& finalizeSenderF) {
+  static std::shared_ptr<BatchSendSession> create(const size_t sessionHash, const std::string& name, const std::string& dir, size_t clevel, const std::vector<std::string>& sendto, const std::function<void()>& finalizeSenderF) {
     std::lock_guard<std::mutex> _{mutex};
 
-    auto it = std::find_if_not(detached.begin(), detached.end(), [](const BatchSendSession* s) { return s->completed(); });
+    auto it = std::find_if_not(detached.begin(), detached.end(), [](const SessionFilesPtr& s) { return s->completed(); });
     detached.erase(detached.begin(), it);
 
-    senders.push_back(std::make_unique<BatchSendSession>(sessionHash, name, dir, clevel, sendto, detached, finalizeSenderF));
-
-    return senders.back().get();
+    auto sender = std::make_shared<BatchSendSession>(name, dir, clevel, sendto, detached, finalizeSenderF);
+    BatchSendSession::startSending(sender, sessionHash);
+    return sender;
   }
 
   static void detach(BatchSendSession* sender) {
     std::lock_guard<std::mutex> _{mutex};
     sender->detach();
-    detached.push_back(sender);
+    detached.push_back(sender->files);
   }
 
   static void fail(BatchSendSession* sender) {
     sender->fail(); // (which can take a while, and is nobody else's business)
     std::lock_guard<std::mutex> _{mutex};
-    detached.push_back(sender);
+    detached.push_back(sender->files);
   }
 };
 
-std::vector<std::unique_ptr<BatchSendSession>>& SenderGroup::senders = *new std::vector<std::unique_ptr<BatchSendSession>>();
-std::vector<const BatchSendSession*>& SenderGroup::detached = *new std::vector<const BatchSendSession*>();
+std::vector<SessionFilesPtr>& SenderGroup::detached = *new std::vector<SessionFilesPtr>();
 std::mutex& SenderGroup::mutex = *new std::mutex();
+
+size_t batchSendSessions() {
+  return liveSessions;
+}
 
 std::string makeSessionDir(const std::string& groupDir, const hobbes::storage::ProcThread& readerId) {
   const std::string base = ensureDirExists(groupDir + "/") + "tmp_" + str::from(readerId.first) + "-" + str::from(readerId.second);
@@ -757,7 +846,9 @@ std::string makeSessionDir(const std::string& groupDir, const hobbes::storage::P
 }
 
 void pushLocalData(const hobbes::storage::QueueConnection& qc, const size_t sessionHash, const std::string& groupName, const std::string& partialDir, const std::string& fullDir, const hobbes::storage::ProcThread& readerId, const hobbes::storage::WaitPolicy wp, const RunMode& runMode, std::atomic<bool>& conn, const std::function<void()>& finalizeSenderF) {
-  auto *sn = SenderGroup::create(sessionHash, groupName, fullDir, runMode.clevel, runMode.sendto, finalizeSenderF);
+  // (kept until this returns, however it does)
+  const std::shared_ptr<BatchSendSession> session = SenderGroup::create(sessionHash, groupName, fullDir, runMode.clevel, runMode.sendto, finalizeSenderF);
+  BatchSendSession* sn = session.get();
   const long batchsendtime = runMode.batchsendtime * 1000;
   const size_t batchsendsize = std::max<size_t>(10*1024*1024, runMode.batchsendsize);
   long t0 = hobbes::time();
