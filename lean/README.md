@@ -404,15 +404,15 @@ it chooses with the one the compiler chose. Over the test suite:
 
 | | Constraints |
 |---|---|
-| Resolve to the instance the compiler chose | 26,779 |
-| Have no instance, as the compiler found | 381 |
+| Resolve to the instance the compiler chose | 28,579 |
+| Have no instance, as the compiler found | 897 |
 | Differ | 0 |
 | Differ as expected (the ill-typed instance below) | 1 |
-| Outside the search | 3,713 |
+| Outside the search | 1,397 |
 
-Of the 3,713, 3,334 reach a generator that needs a constraint which is not a
-class constraint (nor a pair of types to differ), 78 one with a type variable that its pattern does not
-bind, and for 301 the search does not end.
+Of the 1,397, 618 reach a generator that needs a constraint the search does
+not cover, 416 one with a type variable that nothing the search covers
+binds, and for 363 the search does not end.
 
 What this compares is the choice, not the definitions: the members of an
 instance are not written out, and each instance is given a member that only
@@ -432,9 +432,28 @@ An instance that asks for two types to differ (`a != b`, as the arithmetic
 classes' instances between two number types do) is covered: `Inst.apart`
 holds the pairs, and the instance is for the types where they differ.
 
+So is an instance that takes a record, tuple or variant type apart
+(`r={lbl:h*t}`, `r=(h*t)`, `v=|lbl:h+t|`, as the prelude's instances over
+every record or variant do). Taking a type apart says that two types are the
+same, the type and the one made of its first member and the rest:
+`Inst.same` holds the pairs, and the search binds the variables of one side
+by matching it against the other.
+
+What is left of a record type after its first member is not a shorter record
+type. It is the same type with that member hidden, so that the rest is laid
+out as before: after `a`, `{a:int, b:long}` leaves `{.pa:int, b:long}`, and
+when no member is in sight what is left is unit. A variant type is taken
+apart the same way, down to void. `DiffTest.lean` writes a record type for
+the search as its first member in sight, with the hidden ones before it, in
+front of what is left, so that the two sides of such a pair are the same
+tree. A variant's constructors are written without their numbers, which the
+compiler counts again from the start in what is left. An instance that puts a
+record type together from a member and a rest, rather than taking one apart,
+is outside the search.
+
 A constraint is outside the search when the search reaches a generator that
 needs any other constraint which is not a class constraint (a member lookup,
-a type equality, one of the record and variant deconstructions), or
+a type equality), or
 one with a type variable that its pattern does not bind and a functional
 dependency has to supply. So is one where the search does not end: the
 compiler resolves an instance for a recursive type by assuming the instance

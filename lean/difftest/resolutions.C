@@ -21,7 +21,10 @@
  * The reqs are the constraints the class itself states, over its parameters
  * (class (Eq a) => Ord a). A NEED is (need "Class" TYPE ...) for a class
  * constraint, (apart TYPE TYPE) for two types that have to differ (a != b),
- * and (other "name") for any other kind.
+ * (consrecord record|tuple TYPE LABEL HEAD TAIL) for a record or tuple type
+ * taken apart (r={lbl:h*t}, r=(h*t)), (consvariant TYPE NAME HEAD TAIL) for
+ * a variant type taken apart (v=|lbl:h+t|), and (other "name") for any other
+ * kind.
  *
  * Choosing an instance only ever compares types, so a type is written as a
  * tree of constructors and nothing more is said about what it means:
@@ -33,6 +36,8 @@
 #include <hobbes/hobbes.H>
 #include <hobbes/lang/preds/class.H>
 #include <hobbes/lang/preds/not.H>
+#include <hobbes/lang/preds/consrecord.H>
+#include <hobbes/lang/preds/consvariant.H>
 
 #include <cstdlib>
 #include <fstream>
@@ -198,6 +203,18 @@ std::string need(const TEnvPtr& tenv, const ConstraintPtr& n, Vars* vars) {
   }
   if (n->name() == NotEqualTypes::constraintName() && n->arguments().size() == 2) {
     return "(apart " + trees(n->arguments(), vars) + ")";
+  }
+  if (n->name() == RecordDeconstructor::constraintName() && n->arguments().size() == 6) {
+    const TLong* forward = is<TLong>(n->arguments()[0]);
+    const TLong* asTuple = is<TLong>(n->arguments()[1]);
+    if (forward != nullptr && asTuple != nullptr) {
+      MonoTypes parts(n->arguments().begin() + 2, n->arguments().end());
+      return "(consrecord " + std::string(asTuple->value() != 0 ? "tuple" : "record") + " " + trees(parts, vars) + ")";
+    }
+  }
+  if (n->name() == VariantDeconstructor::constraintName() && n->arguments().size() == 5 && is<TLong>(n->arguments()[0]) != nullptr) {
+    MonoTypes parts(n->arguments().begin() + 1, n->arguments().end());
+    return "(consvariant " + trees(parts, vars) + ")";
   }
   return "(other " + quoted(n->name()) + ")";
 }
