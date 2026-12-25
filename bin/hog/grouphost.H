@@ -98,9 +98,8 @@ void reapRetiredReaders(RetiredReaders&);
 // An accept() that fails for want of something (descriptors, memory) leaves
 // the connection waiting and the socket readable, and the event loop calls a
 // handler for as long as its socket is readable. So after such a failure the
-// socket is not watched until this thread's next tick, at most 100ms later:
-// one attempt for each tick, with the rest of the event loop served
-// meanwhile. The failure is said once for as long as the error stays the
+// socket is not watched for 100ms (hobbes::AcceptPause): about ten attempts
+// a second, with the rest of the event loop served meanwhile. The failure is said once for as long as the error stays the
 // same, and one line says when connections are accepted again.
 //
 // 'acceptF' takes a connection from the socket as accept() does (returning -1

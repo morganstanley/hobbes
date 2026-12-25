@@ -2284,11 +2284,24 @@ static const time_t netREPLSendTimeoutSeconds = 10;
 static void registerNetREPL(int s, Server *svr, NetREPLRegistration described = NetREPLRegistration()) {
   auto* registration = new NetREPLRegistration(std::move(described));
   registration->server = svr;
+
+  // An accept() that fails for want of something (descriptors, say) leaves
+  // the connection waiting and the socket readable, and the event loop would
+  // call this handler again at once, for as long as that lasted. The socket
+  // is left for 100ms after such a failure instead (see AcceptPause), which is
+  // said once on standard error for as long as the error stays the same.
+  const auto pause = std::make_shared<AcceptPause>(s, reportAcceptPauseToStderr("the net REPL listener on descriptor " + str::from(s)));
+
   registerEventHandler(
       s,
-      [](int s, void *d) {
-        int c = accept(s, nullptr, nullptr);
-        if (c != -1) {
+      [registration, pause](int s) {
+        void* d = registration;
+        int c = acceptConnection(s);
+        if (c == -1) {
+          pause->failed(errno);
+        } else {
+          pause->accepted();
+
           // best effort: if this cannot be set the connection still works, it
           // just keeps the prior unbounded-write behavior
           struct timeval sndTimeout;
@@ -2312,8 +2325,7 @@ static void registerNetREPL(int s, Server *svr, NetREPLRegistration described = 
             close(c);
           }
         }
-      },
-      registration);
+      });
 }
 
 int installNetREPL(int port, Server *svr) {

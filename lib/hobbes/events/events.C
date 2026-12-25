@@ -4,10 +4,19 @@
 #include <hobbes/util/perf.H>
 #include <hobbes/util/os.H>
 
+#include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
+#include <iostream>
+#include <memory>
 #include <queue>
+#include <thread>
 #include <utility>
+
+#include <cerrno>
+#include <cstring>
+#include <sys/socket.h>
 
 #ifdef BUILD_LINUX
 #include <sys/epoll.h>
@@ -72,6 +81,11 @@ struct DispatchingBatch {
   DispatchingBatch& operator=(const DispatchingBatch&) = delete;
 };
 
+// a descriptor that is unregistered, or registered again, is no longer one
+// that an AcceptPause left (see the end of this file)
+static void forgetPausedListener(int fd);
+static bool watchPausedListenersAgain();
+
 #ifdef BUILD_LINUX
 thread_local bool           epInitialized = false;
 thread_local int            epFD          = 0;
@@ -133,6 +147,7 @@ void quarantineClosure(eventcbclosure* c) {
 }
 
 void unregisterEventHandler(int fd) {
+  forgetPausedListener(fd);
   auto ec = epClosures->find(fd);
   if (ec != epClosures->end()) {
     struct epoll_event evt;
@@ -172,6 +187,7 @@ void registerEventHandler(int fd, const std::function<void(int)>& fn, bool) {
   auto& slot = (*epClosures)[fd];
   quarantineClosure(slot);
   slot = c;
+  forgetPausedListener(fd);
 }
 
 // change what a registered descriptor's handler is called for
@@ -304,6 +320,12 @@ void addTimer(timerfunc f, int millisecInterval) {
   timers.push(t);
 }
 
+// call watchPausedListenersAgain once on this thread, in 100ms (it returns
+// false, so it is not called again)
+static void watchPausedListenersAgainSoon() {
+  addTimer(&watchPausedListenersAgain, 100);
+}
+
 void runEventLoop(int microsecondDuration, const std::function<bool()>& stopFn) {
   long t  = hobbes::time();
   long dt = static_cast<long>(microsecondDuration) * 1000L;
@@ -353,6 +375,7 @@ int threadKQFD() {
 // deliver, entered once the descriptor is in the kqueue and erased with the
 // closure, so a reused descriptor number never finds a stale pointer
 void unregisterEventHandler(int fd) {
+  forgetPausedListener(fd);
   auto ec = kqClosures->find(fd);
   if (ec != kqClosures->end()) {
     // a kqueue registration is keyed by (fd, filter), so the delete must name
@@ -400,6 +423,7 @@ void registerEventHandler(int fd, const std::function<void(int)>& fn, bool vn) {
   }
   retireClosure(slot); // a previous closure left under this key after its fd was closed unregistered
   slot = c;
+  forgetPausedListener(fd);
 }
 
 void setEventWriteInterest(int fd, bool wantWritable) {
@@ -505,6 +529,26 @@ void addTimer(timerfunc f, int millisecInterval) {
   }
 }
 
+// call watchPausedListenersAgain once on this thread, in 100ms. A timer made
+// by addTimer repeats here whatever its function returns and can't be taken
+// back, so this is a timer of its own that the kernel drops when it has fired
+// (the timers of addTimer are numbered from 1). Its closure is made once for
+// the thread and kept, so the timer never refers to one that was freed.
+thread_local eventcbclosure* pausedListenersTimer = nullptr;
+
+static void watchPausedListenersAgainSoon() {
+  int kqfd = threadKQFD();
+  if (pausedListenersTimer == nullptr) {
+    pausedListenersTimer = new eventcbclosure(-1, [](int) { watchPausedListenersAgain(); });
+  }
+
+  struct kevent ke;
+  EV_SET(&ke, 0, EVFILT_TIMER, EV_ADD | EV_ONESHOT, 0, 100, (void*)pausedListenersTimer);
+  if (kevent(kqfd, &ke, 1, 0, 0, 0) == -1) {
+    throw std::runtime_error("Failed to add timer to kqueue: " + std::string(strerror(errno)));
+  }
+}
+
 void runEventLoop(int microsecondDuration, const std::function<bool()>& stopFn) {
   long t  = hobbes::time();
   long dt = ((long)microsecondDuration) * 1000L;
@@ -536,5 +580,261 @@ void runEventLoop(int microsecondDuration, const std::function<bool()>& stopFn) 
 }
 
 #endif
+
+/*******************************
+ * listeners that are left for a while after accept() fails (AcceptPause)
+ ******************************/
+
+// The listening sockets of this thread's event loop that are not being
+// watched, since accept() failed on them, each with the function that its
+// owner is told through. unregisterEventHandler takes a socket out, and so
+// does registering its number again.
+//
+// A timer watches them all again 100ms after the first one is put here. It
+// runs once: the next failure makes another, so a thread with no failing
+// listener has no timer left over.
+//
+// (The list is there only while a socket is in it, so that nothing of it is
+// left to be destroyed with the thread: a handler may be unregistered later
+// than that, as the process exits.)
+struct PausedListener {
+  int               fd;
+  AcceptPauseReport report;
+};
+thread_local std::vector<PausedListener>* pausedListeners = nullptr;
+thread_local bool                        watchingPausedListenersAgain = false;
+thread_local size_t                      acceptPausesEndedCount = 0;
+
+// (what an owner does with what it is told is not allowed to end the loop)
+static void tell(const AcceptPauseReport& report, AcceptPauseEvent e, const std::string& why) {
+  if (report) {
+    try {
+      report(e, why);
+    } catch (...) {
+    }
+  }
+}
+
+static void forgetPausedListener(int fd) {
+  if (pausedListeners == nullptr) {
+    return;
+  }
+  pausedListeners->erase(
+    std::remove_if(pausedListeners->begin(), pausedListeners->end(), [fd](const PausedListener& l) { return l.fd == fd; }),
+    pausedListeners->end()
+  );
+  if (pausedListeners->empty()) {
+    delete pausedListeners;
+    pausedListeners = nullptr;
+  }
+}
+
+static bool watchPausedListenersAgain() {
+  watchingPausedListenersAgain = false;
+
+  if (pausedListeners == nullptr) {
+    return false;
+  }
+  const std::unique_ptr<std::vector<PausedListener>> ls(pausedListeners);
+  pausedListeners = nullptr;
+  for (const auto& l : *ls) {
+    try {
+      try {
+        setEventReadInterest(l.fd, true);
+        ++acceptPausesEndedCount;
+      } catch (std::exception& ex) {
+        // The socket was closed without being unregistered, most likely. It
+        // is not tried again, which would say this at every tick.
+        tell(l.report, AcceptPauseEvent::CantWatchAgain, ex.what());
+      }
+    } catch (...) {
+      // (not even that could be said)
+    }
+  }
+  return false;
+}
+
+// Have the event loop leave a listening socket for 100ms.
+//
+// The interest of the loop in the socket is switched off and on where it is,
+// and its handler is not unregistered and registered: that would free the
+// closure that is running, and on Linux registering a descriptor that the
+// loop has already is refused.
+//
+// The socket is left first and the timer added after, so that a timer that
+// can't be added doesn't leave the loop calling the handler on every pass.
+// Without a timer the socket is watched again at once, as nothing else would,
+// and the wait is made here: that holds up the other handlers of the loop for
+// 100ms a failure, and it is the same if the socket can't be left at all.
+static void pauseListener(int fd, const AcceptPauseReport& report) {
+  try {
+    setEventReadInterest(fd, false);
+    forgetPausedListener(fd);
+    if (pausedListeners == nullptr) {
+      pausedListeners = new std::vector<PausedListener>();
+    }
+    pausedListeners->push_back(PausedListener{fd, report});
+
+    if (!watchingPausedListenersAgain) {
+      try {
+        watchPausedListenersAgainSoon();
+        watchingPausedListenersAgain = true;
+      } catch (std::exception&) {
+        // (if it can't be watched again either, it stays for a timer that is added later)
+        setEventReadInterest(fd, true);
+        forgetPausedListener(fd);
+        throw;
+      }
+    }
+  } catch (std::exception& ex) {
+    try {
+      // (a socket that was left and then could not be noted is watched again,
+      // as no timer would come back to it)
+      const bool noted = pausedListeners != nullptr &&
+        std::any_of(pausedListeners->begin(), pausedListeners->end(), [fd](const PausedListener& l) { return l.fd == fd; });
+      if (!noted) {
+        setEventReadInterest(fd, true);
+      }
+    } catch (...) {
+    }
+    try {
+      tell(report, AcceptPauseEvent::CantPause, ex.what());
+    } catch (...) {
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  }
+}
+
+AcceptPause::AcceptPause(int listener, const AcceptPauseReport& report) : listener(listener), report(report) {
+}
+
+void AcceptPause::accepted() {
+  if (this->failing != 0) {
+    this->failing = 0;
+    try {
+      tell(this->report, AcceptPauseEvent::AcceptingAgain, "");
+    } catch (...) {
+    }
+  }
+}
+
+// does this error of accept() say nothing about the next connection
+static bool acceptFailedForOneConnection(int err) {
+  switch (err) {
+  // nothing was there to take after all, or the call was interrupted
+  case EINTR:
+  case EAGAIN:
+#if EWOULDBLOCK != EAGAIN
+  case EWOULDBLOCK:
+#endif
+  case ECONNABORTED:
+  // An error of the connection that was next, which failed while it waited:
+  // accept() reports it and that connection is gone (accept(2) on Linux says
+  // to treat these as EAGAIN).
+#ifdef ENETDOWN
+  case ENETDOWN:
+#endif
+#ifdef EPROTO
+  case EPROTO:
+#endif
+#ifdef ENOPROTOOPT
+  case ENOPROTOOPT:
+#endif
+#ifdef EHOSTDOWN
+  case EHOSTDOWN:
+#endif
+#ifdef ENONET
+  case ENONET:
+#endif
+#ifdef EHOSTUNREACH
+  case EHOSTUNREACH:
+#endif
+#ifdef EOPNOTSUPP
+  case EOPNOTSUPP:
+#endif
+#ifdef ENETUNREACH
+  case ENETUNREACH:
+#endif
+    return true;
+  default:
+    return false;
+  }
+}
+
+void AcceptPause::failed(int err) {
+  // the event loop says when to try again
+  if (acceptFailedForOneConnection(err)) {
+    return;
+  }
+
+  // Anything else may last (out of descriptors, say), and a connection that
+  // could not be taken is still waiting, so the loop would call back at once
+  // and for as long as it did. It is said once for as long as it stays the
+  // same error, however many times it is tried.
+  try {
+    if (this->failing != err) {
+      this->failing = err;
+      tell(this->report, AcceptPauseEvent::Failing, strerror(err));
+    }
+  } catch (...) {
+    // (there was no room to say it in)
+  }
+  pauseListener(this->listener, this->report);
+}
+
+size_t acceptPausesEnded() {
+  return acceptPausesEndedCount;
+}
+
+// (see setAcceptPauseLine)
+static std::atomic<AcceptPauseLineFn> acceptPauseLineFn{nullptr};
+
+AcceptPauseLineFn setAcceptPauseLine(AcceptPauseLineFn f) {
+  return acceptPauseLineFn.exchange(f);
+}
+
+static void sayAcceptPause(const std::string& line) {
+  const AcceptPauseLineFn f = acceptPauseLineFn.load(std::memory_order_relaxed);
+  if (f != nullptr) {
+    f(line);
+  } else {
+    std::cerr << line << std::endl;
+  }
+}
+
+AcceptPauseReport reportAcceptPauseToStderr(const std::string& listener) {
+  const auto saidCantPause = std::make_shared<bool>(false);
+  return [listener, saidCantPause](AcceptPauseEvent e, const std::string& why) {
+    switch (e) {
+    case AcceptPauseEvent::Failing:
+      sayAcceptPause("hobbes: failed to accept a connection on " + listener + ": " + why + " (this is tried again until it works, and said again only if the error changes)");
+      break;
+    case AcceptPauseEvent::AcceptingAgain:
+      sayAcceptPause("hobbes: accepting connections on " + listener + " again");
+      break;
+    case AcceptPauseEvent::CantWatchAgain:
+      sayAcceptPause("hobbes: can't go back to accepting connections on " + listener + ", which is left: " + why);
+      break;
+    case AcceptPauseEvent::CantPause:
+      if (!*saidCantPause) {
+        *saidCantPause = true;
+        sayAcceptPause("hobbes: can't leave " + listener + " for a while, so its thread waits instead: " + why);
+      }
+      break;
+    }
+  };
+}
+
+// (see setAcceptConnection)
+static std::atomic<AcceptConnectionFn> acceptConnectionFn{nullptr};
+
+AcceptConnectionFn setAcceptConnection(AcceptConnectionFn f) {
+  return acceptConnectionFn.exchange(f);
+}
+
+int acceptConnection(int s) {
+  const AcceptConnectionFn f = acceptConnectionFn.load(std::memory_order_relaxed);
+  return f != nullptr ? f(s) : accept(s, nullptr, nullptr);
+}
 
 }

@@ -331,106 +331,43 @@ int runGroupHost(const size_t sessionHash, const std::string& groupName, const R
 
 namespace {
 
-// The group sockets of this thread's event loop that are not being watched,
-// since accept() failed on them (see hostGroup in grouphost.H). Only sockets
-// that were watched and have a handler are put here, and closeGroupHost takes
-// its socket out.
-//
-// A timer watches them again. It is added when the first socket is put here
-// and then repeats for good, as a timer can't be taken back and, on macOS,
-// repeats whatever it returns.
-thread_local std::vector<int> unwatchedGroupHosts;
-thread_local bool             watchingGroupHostsAgain = false;
-thread_local size_t           groupHostsWatchedAgainCount = 0;
-thread_local bool             saidCantHoldOff = false;
+// 'thread waited instead' is said once for a thread, whichever group it was for
+thread_local bool saidCantHoldOff = false;
 
-void forgetUnwatchedGroupHost(int host) {
-  unwatchedGroupHosts.erase(std::remove(unwatchedGroupHosts.begin(), unwatchedGroupHosts.end(), host), unwatchedGroupHosts.end());
-}
-
-bool watchGroupHostsAgain() {
-  std::vector<int> hosts;
-  hosts.swap(unwatchedGroupHosts);
-  for (int host : hosts) {
-    try {
-      hobbes::setEventReadInterest(host, true);
-      ++groupHostsWatchedAgainCount;
-    } catch (std::exception& ex) {
-      // The socket was closed without closeGroupHost, most likely. It is not
-      // tried again, which would say this at every tick.
-      out() << "can't go back to accepting connections on descriptor " << host << ", which is left: " << ex.what() << std::endl;
-    }
-  }
-  return true;
-}
-
-// Have the event loop leave a group's socket until the next tick.
-//
-// The interest of the loop in the socket is switched off and on where it is,
-// and its handler is not unregistered and registered: that would free the
-// closure that is running, and on Linux registering a descriptor that the
-// loop has already is refused.
-//
-// The socket is left first and the timer added after, so that a timer that
-// can't be added doesn't leave the loop calling the handler on every pass.
-// Without a timer the socket is watched again at once, as nothing else would,
-// and the wait is made here: that holds up the other handlers of the loop for
-// 100ms a failure, and it is the same if the socket can't be left at all.
-void holdOffGroupHost(int host, const std::string& groupName) {
-  try {
-    hobbes::setEventReadInterest(host, false);
-    forgetUnwatchedGroupHost(host);
-    unwatchedGroupHosts.push_back(host);
-
-    if (!watchingGroupHostsAgain) {
-      try {
-        hobbes::addTimer(&watchGroupHostsAgain, 100);
-        watchingGroupHostsAgain = true;
-      } catch (std::exception&) {
-        // (if it can't be watched again either, it stays for a timer that is added later)
-        hobbes::setEventReadInterest(host, true);
-        forgetUnwatchedGroupHost(host);
-        throw;
+// What is said when accept() fails on a group's socket, and the socket is
+// left for a while (see hostGroup in grouphost.H; hobbes::AcceptPause does it,
+// and says here what it did).
+hobbes::AcceptPauseReport sayGroupHostAccepts(int host, const std::string& groupName) {
+  return [host, groupName](hobbes::AcceptPauseEvent e, const std::string& why) {
+    switch (e) {
+    case hobbes::AcceptPauseEvent::Failing:
+      out() << "failed to accept a connection for '" << groupName << "': " << why << " (this is tried again until it works, and said again only if the error changes)" << std::endl;
+      break;
+    case hobbes::AcceptPauseEvent::AcceptingAgain:
+      out() << "accepting connections for '" << groupName << "' again" << std::endl;
+      break;
+    case hobbes::AcceptPauseEvent::CantWatchAgain:
+      out() << "can't go back to accepting connections on descriptor " << host << ", which is left: " << why << std::endl;
+      break;
+    case hobbes::AcceptPauseEvent::CantPause:
+      if (!saidCantHoldOff) {
+        saidCantHoldOff = true;
+        out() << "can't leave the socket of '" << groupName << "' for a while, so everything waits instead: " << why << std::endl;
       }
+      break;
     }
-  } catch (std::exception& ex) {
-    if (!saidCantHoldOff) {
-      saidCantHoldOff = true;
-      out() << "can't leave the socket of '" << groupName << "' for a while, so everything waits instead: " << ex.what() << std::endl;
-    }
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
-  }
-}
-
-// 'failing' is what the accept() before this one failed with, if it did (each
-// group's socket has its own)
-void groupHostAcceptFailed(int host, const std::string& groupName, int err, int* failing) {
-  // nothing was there to take after all, or the call was interrupted: the
-  // event loop says when to try again
-  if (err == EINTR || err == EAGAIN || err == ECONNABORTED) {
-    return;
-  }
-
-  // Anything else may last (out of descriptors, say), and a connection that
-  // could not be taken is still waiting, so the loop would call back at once
-  // and for as long as it did. It is said once for as long as it stays the
-  // same error, however many times it is tried.
-  if (*failing != err) {
-    *failing = err;
-    out() << "failed to accept a connection for '" << groupName << "': " << strerror(err) << " (this is tried again until it works, and said again only if the error changes)" << std::endl;
-  }
-  holdOffGroupHost(host, groupName);
+  };
 }
 
 }
 
 size_t groupHostsWatchedAgain() {
-  return groupHostsWatchedAgainCount;
+  return hobbes::acceptPausesEnded();
 }
 
 void closeGroupHost(int host) {
+  // (if the socket had been left after a failed accept(), this forgets it)
   hobbes::unregisterEventHandler(host);
-  forgetUnwatchedGroupHost(host);
   close(host);
 }
 
@@ -443,20 +380,17 @@ int hostGroup(SessionGroup* sg, const size_t sessionHash, const std::string& gro
   // objects owned by run()), so those stay captured by reference.
   const int host = hobbes::storage::makeGroupHost(groupName, m.groupServerDir, access);
 
-  // what the last accept() failed with, if it did (0 if not)
-  const auto failing = std::make_shared<int>(0);
+  // leaves the socket for a while when accept() fails, and says so
+  const auto pause = std::make_shared<hobbes::AcceptPause>(host, sayGroupHostAccepts(host, groupName));
   hobbes::registerEventHandler(
     host,
-    [sg,groupName,sessionHash,access,acceptF,failing,&m,&reg,&retired](int s) {
+    [sg,groupName,sessionHash,access,acceptF,pause,&m,&reg,&retired](int s) {
       int c = acceptF ? acceptF(s) : accept(s, nullptr, nullptr);
       if (c == -1) {
         // (errno is read before out(), which may change it)
-        groupHostAcceptFailed(s, groupName, errno, failing.get());
+        pause->failed(errno);
       } else {
-        if (*failing != 0) {
-          *failing = 0;
-          out() << "accepting connections for '" << groupName << "' again" << std::endl;
-        }
+        pause->accepted();
         out() << "new connection for '" << groupName << "'" << std::endl;
 
         // The version word is not read here: accepting a connection says
