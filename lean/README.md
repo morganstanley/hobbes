@@ -211,18 +211,18 @@ nested function has already become a packed pair of code and environment.
 This checks the core rules on real compiler output. It does not check
 constraint resolution itself.
 
-Today the tests compile 3,000 distinct expressions:
+Today the tests compile 3,067 distinct expressions:
 
 | | Expressions |
 |---|---|
-| Agree on type and value | 318 |
-| Agree on type; the result is not a primitive value to compare | 606 |
-| Agree on type; uses names its test binds, so there is nothing to run | 799 |
+| Agree on type and value | 315 |
+| Agree on type; the result is not a primitive value to compare | 584 |
+| Agree on type; uses names its test binds, so there is nothing to run | 780 |
 | Differ | 0 |
-| Outside the model | 1,277 |
+| Outside the model | 1,388 |
 
-Of the 1,277 outside the model, 682 use a global the model has nothing for
-and 525 a type it does not have. Most of the 682 are `newPrim` (518), which
+Of the 1,388 outside the model, 728 use a global the model has nothing for
+and 590 a type it does not have. Most of the 728 are `newPrim` (518), which
 makes a value with nothing written to it; nearly all of those are the code
 that reads a value from a network connection. The types are mostly ones a
 test binds from C++ (`<std.string>`, a storage file's type) and fixed length
@@ -416,8 +416,10 @@ bind, and for 301 the search does not end.
 
 What this compares is the choice, not the definitions: the members of an
 instance are not written out, and each instance is given a member that only
-says which instance it is. So it does not check that the instances are well
-typed, which is what `resolve_sound` assumes. A class whose test declares an
+says which instance it is. That the definitions are well typed, which is what
+`resolve_sound` assumes, is checked apart from this (see
+[Checking the members of instances](#checking-the-members-of-instances)).
+A class whose test declares an
 ill-typed instance on purpose is listed in `difftest/resolutions-known.txt`:
 the compiler drops such an instance when it types the members, and the table
 still has it.
@@ -446,6 +448,33 @@ Two things the check showed about the compiler, neither a fault:
 - The order in which generators are stated seldom matters. Trying them in
   the opposite order changed the instance chosen for 2 of the 12,284
   constraints of the `Storage` tests.
+
+### Checking the members of instances
+
+`resolve_sound` assumes that every instance's members have the types the
+class states. The compiler does not type the members of an instance with
+type variables as they are written: it types them each time it makes an
+instance from one, at the types the instance is made for, and writes a
+function for each member that is a function. Those functions are what an
+overloaded name is replaced with, so they are what has to be well typed.
+
+`difftest.sh` has each of them written out (`HOBBES_LEAN_MEMBERS` in
+`difftest/export.C`), whether or not a test expression inside the model uses
+it, and has `infer` give it the type the compiler gave it. Over the test
+suite:
+
+| | Functions |
+|---|---|
+| Agree on type | 6,200 |
+| Agree on type; uses names from outside it | 226 |
+| Differ | 0 |
+| Outside the model | 4,138 |
+
+Those outside are nearly all at a type the model does not have (3,085) or
+use a global it has nothing for (1,026).
+
+A member that is not a function (one defined as another name, or as a
+value) is not written a function for, and is not checked here.
 
 ## String literals
 
