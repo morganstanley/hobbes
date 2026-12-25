@@ -899,9 +899,28 @@ members before it, in front of what is left after it.
 def hiddenTy (hidden : List (String × Ty)) : Ty :=
   conTy "hidden" (hidden.map fun h => conTy ("string " ++ h.1) [h.2])
 
-def recordCons (hidden label head tail : Ty) : Ty := conTy "record cons" [hidden, label, head, tail]
-def tupleCons (hidden head tail : Ty) : Ty := conTy "tuple cons" [hidden, head, tail]
-def variantCons (hidden name head tail : Ty) : Ty := conTy "variant cons" [hidden, name, head, tail]
+/-
+A member's type is kept twice: as the compiler gives it when the type is taken
+apart (`head`), and as it is in the type (`raw`). The two differ for an opaque
+type that the record holds in place, which is given as the pointer to it
+(`normIfOpaquePtr` in `Record::headMember`).
+-/
+def recordCons (hidden label head tail raw : Ty) : Ty :=
+  conTy "record cons" [hidden, label, head, tail, raw]
+def tupleCons (hidden head tail raw : Ty) : Ty := conTy "tuple cons" [hidden, head, tail, raw]
+def variantCons (hidden name head tail raw : Ty) : Ty :=
+  conTy "variant cons" [hidden, name, head, tail, raw]
+
+/-- An opaque type as a member taken out of a record or variant is given: behind a pointer. -/
+def normOpaque (t : Ty) : Ty :=
+  match t with
+  | .rowCons name .rowNil .rowNil =>
+    if name.startsWith "opaque " then
+      match (name.splitOn " ").reverse with
+      | _ :: _ :: rest => conTy (" ".intercalate (rest.reverse ++ ["0", "p"])) []
+      | _ => t
+    else t
+  | _ => t
 
 def isHidden (name : String) : Bool := name.startsWith ".p"
 
@@ -912,17 +931,17 @@ def recordTy (tuple : Bool) : List (String × Ty) → List (String × Ty) → Ty
     if isHidden name then recordTy tuple (hidden ++ [(name, t)]) rest
     else if tuple then
       -- (the first member in sight of a tuple is always the one at position 0)
-      tupleCons (hiddenTy hidden) t (recordTy tuple (hidden ++ [(".p.f0", t)]) rest)
+      tupleCons (hiddenTy hidden) (normOpaque t) (recordTy tuple (hidden ++ [(".p.f0", t)]) rest) t
     else
-      recordCons (hiddenTy hidden) (conTy ("string " ++ name) []) t
-        (recordTy tuple (hidden ++ [(".p" ++ name, t)]) rest)
+      recordCons (hiddenTy hidden) (conTy ("string " ++ name) []) (normOpaque t)
+        (recordTy tuple (hidden ++ [(".p" ++ name, t)]) rest) t
 
 def variantTy : List (String × Ty) → List (String × Ty) → Ty
   | _, [] => conTy "prim void" []
   | hidden, (name, t) :: rest =>
     if isHidden name then variantTy (hidden ++ [(name, t)]) rest
-    else variantCons (hiddenTy hidden) (conTy ("string " ++ name) []) t
-      (variantTy (hidden ++ [(".p" ++ name, t)]) rest)
+    else variantCons (hiddenTy hidden) (conTy ("string " ++ name) []) (normOpaque t)
+      (variantTy (hidden ++ [(".p" ++ name, t)]) rest) t
 
 /--
 A type as resolutions.C writes it: a tree of constructors, with record,
@@ -1048,35 +1067,35 @@ def hiddenList (hidden : Ty) : List (String × Ty) :=
 partial def recordMembers (t : Ty) : Option (List (String × Ty)) :=
   if t == unitTy then some [] else
   match conParts? t with
-  | some ("record cons", [hidden, label, head, tail]) =>
+  | some ("record cons", [hidden, label, _, tail, raw]) =>
     let hs := hiddenList hidden
     (recordMembers tail).map fun rest =>
-      hs ++ ((conParts? label).map (·.1.drop 7) |>.getD "", head) :: rest.drop (hs.length + 1)
-  | some ("tuple cons", [hidden, head, tail]) =>
+      hs ++ ((conParts? label).map (·.1.drop 7) |>.getD "", raw) :: rest.drop (hs.length + 1)
+  | some ("tuple cons", [hidden, _, tail, raw]) =>
     let hs := hiddenList hidden
-    (recordMembers tail).map fun rest => hs ++ (".f0", head) :: rest.drop (hs.length + 1)
+    (recordMembers tail).map fun rest => hs ++ (".f0", raw) :: rest.drop (hs.length + 1)
   | _ => none
 
 def isTupleTy (t : Ty) : Bool := (conParts? t).any (·.1 == "tuple cons")
 
 def headLabel (r : Ty) : Option Ty :=
   match conParts? r with
-  | some ("record cons", [_, label, _, _]) => some label
+  | some ("record cons", [_, label, _, _, _]) => some label
   | some ("tuple cons", _) => some (conTy "string .f0" [])
   | _ => none
 
 def headType (r : Ty) : Option Ty :=
   match conParts? r with
-  | some ("record cons", [_, _, head, _]) => some head
-  | some ("tuple cons", [_, head, _]) => some head
+  | some ("record cons", [_, _, head, _, _]) => some head
+  | some ("tuple cons", [_, head, _, _]) => some head
   | _ => none
 
 /-- What is left of a record type after its first member, without the hidden members. -/
 def tailInSight (r : Ty) : Option Ty :=
   match conParts? r with
-  | some ("record cons", [_, _, _, tail]) =>
+  | some ("record cons", [_, _, _, tail, _]) =>
     (recordMembers tail).map fun ms => recordTy false [] (ms.filter fun m => !isHidden m.1)
-  | some ("tuple cons", [_, _, tail]) =>
+  | some ("tuple cons", [_, _, tail, _]) =>
     (recordMembers tail).map fun ms => recordTy true [] (ms.filter fun m => !isHidden m.1)
   | _ => none
 
@@ -1114,10 +1133,10 @@ def recordOk (tuple : Bool) (r label head tail : Ty) : Option Ty := do
 partial def variantMembers (t : Ty) : Option (List (String × Ty)) :=
   if t == conTy "prim void" [] then some [] else
   match conParts? t with
-  | some ("variant cons", [hidden, name, head, tail]) =>
+  | some ("variant cons", [hidden, name, _, tail, raw]) =>
     let hs := hiddenList hidden
     (variantMembers tail).map fun rest =>
-      hs ++ ((conParts? name).map (·.1.drop 7) |>.getD "", head) :: rest.drop (hs.length + 1)
+      hs ++ ((conParts? name).map (·.1.drop 7) |>.getD "", raw) :: rest.drop (hs.length + 1)
   | _ => none
 
 /--
@@ -1144,7 +1163,7 @@ def variantHead (v : Ty) : Option ((String × Ty) × List (String × Ty)) := do
 def variantHeadLabel (v : Ty) : Option Ty :=
   (variantHead v).map fun p => conTy ("string " ++ p.1.1) []
 
-def variantHeadType (v : Ty) : Option Ty := (variantHead v).map (·.1.2)
+def variantHeadType (v : Ty) : Option Ty := (variantHead v).map (normOpaque ·.1.2)
 
 def variantTail (v : Ty) : Option Ty := (variantHead v).map fun p => variantTy [] p.2
 
@@ -1156,7 +1175,7 @@ one, and what is left of it has the same constructors in sight.
 def variantOk (v label head tail : Ty) : Option Ty := do
   let (m, rest) ← variantHead v
   let ms ← variantMembers tail
-  if conTy ("string " ++ m.1) [] == label && m.2 == head &&
+  if conTy ("string " ++ m.1) [] == label && normOpaque m.2 == head &&
       rest == ms.filter (fun m => !isHidden m.1) then some unitTy
   else none
 
@@ -1190,7 +1209,132 @@ def recordField (r label : Ty) : Option Ty := do
     | (n, t) :: rest =>
       if isHidden n || !isTupleTy r then (n, t) :: named k rest
       else (s!".f{k}", t) :: named (k + 1) rest
-  ((named 0 ms).find? (·.1 == name)).map (·.2)
+  ((named 0 ms).find? (·.1 == name)).map (normOpaque ·.2)
+
+/-!
+`SizeOf t n`: `n` is the size in bytes of a value of type `t` as the compiler
+lays it out (`sizeOf` and `alignment` in `lang/type.C`, `Record::size`,
+`Variant::size`).
+-/
+
+/-- The type a name or an applied type function stands for, as far as it goes (`repType`). -/
+def repNorm (reps : Reps) : Nat → Ty → Ty
+  | 0, t => t
+  | n + 1, t => match dataStep reps t with
+    | some r => repNorm reps n r
+    | none => t
+
+/-- `n` rounded up to a multiple of `a`. -/
+def alignTo (n a : Nat) : Nat := if a == 0 then n else (n + a - 1) / a * a
+
+def primSize : String → Option Nat
+  | "unit" | "void" => some 0
+  | "bool" | "char" | "byte" => some 1
+  | "short" => some 2
+  | "int" | "float" => some 4
+  | "long" | "double" => some 8
+  | "int128" => some 16
+  | _ => none
+
+/-- The size of an application of a type the compiler has built in, whatever its arguments. -/
+def builtinSize : String → Option Nat
+  | "->" | "closure" | "[]" | "list" | "lseq" => some 8
+  | "fseq" | "file" | "process" | "promise" => some 8
+  | "connection" | "quote" => some 0
+  | _ => none
+
+/-- The name at the head of an application, through the applications it is applied by. -/
+partial def appHead (t : Ty) : Option String :=
+  match conParts? t with
+  | some ("application", f :: _) => appHead f
+  | some (name, []) => if name.startsWith "prim " then some (name.drop 5) else none
+  | _ => none
+
+mutual
+
+/-- The size of a type (`sizeOfF`). -/
+partial def sizeOfTy (reps : Reps) (t : Ty) : Option Nat :=
+  match conParts? t with
+  | some ("record cons", _) | some ("tuple cons", _) => do
+    let ms ← recordMembers t
+    let mut o := 0
+    let mut size := 0
+    let mut malign := 1
+    for m in ms do
+      let a ← alignOfTy reps m.2
+      let sz ← sizeOfTy reps m.2
+      malign := max malign a
+      o := alignTo o a
+      -- (the size is counted from the last member that takes any room)
+      if sz > 0 then size := o + sz
+      o := o + sz
+    return alignTo size malign
+  | some ("variant cons", _) => do
+    let ms ← variantMembers t
+    let mut offset := 4
+    let mut payload := 0
+    let mut malign := 4
+    for m in ms do
+      let a ← alignOfTy reps m.2
+      offset := max offset (alignTo 4 a)
+      payload := max payload (← sizeOfTy reps m.2)
+      malign := max malign a
+    return alignTo (offset + payload) malign
+  | some ("fixed array", [e, len]) => do
+    let n ← match conParts? len with
+      | some (l, []) => if l.startsWith "long " then (l.drop 5).toNat? else none
+      | _ => none
+    return (← sizeOfTy reps e) * n
+  | some ("array", _) | some ("function", _) | some ("exists", _) | some ("recursive", _) => some 8
+  | some ("application", _) =>
+    match (appHead t).bind builtinSize with
+    | some n => some n
+    | none =>
+      let r := repNorm reps 100 t
+      if r == t then none else sizeOfTy reps r
+  | some (name, []) =>
+    if name.startsWith "prim " then
+      match dataStep reps t with
+      | some r => sizeOfTy reps r
+      | none => primSize (name.drop 5)
+    else if name.startsWith "opaque " then
+      match (name.splitOn " ").reverse with
+      | "c" :: n :: _ => n.toNat?
+      | "p" :: _ => some 8
+      | _ => none
+    -- (a type-level string, number or expression has nothing in a value)
+    else if name.startsWith "string " || name.startsWith "long " || name.startsWith "other " then some 0
+    else none
+  | _ => none
+
+/-- What the place of a value of a type is a multiple of (`alignment`). -/
+partial def alignOfTy (reps : Reps) (t : Ty) : Option Nat :=
+  let t := repNorm reps 100 t
+  match conParts? t with
+  | some ("record cons", _) | some ("tuple cons", _) => do
+    let ms ← recordMembers t
+    let mut a := 1
+    for m in ms do a := max a (← alignOfTy reps m.2)
+    return a
+  | some ("variant cons", _) => do
+    let ms ← variantMembers t
+    let mut offset := 4
+    for m in ms do offset := max offset (alignTo 4 (← alignOfTy reps m.2))
+    return if offset == 4 then 4 else 8
+  | some ("fixed array", [e, _]) => alignOfTy reps e
+  | some ("array", _) | some ("function", _) | some ("recursive", _) => some 8
+  | some ("application", _) => some (if appHead t == some "fileref" then 8 else 1)
+  | some (name, []) =>
+    if name == "prim unit" then some 1
+    else if name.startsWith "prim " then primSize (name.drop 5)
+    else if name.startsWith "opaque " then some 8
+    else some 1
+  | _ => some 1
+
+end
+
+def sizeOfFn (reps : Reps) (t : Ty) : Option Ty :=
+  (sizeOfTy reps t).map fun n => conTy s!"long {n}" []
 
 /--
 The functions of types that an instance can ask for, by name, and the
@@ -1199,7 +1343,7 @@ functions, in the same order.
 def typeFnNames : List String :=
   ["Data", "IsoRecur", "record ok", "tuple ok", "head label", "head type", "tail",
     "record made", "tuple made", "variant made", "VariantTrunc", "HasField",
-    "variant ok", "variant head label", "variant head type", "variant tail"]
+    "variant ok", "variant head label", "variant head type", "variant tail", "SizeOf"]
 
 def typeFns (reps : Reps) : List (List Ty → Option Ty) :=
   [ fun | [t] => dataStep reps t | _ => none,
@@ -1217,7 +1361,8 @@ def typeFns (reps : Reps) : List (List Ty → Option Ty) :=
     fun | [v, l, h, t] => variantOk v l h t | _ => none,
     fun | [v] => variantHeadLabel v | _ => none,
     fun | [v] => variantHeadType v | _ => none,
-    fun | [v] => variantTail v | _ => none ]
+    fun | [v] => variantTail v | _ => none,
+    fun | [t] => sizeOfFn reps t | _ => none ]
 
 /-- The one member of an instance here: a number that says which instance it is. -/
 def instMark (code : Nat) : Term := .lit (.long (Int64.ofNat code))
@@ -1347,12 +1492,14 @@ def readWorld (reps : Reps) (classes : List Sexp) : Except String ClassTable := 
               let h ← treeTy h
               let t ← treeTy t
               -- (the hidden members in front are whatever the type has: a variable of its own)
+              -- (and so is the member's type as the record has it)
               let hidden := Ty.var vars
-              vars := vars + 1
+              let raw := Ty.var (vars + 1)
+              vars := vars + 2
               if kind == "tuple" then
-                same := same ++ #[(r, tupleCons hidden h t), (conTy "string .f0" [], l)]
+                same := same ++ #[(r, tupleCons hidden h t raw), (conTy "string .f0" [], l)]
               else
-                same := same.push (r, recordCons hidden l h t)
+                same := same.push (r, recordCons hidden l h t raw)
               continue
             if let .list [.atom "consvariant", .atom how, v, l, h, t] := need then
               let v ← treeTy v
@@ -1369,14 +1516,15 @@ def readWorld (reps : Reps) (classes : List Sexp) : Except String ClassTable := 
                   (typeFnNames.idxOf "variant made", [l, h, t], v)]
               else
                 let hidden := Ty.var vars
-                vars := vars + 1
-                same := same.push (v, variantCons hidden l h t)
+                let raw := Ty.var (vars + 1)
+                vars := vars + 2
+                same := same.push (v, variantCons hidden l h t raw)
               continue
             if let .list [.atom "apart", a, b] := need then
               apart := apart.push (← treeTy a, ← treeTy b)
               continue
             if let .list [.atom "other", .str kind, a, b] := need then
-              if ["Data", "IsoRecur", "VariantTrunc"].contains kind then
+              if ["Data", "IsoRecur", "VariantTrunc", "SizeOf"].contains kind then
                 finds := finds.push (typeFnNames.idxOf kind, [← treeTy a], ← treeTy b)
                 continue
             if let .list [.atom "other", .str "HasField", _, r, l, t, _] := need then
@@ -1457,6 +1605,8 @@ def resolutions (path : String) (knownPath : Option String) (verbose : Bool) (mi
   let mut agree := 0
   let mut agreeNone := 0
   let mut differ := 0
+  let mut sizes := 0
+  let mut sizesDiffer := 0
   let mut outside : Array Nat := #[0, 0]
   let mut known := 0
   let mut asked := 0
@@ -1501,9 +1651,23 @@ def resolutions (path : String) (knownPath : Option String) (verbose : Bool) (mi
         else
           differ := differ + 1
           IO.println s!"DIFFER  {line}\n          {why}"
+    | .list [.atom "size", t, .atom n, .list (.atom "reps" :: reps)] =>
+      match (do pure (← treeTy t, ← readReps reps) : Except String (Ty × Reps)) with
+      | .error why =>
+        IO.eprintln s!"cannot read a line of {path}: {why}\n  {line}"
+        return 2
+      | .ok (t, reps) =>
+        sizes := sizes + 1
+        let model := match sizeOfTy reps t with
+          | some k => toString k
+          | none => "none"
+        if model != n then
+          sizesDiffer := sizesDiffer + 1
+          IO.println s!"DIFFER  {line}\n          the model's size is {model}"
     | _ =>
       IO.eprintln s!"{path}: a line that is neither a world nor a constraint"
       return 2
+  IO.println s!"{sizes} sizes of types, of which {sizesDiffer} differ from the compiler's"
   IO.println s!"{asked} constraints"
   IO.println s!"  {agree} resolve to the instance the compiler chose"
   IO.println s!"  {agreeNone} have no instance, as the compiler found"
@@ -1515,7 +1679,7 @@ def resolutions (path : String) (knownPath : Option String) (verbose : Bool) (mi
   if agree + agreeNone < minAgree then
     IO.println s!"expected at least {minAgree} constraints inside the model to agree"
     return 1
-  return if differ == 0 then 0 else 1
+  return if differ == 0 && sizesDiffer == 0 then 0 else 1
 
 /-- Group reasons that differ only in the name or type they mention. -/
 def reasonKind (why : String) : String :=

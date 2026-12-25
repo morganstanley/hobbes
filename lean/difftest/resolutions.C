@@ -8,6 +8,7 @@
  * written as
  *
  *   (resolve WORLD "Class" (TYPE ...) ANSWER REPS)
+ *   (size TYPE N REPS)       the size in bytes of a type asked about, or none
  *
  * where ANSWER is (inst i), the i-th instance declared for the class;
  * (gen k), the k-th of the class's instance generators (an instance with
@@ -105,7 +106,9 @@ std::string tree(const MonoTypePtr& t, Vars* vars, std::vector<std::string>& bou
     noteRep(p);
     return con("prim " + p->name());
   } else if (const auto* o = is<OpaquePtr>(t)) {
-    return con("opaque " + o->name());
+    // (its size, and whether it is kept in place or behind a pointer, are part of which
+    // type it is, and what the size of a type holding it is worked out from)
+    return con("opaque " + o->name() + " " + std::to_string(o->size()) + (o->storedContiguously() ? " c" : " p"));
   } else if (const auto* v = is<TVar>(t)) {
     for (size_t i = bound.size(); i > 0; --i) {
       if (bound[i - 1] == v->name()) {
@@ -404,6 +407,25 @@ void exportResolution(const TClass::Resolution& r) {
   std::string types = trees(r.types, nullptr);
   notingReps() = notingBefore;
   writeLine("(resolve " + id + " " + quoted(r.cls->name()) + " (" + types + ") " + answer + " " + repsText(asked) + ")");
+
+  // the size of each type asked about, for the model's layout rules to be checked against
+  // (choosing an instance does not show whether a size was worked out right)
+  for (const auto& t : r.types) {
+    if (hasFreeVariables(t)) {
+      continue;
+    }
+    std::string size = "none";
+    try {
+      size = std::to_string(sizeOf(t));
+    } catch (std::exception&) {
+    }
+    Reps sized;
+    notingReps() = &sized;
+    std::vector<std::string> none;
+    std::string text = tree(t, nullptr, none);
+    notingReps() = notingBefore;
+    writeLine("(size " + text + " " + size + " " + repsText(sized) + ")");
+  }
 }
 
 struct WatchResolutions {
