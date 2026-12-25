@@ -104,6 +104,22 @@ def copyAll? : Nat → Store → Cells → Cells → Option (Store × Cells)
                 | _ => none
             | _ => none
           | _ => none
+        | some (.farray cs) =>
+          match d with
+          | none =>
+            match copyAll? n μ (blank cs) cs with
+            | some (μ1, cs1) =>
+              push (some (.loc μ1.length)) (copyAll? n (μ1 ++ [.farray cs1]) ds ss)
+            | none => none
+          | some (.loc c) =>
+            match nth? μ c with
+            | some (.farray cs0) =>
+              match copyAll? n μ cs0 cs with
+              | some (μ1, cs1) =>
+                push (some (.loc c)) (copyAll? n (setNth μ1 c (.farray cs1)) ds ss)
+              | none => none
+            | _ => none
+          | _ => none
         | none => none
       | _ => none
     | _, _ => none
@@ -176,6 +192,22 @@ theorem copyAll?_sound : ∀ (n : Nat) (μ : Store) (ds ss : Cells) (r : Store �
                 · cases h
             · cases h
           · cases h
+        · next hs =>
+          split at h
+          · split at h
+            · next h1 =>
+              obtain ⟨a, ha, rfl⟩ := push_some h
+              exact .farrNew hs (ih _ _ _ _ h1) (ih _ _ _ _ ha)
+            · cases h
+          · split at h
+            · next hc =>
+              split at h
+              · next h1 =>
+                obtain ⟨a, ha, rfl⟩ := push_some h
+                exact .farrInto hs hc (ih _ _ _ _ h1) (ih _ _ _ _ ha)
+              · cases h
+            · cases h
+          · cases h
         · cases h
       · cases h
     · cases h
@@ -183,6 +215,7 @@ theorem copyAll?_sound : ∀ (n : Nat) (μ : Store) (ds ss : Cells) (r : Store �
 /-- How many cells an object has. -/
 def Obj.size : Obj → Nat
   | .array cs => cs.length
+  | .farray cs => cs.length
   | .record _ cs => cs.length
   | .variant _ _ => 1
 
@@ -372,6 +405,54 @@ def step? (μ : Store) : Term → Option (Store × Term)
         else inside (.aset k a i) (step? μ v)
       else inside (fun i' => .aset k a i' v) (step? μ i)
     else inside (fun a' => .aset k a' i v) (step? μ a)
+  | .fnew n => some (μ ++ [.farray (List.replicate n none)], .loc μ.length)
+  | .fidx k a i =>
+    if a.isValue then
+      match i with
+      | .lit (.long n) =>
+        match a with
+        | .loc l =>
+          match nth? μ l with
+          | some (.farray cs) =>
+            if 0 ≤ n.toInt then
+              match nth? cs n.toInt.toNat with
+              | some (some v) => some (μ, v)
+              | _ => none
+            else none
+          | _ => none
+        | _ => none
+      | _ => inside (.fidx k a) (step? μ i)
+    else inside (fun a' => .fidx k a' i) (step? μ a)
+  | .flen a =>
+    if a.isValue then
+      match a with
+      | .loc l =>
+        match nth? μ l with
+        | some (.farray cs) => some (μ, .lit (.long (Int64.ofNat cs.length)))
+        | _ => none
+      | _ => none
+    else inside .flen (step? μ a)
+  | .fset k a i v =>
+    if a.isValue then
+      if i.isValue then
+        if v.isValue then
+          match a, i with
+          | .loc l, .lit (.long n) =>
+            match nth? μ l with
+            | some (.farray cs) =>
+              if 0 ≤ n.toInt then
+                match nth? cs n.toInt.toNat with
+                | some d =>
+                  match copy? μ [d] [some v] with
+                  | some (μ', [c]) => some (setCell μ' l n.toInt.toNat c, .lit .unit)
+                  | _ => none
+                | none => none
+              else none
+            | _ => none
+          | _, _ => none
+        else inside (.fset k a i) (step? μ v)
+      else inside (fun i' => .fset k a i' v) (step? μ i)
+    else inside (fun a' => .fset k a' i v) (step? μ a)
   | .roll e => inside .roll (step? μ e)
   | .unroll e =>
     if e.isValue then
@@ -650,6 +731,70 @@ theorem step?_sound (e : Term) :
         exact .asetI (isValue_sound _ hva) (ihi _ _ hx)
     · obtain ⟨x, hx, rfl⟩ := inside_some h
       exact .asetA (iha _ _ hx)
+  | fidx k a i iha ihi =>
+    intro μ r h
+    simp only [step?] at h
+    split at h
+    · next hv =>
+      split at h
+      · split at h
+        · split at h
+          · next hcs =>
+            split at h
+            · next hn =>
+              split at h
+              · next hk => cases h; exact .fread hcs hn hk
+              · cases h
+            · cases h
+          · cases h
+        · cases h
+      · obtain ⟨x, hx, rfl⟩ := inside_some h
+        exact .fidxR (isValue_sound _ hv) (ihi _ _ hx)
+    · obtain ⟨x, hx, rfl⟩ := inside_some h
+      exact .fidxL (iha _ _ hx)
+  | flen a ih =>
+    intro μ r h
+    simp only [step?] at h
+    split at h
+    · split at h
+      · split at h
+        · next hcs => cases h; exact .flength hcs
+        · cases h
+      · cases h
+    · obtain ⟨x, hx, rfl⟩ := inside_some h
+      exact .flen (ih _ _ hx)
+  | fset k a i v iha ihi ihv =>
+    intro μ r h
+    simp only [step?] at h
+    split at h
+    · next hva =>
+      split at h
+      · next hvi =>
+        split at h
+        · next hvv =>
+          split at h
+          · split at h
+            · next hcs =>
+              split at h
+              · next hn =>
+                split at h
+                · next hd =>
+                  split at h
+                  · next hc =>
+                    cases h
+                    exact .fwrite (isValue_sound _ hvv) hcs hn hd (copy?_sound hc)
+                  · cases h
+                · cases h
+              · cases h
+            · cases h
+          · cases h
+        · obtain ⟨x, hx, rfl⟩ := inside_some h
+          exact .fsetV (isValue_sound _ hva) (isValue_sound _ hvi) (ihv _ _ hx)
+      · obtain ⟨x, hx, rfl⟩ := inside_some h
+        exact .fsetI (isValue_sound _ hva) (ihi _ _ hx)
+    · obtain ⟨x, hx, rfl⟩ := inside_some h
+      exact .fsetA (iha _ _ hx)
+  | fnew n => intro μ r h; simp only [step?] at h; cases h; exact .newFarray
   | roll e ih =>
     intro μ r h
     simp only [step?] at h

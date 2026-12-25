@@ -31,6 +31,10 @@ def Term.boundsChecked : Term → Bool
   | .alen a => a.boundsChecked
   | .anew n => n.boundsChecked
   | .aset k a i v => k = .checked && a.boundsChecked && i.boundsChecked && v.boundsChecked
+  | .fnew _ => true
+  | .flen a => a.boundsChecked
+  | .fidx k a i => k = .checked && a.boundsChecked && i.boundsChecked
+  | .fset k a i v => k = .checked && a.boundsChecked && i.boundsChecked && v.boundsChecked
   | .loc _ => true
   | .roll e => e.boundsChecked
   | .unroll e => e.boundsChecked
@@ -46,6 +50,7 @@ def cellsChecked : Cells → Bool
 /-- Every value in the object has only checked indexes. -/
 def Obj.checked : Obj → Bool
   | .array cs => cellsChecked cs
+  | .farray cs => cellsChecked cs
   | .record _ cs => cellsChecked cs
   | .variant _ v => v.boundsChecked
 
@@ -97,7 +102,16 @@ theorem boundsChecked_no_outOfBounds {q : FaultKind} {μ : Store} {e : Term} (h 
     intro hc; cases k
     · simp [Bounds.fault]
     · simp [Term.boundsChecked] at hc
+  | @freadIndex _ k _ _ _ _ _ =>
+    intro hc; cases k
+    · simp [Bounds.fault]
+    · simp [Term.boundsChecked] at hc
+  | @fwriteIndex _ k _ _ _ _ _ _ _ =>
+    intro hc; cases k
+    · simp [Bounds.fault]
+    · simp [Term.boundsChecked] at hc
   | readUnwritten _ _ _ => intro _; simp
+  | freadUnwritten _ _ _ => intro _; simp
   | projUnwritten _ _ _ => intro _; simp
   | newNegative _ => intro _; simp
   | op2Undefined _ => intro _; simp
@@ -162,6 +176,7 @@ theorem StoreChecked.setCell {μ : Store} {l k : Nat} {c : Option Term} (hμ : S
     have := hμ _ _ ho
     cases o with
     | array cs => exact cellsChecked_setNth cs k c this hc
+    | farray cs => exact cellsChecked_setNth cs k c this hc
     | record ls cs => exact cellsChecked_setNth cs k c this hc
     | variant l v => exact this
   · exact hμ
@@ -184,6 +199,18 @@ theorem CopyAll.checked {μ μ' : Store} {ds ss rs : Cells} (h : CopyAll μ ds s
     obtain ⟨h3, h4⟩ := ih2 (h1.alloc h2) hc.2
     exact ⟨h3, by simp [cellsChecked, Term.boundsChecked, h4]⟩
   | recInto hs _ _ _ ih1 ih2 =>
+    intro hμ hc
+    simp [cellsChecked] at hc
+    obtain ⟨h1, h2⟩ := ih1 hμ (hμ _ _ hs)
+    obtain ⟨h3, h4⟩ := ih2 (h1.set h2) hc.2
+    exact ⟨h3, by simp [cellsChecked, Term.boundsChecked, h4]⟩
+  | farrNew hs _ _ ih1 ih2 =>
+    intro hμ hc
+    simp [cellsChecked] at hc
+    obtain ⟨h1, h2⟩ := ih1 hμ (hμ _ _ hs)
+    obtain ⟨h3, h4⟩ := ih2 (h1.alloc h2) hc.2
+    exact ⟨h3, by simp [cellsChecked, Term.boundsChecked, h4]⟩
+  | farrInto hs _ _ _ ih1 ih2 =>
     intro hμ hc
     simp [cellsChecked] at hc
     obtain ⟨h1, h2⟩ := ih1 hμ (hμ _ _ hs)
@@ -270,6 +297,13 @@ theorem Step.boundsChecked {μ μ' : Store} {e e' : Term} (hs : Step μ e μ' e'
   | read hcs _ hk => intro _ hμ; exact ⟨cellsChecked_nth _ _ _ (hμ _ _ hcs) hk, hμ⟩
   | length _ => intro _ hμ; exact ⟨rfl, hμ⟩
   | write _ _ _ _ hcp =>
+    intro hc hμ; simp [Term.boundsChecked] at hc
+    obtain ⟨h1, h2⟩ := hcp.checked hμ (by simp [cellsChecked, hc])
+    exact ⟨rfl, h1.setCell h2⟩
+  | newFarray => intro _ hμ; exact ⟨rfl, hμ.alloc (cellsChecked_replicate _)⟩
+  | fread hcs _ hk => intro _ hμ; exact ⟨cellsChecked_nth _ _ _ (hμ _ _ hcs) hk, hμ⟩
+  | flength _ => intro _ hμ; exact ⟨rfl, hμ⟩
+  | fwrite _ _ _ _ hcp =>
     intro hc hμ; simp [Term.boundsChecked] at hc
     obtain ⟨h1, h2⟩ := hcp.checked hμ (by simp [cellsChecked, hc])
     exact ⟨rfl, h1.setCell h2⟩

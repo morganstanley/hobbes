@@ -103,6 +103,7 @@ partial def toTy : Sexp → Except String Ty
   | .list [.atom "tv", .atom n] => return .var (← toNat n)
   | .list [.atom "fn", a, b] => return .fn (← toTy a) (← toTy b)
   | .list [.atom "arr", a] => return .arr (← toTy a)
+  | .list [.atom "farr", a, .atom n] => return .farr (← toTy a) (← toNat n)
   | .list [.atom "ptr", .str n] => return .ptr n
   | .list (.atom "rec" :: ms) => return .record (← toRow ms)
   | .list (.atom "variant" :: ms) => return .variant (← toRow ms)
@@ -205,7 +206,15 @@ partial def zeroTerm : Ty → Except String ATerm
   | .prim .float => pure (.lit (.float (Float32.ofBits 0)))
   | .prim .double => pure (.lit (.double (Float.ofBits 0)))
   | .record R => zeroRow R
-  | _ => .error "a zeroed value at a type that is not primitive or a record of such"
+  -- a new fixed-length array with a zero written to each element
+  | .farr A n => do
+    let z ← zeroTerm A
+    let writes := (List.range n).foldr
+      (fun i (rest : Nat → ATerm) (d : Nat) =>
+        .let_ (.fset .checked (.var d) (.lit (.long (Int64.ofNat i))) z) (rest (d + 1)))
+      (fun d => .var d)
+    return .let_ (.fnew A n) (writes 0)
+  | _ => .error "a zeroed value at a type that is not primitive, a record or a fixed-length array of such"
 where
   zeroRow : Ty → Except String ATerm
     | .rowCons l t r => return .recCons l (← zeroTerm t) (← zeroRow r)
@@ -253,6 +262,14 @@ partial def toTerm (s : Sexp) : Except String ATerm := do
     return .aset .checked (← toTerm a) (← toTerm i) (← toTerm v)
   | .list [.atom "asetU", a, i, v] =>
     return .aset .unchecked (← toTerm a) (← toTerm i) (← toTerm v)
+  | .list [.atom "fnew", t, .atom n] => return .fnew (← toTy t) (← toNat n)
+  | .list [.atom "flen", a] => return .flen (← toTerm a)
+  | .list [.atom "fidx", a, i] => return .fidx .checked (← toTerm a) (← toTerm i)
+  | .list [.atom "fidxU", a, i] => return .fidx .unchecked (← toTerm a) (← toTerm i)
+  | .list [.atom "fset", a, i, v] =>
+    return .fset .checked (← toTerm a) (← toTerm i) (← toTerm v)
+  | .list [.atom "fsetU", a, i, v] =>
+    return .fset .unchecked (← toTerm a) (← toTerm i) (← toTerm v)
   | .list [.atom "roll", t, e] =>
     match ← toTy t with
     | .mu b => return .roll b (← toTerm e)
@@ -450,6 +467,10 @@ partial def mutants : ATerm → List (String × ATerm)
   | .alen a => sub a (.alen ·)
   | .anew A n => sub n (.anew A ·)
   | .aset k a i v => sub a (.aset k · i v) ++ sub i (.aset k a · v) ++ sub v (.aset k a i ·)
+  | .fnew _ _ => []
+  | .flen a => sub a (.flen ·)
+  | .fidx k a i => sub a (.fidx k · i) ++ sub i (.fidx k a ·)
+  | .fset k a i v => sub a (.fset k · i v) ++ sub i (.fset k a · v) ++ sub v (.fset k a i ·)
   | .roll T e => sub e (.roll T ·)
   | .unroll e => sub e (.unroll ·)
   | .pack T e => sub e (.pack T ·)
@@ -567,6 +588,7 @@ where
     | .var n => s!"(tv {n})"
     | .fn a b => s!"(fn {showTy a} {showTy b})"
     | .arr t => s!"(arr {showTy t})"
+    | .farr t n => s!"(farr {showTy t} {n})"
     | .ptr n => s!"(ptr \"{n}\")"
     | .record r => s!"(rec{showRow r})"
     | .variant r => s!"(variant{showRow r})"
@@ -634,6 +656,11 @@ partial def showTerm : ATerm → String
   | .anew A n => s!"(anew {showTy A} {showTerm n})"
   | .aset k a i v =>
     s!"({if k = .checked then "aset" else "asetU"} {showTerm a} {showTerm i} {showTerm v})"
+  | .fnew A n => s!"(fnew {showTy A} {n})"
+  | .flen a => s!"(flen {showTerm a})"
+  | .fidx k a i => s!"({if k = .checked then "fidx" else "fidxU"} {showTerm a} {showTerm i})"
+  | .fset k a i v =>
+    s!"({if k = .checked then "fset" else "fsetU"} {showTerm a} {showTerm i} {showTerm v})"
   | .roll T e => s!"(roll {showTy (.mu T)} {showTerm e})"
   | .unroll e => s!"(unroll {showTerm e})"
   | .pack T e => s!"(pack {showTy (.ex T)} {showTerm e})"
@@ -671,6 +698,7 @@ partial def genTy (d : Nat) : Gen Ty := do
     let n := 1 + (← below 2)
     let ts ← (List.range n).mapM fun _ => genTy 0
     return .fn (.record (tupleRow ts)) (← genTy (d - 1))
+  | 5 => return .farr (← genTy (d - 1)) (1 + (← below 3))
   | _ => return .prim (← genPrim)
 
 def allOp2 : List Op2 :=
@@ -777,6 +805,9 @@ partial def genTerm (d : Nat) (Γ : List Ty) (T : Ty) : Gen ATerm := do
     let n := 1 + (← below 3)
     let es ← (List.range n).mapM fun _ => genTerm (d - 1) Γ T
     let a := es.foldr ATerm.arrCons (.arrNil T)
+    if (← below 3) == 0 then
+      -- or of a fixed-length array, whose indexes the compiler does not check: one it has
+      return .fidx .unchecked (← genValue d Γ (.farr T n)) (.lit (.long (Int64.ofNat (← below n))))
     if (← below 4) == 0 then return .aidx .checked a (← genTerm (d - 1) Γ (.prim .long))
     else return .aidx .checked a (.lit (.long (Int64.ofNat (← below n))))
   | 9 =>
@@ -826,7 +857,9 @@ partial def genValue (d : Nat) (Γ : List Ty) (T : Ty) : Gen ATerm := do
     if k < 9 && !ops1.isEmpty then
       let (o, q) ← oneOf ops1
       return .op1 o (← genTerm (d - 1) Γ (.prim q))
-    if p = .long then return .alen (← genTerm (d - 1) Γ (.arr (← genTy 0)))
+    if p = .long then
+      if (← below 3) == 0 then return .flen (← genTerm (d - 1) Γ (.farr (← genTy 0) (1 + (← below 3))))
+      return .alen (← genTerm (d - 1) Γ (.arr (← genTy 0)))
     return .lit (← genConst p)
   | .record R =>
     let es ← (rowFields R).mapM fun (l, t) => return (l, ← genTerm (d - 1) Γ t)
@@ -834,6 +867,15 @@ partial def genValue (d : Nat) (Γ : List Ty) (T : Ty) : Gen ATerm := do
   | .arr A =>
     let es ← (List.range (← below 4)).mapM fun _ => genTerm (d - 1) Γ A
     return es.foldr ATerm.arrCons (.arrNil A)
+  | .farr A n =>
+    -- a new one, with each element written: the writes are bound to names nothing uses
+    let es ← (List.range n).mapM fun i =>
+      genTerm (d - 1) (List.replicate i (Ty.prim .unit) ++ .farr A n :: Γ) A
+    let writes := es.zipIdx.foldr
+      (fun (e, i) (rest : ATerm) =>
+        .let_ (.fset .unchecked (.var i) (.lit (.long (Int64.ofNat i))) e) rest)
+      (.var n)
+    return .let_ (.fnew A n) writes
   | .fn A B => return .lam A (← genTerm (d - 1) (A :: outside Γ) B)
   | .variant R =>
     let (l, A) ← oneOf (rowFields R)

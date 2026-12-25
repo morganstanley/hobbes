@@ -46,6 +46,11 @@ inductive ATerm where
   /-- A new array, with its element type. -/
   | anew (A : Ty) (n : ATerm)
   | aset (k : Bounds) (a i v : ATerm)
+  /-- A new fixed-length array, with its element type. -/
+  | fnew (A : Ty) (n : Nat)
+  | flen (a : ATerm)
+  | fidx (k : Bounds) (a i : ATerm)
+  | fset (k : Bounds) (a i v : ATerm)
   /-- The result has type `mu T`. -/
   | roll (T : Ty) (e : ATerm)
   | unroll (e : ATerm)
@@ -78,6 +83,10 @@ def ATerm.erase : ATerm → Term
   | .alen a => .alen a.erase
   | .anew _ n => .anew n.erase
   | .aset k a i v => .aset k a.erase i.erase v.erase
+  | .fnew _ n => .fnew n
+  | .flen a => .flen a.erase
+  | .fidx k a i => .fidx k a.erase i.erase
+  | .fset k a i v => .fset k a.erase i.erase v.erase
   | .roll _ e => .roll e.erase
   | .unroll e => .unroll e.erase
   | .pack _ e => .pack e.erase
@@ -96,6 +105,7 @@ def Ty.lower? : Ty → Nat → Option Ty
   | .var n, k => if n < k then some (.var n) else if n = k then none else some (.var (n - 1))
   | .fn a b, k => do some (.fn (← a.lower? k) (← b.lower? k))
   | .arr t, k => do some (.arr (← t.lower? k))
+  | .farr t n, k => do some (.farr (← t.lower? k) n)
   | .rowNil, _ => some .rowNil
   | .rowCons l t r, k => do some (.rowCons l (← t.lower? k) (← r.lower? k))
   | .record r, k => do some (.record (← r.lower? k))
@@ -116,6 +126,7 @@ def Ty.witness? : Ty → Ty → Nat → Option Ty
   | .var n, u, d => if n = d then u.lowerN? d else none
   | .fn a b, .fn a' b', d => (a.witness? a' d).orElse fun _ => b.witness? b' d
   | .arr t, .arr t', d => t.witness? t' d
+  | .farr t _, .farr t' _, d => t.witness? t' d
   | .rowCons _ t r, .rowCons _ t' r', d => (t.witness? t' d).orElse fun _ => r.witness? r' d
   | .record r, .record r', d => r.witness? r' d
   | .variant r, .variant r', d => r.witness? r' d
@@ -227,6 +238,20 @@ def infer : Ctx → ATerm → Option Ty
   | Γ, .aset _ a i v =>
     match infer Γ a, infer Γ i, infer Γ v with
     | some (.arr A), some ti, some tv =>
+      if ti = .prim .long ∧ tv = A then some (.prim .unit) else none
+    | _, _, _ => none
+  | _, .fnew A n => some (.farr A n)
+  | Γ, .flen a =>
+    match infer Γ a with
+    | some (.farr _ _) => some (.prim .long)
+    | _ => none
+  | Γ, .fidx _ a i =>
+    match infer Γ a, infer Γ i with
+    | some (.farr A _), some ti => if ti = .prim .long then some A else none
+    | _, _ => none
+  | Γ, .fset _ a i v =>
+    match infer Γ a, infer Γ i, infer Γ v with
+    | some (.farr A _), some ti, some tv =>
       if ti = .prim .long ∧ tv = A then some (.prim .unit) else none
     | _, _, _ => none
   | Γ, .roll T e =>
@@ -425,6 +450,36 @@ theorem infer_sound (a : ATerm) :
         subst hti
         subst htv
         exact .aset (iha _ _ ha) (ihi _ _ hi) (ihv _ _ hv)
+      · cases h
+    · cases h
+  | fnew A n => intro Γ T h; simp only [infer] at h; cases h; exact .fnew
+  | flen a ih =>
+    intro Γ T h
+    simp only [infer] at h
+    split at h
+    · next A n ha => cases h; exact .flen (ih _ _ ha)
+    · cases h
+  | fidx k a i iha ihi =>
+    intro Γ T h
+    simp only [infer] at h
+    split at h
+    · next A n ti ha hi =>
+      split at h
+      · next hti => cases h; subst hti; exact .fidx (iha _ _ ha) (ihi _ _ hi)
+      · cases h
+    · cases h
+  | fset k a i v iha ihi ihv =>
+    intro Γ T h
+    simp only [infer] at h
+    split at h
+    · next A n ti tv ha hi hv =>
+      split at h
+      · next hc =>
+        cases h
+        obtain ⟨hti, htv⟩ := hc
+        subst hti
+        subst htv
+        exact .fset (iha _ _ ha) (ihi _ _ hi) (ihv _ _ hv)
       · cases h
     · cases h
   | roll T' e ih =>

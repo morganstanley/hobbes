@@ -312,6 +312,8 @@ inductive Ty where
   | var (n : Nat)
   | fn (a b : Ty)
   | arr (t : Ty)
+  /-- An array of exactly `n` elements, `[:t|n:]` in Hobbes. -/
+  | farr (t : Ty) (n : Nat)
   | rowNil
   | rowCons (l : String) (t r : Ty)
   | record (r : Ty)
@@ -332,6 +334,7 @@ def Ty.rename : Ty → (Nat → Nat) → Ty
   | .var n, ξ => .var (ξ n)
   | .fn a b, ξ => .fn (a.rename ξ) (b.rename ξ)
   | .arr t, ξ => .arr (t.rename ξ)
+  | .farr t n, ξ => .farr (t.rename ξ) n
   | .rowNil, _ => .rowNil
   | .rowCons l t r, ξ => .rowCons l (t.rename ξ) (r.rename ξ)
   | .record r, ξ => .record (r.rename ξ)
@@ -354,6 +357,7 @@ def Ty.subst : Ty → (Nat → Ty) → Ty
   | .var n, σ => σ n
   | .fn a b, σ => .fn (a.subst σ) (b.subst σ)
   | .arr t, σ => .arr (t.subst σ)
+  | .farr t n, σ => .farr (t.subst σ) n
   | .rowNil, _ => .rowNil
   | .rowCons l t r, σ => .rowCons l (t.subst σ) (r.subst σ)
   | .record r, σ => .record (r.subst σ)
@@ -460,6 +464,16 @@ inductive Term where
   /-- Write `v` as element `i` of the array `a`. `k` says whether `i` is
   compared with the length of `a` first. -/
   | aset (k : Bounds) (a i v : Term)
+  /-- A new fixed-length array of `n` elements, none of them written yet
+  (`newPrim` at the type `[:t|n:]`). -/
+  | fnew (n : Nat)
+  /-- The number of elements of a fixed-length array (`salength`). -/
+  | flen (a : Term)
+  /-- Element `i` of the fixed-length array `a` (`saelem`). `k` says whether
+  `i` is compared with the length of `a` first; Hobbes does not compare it. -/
+  | fidx (k : Bounds) (a i : Term)
+  /-- Write `v` as element `i` of the fixed-length array `a`. -/
+  | fset (k : Bounds) (a i v : Term)
   /-- The array, record or variant at address `l` of the store. No program is
   written with one; they appear as a program runs. -/
   | loc (l : Nat)
@@ -494,6 +508,10 @@ def Term.rename : Term → (Nat → Nat) → Term
   | .alen a, ξ => .alen (a.rename ξ)
   | .anew n, ξ => .anew (n.rename ξ)
   | .aset k a i v, ξ => .aset k (a.rename ξ) (i.rename ξ) (v.rename ξ)
+  | .fnew n, _ => .fnew n
+  | .flen a, ξ => .flen (a.rename ξ)
+  | .fidx k a i, ξ => .fidx k (a.rename ξ) (i.rename ξ)
+  | .fset k a i v, ξ => .fset k (a.rename ξ) (i.rename ξ) (v.rename ξ)
   | .loc l, _ => .loc l
   | .roll e, ξ => .roll (e.rename ξ)
   | .unroll e, ξ => .unroll (e.rename ξ)
@@ -530,6 +548,10 @@ def Term.subst : Term → (Nat → Term) → Term
   | .alen a, σ => .alen (a.subst σ)
   | .anew n, σ => .anew (n.subst σ)
   | .aset k a i v, σ => .aset k (a.subst σ) (i.subst σ) (v.subst σ)
+  | .fnew n, _ => .fnew n
+  | .flen a, σ => .flen (a.subst σ)
+  | .fidx k a i, σ => .fidx k (a.subst σ) (i.subst σ)
+  | .fset k a i v, σ => .fset k (a.subst σ) (i.subst σ) (v.subst σ)
   | .loc l, _ => .loc l
   | .roll e, σ => .roll (e.subst σ)
   | .unroll e, σ => .unroll (e.subst σ)

@@ -8,9 +8,9 @@ label for each. A cell holds a value once one has been written to it; a new
 array's cells start out unwritten. A variant is a constructor and its
 payload.
 
-A record or variant that is a member of another object is stored inside it in
-compiled code. Here it is an object of its own that the member's cell holds
-the address of, and that no other cell holds.
+A record, variant or fixed-length array that is a member of another object is
+stored inside it in compiled code. Here it is an object of its own that the
+member's cell holds the address of, and that no other cell holds.
 -/
 import HobbesCore.Syntax
 
@@ -35,6 +35,8 @@ abbrev Cells := List (Option Term)
 inductive Obj where
   /-- An array and its elements. -/
   | array (cs : Cells)
+  /-- A fixed-length array and its elements. -/
+  | farray (cs : Cells)
   /-- A record: the labels of its members, and a cell for each. -/
   | record (ls : List String) (cs : Cells)
   /-- A variant: its constructor and payload. -/
@@ -51,6 +53,7 @@ def idx? : List String → String → Option Nat
 /-- An object with cell `k` replaced, if it has one. -/
 def Obj.setCell : Obj → Nat → Option Term → Obj
   | .array cs, k, c => .array (setNth cs k c)
+  | .farray cs, k, c => .farray (setNth cs k c)
   | .record ls cs, k, c => .record ls (setNth cs k c)
   | .variant l v, _, _ => .variant l v
 

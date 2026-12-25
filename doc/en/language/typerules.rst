@@ -29,7 +29,8 @@ the empty one. ``e ⟶ e'`` reads "``e`` evaluates to ``e'`` in one step".
 Arrays and records can be written to, and Hobbes passes them and variants
 around by reference. So they live in a store, ``μ``, and a term refers to one
 by its address, ``#l``. ``μ(#l) = array cs`` says that the object at ``#l`` is
-an array with the cells ``cs``, ``μ(#l) = record ls cs`` that it is a record
+an array with the cells ``cs``, ``μ(#l) = fixed cs`` that it is a
+fixed-length array with them, ``μ(#l) = record ls cs`` that it is a record
 whose members have the labels ``ls`` and the cells ``cs``, and
 ``μ(#l) = |l = v|`` that it is a variant made with constructor ``l`` and
 payload ``v``. ``cs(n) = v`` says that cell ``n`` holds ``v``; a cell of a new
@@ -269,6 +270,47 @@ A new array can be of any element type; nothing is in it yet.
    ------------------------------------------
    Γ ⊢ a[i] <- v : ()
 
+``fnew``
+
+A new fixed-length array can be of any element type; nothing is in it yet.
+
+.. code-block:: text
+
+   -----------------------
+   Γ ⊢ newPrim() : [:A|n:]
+
+``flen``
+
+.. code-block:: text
+
+   Γ ⊢ a : [:A|n:]
+   ----------------------
+   Γ ⊢ salength(a) : long
+
+``fidx``
+
+.. code-block:: text
+
+   Γ ⊢ a : [:A|n:]     Γ ⊢ i : long
+   --------------------------------
+   Γ ⊢ saelem(a, i) : A
+
+``fset``
+
+.. code-block:: text
+
+   Γ ⊢ a : [:A|n:]     Γ ⊢ i : long     Γ ⊢ v : A
+   ----------------------------------------------
+   Γ ⊢ saelem(a, i) <- v : ()
+
+``locFarr``
+
+.. code-block:: text
+
+   S(l) = [:A|n:]
+   ----------------
+   Γ ⊢ #l : [:A|n:]
+
 ``locArr``
 
 The store typing ``S`` gives the type of the array or record at each address.
@@ -385,8 +427,8 @@ A value is a term that is fully evaluated.
 Storing a value
 ===============
 
-A record or a variant that is put in an array, a record or a variant is
-stored there by value: what is stored is a copy. Compiled code keeps such a
+A record, a variant or a fixed-length array that is put in an array, a record
+or a variant is stored there by value: what is stored is a copy. Compiled code keeps such a
 member inside the object it is a member of. Here the member is an object of
 its own that only that one cell refers to, which comes to the same thing.
 Everything else is *shared*: it is stored as it is.
@@ -483,6 +525,26 @@ A record stored in a cell that holds one is copied over it.
 
    μ(#s) = record ls cs     μ(#c) = record ls0 cs0     μ | cs0 <- cs  ⟶  μ1 | cs1     μ1[#c := record ls cs1] | ds <- ss  ⟶  μ' | rs
    ---------------------------------------------------------------------------------------------------------------------------------
+   μ | [#c, ..ds] <- [#s, ..ss]  ⟶  μ' | [#c, ..rs]
+
+``farrNew``
+
+A fixed-length array stored in an unwritten cell is copied to a new one.
+
+.. code-block:: text
+
+   μ(#s) = fixed cs     μ | unwritten(cs) <- cs  ⟶  μ1 | cs1     μ1, fixed cs1 | ds <- ss  ⟶  μ' | rs
+   --------------------------------------------------------------------------------------------------
+   μ | [_, ..ds] <- [#s, ..ss]  ⟶  μ' | [#next(μ1), ..rs]
+
+``farrInto``
+
+A fixed-length array stored in a cell that holds one is copied over it.
+
+.. code-block:: text
+
+   μ(#s) = fixed cs     μ(#c) = fixed cs0     μ | cs0 <- cs  ⟶  μ1 | cs1     μ1[#c := fixed cs1] | ds <- ss  ⟶  μ' | rs
+   --------------------------------------------------------------------------------------------------------------------
    μ | [#c, ..ds] <- [#s, ..ss]  ⟶  μ' | [#c, ..rs]
 
 ``varNew``
@@ -711,6 +773,41 @@ Writing a cell changes the store, and every reference to the array sees it.
    ------------------------------------------------------------------------------------------
    μ | #l[n] <- v  ⟶  μ'[#l.n := c] | ()
 
+``newFarray``
+
+A new fixed-length array of ``n`` elements has ``n`` cells, none of them written.
+
+.. code-block:: text
+
+   ---------------------------------------------------
+   μ | newPrim()  ⟶  μ, fixed [n unwritten] | #next(μ)
+
+``fread``
+
+As for an array: an element that is a record, a variant or a fixed-length array is read as a reference to it.
+
+.. code-block:: text
+
+   μ(#l) = fixed cs     0 <= n     cs(n) = v
+   -----------------------------------------
+   saelem(#l, n)  ⟶  v
+
+``flength``
+
+.. code-block:: text
+
+   μ(#l) = fixed cs
+   ---------------------------
+   salength(#l)  ⟶  length(cs)
+
+``fwrite``
+
+.. code-block:: text
+
+   v is a value     μ(#l) = fixed cs     0 <= n     cs(n) = d     μ | [d] <- [v]  ⟶  μ' | [c]
+   ------------------------------------------------------------------------------------------
+   μ | saelem(#l, n) <- v  ⟶  μ'[#l.n := c] | ()
+
 ``unrollRoll``
 
 .. code-block:: text
@@ -938,6 +1035,54 @@ Evaluation inside a term
    ---------------------------------------------------
    μ | a[i] <- v  ⟶  μ' | a[i] <- v'
 
+``fidxL``
+
+.. code-block:: text
+
+   μ | a  ⟶  μ' | a'
+   ---------------------------------------
+   μ | saelem(a, i)  ⟶  μ' | saelem(a', i)
+
+``fidxR``
+
+.. code-block:: text
+
+   a is a value     μ | i  ⟶  μ' | i'
+   ---------------------------------------
+   μ | saelem(a, i)  ⟶  μ' | saelem(a, i')
+
+``flen``
+
+.. code-block:: text
+
+   μ | a  ⟶  μ' | a'
+   -------------------------------------
+   μ | salength(a)  ⟶  μ' | salength(a')
+
+``fsetA``
+
+.. code-block:: text
+
+   μ | a  ⟶  μ' | a'
+   -------------------------------------------------
+   μ | saelem(a, i) <- v  ⟶  μ' | saelem(a', i) <- v
+
+``fsetI``
+
+.. code-block:: text
+
+   a is a value     μ | i  ⟶  μ' | i'
+   -------------------------------------------------
+   μ | saelem(a, i) <- v  ⟶  μ' | saelem(a, i') <- v
+
+``fsetV``
+
+.. code-block:: text
+
+   a is a value     i is a value     μ | v  ⟶  μ' | v'
+   ---------------------------------------------------
+   μ | saelem(a, i) <- v  ⟶  μ' | saelem(a, i) <- v'
+
 ``roll``
 
 .. code-block:: text
@@ -982,6 +1127,11 @@ with an error. A compiler that was told to leave the comparison out
 compiled code reads or writes memory that is not the array's. The model has
 both kinds of index, with the same typing and evaluation rules.
 
+The length of a fixed-length array, ``[:a|n:]``, is part of its type, and
+Hobbes compares no index of one with it: ``saelem(a, i)`` and
+``saelem(a, i) <- v`` are unchecked whatever the compiler was told. The model
+has the checked kind as well, which no Hobbes program has yet.
+
 Hobbes also stops a program that asks for an array of negative length. It
 does not check for a read of a new array's element before anything was
 written to it, or for an operator that is undefined at its arguments; what
@@ -1010,6 +1160,30 @@ the compiled code does then is not defined.
    v is a value     μ(#l) = array cs     n < 0 or length(cs) <= n
    --------------------------------------------------------------
    #l[n] <- v is outside the array
+
+``freadIndex``
+
+.. code-block:: text
+
+   μ(#l) = fixed cs     n < 0 or length(cs) <= n
+   ---------------------------------------------
+   saelem(#l, n) is outside the array
+
+``freadUnwritten``
+
+.. code-block:: text
+
+   μ(#l) = fixed cs     0 <= n     cs(n) is unwritten
+   --------------------------------------------------
+   saelem(#l, n) reads what was never written
+
+``fwriteIndex``
+
+.. code-block:: text
+
+   v is a value     μ(#l) = fixed cs     n < 0 or length(cs) <= n
+   --------------------------------------------------------------
+   saelem(#l, n) <- v is outside the array
 
 ``projUnwritten``
 
@@ -1242,6 +1416,54 @@ the compiled code does then is not defined.
    a is a value     i is a value     v fails
    -----------------------------------------
    a[i] <- v fails
+
+``fidxL``
+
+.. code-block:: text
+
+   a fails
+   ------------------
+   saelem(a, i) fails
+
+``fidxR``
+
+.. code-block:: text
+
+   a is a value     i fails
+   ------------------------
+   saelem(a, i) fails
+
+``flen``
+
+.. code-block:: text
+
+   a fails
+   -----------------
+   salength(a) fails
+
+``fsetA``
+
+.. code-block:: text
+
+   a fails
+   -----------------------
+   saelem(a, i) <- v fails
+
+``fsetI``
+
+.. code-block:: text
+
+   a is a value     i fails
+   ------------------------
+   saelem(a, i) <- v fails
+
+``fsetV``
+
+.. code-block:: text
+
+   a is a value     i is a value     v fails
+   -----------------------------------------
+   saelem(a, i) <- v fails
 
 ``roll``
 
