@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <ostream>
 #include <thread>
 #include <vector>
@@ -17,28 +18,175 @@
 
 namespace hog {
 
-DEFINE_STRUCT(SessionRecovered,
-  (hobbes::datetimeT, datetime),
-  (size_t, sessionHash),
-  (hobbes::storage::ProcThread, senderId),
-  (hobbes::storage::ProcThread, readerId),
-  (hobbes::datetimeT, originalSessionTime)
-);
-
+// what one session of hog logged, each list in the order of the stat file
 struct RecoveredDetails {
-  using ReaderSenderRegistration = std::pair<ReaderRegistration, SenderRegistration>;
-
-  template<typename T>
-  using StateMap = std::map<hobbes::storage::ProcThread, std::vector<T>>;
-  using SenderStateMap = StateMap<SenderState>;
-  using ReaderStateMap = StateMap<ReaderState>;
-
   ProcessEnvironment processEnvironment;
-  std::vector<ReaderSenderRegistration> readerSenderRegs;
-  SenderStateMap senderStates;
-  ReaderStateMap readerStates;
+  std::vector<ReaderRegistration> readerRegistrations;
+  std::vector<SenderRegistration> senderRegistrations;
+  std::vector<SenderState> senderStates;
   std::vector<SessionRecovered> sessionsRecovered;
 };
+
+ReaderSenderPairing pairSendersWithReaders(const std::vector<ReaderRegistration>& readers, const std::vector<SenderRegistration>& senders) {
+  const size_t none = readers.size();
+
+  // the reader that each sender goes with by its id and time
+  std::vector<size_t> readerOf(senders.size(), none);
+  std::vector<size_t> sendersOf(readers.size(), 0);
+  for (size_t s = 0; s < senders.size(); ++s) {
+    size_t withId = 0, onlyWithId = none, lastBefore = none;
+    for (size_t r = 0; r < readers.size(); ++r) {
+      if (readers[r].readerId != senders[s].readerId) {
+        continue;
+      }
+      ++withId;
+      onlyWithId = r;
+      // (of readers with one time, the one logged last is the last)
+      if (readers[r].datetime.value <= senders[s].datetime.value && (lastBefore == none || readers[r].datetime.value >= readers[lastBefore].datetime.value)) {
+        lastBefore = r;
+      }
+    }
+
+    if (lastBefore != none) {
+      readerOf[s] = lastBefore;
+    } else if (withId == 1) {
+      readerOf[s] = onlyWithId;
+    }
+    if (readerOf[s] != none) {
+      ++sendersOf[readerOf[s]];
+    }
+  }
+
+  // a reader has one sender, and every sender had a reader
+  const auto resolved = [&](size_t s) {
+    return readerOf[s] != none && sendersOf[readerOf[s]] == 1;
+  };
+
+  // If a reader id has several readers and the times don't give each of its
+  // senders a reader of its own, then the times can't be trusted for any of
+  // them: the reader that one sender was given may be the one that another
+  // sender is missing.
+  const auto trusted = [&](size_t s) {
+    size_t withId = 0;
+    for (const ReaderRegistration& r : readers) {
+      if (r.readerId == senders[s].readerId) { ++withId; }
+    }
+    if (withId < 2) {
+      return true;
+    }
+    for (size_t o = 0; o < senders.size(); ++o) {
+      if (senders[o].readerId == senders[s].readerId && !resolved(o)) {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  ReaderSenderPairing result;
+  for (size_t s = 0; s < senders.size(); ++s) {
+    if (resolved(s) && trusted(s)) {
+      result.pairs.emplace_back(readerOf[s], s);
+    } else {
+      result.unpaired.push_back(s);
+    }
+  }
+  return result;
+}
+
+bool senderWasClosed(const std::vector<SenderRegistration>& senders, const std::vector<SenderState>& states, size_t sender) {
+  const SenderRegistration& reg = senders[sender];
+
+  // the registrations with this sender id that come before and after this one
+  bool   registeredBefore = false;
+  size_t next             = senders.size();
+  for (size_t s = 0; s < senders.size(); ++s) {
+    if (s != sender && senders[s].senderId == reg.senderId) {
+      if (s < sender) {
+        registeredBefore = true;
+      } else {
+        next = s;
+        break;
+      }
+    }
+  }
+
+  // Sender states should be temporally ordered earliest->latest
+  bool closed = false;
+  for (const SenderState& state : states) {
+    if (state.id != reg.senderId) {
+      continue;
+    }
+    if (registeredBefore && state.datetime.value < reg.datetime.value) {
+      continue;
+    }
+    if (next != senders.size() && state.datetime.value >= senders[next].datetime.value) {
+      continue;
+    }
+    closed = state.status.value == SenderStatus::Enum::Closed;
+  }
+  // (a sender that registered but never logged a state, as one that died
+  // before its first status record, is not closed)
+  return closed;
+}
+
+bool senderWasRecovered(const std::vector<SenderRegistration>& senders, const std::vector<SessionRecovered>& recovered, size_t sender) {
+  const SenderRegistration& reg = senders[sender];
+
+  for (const SessionRecovered& rec : recovered) {
+    if (rec.senderId != reg.senderId || rec.readerId != reg.readerId) {
+      continue;
+    }
+    if (rec.originalSessionTime.value == reg.datetime.value) {
+      return true;
+    }
+    const bool forAnotherSender = std::any_of(senders.begin(), senders.end(), [&](const SenderRegistration& other) {
+      return other.senderId == rec.senderId && other.readerId == rec.readerId && other.datetime.value == rec.originalSessionTime.value;
+    });
+    if (!forAnotherSender) {
+      return true;
+    }
+  }
+  return false;
+}
+
+SessionRecoveryPlan planSessionRecovery(const std::vector<ReaderRegistration>& readers, const std::vector<SenderRegistration>& senders, const std::vector<SenderState>& states, const std::vector<SessionRecovered>& recovered) {
+  const auto unfinished = [&](size_t s) {
+    return !senderWasClosed(senders, states, s) && !senderWasRecovered(senders, recovered, s);
+  };
+
+  const ReaderSenderPairing pairing = pairSendersWithReaders(readers, senders);
+  SessionRecoveryPlan plan;
+  for (const ReaderSenderPairing::Pair& p : pairing.pairs) {
+    if (unfinished(p.second)) {
+      plan.recover.push_back(p);
+    }
+  }
+  for (const size_t s : pairing.unpaired) {
+    if (unfinished(s)) {
+      plan.leftInPlace.push_back(s);
+    }
+  }
+  return plan;
+}
+
+std::vector<std::vector<size_t>> recoveryRounds(const std::vector<RecoveryRead>& reads) {
+  std::vector<std::vector<size_t>> rounds;
+  for (size_t i = 0; i < reads.size(); ++i) {
+    bool together = !rounds.empty() && !reads[i].afterEarlier;
+    if (together) {
+      for (const size_t o : rounds.back()) {
+        if (reads[o].shmName == reads[i].shmName || reads[o].directory == reads[i].directory) {
+          together = false;
+        }
+      }
+    }
+    if (!together) {
+      rounds.emplace_back();
+    }
+    rounds.back().push_back(i);
+  }
+  return rounds;
+}
 
 template<typename T>
 static std::vector<T> retrieveFromStats(hobbes::fregion::reader& r) {
@@ -53,24 +201,15 @@ static std::vector<T> retrieveFromStats(hobbes::fregion::reader& r) {
   return ts;
 }
 
-template<typename T>
-static void addStateToStatesMap(const T& state, RecoveredDetails::StateMap<T>& statesMap) {
-  if (statesMap.find(state.id) != statesMap.end()) {
-    statesMap[state.id].push_back(state);
-  } else {
-    statesMap.insert(std::make_pair(state.id, std::vector<T>{ state }));
-  }
-}
-
 template <typename T>
-static std::vector<typename std::vector<T>::const_iterator> findRelatedData(const size_t sessionHash, const std::vector<T>& ts) {
-  std::vector<typename std::vector<T>::const_iterator> foundIterators;
-  for (auto it = ts.cbegin(); it != ts.cend(); ++it) {
-    if (it->sessionHash == sessionHash) {
-      foundIterators.push_back(it);
+static std::vector<T> findRelatedData(const size_t sessionHash, const std::vector<T>& ts) {
+  std::vector<T> found;
+  for (const T& t : ts) {
+    if (t.sessionHash == sessionHash) {
+      found.push_back(t);
     }
   }
-  return foundIterators;
+  return found;
 }
 
 static std::vector<RecoveredDetails> recoverSessionInformation() {
@@ -83,7 +222,6 @@ static std::vector<RecoveredDetails> recoverSessionInformation() {
   const std::vector<SenderRegistration> allSenderRegistrations = retrieveFromStats<SenderRegistration>(reader);
   const std::vector<ReaderRegistration> allReaderRegistrations = retrieveFromStats<ReaderRegistration>(reader);
   const std::vector<SenderState> allSenderStates = retrieveFromStats<SenderState>(reader);
-  const std::vector<ReaderState> allReaderStates = retrieveFromStats<ReaderState>(reader);
   const std::vector<SessionRecovered> allSessionsRecovered = retrieveFromStats<SessionRecovered>(reader);
   for (const ProcessEnvironment& processEnvironment : allProcessEnvironments) {
     // we don't care about previous recovery sessions
@@ -94,33 +232,11 @@ static std::vector<RecoveredDetails> recoverSessionInformation() {
     details.processEnvironment = processEnvironment;
 
     const auto& sessionHash = processEnvironment.sessionHash;
-    const auto senderRegistrations = findRelatedData(sessionHash, allSenderRegistrations);
-    const auto readerRegistrations = findRelatedData(sessionHash, allReaderRegistrations);
-    const auto senderStates = findRelatedData(sessionHash, allSenderStates);
-    const auto readerStates = findRelatedData(sessionHash, allReaderStates);
-    const auto sessionsRecovered = findRelatedData(sessionHash, allSessionsRecovered);
+    details.readerRegistrations = findRelatedData(sessionHash, allReaderRegistrations);
+    details.senderRegistrations = findRelatedData(sessionHash, allSenderRegistrations);
+    details.senderStates        = findRelatedData(sessionHash, allSenderStates);
+    details.sessionsRecovered   = findRelatedData(sessionHash, allSessionsRecovered);
 
-    for (const std::vector<SenderState>::const_iterator& ss : senderStates) {
-      addStateToStatesMap(*ss, details.senderStates);
-    }
-
-    for (const std::vector<ReaderState>::const_iterator& rs : readerStates) {
-      addStateToStatesMap(*rs, details.readerStates);
-    }
-
-    for (const std::vector<SenderRegistration>::const_iterator& sr : senderRegistrations) {
-      for (const std::vector<ReaderRegistration>::const_iterator& rr : readerRegistrations) {
-        if (sr->readerId == rr->readerId) {
-          // pair together reader and sender regs with matching reader ids
-          details.readerSenderRegs.emplace_back(*rr, *sr);
-        }
-      }
-    }
-
-    for (const std::vector<SessionRecovered>::const_iterator& sr : sessionsRecovered) {
-      details.sessionsRecovered.push_back(*sr);
-    }
-    
     allDetails.push_back(details);
   }
   
@@ -136,28 +252,6 @@ static RunMode resumeConfig(const std::vector<std::string>& args) {
   return config(converted.size(), converted.data());
 }
 
-static bool hasBeenRecovered(const std::vector<SessionRecovered>& sessionRecoveredLogs, const RecoveredDetails::ReaderSenderRegistration& readerSenderReg) {
-  for (const SessionRecovered& sessionRecoveredLog : sessionRecoveredLogs) {
-    if (sessionRecoveredLog.senderId == readerSenderReg.second.senderId && sessionRecoveredLog.readerId == readerSenderReg.second.readerId) {
-      return true;
-    }
-  }
-  return false;
-}
-
-static bool hasBeenCorrectlyClosed(const std::vector<SenderState>& senderStates) {
-  // Sender states should be temporally ordered earliest->latest
-  return senderStates.empty() ? false : senderStates.back().status.value == SenderStatus::Enum::Closed;
-}
-
-static bool hasBeenCorrectlyClosed(const RecoveredDetails::SenderStateMap& senderStates, const hobbes::storage::ProcThread& senderId) {
-  // a sender that registered but never logged a state (it died before its
-  // first status record) has no entry at all, which is no more closed than
-  // an empty history is
-  auto ss = senderStates.find(senderId);
-  return ss != senderStates.end() && hasBeenCorrectlyClosed(ss->second);
-}
-
 struct RecoveryTask {
   const hobbes::storage::ProcThread writerId;
   const hobbes::storage::ProcThread readerId;
@@ -166,6 +260,7 @@ struct RecoveryTask {
   const std::string groupName;
   const std::string processDateDirectory;
   const std::vector<std::string> senderQueue;
+  const hobbes::datetimeT senderRegistered; // which tells the sender from others with its ids
 };
 
 struct RecoveryTaskGroup {
@@ -210,24 +305,33 @@ static std::ostream& operator<<(std::ostream& os, const RecoveryTaskGroup& recov
   return os;
 }
 
-std::vector<RecoveryTask> getTasksRequiringRecovery(const RecoveredDetails& recoveredDetails) {
+static std::vector<RecoveryTask> getTasksRequiringRecovery(const RecoveredDetails& recoveredDetails) {
   std::vector<RecoveryTask> tasks;
 
-  for (const RecoveredDetails::ReaderSenderRegistration& readerSenderReg : recoveredDetails.readerSenderRegs) {
-    const ReaderRegistration& readerReg = readerSenderReg.first;
-    const SenderRegistration& senderReg = readerSenderReg.second;
+  const SessionRecoveryPlan plan = planSessionRecovery(recoveredDetails.readerRegistrations, recoveredDetails.senderRegistrations, recoveredDetails.senderStates, recoveredDetails.sessionsRecovered);
 
-    // is eligible for recovery
-    if (!hasBeenCorrectlyClosed(recoveredDetails.senderStates, senderReg.senderId) && !hasBeenRecovered(recoveredDetails.sessionsRecovered, readerSenderReg)) {
-      tasks.emplace_back(RecoveryTask{
-        readerReg.writerId,
-        senderReg.readerId, 
-        senderReg.senderId, 
-        readerReg.shmname, 
-        readerReg.groupName, 
-        senderReg.directory,
-        senderReg.senderqueue}); 
-    }
+  for (const ReaderSenderPairing::Pair& p : plan.recover) {
+    const ReaderRegistration& readerReg = recoveredDetails.readerRegistrations[p.first];
+    const SenderRegistration& senderReg = recoveredDetails.senderRegistrations[p.second];
+
+    tasks.emplace_back(RecoveryTask{
+      readerReg.writerId,
+      senderReg.readerId,
+      senderReg.senderId,
+      readerReg.shmname,
+      readerReg.groupName,
+      senderReg.directory,
+      senderReg.senderqueue,
+      senderReg.datetime});
+  }
+
+  for (const size_t s : plan.leftInPlace) {
+    const SenderRegistration& senderReg = recoveredDetails.senderRegistrations[s];
+    // (nothing marks such a session as dealt with, so this is said for as long as the stat file has it)
+    out() << "can't recover the log session that was sending from '" << senderReg.directory << "': "
+          << "the stat file doesn't say which queue its reader " << senderReg.readerId << " (sender registered at " << hobbes::showDateTime(senderReg.datetime.value) << ") was reading. "
+          << "hog will not send the files left in that directory (init.gz and segment-*.gz in its directory for each destination, and .current.hstore.transactions): "
+          << "they stay there until they are sent or removed by other means, and this is said each time hog starts while '" << StatFile::instance().filename() << "' has this session" << std::endl;
   }
 
   return tasks;
@@ -253,42 +357,46 @@ static void performGroupRecovery(const std::vector<RecoveryTaskGroup>& recoveryT
     out() << "Recovering " << recoveryTaskGroup << std::endl;
     hog::StatFile::instance().log(hog::ProcessEnvironment{hobbes::now(), currentSessionHash, hobbes::string::from(recoveryTaskGroup.runMode), recoveryTaskGroup.argv, SessionType::Enum::Recovery});
 
-    std::vector<std::thread> groupThreads;
-    const auto waitForReaderCompletion = [&groupThreads]() {
-      // block until all readers are done for this group
+    // Tasks are started in their order, those of a round at the same time,
+    // and a round once the readers of the one before are done. A round ends
+    // before a sender that originally waited for other senders (dumb logic,
+    // can eventually be replaced with smart logic) to ensure intrasession
+    // ordering, and before a task with a queue or a directory that a task of
+    // the round has (see recoveryRounds).
+    const std::vector<RecoveryTask>& tasks = recoveryTaskGroup.recoveryTasks;
+    std::vector<RecoveryRead> reads;
+    for (const auto& task : tasks) {
+      reads.push_back(RecoveryRead{task.shmName, task.processDateDirectory, !task.senderQueue.empty()});
+    }
+
+    for (const auto& round : recoveryRounds(reads)) {
+      std::vector<std::thread> groupThreads;
+      for (const size_t t : round) {
+        const RecoveryTask& recoveryTask = tasks[t];
+        groupThreads.emplace_back([&recoveryTask, &recoveryTaskGroup, &currentSessionHash] () {
+          const auto& recoveredSessionHash = recoveryTaskGroup.sessionHash;
+          const auto& runMode = recoveryTaskGroup.runMode;
+          // the copy-captures in the below lambda are important as sender outlives this scope
+          try {
+            restartReaderSender(recoveryTask, runMode, currentSessionHash, [recoveryTask, recoveredSessionHash]() {
+              // log that this session was recovered so later recovery session don't repeat
+              // (with the time of its sender's registration: see SessionRecovered)
+              StatFile::instance().log(SessionRecovered{hobbes::now(), recoveredSessionHash, recoveryTask.senderId, recoveryTask.readerId, recoveryTask.senderRegistered});
+            });
+          } catch (const std::exception& ex) {
+            // this is the whole of a thread, so an exception that left it would
+            // terminate hog. The session's shared memory may just be gone (its
+            // host has restarted, say), which must not keep hog from starting.
+            out() << "failed to recover log session for group '" << recoveryTask.groupName << "' (queue '" << recoveryTask.shmName << "'), anything it had still to send remains in '" << recoveryTask.processDateDirectory << "': " << ex.what() << std::endl;
+          }
+        });
+      }
+
+      // block until all readers are done for this round
       for (auto& t : groupThreads) {
         t.join();
       }
-      groupThreads.clear();
-    };
-    for (const auto& recoveryTask : recoveryTaskGroup.recoveryTasks) {
-      // if the senders were originally dependent on the completion of other
-      // senders (dumb logic, can eventually be replaced with smart logic)
-      if (!recoveryTask.senderQueue.empty()) {
-        // block until outstanding readers in this group are done in order to
-        // ensure intrasession ordering
-        waitForReaderCompletion();
-      }
-      groupThreads.emplace_back([&recoveryTask, &recoveryTaskGroup, &currentSessionHash] () {
-        const auto& startTime = recoveryTaskGroup.startTime;
-        const auto& recoveredSessionHash = recoveryTaskGroup.sessionHash;
-        const auto& runMode = recoveryTaskGroup.runMode;
-        // the copy-captures in the below lambda are important as sender outlives this scope
-        try {
-          restartReaderSender(recoveryTask, runMode, currentSessionHash, [recoveryTask, startTime, recoveredSessionHash]() {
-            // log that this session was recovered so later recovery session don't repeat
-            StatFile::instance().log(SessionRecovered{hobbes::now(), recoveredSessionHash, recoveryTask.senderId, recoveryTask.readerId, startTime});
-          });
-        } catch (const std::exception& ex) {
-          // this is the whole of a thread, so an exception that left it would
-          // terminate hog. The session's shared memory may just be gone (its
-          // host has restarted, say), which must not keep hog from starting.
-          out() << "failed to recover log session for group '" << recoveryTask.groupName << "' (queue '" << recoveryTask.shmName << "'), anything it had still to send remains in '" << recoveryTask.processDateDirectory << "': " << ex.what() << std::endl;
-        }
-      });
     }
-
-    waitForReaderCompletion();
   }
 }
 

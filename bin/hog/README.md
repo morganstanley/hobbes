@@ -34,6 +34,17 @@ already written to disk. Those segment files stay in the directory that the
 message names (`<dir>/<host:port>/segment-*.gz`, after the `init.gz` that
 describes them) until they are sent or removed by other means.
 
+A session's queue and group are logged by its reader and its directory by its
+sender, and the two are matched by the reader's thread ID and the times of the
+records. Thread IDs can be reused within one run of hog. If the stat file
+doesn't say for certain which reader a sender had (a record is missing, or the
+clock was set back between two uses of an ID), hog does not guess: reading
+another group's queue would file its records in the wrong place. It says
+`can't recover the log session that was sending from '<dir>'` and leaves the
+files there. Nothing marks such a session as dealt with, so the message is
+repeated each time hog starts for as long as the stat file has the session,
+and the files stay until they are sent or removed by other means.
+
 Hog may have been killed while it was writing a segment file. When it recovers
 the session, the complete transactions in that file are sent as a segment of
 their own. If the file has none, it is kept in the same directory as
