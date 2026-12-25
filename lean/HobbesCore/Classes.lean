@@ -14,6 +14,11 @@ and then it is for the types where they do. And it can take a record type
 apart, `instance (r={lbl:h*t}, Show h, Show t) => Show r`, which is to ask
 that `r` be the same type as the record made of `lbl`, `h` and `t`.
 
+A class can say that some of its parameters decide another, `class Array a b
+| a -> b`. Then an instance may need a constraint with a type in it that
+nothing else gives, `instance (Array as a, Show a) => Show as`: the instance
+found for `Array as` at the types that are known says what `a` is.
+
 Here an overloaded name is a term variable. An expression with constraints
 `cs` is a term typed in the context `evCtx W cs`, which has one variable for
 each member of each constraint, at the member's type; `Resolves W cs ds`
@@ -29,6 +34,7 @@ namespace HobbesCore
 structure Constraint where
   cls : Nat
   tys : List Ty
+  deriving DecidableEq
 
 /-- A constraint with a substitution applied to its types. -/
 def Constraint.subst (c : Constraint) (σ : Nat → Ty) : Constraint :=
@@ -40,6 +46,12 @@ the class's `i`th parameter.
 -/
 structure Class where
   members : List Ty
+  /--
+  the functional dependencies: the parameters at the places `deps.1` decide the
+  one at `deps.2` (`class Array a b | a -> b`). They change nothing about what
+  a resolution is, only how one is found.
+  -/
+  deps : List (List Nat × Nat)
 
 /--
 An instance, `instance (needs, apart, same) => cls pats where members`. The
@@ -58,7 +70,8 @@ structure Inst where
   /--
   pairs of types that have to be the same (`r={lbl:h*t}`, which takes a record
   type apart: `r` is the record type made of `lbl`, `h` and `t`). The search
-  finds the variables of the second of a pair by matching it against the first.
+  finds the variables of one of a pair by matching it against the other, when
+  the other is known.
   -/
   same : List (Ty × Ty)
   members : List Term
@@ -236,6 +249,14 @@ stated, and the first whose pattern matches and whose own constraints resolve
 is the one used. The search is bounded by `fuel`, as the compiler bounds the
 depth of its own, and when the fuel runs out the search has no answer: it
 does not go on to try another instance.
+
+A constraint can be asked with only some of its types known, when its class
+has a dependency from those to another (`TClass::refine`): the instance found
+for the known ones gives the rest. That is how the types of an instance's
+variables are found when its pattern does not give them all. Each answer
+comes with the fact that it is a resolution (`Answer`), so the search for the
+types needs nothing proved about it: what it found is checked against the
+instance once all the types are in.
 -/
 
 /-- Set entry `n` of a list of bindings, if nothing else is bound there. -/
@@ -265,217 +286,271 @@ def matchAll? : List Ty → List Ty → List (Option Ty) → Option (List (Optio
   | p :: ps, t :: ts, bs => (p.match? t bs).bind (matchAll? ps ts)
   | _, _, _ => none
 
-/--
-Bind the variables of the second of each pair by matching it against the
-first, at what is bound so far.
--/
-def matchSame? : List (Ty × Ty) → List (Option Ty) → Option (List (Option Ty))
-  | [], bs => some bs
-  | (known, pat) :: ps, bs =>
-    (pat.match? (known.subst (params (bs.map (·.getD (.prim .unit))))) bs).bind (matchSame? ps)
+/-- Match patterns against those of a constraint's types that are known. -/
+def matchKnown? : List Ty → List (Option Ty) → List (Option Ty) → Option (List (Option Ty))
+  | [], [], bs => some bs
+  | p :: ps, some t :: q, bs => (p.match? t bs).bind (matchKnown? ps q)
+  | _ :: ps, none :: q, bs => matchKnown? ps q bs
+  | _, _, _ => none
+
+/-- The types bound so far, with `t` where none is. -/
+def filled (bs : List (Option Ty)) (t : Ty) : List Ty := bs.map (·.getD t)
 
 /--
-The types for an instance's variables at which its pattern is a constraint's
-types, the types it wants apart differ and the ones it wants the same are,
-if the instance is for the constraint's class and there are any.
+A type at what is bound so far, if all its variables are bound: that is, if it
+comes out the same whatever is put for the ones that are not.
 -/
-def Inst.at? (i : Inst) (c : Constraint) : Option (List Ty) :=
-  if i.cls = c.cls then
-    ((matchAll? i.pats c.tys (List.replicate i.vars none)).bind (matchSame? i.same)).bind fun bs =>
-      let σ := bs.map (·.getD (.prim .unit))
-      if i.pats.map (·.subst (params σ)) = c.tys ∧
-          i.apart.all (fun p => p.1.subst (params σ) != p.2.subst (params σ)) ∧
-          i.same.all (fun p => p.1.subst (params σ) == p.2.subst (params σ)) then some σ
-      else none
-  else none
+def Ty.known? (t : Ty) (bs : List (Option Ty)) : Option Ty :=
+  let a := t.subst (params (filled bs (.prim .unit)))
+  if a = t.subst (params (filled bs (.prim .bool))) then some a else none
+
+/--
+Go through the pairs of types that have to be the same, binding the variables
+of one of a pair by matching it against the other where the other is known.
+-/
+def sameStep? : List (Ty × Ty) → List (Option Ty) → Option (List (Option Ty))
+  | [], bs => some bs
+  | (a, b) :: ps, bs =>
+    match a.known? bs, b.known? bs with
+    | some a', _ => (b.match? a' bs).bind (sameStep? ps)
+    | none, some b' => (a.match? b' bs).bind (sameStep? ps)
+    | none, none => sameStep? ps bs
+
+/--
+Go through them until nothing more is bound, `n` times at most, so that what
+one pair binds reaches the others.
+-/
+def sameSteps? (same : List (Ty × Ty)) : Nat → List (Option Ty) → Option (List (Option Ty))
+  | 0, bs => some bs
+  | n + 1, bs => (sameStep? same bs).bind fun bs' =>
+    if bs' = bs then some bs else sameSteps? same n bs'
 
 /-- What a search found: an answer, that there is none, or neither before its fuel ran out. -/
 inductive Found (α : Type) where
   | ok (a : α)
   | no
   | stuck
-  deriving Repr
+
+/-- A constraint, what it resolves to, and that it does. -/
+structure Answer (W : World) where
+  c : Constraint
+  d : List Term
+  ok : Resolves W [c] d
+
+/-- A resolution of one constraint goes in front of a resolution of others. -/
+theorem Resolves.single {W : World} {c : Constraint} {d : List Term} (h : Resolves W [c] d)
+    {cs : List Constraint} {ds : List Term} (hcs : Resolves W cs ds) :
+    Resolves W (c :: cs) (d ++ ds) := by
+  cases h with
+  | cons hi hap hsame hn hrest =>
+    cases hrest
+    rw [List.append_nil]
+    exact .cons hi hap hsame hn hcs
+
+/-- What a list of answers resolves to, one after another. -/
+def Answer.terms {W : World} : List (Answer W) → List Term
+  | [] => []
+  | a :: as => a.d ++ Answer.terms as
+
+theorem Answer.all {W : World} : ∀ (as : List (Answer W)),
+    Resolves W (as.map (·.c)) (Answer.terms as)
+  | [] => .nil
+  | a :: as => a.ok.single (Answer.all as)
+
+/-- The dependencies of a class. -/
+def World.deps (W : World) (cls : Nat) : List (List Nat × Nat) :=
+  match nth? W.classes cls with
+  | some k => k.deps
+  | none => []
 
 /--
-What a constraint resolves to by one instance, given how to resolve the
-constraints that the instance needs.
+Whether a constraint can be asked with these of its types known: with all of
+them, or with those that one of its class's dependencies decides another from,
+the other not being known.
 -/
-def Inst.use? (i : Inst) (c : Constraint) (needs : List Constraint → Found (List Term)) :
-    Found (List Term) :=
-  match i.at? c with
+def askable (deps : List (List Nat × Nat)) (q : List (Option Ty)) : Bool :=
+  q.all (·.isSome) || deps.any fun d =>
+    d.1.all (fun k => ((nth? q k).getD none).isSome) && ((nth? q d.2).getD none).isNone
+
+/--
+Go through the constraints an instance needs, asking each that has no answer
+yet and can be asked, and binding the instance's variables from the answer. A
+constraint asked with all its types known has to have an answer; one asked
+with some is left for later if it has none.
+-/
+def needsStep {W : World} (deps : Nat → List (List Nat × Nat))
+    (ask : Nat → List (Option Ty) → Found (Answer W)) :
+    List Constraint → List (Option (Answer W)) → List (Option Ty) →
+      Found (List (Option (Answer W)) × List (Option Ty))
+  | n :: ns, none :: got, bs =>
+    let q := n.tys.map (·.known? bs)
+    let later := fun (a : Option (Answer W)) (bs : List (Option Ty)) =>
+      match needsStep deps ask ns got bs with
+      | .ok (got', bs') => Found.ok (a :: got', bs')
+      | .no => .no
+      | .stuck => .stuck
+    if askable (deps n.cls) q then
+      match ask n.cls q with
+      | .ok a =>
+        (match matchAll? n.tys a.c.tys bs with
+          | some bs' => later (some a) bs'
+          | none => .no)
+      | .no => if q.all (·.isSome) then .no else later none bs
+      | .stuck => .stuck
+    else later none bs
+  | _ :: ns, some a :: got, bs =>
+    (match needsStep deps ask ns got bs with
+      | .ok (got', bs') => .ok (some a :: got', bs')
+      | .no => .no
+      | .stuck => .stuck)
+  | _, _, bs => .ok ([], bs)
+
+/--
+Find the types of an instance's variables and the answers to the constraints
+it needs, going round until every constraint has an answer or a round finds
+nothing new.
+-/
+def solve {W : World} (i : Inst) (ask : Nat → List (Option Ty) → Found (Answer W)) :
+    Nat → List (Option (Answer W)) → List (Option Ty) →
+      Found (List (Option (Answer W)) × List (Option Ty))
+  | 0, got, bs => .ok (got, bs)
+  | rounds + 1, got, bs =>
+    match sameSteps? i.same (i.same.length + 1) bs with
+    | none => .no
+    | some bs1 =>
+      match needsStep W.deps ask i.needs got bs1 with
+      | .ok (got', bs') =>
+        if got'.all (·.isSome) then
+          (match sameSteps? i.same (i.same.length + 1) bs' with
+            | some bs'' => .ok (got', bs'')
+            | none => .no)
+        else if (got'.filter (·.isSome)).length = (got.filter (·.isSome)).length ∧ bs' = bs then
+          .ok (got', bs')
+        else solve i ask rounds got' bs'
+      | .no => .no
+      | .stuck => .stuck
+
+/--
+What a constraint resolves to by one instance, and its types, given those of
+its types that are known and how to ask for the constraints the instance
+needs. The types found for the instance's variables are used only if, at
+them, the answers are for the constraints the instance needs, the types it
+wants apart differ and the ones it wants the same are; and, as the compiler
+has it, only if they leave no variable in the instance's pattern or in the
+types it wants apart.
+-/
+def Inst.use? {W : World} (i : Inst) (hi : i ∈ W.insts) (q : List (Option Ty))
+    (ask : Nat → List (Option Ty) → Found (Answer W)) : Found (Answer W) :=
+  match matchKnown? i.pats q (List.replicate i.vars none) with
   | none => .no
-  | some σ =>
-    match needs (i.needs.map (·.subst (params σ))) with
-    | .ok ns => .ok (i.members.map (·.subst (envOf ns)))
+  | some bs0 =>
+    match solve i ask (i.needs.length + 1) (i.needs.map fun _ => none) bs0 with
+    | .ok (got, bs) =>
+      let σ := params (filled bs (.prim .unit))
+      let as := got.filterMap id
+      if h : as.map (·.c) = i.needs.map (·.subst σ) ∧
+          (∀ p, p ∈ i.apart → p.1.subst σ ≠ p.2.subst σ) ∧
+          (∀ p, p ∈ i.same → p.1.subst σ = p.2.subst σ) then
+        if i.pats.all (fun p => (p.known? bs).isSome) &&
+            i.apart.all (fun p => (p.1.known? bs).isSome && (p.2.known? bs).isSome) then
+          .ok ⟨⟨i.cls, i.pats.map (·.subst σ)⟩, i.members.map (·.subst (envOf (Answer.terms as))), by
+            have hr := Resolves.cons hi h.2.1 h.2.2 (h.1 ▸ Answer.all as) .nil
+            rw [List.append_nil] at hr
+            exact hr⟩
+        else .no
+      else .no
     | .no => .no
     | .stuck => .stuck
+
+/-- Whether an instance's types are those of a constraint's that are known. -/
+def agrees : List Ty → List (Option Ty) → Bool
+  | [], [] => true
+  | p :: ps, some t :: q => p == t && agrees ps q
+  | _ :: ps, none :: q => agrees ps q
+  | _, _ => false
 
 /-- The instances without variables that are for a constraint. -/
-def World.ground (W : World) (c : Constraint) : List Inst :=
-  W.insts.filter fun i => i.vars = 0 && (i.at? c).isSome
+def World.ground (W : World) (cls : Nat) (q : List (Option Ty)) : List { i : Inst // i ∈ W.insts } :=
+  W.insts.attach.filter fun i => i.1.vars == 0 && i.1.cls == cls && agrees i.1.pats q
 
-/-- The instances with variables. -/
-def World.generators (W : World) : List Inst :=
-  W.insts.filter fun i => i.vars != 0
+/-- The instances with variables that are for a class. -/
+def World.generators (W : World) (cls : Nat) : List { i : Inst // i ∈ W.insts } :=
+  W.insts.attach.filter fun i => i.1.vars != 0 && i.1.cls == cls
 
 mutual
-/-- What the constraints resolve to, if the search ends within `fuel` steps. -/
-def resolve? (W : World) : Nat → List Constraint → Found (List Term)
-  | 0, _ => .stuck
-  | _ + 1, [] => .ok []
-  | fuel + 1, c :: cs =>
-    match (match W.ground c with
-      | [i] => i.use? c (resolve? W fuel)
-      | [] => firstOf? W fuel c W.generators
-      | _ => .no) with
-    | .ok d =>
-      (match resolve? W fuel cs with
-        | .ok ds => .ok (d ++ ds)
-        | .no => .no
-        | .stuck => .stuck)
-    | .no => .no
-    | .stuck => .stuck
+/--
+The answer to a constraint of the class `cls` of whose types `q` are known,
+if the search ends within `fuel` steps.
+-/
+def answer? (W : World) : Nat → Nat → List (Option Ty) → Found (Answer W)
+  | 0, _, _ => .stuck
+  | fuel + 1, cls, q =>
+    match W.ground cls q with
+    | [i] => i.1.use? i.2 q (answer? W fuel)
+    | [] => firstOf? W fuel q (W.generators cls)
+    | _ => .no
 
-/-- What a constraint resolves to by the first of some instances that it resolves by. -/
-def firstOf? (W : World) : Nat → Constraint → List Inst → Found (List Term)
+/-- The answer by the first of some instances that gives one. -/
+def firstOf? (W : World) : Nat → List (Option Ty) → List { i : Inst // i ∈ W.insts } →
+    Found (Answer W)
   | 0, _, _ => .stuck
   | _ + 1, _, [] => .no
-  | fuel + 1, c, i :: is =>
-    match i.use? c (resolve? W fuel) with
-    | .ok d => .ok d
-    | .no => firstOf? W fuel c is
+  | fuel + 1, q, i :: is =>
+    match i.1.use? i.2 q (answer? W fuel) with
+    | .ok a => .ok a
+    | .no => firstOf? W fuel q is
     | .stuck => .stuck
 end
 
-theorem Inst.at?_some {i : Inst} {c : Constraint} {σ : List Ty} (h : i.at? c = some σ) :
-    c = ⟨i.cls, i.pats.map (·.subst (params σ))⟩ ∧
-      (∀ p, p ∈ i.apart → p.1.subst (params σ) ≠ p.2.subst (params σ)) ∧
-      (∀ p, p ∈ i.same → p.1.subst (params σ) = p.2.subst (params σ)) := by
-  unfold Inst.at? at h
-  by_cases hc : i.cls = c.cls
-  · rw [if_pos hc] at h
-    cases hm : (matchAll? i.pats c.tys (List.replicate i.vars none)).bind (matchSame? i.same) with
-    | none => rw [hm] at h; cases h
-    | some bs =>
-      rw [hm] at h
-      have h' : (if i.pats.map (·.subst (params (bs.map (·.getD (.prim .unit))))) = c.tys ∧
-            i.apart.all (fun p => p.1.subst (params (bs.map (·.getD (.prim .unit)))) !=
-              p.2.subst (params (bs.map (·.getD (.prim .unit))))) = true ∧
-            i.same.all (fun p => p.1.subst (params (bs.map (·.getD (.prim .unit)))) ==
-              p.2.subst (params (bs.map (·.getD (.prim .unit))))) = true
-          then some (bs.map (·.getD (.prim .unit))) else none) = some σ := h
-      by_cases hp : i.pats.map (·.subst (params (bs.map (·.getD (.prim .unit))))) = c.tys ∧
-            i.apart.all (fun p => p.1.subst (params (bs.map (·.getD (.prim .unit)))) !=
-              p.2.subst (params (bs.map (·.getD (.prim .unit))))) = true ∧
-            i.same.all (fun p => p.1.subst (params (bs.map (·.getD (.prim .unit)))) ==
-              p.2.subst (params (bs.map (·.getD (.prim .unit))))) = true
-      · rw [if_pos hp] at h'
-        have hσ := Option.some.inj h'
-        subst hσ
-        refine ⟨?_, ?_, ?_⟩
-        · cases c with
-          | mk cls tys =>
-            have hc' : i.cls = cls := hc
-            have hp' : i.pats.map (·.subst (params (bs.map (·.getD (.prim .unit))))) = tys := hp.1
-            rw [hc', hp']
-        · intro p hpm heq
-          have hne := List.all_eq_true.mp hp.2.1 p hpm
-          rw [heq] at hne
-          simp at hne
-        · intro p hpm
-          have heq := List.all_eq_true.mp hp.2.2 p hpm
-          exact eq_of_beq heq
-      · rw [if_neg hp] at h'; cases h'
-  · rw [if_neg hc] at h; cases h
-
-/-- Using an instance is a step of `Resolves`, when what it needs was resolved soundly. -/
-theorem Inst.use?_sound {W : World} {i : Inst} {c : Constraint}
-    {needs : List Constraint → Found (List Term)} {d : List Term}
-    (hn : ∀ cs ns, needs cs = .ok ns → Resolves W cs ns) (hi : i ∈ W.insts)
-    (h : i.use? c needs = .ok d) {cs : List Constraint} {ds : List Term}
-    (hcs : Resolves W cs ds) : Resolves W (c :: cs) (d ++ ds) := by
-  unfold Inst.use? at h
-  cases ha : i.at? c with
-  | none => rw [ha] at h; cases h
-  | some σ =>
-    rw [ha] at h
-    have h : (match needs (i.needs.map (·.subst (params σ))) with
-      | .ok ns => Found.ok (i.members.map (·.subst (envOf ns)))
-      | .no => .no
-      | .stuck => .stuck) = Found.ok d := h
-    cases hns : needs (i.needs.map (·.subst (params σ))) with
-    | no => rw [hns] at h; cases h
-    | stuck => rw [hns] at h; cases h
-    | ok ns =>
-      rw [hns] at h
-      have hd : i.members.map (·.subst (envOf ns)) = d := Found.ok.inj h
-      subst hd
-      rw [(Inst.at?_some ha).1]
-      exact .cons hi (Inst.at?_some ha).2.1 (Inst.at?_some ha).2.2 (hn _ _ hns) hcs
+/-- What the constraints resolve to, if the search for each ends within `fuel` steps. -/
+def resolve? (W : World) (fuel : Nat) : List Constraint → Found (List Term)
+  | [] => .ok []
+  | c :: cs =>
+    match answer? W fuel c.cls (c.tys.map some) with
+    | .ok a =>
+      if a.c = c then
+        (match resolve? W fuel cs with
+          | .ok ds => .ok (a.d ++ ds)
+          | .no => .no
+          | .stuck => .stuck)
+      else .no
+    | .no => .no
+    | .stuck => .stuck
 
 /-- What the search finds is a resolution. -/
-theorem resolve?_sound (W : World) : ∀ (fuel : Nat),
-    (∀ cs ds, resolve? W fuel cs = .ok ds → Resolves W cs ds) ∧
-    (∀ c is d, firstOf? W fuel c is = .ok d → (∀ i, i ∈ is → i ∈ W.insts) →
-      ∀ {cs ds}, Resolves W cs ds → Resolves W (c :: cs) (d ++ ds))
-  | 0 => by
-    refine ⟨?_, ?_⟩
-    · intro cs ds h; unfold resolve? at h; cases h
-    · intro c is d h; unfold firstOf? at h; cases h
-  | fuel + 1 => by
-    have ih := resolve?_sound W fuel
-    refine ⟨?_, ?_⟩
-    · intro cs ds h
-      cases cs with
-      | nil =>
-        unfold resolve? at h
-        have hd : [] = ds := Found.ok.inj h
-        subst hd
-        exact .nil
-      | cons c cs =>
-        unfold resolve? at h
-        cases hm : (match W.ground c with
-            | [i] => i.use? c (resolve? W fuel)
-            | [] => firstOf? W fuel c W.generators
-            | _ => Found.no) with
-        | no => rw [hm] at h; cases h
-        | stuck => rw [hm] at h; cases h
-        | ok d =>
-          rw [hm] at h
-          cases hr : resolve? W fuel cs with
-          | no => rw [hr] at h; cases h
-          | stuck => rw [hr] at h; cases h
-          | ok rest =>
-            rw [hr] at h
-            have hd : d ++ rest = ds := Found.ok.inj h
-            subst hd
-            have hrest := ih.1 _ _ hr
-            cases hg : W.ground c with
-            | nil =>
-              rw [hg] at hm
-              exact ih.2 c _ d hm (fun i hi => (List.mem_filter.mp hi).1) hrest
-            | cons i is =>
-              cases is with
-              | nil =>
-                rw [hg] at hm
-                have hi : i ∈ W.ground c := by rw [hg]; exact List.mem_cons_self
-                exact Inst.use?_sound ih.1 (List.mem_filter.mp hi).1 hm hrest
-              | cons j js => rw [hg] at hm; cases hm
-    · intro c is d h his cs ds hcs
-      cases is with
-      | nil => unfold firstOf? at h; cases h
-      | cons i is =>
-        unfold firstOf? at h
-        cases hu : i.use? c (resolve? W fuel) with
-        | ok d' =>
-          rw [hu] at h
-          have hd : d' = d := Found.ok.inj h
+theorem resolve?_sound (W : World) (fuel : Nat) : ∀ (cs : List Constraint) (ds : List Term),
+    resolve? W fuel cs = .ok ds → Resolves W cs ds
+  | [], ds, h => by
+    unfold resolve? at h
+    have hd : [] = ds := Found.ok.inj h
+    subst hd
+    exact .nil
+  | c :: cs, ds, h => by
+    unfold resolve? at h
+    cases ha : answer? W fuel c.cls (c.tys.map some) with
+    | no => rw [ha] at h; cases h
+    | stuck => rw [ha] at h; cases h
+    | ok a =>
+      rw [ha] at h
+      by_cases hc : a.c = c
+      · have h : (match resolve? W fuel cs with
+            | .ok ds => Found.ok (a.d ++ ds)
+            | .no => .no
+            | .stuck => .stuck) = Found.ok ds := by
+          have h' := h
+          simp only [hc, if_true] at h'
+          exact h'
+        cases hr : resolve? W fuel cs with
+        | no => rw [hr] at h; cases h
+        | stuck => rw [hr] at h; cases h
+        | ok rest =>
+          rw [hr] at h
+          have hd : a.d ++ rest = ds := Found.ok.inj h
           subst hd
-          exact Inst.use?_sound ih.1 (his i List.mem_cons_self) hu hcs
-        | no =>
-          rw [hu] at h
-          exact ih.2 c is d h (fun j hj => his j (List.mem_cons_of_mem i hj)) hcs
-        | stuck => rw [hu] at h; cases h
+          exact (hc ▸ a.ok).single (resolve?_sound W fuel cs rest hr)
+      · have h' := h
+        simp only [hc, if_false] at h'
+        cases h'
 
 /--
 An expression whose constraints the search resolves, with what it found put
@@ -484,6 +559,6 @@ for the names, is a closed term of the expression's type.
 theorem resolve?_typed {W : World} (hW : W.Ok) {fuel : Nat} {cs : List Constraint}
     {ds : List Term} {e : Term} {T : Ty} (he : HasType [] (W.evCtx cs) e T)
     (h : resolve? W fuel cs = .ok ds) : HasType [] [] (e.subst (envOf ds)) T :=
-  resolve_sound hW he ((resolve?_sound W fuel).1 cs ds h)
+  resolve_sound hW he (resolve?_sound W fuel cs ds h)
 
 end HobbesCore

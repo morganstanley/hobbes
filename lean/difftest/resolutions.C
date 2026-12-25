@@ -14,12 +14,14 @@
  * type variables or constraints of its own); (none); or (many n). WORLD names
  * a line written before it,
  *
- *   (world WORLD (class "Class" ARITY (reqs NEED ...) (inst TYPE ...) ... (gen VARS (TYPE ...) NEED ...) ...) ...)
+ *   (world WORLD (class "Class" ARITY (reqs NEED ...) (deps ((i ...) j) ...) (inst TYPE ...) ... (gen VARS (TYPE ...) NEED ...) ...) ...)
  *
  * with the class asked and every class that can be reached from it through
  * the constraints of its generators, as they stood when the answer was given.
  * The reqs are the constraints the class itself states, over its parameters
- * (class (Eq a) => Ord a). A NEED is (need "Class" TYPE ...) for a class
+ * (class (Eq a) => Ord a), and the deps are its functional dependencies: the
+ * parameters at the places i ... decide the one at place j (class Array a b |
+ * a -> b). A NEED is (need "Class" TYPE ...) for a class
  * constraint, (apart TYPE TYPE) for two types that have to differ (a != b),
  * (consrecord record|tuple TYPE LABEL HEAD TAIL) for a record or tuple type
  * taken apart (r={lbl:h*t}, r=(h*t)), (consvariant TYPE NAME HEAD TAIL) for
@@ -251,6 +253,14 @@ const Resolutions::ClassText& classText(const TEnvPtr& tenv, const TClass* c, co
   for (const auto& req : c->constraints()) {
     ss << " " << need(tenv, req, nullptr);
     ct.needs.insert(req->name());
+  }
+  ss << ") (deps";
+  for (const auto& fd : c->deps()) {
+    ss << " ((";
+    for (size_t k = 0; k < fd.first.size(); ++k) {
+      ss << (k == 0 ? "" : " ") << fd.first[k];
+    }
+    ss << ") " << fd.second << ")";
   }
   ss << ")";
   for (const auto& i : declared(c)) {

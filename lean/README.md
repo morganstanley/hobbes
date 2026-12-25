@@ -392,6 +392,19 @@ rather than on a term.
 has to be the only one; otherwise the generators in the order they were
 stated, the first whose pattern matches and whose constraints resolve.
 
+A class can state a functional dependency (`class Array a b | a -> b`: the
+first type decides the second), and then an instance may need a constraint
+with a type variable that its own pattern does not give, as in `instance
+(Array as a, Show a) => Show as`. The compiler asks the class for the
+instance at the types it knows and takes the rest from the one it finds
+(`TClass::refine`). The search does the same: `answer?` takes a constraint
+with only some of its types known, when a dependency of the class decides
+another from those, and what an instance needs is gone through until every
+variable is found or nothing more can be. A dependency changes how a
+resolution is found and not what one is, so `Resolves` does not mention it:
+an answer carries the fact that it is a resolution (`Answer`), and the types
+found are checked against the instance once they are all in.
+
 ### Checking the choice of instance
 
 `difftest.sh` also checks that search against the compiler. While the tests
@@ -404,15 +417,14 @@ it chooses with the one the compiler chose. Over the test suite:
 
 | | Constraints |
 |---|---|
-| Resolve to the instance the compiler chose | 28,579 |
-| Have no instance, as the compiler found | 897 |
+| Resolve to the instance the compiler chose | 28,804 |
+| Have no instance, as the compiler found | 906 |
 | Differ | 0 |
 | Differ as expected (the ill-typed instance below) | 1 |
-| Outside the search | 1,397 |
+| Outside the search | 1,163 |
 
-Of the 1,397, 618 reach a generator that needs a constraint the search does
-not cover, 416 one with a type variable that nothing the search covers
-binds, and for 363 the search does not end.
+Of the 1,163, 859 come to a generator that needs a constraint the search does
+not cover, and for 304 the search does not end.
 
 What this compares is the choice, not the definitions: the members of an
 instance are not written out, and each instance is given a member that only
@@ -449,13 +461,12 @@ front of what is left, so that the two sides of such a pair are the same
 tree. A variant's constructors are written without their numbers, which the
 compiler counts again from the start in what is left. An instance that puts a
 record type together from a member and a rest, rather than taking one apart,
-is outside the search.
+is one the search never finds to apply.
 
-A constraint is outside the search when the search reaches a generator that
+A constraint is outside the search when the search comes to a generator that
 needs any other constraint which is not a class constraint (a member lookup,
-a type equality), or
-one with a type variable that its pattern does not bind and a functional
-dependency has to supply. So is one where the search does not end: the
+a type equality), whether or not the generator would have been the one
+chosen. So is one where the search does not end: the
 compiler resolves an instance for a recursive type by assuming the instance
 while it makes it, and the model's search has no such step.
 

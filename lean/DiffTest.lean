@@ -954,34 +954,26 @@ partial def treeTy : Sexp → Except String Ty
     return conTy name as
   | _ => .error "a type that is neither (c ...) nor (v ...)"
 
-partial def tyVars : Ty → List Nat
-  | .var n => [n]
-  | .rowCons _ a r => tyVars a ++ tyVars r
-  | _ => []
-
-/--
-The member of an instance that is outside what the model's search covers,
-with why: it needs a class that states a constraint which is not a class (1),
-it needs a constraint that is not a class (2), or it has a type variable that
-its pattern does not bind (3).
--/
-def outsideMark (why : Nat) : Term := .lit (.long (-(Int64.ofNat why)))
-
 def instMark (code needs : Nat) : Term :=
   (List.range needs).foldl (fun f i => .app f (.var i)) (.lit (.long (Int64.ofNat code)))
-
-partial def reachesOutside : Term → Option Nat
-  | .lit (.long n) => if n < 0 then some (-n).toNatClampNeg else none
-  | .app f a => (reachesOutside f).orElse fun _ => reachesOutside a
-  | _ => none
 
 partial def markOf : Term → Option Int
   | .lit (.long n) => some n.toInt
   | .app f _ => markOf f
   | _ => none
 
+/--
+The classes and instances of a world. An instance that is outside what the
+model's search covers (it needs a constraint that is not a class, or a class
+that states one) is given a constraint to need whose search does not end, so
+that a search which comes to use it has no answer, whatever else the instance
+needs and whichever of its types are known. `without` is the world with no
+such instance: a search that has no answer there either is one that does not
+end by itself.
+-/
 structure ClassTable where
   world : World
+  without : World
   index : Std.HashMap String Nat
 
 def readNeed (index : Std.HashMap String Nat) : Sexp → Except String (Option Constraint)
@@ -1015,17 +1007,28 @@ def readWorld (classes : List Sexp) : Except String ClassTable := do
       n := n + 1
     | _ => throw "a world entry that is not a class"
   let mut reqs : Array (Option (List Constraint)) := #[]
+  let mut deps : Array (List (List Nat × Nat)) := #[]
   for c in classes do
     match c with
-    | .list (.atom "class" :: .str _ :: .atom _ :: .list (.atom "reqs" :: rs) :: _) =>
+    | .list (.atom "class" :: .str _ :: .atom _ :: .list (.atom "reqs" :: rs) ::
+        .list (.atom "deps" :: ds) :: _) =>
       let rs ← rs.mapM (readNeed index)
       reqs := reqs.push (rs.mapM id)
-    | _ => throw "a class without its own constraints"
+      let ds ← ds.mapM fun
+        | .list [.list ins, .atom out] => do
+          let ins ← ins.mapM fun
+            | .atom k => toNat k
+            | _ => throw "a dependency from something that is not a place"
+          return (ins, ← toNat out)
+        | _ => throw "a dependency that is not ((i ...) j)"
+      deps := deps.push ds
+    | _ => throw "a class without its own constraints and dependencies"
   let mut insts : Array Inst := #[]
+  let mut covered : Array Inst := #[]
   let mut cls := 0
   for c in classes do
     match c with
-    | .list (.atom "class" :: .str _ :: .atom _ :: .list _ :: items) =>
+    | .list (.atom "class" :: .str _ :: .atom _ :: .list _ :: .list _ :: items) =>
       let mut declared := 0
       let mut gens := 0
       for item in items do
@@ -1033,21 +1036,18 @@ def readWorld (classes : List Sexp) : Except String ClassTable := do
         | .list (.atom "inst" :: tys) =>
           let pats ← tys.mapM treeTy
           insts := insts.push ⟨cls, 0, pats, [], [], [], [instMark (2 * declared) 0]⟩
+          covered := covered.push ⟨cls, 0, pats, [], [], [], [instMark (2 * declared) 0]⟩
           declared := declared + 1
         | .list (.atom "gen" :: .atom vars :: .list tys :: needs) =>
           let mut vars ← toNat vars
           let pats ← tys.mapM treeTy
-          let bound := pats.flatMap tyVars
           let mut why := 0
           let mut ns : Array Constraint := #[]
           let mut apart : Array (Ty × Ty) := #[]
-          -- a record type taken apart says that two types are the same, and binds the
-          -- variables of one from the other, whichever way round has them known. They are
-          -- gone through until none binds any more, as the compiler refines until nothing
-          -- changes; one that never has a side known is left, and counts as unbound below
-          let mut bound := bound
+          -- a record type taken apart says that two types are the same. Which of the two the
+          -- other's variables are found from is for the search to see, as are the variables
+          -- that only a constraint the instance needs can give
           let mut same : Array (Ty × Ty) := #[]
-          let mut eqs : List (Ty × Ty) := []
           for need in needs do
             if let .list [.atom "consrecord", .atom kind, r, l, h, t] := need then
               let r ← treeTy r
@@ -1058,64 +1058,49 @@ def readWorld (classes : List Sexp) : Except String ClassTable := do
               let hidden := Ty.var vars
               vars := vars + 1
               if kind == "tuple" then
-                eqs := eqs ++ [(r, tupleCons hidden h t), (conTy "string .f0" [], l)]
+                same := same ++ #[(r, tupleCons hidden h t), (conTy "string .f0" [], l)]
               else
-                eqs := eqs ++ [(r, recordCons hidden l h t)]
+                same := same.push (r, recordCons hidden l h t)
+              continue
             if let .list [.atom "consvariant", v, l, h, t] := need then
               let hidden := Ty.var vars
               vars := vars + 1
-              eqs := eqs ++
-                [(← treeTy v, variantCons hidden (← treeTy l) (← treeTy h) (← treeTy t))]
-          let mut progress := true
-          while progress do
-            progress := false
-            let mut left : List (Ty × Ty) := []
-            for (a, b) in eqs do
-              if (tyVars a).all bound.contains then
-                same := same.push (a, b)
-                bound := bound ++ tyVars b
-                progress := true
-              else if (tyVars b).all bound.contains then
-                same := same.push (b, a)
-                bound := bound ++ tyVars a
-                progress := true
-              else left := left ++ [(a, b)]
-            eqs := left
-          if !eqs.isEmpty && why == 0 then why := 3
-          for need in needs do
-            if let .list (.atom "consrecord" :: _) := need then continue
-            if let .list (.atom "consvariant" :: _) := need then continue
+              same := same.push
+                (← treeTy v, variantCons hidden (← treeTy l) (← treeTy h) (← treeTy t))
+              continue
             if let .list [.atom "apart", a, b] := need then
-              let a ← treeTy a
-              let b ← treeTy b
-              if (tyVars a ++ tyVars b).all bound.contains then apart := apart.push (a, b)
-              else if why == 0 then why := 3
+              apart := apart.push (← treeTy a, ← treeTy b)
               continue
             match ← readNeed index need with
             | some c =>
-              if !(c.tys.flatMap tyVars).all bound.contains then
-                if why == 0 then why := 3
-              else match withReqs reqs 50 c with
-                | some cs => ns := ns ++ cs.toArray
-                | none => if why == 0 then why := 1
+              match withReqs reqs 50 c with
+              | some cs => ns := ns ++ cs.toArray
+              | none => if why == 0 then why := 1
             | none => if why == 0 then why := 2
           -- (with no variable the search would take it for a declared instance)
-          insts := insts.push <|
-            if why == 0 then
-              ⟨cls, max vars 1, pats, ns.toList, apart.toList, same.toList,
-                [instMark (2 * gens + 1) ns.size]⟩
-            else ⟨cls, max vars 1, pats, [], [], [], [outsideMark why]⟩
+          if why == 0 then
+            let i : Inst := ⟨cls, max vars 1, pats, ns.toList, apart.toList, same.toList,
+              [instMark (2 * gens + 1) ns.size]⟩
+            insts := insts.push i
+            covered := covered.push i
+          else
+            -- (the class numbered `n` is the one whose search does not end)
+            insts := insts.push ⟨cls, max vars 1, pats, [⟨n, []⟩], [], [], [instMark 0 1]⟩
           gens := gens + 1
         | _ => throw "a class entry that is neither (inst ...) nor (gen ...)"
       cls := cls + 1
     | _ => throw "a world entry that is not a class"
-  return ⟨⟨(List.range n).map fun _ => ⟨[.prim .unit]⟩, insts.toList⟩, index⟩
+  let classes := ((List.range n).map fun k => (⟨[.prim .unit], deps[k]!⟩ : Class)) ++
+    [⟨[.prim .unit], []⟩]
+  insts := insts.push ⟨n, 1, [], [⟨n, []⟩], [], [], [instMark 0 1]⟩
+  return ⟨⟨classes, insts.toList⟩, ⟨classes, covered.toList⟩, index⟩
 
 def resolveFuel : Nat := 5000
 
 /--
 Whether the model chooses as the compiler did, or why the model's search does
-not cover the constraint (`.inl`: 0 where the search did not end).
+not cover the constraint (`.inl`: 1 where the search comes to an instance that
+is outside it, 0 where it does not end by itself).
 -/
 def checkResolution (t : ClassTable) (cls : String) (tys : List Sexp) (answer : Sexp) :
     Except String (Nat ⊕ Option String) := do
@@ -1128,11 +1113,13 @@ def checkResolution (t : ClassTable) (cls : String) (tys : List Sexp) (answer : 
     | .list [.atom "many", .atom _] => pure none
     | _ => throw "an answer that is none of (inst i), (gen k), (none), (many n)"
   match resolve? t.world resolveFuel [⟨k, tys⟩] with
-  | .stuck => return .inl 0
+  | .stuck =>
+    match resolve? t.without resolveFuel [⟨k, tys⟩] with
+    | .stuck => return .inl 0
+    | _ => return .inl 1
   | .no =>
     return .inr (if expected.isNone then none else some "the model finds no instance")
   | .ok [d] =>
-    if let some why := reachesOutside d then return .inl why
     if markOf d == expected then return .inr none
     return .inr (some (match markOf d with
       | some m => if m % 2 == 0 then s!"the model chooses declared instance {m / 2}"
@@ -1154,7 +1141,7 @@ def resolutions (path : String) (knownPath : Option String) (verbose : Bool) (mi
   let mut agree := 0
   let mut agreeNone := 0
   let mut differ := 0
-  let mut outside : Array Nat := #[0, 0, 0, 0]
+  let mut outside : Array Nat := #[0, 0]
   let mut known := 0
   let mut asked := 0
   for line in lines do
@@ -1179,7 +1166,9 @@ def resolutions (path : String) (knownPath : Option String) (verbose : Bool) (mi
       | .error why =>
         IO.eprintln s!"cannot read a line of {path}: {why}\n  {line}"
         return 2
-      | .ok (.inl why) => outside := outside.modify why (· + 1)
+      | .ok (.inl why) =>
+        outside := outside.modify why (· + 1)
+        if verbose then IO.println s!"outside{why} {line}"
       | .ok (.inr none) =>
         match answer with
         | .list [.atom "none"] | .list [.atom "many", _] => agreeNone := agreeNone + 1
@@ -1199,11 +1188,9 @@ def resolutions (path : String) (knownPath : Option String) (verbose : Bool) (mi
   IO.println s!"  {agreeNone} have no instance, as the compiler found"
   IO.println s!"  {differ} differ"
   IO.println s!"  {known} differ as expected (a class whose test declares an instance that does not type)"
-  IO.println s!"  {outside.foldl (· + ·) 0} outside the model, where the search reaches an instance:"
-  IO.println s!"    {outside[1]!}  that needs a class which states a constraint that is not a class"
-  IO.println s!"    {outside[2]!}  that needs a constraint which is not a class"
-  IO.println s!"    {outside[3]!}  with a type variable that its pattern does not bind"
-  IO.println s!"    {outside[0]!}  (or does not end)"
+  IO.println s!"  {outside.foldl (· + ·) 0} outside the model, where the search:"
+  IO.println s!"    {outside[1]!}  comes to an instance that needs a constraint which is not a class"
+  IO.println s!"    {outside[0]!}  does not end"
   if agree + agreeNone < minAgree then
     IO.println s!"expected at least {minAgree} constraints inside the model to agree"
     return 1
