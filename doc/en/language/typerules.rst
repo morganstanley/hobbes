@@ -1128,9 +1128,8 @@ compiled code reads or writes memory that is not the array's. The model has
 both kinds of index, with the same typing and evaluation rules.
 
 The length of a fixed-length array, ``[:a|n:]``, is part of its type, and
-Hobbes compares no index of one with it: ``saelem(a, i)`` and
-``saelem(a, i) <- v`` are unchecked whatever the compiler was told. The model
-has the checked kind as well, which no Hobbes program has yet.
+that is what the index of ``saelem(a, i)`` and of ``saelem(a, i) <- v`` is
+compared with, under the same setting.
 
 Hobbes also stops a program that asks for an array of negative length. It
 does not check for a read of a new array's element before anything was

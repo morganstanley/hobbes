@@ -85,13 +85,12 @@ About checked indexes (`HobbesCore/BoundsChecked.lean`):
 
 What that rests on is that the compiled code makes the comparison the model
 says a checked index makes. `test/Arrays.C` tests that it does; Lean does not
-prove it. It is about `a[i]` and `a[i] <- v` for an array of type `[a]`.
-The model also has the elements of a fixed-length array, `saelem(a, i)`, and
-the theorem covers an index of one that is checked; but the compiler
-compares no such index with the array's length, so every one a Hobbes
-program has today is unchecked, and the theorem says nothing of a program
-that has one. `<std.string>`, C strings and pointers are read through other
-functions, which the model does not have and which are not checked either.
+prove it. It is about `a[i]` and `a[i] <- v` for an array of type `[a]`, and
+`saelem(a, i)` and `saelem(a, i) <- v` for a fixed-length array, whose index
+the compiler compares with the length in the array's type.
+`<std.string>`, C strings and pointers are read through other functions,
+which the model does not have and which are not checked; nor is the length
+`saacopy` is given.
 
 About type classes (`HobbesCore/Classes.lean`):
 
@@ -160,8 +159,8 @@ Each typing rule is the declarative reading of one case of `expTypeInfF` in
 | `aset` | `a[i] <- v`, checked or not | `with(Assign*)`, where the left side is an array element |
 | `fnew` | `newPrim()` at a type `[:a\|n:]` | the type of the built-in `newPrim` |
 | `flen` | `salength(a)` | the type of the built-in `salength` |
-| `fidx` | `saelem(a, i)`, which the compiler does not check | the type of the built-in `saelem` |
-| `fset` | `saelem(a, i) <- v` | `with(Assign*)`, where the left side is an element of a fixed-length array |
+| `fidx` | `saelem(a, i)`, checked or not | the type of the built-in `saelem` |
+| `fset` | `saelem(a, i) <- v`, checked or not | `with(Assign*)`, where the left side is an element of a fixed-length array |
 | `roll`, `unroll` | `roll`, `unroll` | the constraint in `preds/recty.C` |
 | `pack`, `unpack` | `pack`, `unpack` | `with(Pack*)`, `with(Unpack*)` |
 | `ite` | `if c then t else e` | none: an application of the built-in function `if` |
@@ -221,24 +220,24 @@ nested function has already become a packed pair of code and environment.
 This checks the core rules on real compiler output. It does not check
 constraint resolution itself.
 
-Today the tests compile 3,155 distinct expressions:
+Today the tests compile 3,176 distinct expressions:
 
 | | Expressions |
 |---|---|
-| Agree on type and value | 322 |
-| Agree on type; the result is not a primitive value to compare | 591 |
-| Agree on type; uses names its test binds, so there is nothing to run | 851 |
+| Agree on type and value | 326 |
+| Agree on type; the result is not a primitive value to compare | 596 |
+| Agree on type; uses names its test binds, so there is nothing to run | 853 |
 | Differ | 0 |
-| Outside the model | 1,391 |
+| Outside the model | 1,401 |
 
-Of the 1,391 outside the model, 973 use a global the model has nothing for
+Of the 1,401 outside the model, 973 use a global the model has nothing for
 and 293 a type it does not have. Most of the 973 are `newPrim` (558) at a
 type other than a fixed-length array, which makes a value with nothing
 written to it; nearly all of those are the code that reads a value from a
 network connection. The types are mostly a storage file's. Forty pass a C++
-object as one of its base classes (see below), eight are at a fixed-length
-array of no elements, four assign to a variable, and seven stop with an
-error when they are run, as they are meant to.
+object as one of its base classes (see below), thirteen are at a fixed-length
+array of no elements or of elements of no size, four assign to a variable,
+and ten stop with an error when they are run, as they are meant to.
 
 A type a test binds from C++ (`<std.string>`, `<char>`) is in the model as a
 name (`Ty.ptr`). The model has no value of such a type and no operator on
@@ -291,12 +290,12 @@ back, or one that comes back different.
 
 | | Terms |
 |---|---|
-| Come back as the same term | 165 |
-| Come back as another term with the same type and value | 154 |
+| Come back as the same term | 166 |
+| Come back as another term with the same type and value | 157 |
 | Come back with another type or value | 0 |
 | Do not compile when read back | 3 |
 
-Every one of the 154 has a function the compiler wrote for a type class
+Every one of the 157 has a function the compiler wrote for a type class
 instance or a `case`, and those come back in another shape: the function,
 written out where it is used, comes back as a `letrec` around that use, and
 the value a `case` tests comes back bound by a `let` first. The one that does
@@ -319,9 +318,9 @@ exporter's own expansion.
 
 | | Changed terms |
 |---|---|
-| Caught: the model gives it no type, or another | 7,792 |
-| Caught: the model gives it another value, or none | 3,679 |
-| Not caught | 3,599 |
+| Caught: the model gives it no type, or another | 7,819 |
+| Caught: the model gives it another value, or none | 3,696 |
+| Not caught | 3,605 |
 
 So the check notices 76% of them, and `difftest.sh` fails below 70%. It
 catches nearly every wrong variable (7,893 of 8,118), under half the wrong
@@ -596,13 +595,13 @@ suite:
 | | Functions |
 |---|---|
 | Agree on type | 7,618 |
-| Agree on type; uses names from outside it | 522 |
+| Agree on type; uses names from outside it | 511 |
 | Differ | 0 |
-| Outside the model | 2,493 |
+| Outside the model | 2,525 |
 
 Those outside are nearly all at a type the model does not have (780, of
 which more than half are a storage file's) or use a global it has nothing
-for (1,590, of which 709 are `.recordTail`, what is left of a record value
+for (1,586, of which 709 are `.recordTail`, what is left of a record value
 after its first member, and 212 `unsafeCast`).
 
 A member that is not a function (one defined as another name, or as a
@@ -758,8 +757,8 @@ reference to the element, whose members are what has not been written.
   either, and `bnot`.
 - **Type-level numbers, strings and functions.** A fixed-length array is in
   the model when its length is a number, and not when it is a type variable
-  or is computed. One of no elements, which is a unit to the compiler, is
-  left out as well, and so is `saacopy`, which copies an array into one.
+  or is computed. One of no elements, or of elements of no size, which is a
+  unit to the compiler, is left out as well, and so is `saacopy`, which copies an array into one.
 - **Anything done to a C++ value.** Its type is in the model as a name, and
   the functions a program binds from C++ to work on one are not. Passing an
   object as one of its base classes is not either.

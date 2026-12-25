@@ -1947,4 +1947,38 @@ ExprPtr jitcc::inlineGlobals(const ExprPtr& e) {
 
 op::~op() = default;
 
+
+// One unsigned comparison refuses a negative index and one past the end. It
+// is made in the code that indexes and not in a function that is called, so
+// that LLVM can drop it where it can show the index is in range (as it does
+// for a constant index of a fixed-length array, whose length is a constant).
+// An index that is refused raises an error (funcdefs.C, failArrayIndex).
+void jitcc::checkIndex(const LexicalAnnotation& la, llvm::Value* i, llvm::Value* len) {
+  if (!this->checkArrayBounds()) {
+    return;
+  }
+
+  llvm::Function* f = lookupFunction(".failArrayIndex");
+  if (f == nullptr) { throw std::runtime_error("Internal compiler error -- no array index failure handler defined."); }
+
+  withContext([&](llvm::LLVMContext& ctx) {
+    llvm::Function* thisFn = builder()->GetInsertBlock()->getParent();
+
+    llvm::BasicBlock* failBlock = llvm::BasicBlock::Create(ctx, "badindex", thisFn);
+    llvm::BasicBlock* okBlock   = llvm::BasicBlock::Create(ctx, "index", thisFn);
+    builder()->CreateCondBr(builder()->CreateICmpULT(i, len), okBlock, failBlock);
+
+    builder()->SetInsertPoint(failBlock);
+    fncall(builder(), f, f->getFunctionType(), list<llvm::Value*>(
+      internConstString(la.filename()),
+      cvalue(static_cast<long>(la.p0.first)),
+      i,
+      len
+    ));
+    builder()->CreateUnreachable();
+
+    builder()->SetInsertPoint(okBlock);
+  });
+}
+
 } // namespace hobbes

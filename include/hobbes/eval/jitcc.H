@@ -115,6 +115,11 @@ public:
   void checkArrayBounds(bool f) { this->arrayBoundsChecked = f; }
   bool checkArrayBounds() const { return this->arrayBoundsChecked; }
 
+  // write the comparison of the index 'i' with the length 'len' of what it
+  // indexes, and the call that raises an error where it is outside (nothing is
+  // written when indexes are not checked). 'la' is where the index is written.
+  void checkIndex(const LexicalAnnotation& la, llvm::Value* i, llvm::Value* len);
+
   bool   boundInScope(const std::string& vn) const; // in the innermost scope only
   void   unbindScope(const std::string& vn);        // from the innermost scope only
 
