@@ -1,5 +1,6 @@
 
 #include <hobbes/util/os.H>
+#include <hobbes/util/time.H>
 #include "www.H"
 #include <fstream>
 
@@ -288,8 +289,11 @@ const cstr* formatJSTime(long x) {
   int64_t s  = x / (1000 * 1000);
   int64_t us = x % (1000 * 1000);
 
+  tm   t;
   char b[100];
-  strftime(b, sizeof(b), "%Y-%m-%d %H:%M:%S.", localtime(reinterpret_cast<time_t*>(&s)));
+  if (!hobbes::localTime(static_cast<time_t>(s), &t) || strftime(b, sizeof(b), "%Y-%m-%d %H:%M:%S.", &t) == 0) {
+    b[0] = '\0';
+  }
 
   return hobbes::makeString(b + hobbes::str::from(us));
 }

@@ -7,6 +7,7 @@
 #include "../bin/hog/hstore_bridge.H"
 #include "../bin/hog/netconnection.H"
 #include "../bin/hog/network.H"
+#include "../bin/hog/path.H"
 #include "../bin/hog/grouphost.H"
 #include "../bin/hog/queuesession.H"
 #include "../bin/hog/session.H"
@@ -2584,6 +2585,42 @@ TEST(Hog, SendFileGoesOnAfterASignal) {
   EXPECT_TRUE(received == expected);
   EXPECT_TRUE(s.ended());
   EXPECT_TRUE(s.succeeded());
+}
+
+TEST(Hog, SessionDirectoryDateIsTheLocalDateOfTheGivenTime) {
+  // noon local time on a known day, so the expected directory is the same in every time zone
+  auto localNoon = [](int y, int mon, int d) {
+    tm t;
+    memset(&t, 0, sizeof(t));
+    t.tm_year  = y - 1900;
+    t.tm_mon   = mon - 1;
+    t.tm_mday  = d;
+    t.tm_hour  = 12;
+    t.tm_isdst = -1;
+    return mktime(&t);
+  };
+
+  EXPECT_EQ(hog::instantiateDir("grp", "/data/$GROUP/$DATE/", localNoon(2024, 3, 5)),   std::string("/data/grp/2024.03.05/"));
+  EXPECT_EQ(hog::instantiateDir("grp", "/data/$GROUP/$DATE/", localNoon(2025, 12, 31)), std::string("/data/grp/2025.12.31/"));
+  EXPECT_EQ(hog::instantiateDir("grp", "/data/$DATE/$GROUP",  localNoon(1999, 10, 10)), std::string("/data/1999.10.10/grp"));
+  EXPECT_EQ(hog::instantiateDir("grp", "/data/$GROUP/",       localNoon(2024, 3, 5)),   std::string("/data/grp/"));
+
+  // sessions opened on several threads at once each get the date of their own time
+  static const size_t threadCount = 8;
+  std::atomic<size_t> wrong(0);
+  std::vector<std::thread> ts;
+  for (size_t i = 0; i < threadCount; ++i) {
+    ts.emplace_back([&wrong, &localNoon, i]() {
+      const int         day  = 10 + static_cast<int>(i);
+      const time_t      when = localNoon(2024, 3, day);
+      const std::string want = "/data/grp/2024.03." + hobbes::str::from(day);
+      for (size_t k = 0; k < 2000; ++k) {
+        if (hog::instantiateDir("grp", "/data/$GROUP/$DATE", when) != want) { ++wrong; }
+      }
+    });
+  }
+  for (auto& t : ts) { t.join(); }
+  EXPECT_EQ(wrong.load(), size_t(0));
 }
 
 TEST(Hog, GroupHostHoldsOffAfterAnAcceptThatFails) {

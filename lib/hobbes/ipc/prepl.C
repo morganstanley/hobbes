@@ -8,6 +8,7 @@
 #include <ctime>
 #include <hobbes/util/codec.H>
 #include <hobbes/util/os.H>
+#include <hobbes/util/time.H>
 #include <algorithm>
 #include <limits>
 #include <poll.h>
@@ -346,7 +347,10 @@ void dbglog(const std::string& msg) {
   if (machineREPLLogFD > 0) {
     char buf[256];
     time_t t = ::time(nullptr);
-    strftime(buf, sizeof(buf), "%H:%M:%S", localtime(reinterpret_cast<time_t*>(&t)));
+    tm lt;
+    if (!hobbes::localTime(t, &lt) || strftime(buf, sizeof(buf), "%H:%M:%S", &lt) == 0) {
+      buf[0] = '\0';
+    }
 
     std::string logmsg = std::string(buf) + ": " + msg + "\n";
     logWrite(machineREPLLogFD, logmsg.c_str(), logmsg.size());
