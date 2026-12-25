@@ -318,6 +318,7 @@ inductive Ty where
   | variant (r : Ty)
   | mu (t : Ty)
   | ex (t : Ty)
+  | ptr (name : String)
   deriving DecidableEq, Repr
 
 /-- Lift a renaming under one binder. -/
@@ -337,6 +338,7 @@ def Ty.rename : Ty → (Nat → Nat) → Ty
   | .variant r, ξ => .variant (r.rename ξ)
   | .mu t, ξ => .mu (t.rename (upRen ξ))
   | .ex t, ξ => .ex (t.rename (upRen ξ))
+  | .ptr n, _ => .ptr n
 
 /-- Make room for one new type variable: every free variable moves up by one. -/
 def Ty.shift (t : Ty) : Ty := t.rename Nat.succ
@@ -358,6 +360,7 @@ def Ty.subst : Ty → (Nat → Ty) → Ty
   | .variant r, σ => .variant (r.subst σ)
   | .mu t, σ => .mu (t.subst (upTy σ))
   | .ex t, σ => .ex (t.subst (upTy σ))
+  | .ptr n, _ => .ptr n
 
 /-- The substitution that replaces variable `0` with `w` and lowers the rest. -/
 def instTy (w : Ty) : Nat → Ty

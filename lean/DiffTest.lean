@@ -103,6 +103,7 @@ partial def toTy : Sexp → Except String Ty
   | .list [.atom "tv", .atom n] => return .var (← toNat n)
   | .list [.atom "fn", a, b] => return .fn (← toTy a) (← toTy b)
   | .list [.atom "arr", a] => return .arr (← toTy a)
+  | .list [.atom "ptr", .str n] => return .ptr n
   | .list (.atom "rec" :: ms) => return .record (← toRow ms)
   | .list (.atom "variant" :: ms) => return .variant (← toRow ms)
   | .list [.atom "mu", t] => return .mu (← toTy t)
@@ -566,6 +567,7 @@ where
     | .var n => s!"(tv {n})"
     | .fn a b => s!"(fn {showTy a} {showTy b})"
     | .arr t => s!"(arr {showTy t})"
+    | .ptr n => s!"(ptr \"{n}\")"
     | .record r => s!"(rec{showRow r})"
     | .variant r => s!"(variant{showRow r})"
     | .mu t => s!"(mu {showTy t})"

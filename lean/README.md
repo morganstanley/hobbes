@@ -212,23 +212,38 @@ nested function has already become a packed pair of code and environment.
 This checks the core rules on real compiler output. It does not check
 constraint resolution itself.
 
-Today the tests compile 3,067 distinct expressions:
+Today the tests compile 3,157 distinct expressions:
 
 | | Expressions |
 |---|---|
-| Agree on type and value | 315 |
-| Agree on type; the result is not a primitive value to compare | 584 |
-| Agree on type; uses names its test binds, so there is nothing to run | 780 |
+| Agree on type and value | 322 |
+| Agree on type; the result is not a primitive value to compare | 590 |
+| Agree on type; uses names its test binds, so there is nothing to run | 850 |
 | Differ | 0 |
-| Outside the model | 1,388 |
+| Outside the model | 1,395 |
 
-Of the 1,388 outside the model, 728 use a global the model has nothing for
-and 590 a type it does not have. Most of the 728 are `newPrim` (518), which
+Of the 1,395 outside the model, 888 use a global the model has nothing for
+and 390 a type it does not have. Most of the 888 are `newPrim` (523), which
 makes a value with nothing written to it; nearly all of those are the code
-that reads a value from a network connection. The types are mostly ones a
-test binds from C++ (`<std.string>`, a storage file's type) and fixed length
-arrays. Four of the rest assign to a variable, and seven stop with an error
-when they are run, as they are meant to.
+that reads a value from a network connection. The types are mostly a storage
+file's type (190) and fixed length arrays (97). Forty pass a C++ object as
+one of its base classes (see below), four assign to a variable, and seven
+stop with an error when they are run, as they are meant to.
+
+A type a test binds from C++ (`<std.string>`, `<char>`) is in the model as a
+name (`Ty.ptr`). The model has no value of such a type and no operator on
+one, so an expression can only pass along what it is given, and what is
+checked of one is its type. The compiler also keeps whether the value is
+held in place or behind a pointer, and gives a record's member that is held
+in place as the pointer when it is read; the model has the one type for
+both.
+
+Where a C++ object is passed as one of its base classes the compiler adjusts
+the pointer (`ObjUnqualify` in `lang/preds/subtype/obj.C`) and leaves the
+function it is passed to with the type it had, which takes the derived
+class. The expression it leaves is then not typed by its own annotations,
+and the model, which has no rule for one class standing for another, gives
+it no type. The exporter leaves those out.
 
 The compiler writes a function for each type class instance member that an
 expression uses. The exporter makes its compiler with
@@ -257,7 +272,7 @@ names).
 
 The translation is checked by going the other way. `difftest/export.C` also
 reads a term back as an expression for the compiler (the group
-`LeanRoundTrip`), and `difftest.sh` does that for each of the 240 terms that
+`LeanRoundTrip`), and `difftest.sh` does that for each of the 322 terms that
 have a value, compiles the expression, and has it written again. It has to
 come out with the type and value the first had, and the model has to agree
 with what is written the second time. A translation that dropped or changed
@@ -266,12 +281,12 @@ back, or one that comes back different.
 
 | | Terms |
 |---|---|
-| Come back as the same term | 97 |
-| Come back as another term with the same type and value | 142 |
+| Come back as the same term | 165 |
+| Come back as another term with the same type and value | 154 |
 | Come back with another type or value | 0 |
-| Do not compile when read back | 1 |
+| Do not compile when read back | 3 |
 
-Every one of the 142 has a function the compiler wrote for a type class
+Every one of the 154 has a function the compiler wrote for a type class
 instance or a `case`, and those come back in another shape: the function,
 written out where it is used, comes back as a `letrec` around that use, and
 the value a `case` tests comes back bound by a `let` first. The one that does
@@ -283,7 +298,7 @@ share would go round unnoticed; what it rules out is a translation that loses
 information.
 
 How much a wrong translation would show is also measured, with
-`lake exe difftest <file> --mutate`. For each of the 240 expressions that
+`lake exe difftest <file> --mutate`. For each of the 322 expressions that
 agree on type and value, it makes every term that differs from the exported
 one in one place: a constant one higher, a variable that is its neighbour,
 `+` for `-` or `<` for `<=`, an operator's arguments or an `if`'s branches the
@@ -294,13 +309,13 @@ exporter's own expansion.
 
 | | Changed terms |
 |---|---|
-| Caught: the model gives it no type, or another | 7,367 |
-| Caught: the model gives it another value, or none | 3,222 |
-| Not caught | 2,839 |
+| Caught: the model gives it no type, or another | 7,792 |
+| Caught: the model gives it another value, or none | 3,679 |
+| Not caught | 3,599 |
 
-So the check notices 79% of them, and `difftest.sh` fails below 70%. It
-catches nearly every wrong variable (7,472 of 7,674), about half the wrong
-constants (1,625 of 3,163) and three in five wrong operators (834 of 1,404).
+So the check notices 76% of them, and `difftest.sh` fails below 70%. It
+catches nearly every wrong variable (7,893 of 8,118), under half the wrong
+constants (1,623 of 3,707) and three in five wrong operators (1,140 of 1,815).
 The expressions it misses most in are compiled `match`es, which have a
 branch for each row of their table where one test value takes one of them,
 so a change in another branch has nothing to show it. `--mutate --verbose`
@@ -569,13 +584,15 @@ suite:
 
 | | Functions |
 |---|---|
-| Agree on type | 6,200 |
-| Agree on type; uses names from outside it | 226 |
+| Agree on type | 7,351 |
+| Agree on type; uses names from outside it | 402 |
 | Differ | 0 |
-| Outside the model | 4,138 |
+| Outside the model | 2,858 |
 
-Those outside are nearly all at a type the model does not have (3,085) or
-use a global it has nothing for (1,026).
+Those outside are nearly all at a type the model does not have (1,646, of
+which 937 are fixed length arrays) or use a global it has nothing for
+(1,178, of which 699 are `.recordTail`, what is left of a record value
+after its first member).
 
 A member that is not a function (one defined as another name, or as a
 value) is not written a function for, and is not checked here.
@@ -728,8 +745,10 @@ reference to the element, whose members are what has not been written.
   (morganstanley/hobbes#829). The model has neither yet.
 - **Shifts and bitwise operators at `short`**, which Hobbes does not have
   either, and `bnot`.
-- **Fixed-length arrays**, opaque pointers, and type-level numbers, strings
-  and functions.
+- **Fixed-length arrays**, and type-level numbers, strings and functions.
+- **Anything done to a C++ value.** Its type is in the model as a name, and
+  the functions a program binds from C++ to work on one are not. Passing an
+  object as one of its base classes is not either.
 - **Mutually recursive `letrec`** as a term of its own. The model binds one
   function. A `letrec` of several functions is bound one function at a time
   when none refers to another that refers back to it, which is how the
