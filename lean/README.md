@@ -433,13 +433,13 @@ it chooses with the one the compiler chose. Over the test suite:
 
 | | Constraints |
 |---|---|
-| Resolve to the instance the compiler chose | 29,107 |
-| Have no instance, as the compiler found | 907 |
+| Resolve to the instance the compiler chose | 29,321 |
+| Have no instance, as the compiler found | 1,023 |
 | Differ | 0 |
 | Differ as expected (the ill-typed instance below) | 1 |
-| Outside the search | 859 |
+| Outside the search | 699 |
 
-The 859 come to a generator that needs a constraint the search does not
+The 699 come to a generator that needs a constraint the search does not
 cover.
 
 What this compares is the choice, not the definitions: the members of an
@@ -475,14 +475,33 @@ apart the same way, down to void. `DiffTest.lean` writes a record type for
 the search as its first member in sight, with the hidden ones before it, in
 front of what is left, so that the two sides of such a pair are the same
 tree. A variant's constructors are written without their numbers, which the
-compiler counts again from the start in what is left. An instance that puts a
-record type together from a member and a rest, rather than taking one apart,
-is one the search never finds to apply.
+compiler counts again from the start in what is left.
+
+An instance can also need a type that the compiler works out from others,
+and three kinds of that are covered. The world has functions of types
+(`World.fns`), and an instance says which of its types is which function of
+which others (`Inst.finds`); `DiffTest.lean` has the functions, written from
+the compiler's:
+
+- `Data t r`: `r` is the type that the name `t` stands for, one step on
+  (`repTypeStep`). The export has what each name stands for apart from the
+  types, because two types of one name are the same type to the compiler
+  whatever each stands for.
+- `IsoRecur t u`: `u` is the recursive type `t` unrolled once.
+- A record or tuple type made of a head and a tail (`{lbl:h*t}=r`,
+  `(h*t)=r`), the other way round from taking one apart. The head goes where
+  the last hidden member of its name is, if the tail has one, and in front
+  otherwise (`consMember`), and the constraint holds of a type whose members
+  in sight are those, whatever is hidden. So the type is not a function of
+  the head and tail alone, nor the tail of the type: what the instance asks
+  to hold is the compiler's test (`RecordDeconstructor::satisfied`), and
+  where the search looks for whichever of the two is not known is given
+  apart from it (`Inst.guesses`), with no bearing on what a resolution is.
 
 A constraint is outside the search when the search comes to a generator that
 needs any other constraint which is not a class constraint (a member lookup,
-a type equality), whether or not the generator would have been the one
-chosen.
+the size of a type, a variant type made of a head and a tail), whether or not
+the generator would have been the one chosen.
 
 The constraints a class states for itself (`class (Eq a) => Ord a`) are
 covered. The compiler has them hold wherever an instance needs the class, so

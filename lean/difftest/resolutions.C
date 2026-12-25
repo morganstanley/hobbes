@@ -7,14 +7,14 @@
  * types without variables while the tests run (TClass::observeResolutions) is
  * written as
  *
- *   (resolve WORLD "Class" (TYPE ...) ANSWER)
+ *   (resolve WORLD "Class" (TYPE ...) ANSWER REPS)
  *
  * where ANSWER is (inst i), the i-th instance declared for the class;
  * (gen k), the k-th of the class's instance generators (an instance with
  * type variables or constraints of its own); (none); or (many n). WORLD names
  * a line written before it,
  *
- *   (world WORLD (class "Class" ARITY (reqs NEED ...) (deps ((i ...) j) ...) (inst TYPE ...) ... (gen VARS (TYPE ...) NEED ...) ...) ...)
+ *   (world WORLD REPS (class "Class" ARITY (reqs NEED ...) (deps ((i ...) j) ...) (inst TYPE ...) ... (gen VARS (TYPE ...) NEED ...) ...) ...)
  *
  * with the class asked and every class that can be reached from it through
  * the constraints of its generators, as they stood when the answer was given.
@@ -23,15 +23,20 @@
  * parameters at the places i ... decide the one at place j (class Array a b |
  * a -> b). A NEED is (need "Class" TYPE ...) for a class
  * constraint, (apart TYPE TYPE) for two types that have to differ (a != b),
- * (consrecord record|tuple TYPE LABEL HEAD TAIL) for a record or tuple type
- * taken apart (r={lbl:h*t}, r=(h*t)), (consvariant TYPE NAME HEAD TAIL) for
- * a variant type taken apart (v=|lbl:h+t|), and (other "name") for any other
- * kind.
+ * (consrecord record|tuple apart|made TYPE LABEL HEAD TAIL) for a record or
+ * tuple type taken apart (r={lbl:h*t}, r=(h*t)) or made of a head and a tail
+ * ({lbl:h*t}=r), (consvariant apart|made TYPE NAME HEAD TAIL) for a variant
+ * type likewise (v=|lbl:h+t|), and (other "name" TYPE ...) for
+ * any other kind.
  *
  * Choosing an instance only ever compares types, so a type is written as a
  * tree of constructors and nothing more is said about what it means:
  * (c "name" TYPE ...), or (v i) for the i-th type variable of a generator or
  * the i-th parameter of a class.
+ * REPS is (reps ("name" TYPE) ...): the types that the names in the line stand
+ * for (Prim::representation), which a Data constraint asks for. They are not
+ * in the types themselves, since two types of one name are the same type to
+ * the compiler whatever each stands for.
  * The variable a recursive or existential type binds is written by how many
  * binders out it is bound, so that renaming it does not change the tree.
  */
@@ -74,8 +79,30 @@ std::string con(const std::string& name, const std::string& args = "") {
   return "(c " + quoted(name) + args + ")";
 }
 
+// the types that names stand for, as they are met while types are written (if anything is noting them)
+using Reps = std::map<std::string, std::set<std::string>>;
+Reps*& notingReps() {
+  static Reps* r = nullptr;
+  return r;
+}
+
+std::string tree(const MonoTypePtr& t, Vars* vars, std::vector<std::string>& bound);
+void noteRep(const Prim* p) {
+  static std::set<const MonoType*> inProgress;
+  if (notingReps() == nullptr || !p->representation() || !inProgress.insert(p->representation().get()).second) {
+    return;
+  }
+  std::vector<std::string> none;
+  std::string r = tree(p->representation(), nullptr, none);
+  (*notingReps())[p->name()].insert(r);
+  inProgress.erase(p->representation().get());
+}
+
 std::string tree(const MonoTypePtr& t, Vars* vars, std::vector<std::string>& bound) {
   if (const auto* p = is<Prim>(t)) {
+    // (two types of one name are the same type to the compiler, whatever each stands for,
+    // so what a name stands for is written apart from the type)
+    noteRep(p);
     return con("prim " + p->name());
   } else if (const auto* o = is<OpaquePtr>(t)) {
     return con("opaque " + o->name());
@@ -171,6 +198,7 @@ struct Resolutions {
     size_t                     generators = 0;
     const void*                lastInstance = nullptr;
     std::string                text;
+    Reps                       reps;  // what the names in it stand for
     std::set<std::string>      needs; // the classes its generators and its own constraints name
   };
   std::map<const TClass*, ClassText> classes;
@@ -211,14 +239,14 @@ std::string need(const TEnvPtr& tenv, const ConstraintPtr& n, Vars* vars) {
     const TLong* asTuple = is<TLong>(n->arguments()[1]);
     if (forward != nullptr && asTuple != nullptr) {
       MonoTypes parts(n->arguments().begin() + 2, n->arguments().end());
-      return "(consrecord " + std::string(asTuple->value() != 0 ? "tuple" : "record") + " " + trees(parts, vars) + ")";
+      return "(consrecord " + std::string(asTuple->value() != 0 ? "tuple" : "record") + (forward->value() != 0 ? " apart " : " made ") + trees(parts, vars) + ")";
     }
   }
   if (n->name() == VariantDeconstructor::constraintName() && n->arguments().size() == 5 && is<TLong>(n->arguments()[0]) != nullptr) {
     MonoTypes parts(n->arguments().begin() + 1, n->arguments().end());
-    return "(consvariant " + trees(parts, vars) + ")";
+    return "(consvariant " + std::string(is<TLong>(n->arguments()[0])->value() != 0 ? "apart " : "made ") + trees(parts, vars) + ")";
   }
-  return "(other " + quoted(n->name()) + ")";
+  return "(other " + quoted(n->name()) + (n->arguments().empty() ? "" : " " + trees(n->arguments(), vars)) + ")";
 }
 
 // the instances declared for a class. Declaring an instance again for the same
@@ -247,6 +275,9 @@ const Resolutions::ClassText& classText(const TEnvPtr& tenv, const TClass* c, co
   ct.generators   = c->instanceFns().size();
   ct.lastInstance = last;
   ct.needs.clear();
+  ct.reps.clear();
+  Reps* notingBefore = notingReps();
+  notingReps() = &ct.reps;
 
   std::ostringstream ss;
   ss << "(class " << quoted(c->name()) << " " << c->typeVars() << " (reqs";
@@ -278,7 +309,18 @@ const Resolutions::ClassText& classText(const TEnvPtr& tenv, const TClass* c, co
   }
   ss << ")";
   ct.text = ss.str();
+  notingReps() = notingBefore;
   return ct;
+}
+
+std::string repsText(const Reps& reps) {
+  std::string r = "(reps";
+  for (const auto& n : reps) {
+    for (const auto& t : n.second) {
+      r += " (" + quoted(n.first) + " " + t + ")";
+    }
+  }
+  return r + ")";
 }
 
 void writeLine(const std::string& line) {
@@ -308,6 +350,7 @@ void exportResolution(const TClass::Resolution& r) {
 
   // the class, and the classes that can be reached from it
   std::map<std::string, std::string> world;
+  Reps                               reps;
   std::vector<std::string>           todo;
   todo.push_back(r.cls->name());
   while (!todo.empty()) {
@@ -323,9 +366,12 @@ void exportResolution(const TClass::Resolution& r) {
     }
     const Resolutions::ClassText& ct = classText(r.tenv, c, h);
     world[name] = ct.text;
+    for (const auto& n : ct.reps) {
+      reps[n.first].insert(n.second.begin(), n.second.end());
+    }
     todo.insert(todo.end(), ct.needs.begin(), ct.needs.end());
   }
-  std::string text;
+  std::string text = " " + repsText(reps);
   for (const auto& c : world) {
     text += " " + c.second;
   }
@@ -352,7 +398,12 @@ void exportResolution(const TClass::Resolution& r) {
       answer = "(inst " + std::to_string(i) + ")";
     }
   }
-  writeLine("(resolve " + id + " " + quoted(r.cls->name()) + " (" + trees(r.types, nullptr) + ") " + answer + ")");
+  Reps asked;
+  Reps* notingBefore = notingReps();
+  notingReps() = &asked;
+  std::string types = trees(r.types, nullptr);
+  notingReps() = notingBefore;
+  writeLine("(resolve " + id + " " + quoted(r.cls->name()) + " (" + types + ") " + answer + " " + repsText(asked) + ")");
 }
 
 struct WatchResolutions {
