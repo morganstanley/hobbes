@@ -1454,6 +1454,277 @@ TEST(Hog, BatchSendSessionsDoNotShareADirectory) {
 
 namespace {
 
+// How many descriptors this process has open on files in the file system that
+// 'dir' is in, which is where a session writes its files.
+// (A test producer's queue is shared memory, which is somewhere else, and is
+//  never closed.)
+//
+// This counts every such file, whoever opened it, so a test that compares two
+// of these counts fails if something else in the process opens a file there in
+// between. Threads are not counted by anything here: a session's sender is
+// taken to have ended when the session, which it keeps, is gone.
+size_t openFilesBeside(const std::string& dir) {
+  struct stat where;
+  if (::stat(dir.c_str(), &where) != 0) {
+    throw std::runtime_error("no directory " + dir);
+  }
+  struct rlimit lim;
+  long maxfd = 65536;
+  if (::getrlimit(RLIMIT_NOFILE, &lim) == 0 && lim.rlim_cur != RLIM_INFINITY && lim.rlim_cur < 65536) {
+    maxfd = static_cast<long>(lim.rlim_cur);
+  }
+  size_t n = 0;
+  for (long fd = 0; fd < maxfd; ++fd) {
+    struct stat sb;
+    if (::fstat(static_cast<int>(fd), &sb) == 0 && S_ISREG(sb.st_mode) && sb.st_dev == where.st_dev) {
+      ++n;
+    }
+  }
+  return n;
+}
+
+// wait for 'f' to be true, for much longer than it should take
+bool eventually(const std::function<bool()>& f) {
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::minutes(1);
+  while (!f()) {
+    if (std::chrono::steady_clock::now() > deadline) {
+      return false;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  return true;
+}
+
+// Wait for there to be no batchsend sessions.
+// (The tests before these wait for a sender to close its connection, which it
+//  does a little before it ends and lets go of its session. None of them
+//  leaves a sender that can't end: each has a destination that takes whatever
+//  it is sent.)
+bool noBatchSendSessions() {
+  return eventually([]() { return hog::batchSendSessions() == 0; });
+}
+
+// read the queue of a producer that logs 'n' values and disconnects, as a
+// batchsend session in 'dir', until its reader has ended
+void runBatchSendSession(const std::string& dir, int n, const std::shared_ptr<std::atomic<int>>& finalized) {
+  TestProducer p("hogtsend", hobbes::ty::prim("int"));
+  auto mode = batchSendMode();
+  mode.batchsendtime = 20000; // (20ms, which is also how soon the reader finds that its producer is gone)
+  TestReader r(p, [&](const hobbes::storage::QueueConnection& qc, std::atomic<bool>& conn) {
+    hog::pushLocalData(qc, 0, p.group, dir, dir, p.id, hobbes::storage::Platform, mode, conn, [finalized]() { ++*finalized; });
+  });
+  EXPECT_TRUE(p.log(n));
+  r.disconnect();
+}
+
+// the segment files that a session in 'dir' has still to send, in order
+std::vector<std::string> unsentSegments(const std::string& dir) {
+  std::vector<std::string> result;
+  for (const auto& e : std::filesystem::directory_iterator(dir + "/test:1")) {
+    if (e.path().filename().string().find("segment-") != std::string::npos) {
+      result.push_back(e.path().string());
+    }
+  }
+  std::sort(result.begin(), result.end());
+  return result;
+}
+
+// the files that a session in 'dir' has for what it is reading, or put aside
+std::vector<std::string> currentFiles(const std::string& dir) {
+  std::vector<std::string> result;
+  for (const auto& e : std::filesystem::directory_iterator(dir)) {
+    if (e.path().filename().string().find(".current.") == 0) {
+      result.push_back(e.path().filename().string());
+    }
+  }
+  return result;
+}
+
+}
+
+TEST(Hog, EndedBatchSendSessionsHoldNothing) {
+  // Every session that hog had read was kept for as long as hog ran, with the
+  // file that it wrote last still open and its sender's thread, so a hog that
+  // had served enough queues could not open a file for the next one.
+  TempDir tmpDir("/tmp/hobbes-hog-ended-XXXXXX");
+  TestDestination dest;
+  auto finalized = std::make_shared<std::atomic<int>>(0);
+  EXPECT_TRUE(noBatchSendSessions());
+
+  // (the first session opens what the process keeps, like its stat file)
+  runBatchSendSession(tmpDir.str() + "/first", 10, finalized);
+  EXPECT_TRUE(noBatchSendSessions());
+  const size_t files0 = openFilesBeside(tmpDir.str());
+  std::vector<int> sent = valuesUpTo(10);
+
+  // (some of these have read nothing when they end, and nothing since the last file that they published)
+  // (each takes a second: that is how often a sender looks for the init message that its reader writes)
+  const int count = 10;
+  std::vector<std::string> dirs;
+  for (int i = 0; i < count; ++i) {
+    const int n = (i % 4 == 3) ? 0 : 10 + i;
+    dirs.push_back(tmpDir.str() + "/s" + std::to_string(i));
+    runBatchSendSession(dirs.back(), n, finalized);
+    const auto xs = valuesUpTo(n);
+    sent.insert(sent.end(), xs.begin(), xs.end());
+
+    // its reader is gone, and with it the file that it was writing
+    EXPECT_TRUE(currentFiles(dirs.back()).empty());
+
+    // (a sender that starts while another has files to send looks again 10 seconds later)
+    EXPECT_TRUE(noBatchSendSessions());
+  }
+
+  EXPECT_TRUE(openFilesBeside(tmpDir.str()) <= files0);
+  EXPECT_EQ(finalized->load(), count + 1);
+
+  // everything was sent, once, and in the order of the sessions
+  EXPECT_EQ(dest.badFiles.load(), 0);
+  {
+    std::lock_guard<std::mutex> lk(dest.m);
+    EXPECT_TRUE(dest.received == sent);
+  }
+  for (const auto& dir : dirs) {
+    EXPECT_TRUE(unsentSegments(dir).empty());
+  }
+
+  // and a hog that reads such a session again, as it does if the one before
+  // was killed, finds nothing there to send or to put aside
+  for (const int i : {0, 3}) {
+    TestDestination again;
+    EXPECT_TRUE(recoverBatchSendSession(dirs[i], &again));
+    EXPECT_TRUE(noBatchSendSessions());
+    EXPECT_TRUE(again.received.empty());
+    EXPECT_TRUE(currentFiles(dirs[i]).empty());
+  }
+  EXPECT_TRUE(openFilesBeside(tmpDir.str()) <= files0);
+}
+
+TEST(Hog, BatchSendSessionThatEndsWithItsDestinationDownKeepsItsFiles) {
+  // Sessions whose readers have ended are kept while they have files to send,
+  // but not the files that their readers were writing
+  TempDir tmpDir("/tmp/hobbes-hog-down-XXXXXX");
+  TestDestination dest;
+  auto down = std::make_shared<std::atomic<bool>>(false);
+  hog::setNetConnectionFactory([&dest, down](const std::string& hostport) -> std::unique_ptr<hog::NetConnection> {
+    if (*down) {
+      throw std::runtime_error("the test destination is down");
+    }
+    return std::make_unique<TestDestination::Connection>(&dest, hostport);
+  });
+  auto finalized = std::make_shared<std::atomic<int>>(0);
+  EXPECT_TRUE(noBatchSendSessions());
+
+  // (the first session opens what the process keeps, like its stat file)
+  runBatchSendSession(tmpDir.str() + "/first", 10, finalized);
+  EXPECT_TRUE(noBatchSendSessions());
+  const size_t files0 = openFilesBeside(tmpDir.str());
+
+  *down = true;
+  const std::vector<std::string> dirs = {tmpDir.str() + "/kept", tmpDir.str() + "/next"};
+  const int n = 30;
+  for (const auto& dir : dirs) {
+    runBatchSendSession(dir, n, finalized);
+  }
+
+  // what they read is in the files to send, and nowhere else
+  EXPECT_EQ(hog::batchSendSessions(), dirs.size());
+  EXPECT_TRUE(openFilesBeside(tmpDir.str()) <= files0);
+  auto sent = valuesUpTo(10);
+  for (const auto& dir : dirs) {
+    EXPECT_TRUE(currentFiles(dir).empty());
+    EXPECT_TRUE(std::filesystem::exists(dir + "/test:1/init.gz"));
+    std::vector<int> kept;
+    for (const auto& path : unsentSegments(dir)) {
+      const auto xs = segmentFileValues(path);
+      kept.insert(kept.end(), xs.begin(), xs.end());
+    }
+    EXPECT_TRUE(kept == valuesUpTo(n));
+    sent.insert(sent.end(), kept.begin(), kept.end());
+  }
+  EXPECT_EQ(finalized->load(), 1);
+
+  // and is sent when the destination is back, the first session's before the
+  // second's (a sender looks every 10 seconds for what it is waiting for)
+  *down = false;
+  EXPECT_TRUE(noBatchSendSessions());
+  EXPECT_EQ(finalized->load(), 3);
+  EXPECT_EQ(dest.badFiles.load(), 0);
+  {
+    std::lock_guard<std::mutex> lk(dest.m);
+    EXPECT_TRUE(dest.received == sent);
+  }
+  for (const auto& dir : dirs) {
+    EXPECT_TRUE(unsentSegments(dir).empty());
+  }
+  EXPECT_TRUE(openFilesBeside(tmpDir.str()) <= files0);
+}
+
+TEST(Hog, BatchSendSessionThatFailsWithNothingReadLeavesNoCurrentFile) {
+  // A reader that fails closes the file that it was writing. If nothing was
+  // in it, that left a file of no transactions, which a hog that read the
+  // session again put aside as one that it couldn't read.
+  TempDir tmpDir("/tmp/hobbes-hog-failed-XXXXXX");
+  auto finalized = std::make_shared<std::atomic<int>>(0);
+  EXPECT_TRUE(noBatchSendSessions());
+  {
+    TestDestination dest;
+    TestProducer p("hogtsend", hobbes::ty::prim("int"));
+    const auto mode = batchSendMode();
+    std::atomic<bool> threw{false};
+    TestReader r(p, [&](const hobbes::storage::QueueConnection& qc, std::atomic<bool>& conn) {
+      try {
+        hog::pushLocalData(qc, 0, p.group, tmpDir.str(), tmpDir.str(), p.id, hobbes::storage::Platform, mode, conn, [finalized]() { ++*finalized; });
+      } catch (const std::exception&) {
+        threw = true;
+        throw;
+      }
+    });
+    EXPECT_TRUE(p.logCorruptPage());
+    EXPECT_TRUE(p.log(20 * TestProducer::queueSize));
+    r.disconnect();
+
+    EXPECT_TRUE(threw.load());
+    EXPECT_TRUE(noBatchSendSessions());
+    EXPECT_TRUE(std::filesystem::exists(tmpDir.str() + "/test:1/init.gz"));
+    EXPECT_TRUE(currentFiles(tmpDir.str()).empty());
+    EXPECT_TRUE(dest.received.empty());
+    EXPECT_EQ(finalized->load(), 0);
+  }
+
+  TestDestination again;
+  EXPECT_TRUE(recoverBatchSendSession(tmpDir.str(), &again));
+  EXPECT_TRUE(noBatchSendSessions());
+  EXPECT_TRUE(again.received.empty());
+  EXPECT_TRUE(currentFiles(tmpDir.str()).empty());
+}
+
+TEST(Hog, RecoveredBatchSendSessionWithNoCurrentFileSendsItsSegmentsOnce) {
+  // A reader that ends leaves its last transactions in a segment, and no
+  // current file. This is what a hog finds that reads the session again after
+  // one was killed then, before that segment was sent.
+  // (The directory is made by hand. Nothing here stops a session between the
+  //  steps that it takes to publish a file.)
+  TempDir tmpDir("/tmp/hobbes-hog-nocurrent-XXXXXX");
+  const std::string destDir = tmpDir.str() + "/test:1";
+  EXPECT_TRUE(std::filesystem::create_directory(destDir));
+  std::ofstream(destDir + "/init.gz") << "init";
+  makeSegment(destDir + "/segment-0000000003.gz", 0, 10);
+  makeSegment(destDir + "/segment-0000000004.gz", 10, 20);
+  EXPECT_TRUE(noBatchSendSessions());
+
+  for (const int left : {20, 0}) {
+    TestDestination dest;
+    EXPECT_TRUE(recoverBatchSendSession(tmpDir.str(), &dest));
+    EXPECT_TRUE(noBatchSendSessions());
+    EXPECT_TRUE(dest.received == valuesUpTo(left));
+    EXPECT_TRUE(currentFiles(tmpDir.str()).empty());
+    EXPECT_TRUE(unsentSegments(tmpDir.str()).empty());
+  }
+}
+
+namespace {
+
 using SessionGroupPtr = std::unique_ptr<hog::SessionGroup, void (*)(hog::SessionGroup*)>;
 
 SessionGroupPtr newSessionGroup(bool consolidate, hobbes::StoredSeries::StorageMode sm = hobbes::StoredSeries::Raw) {
