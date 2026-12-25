@@ -2597,7 +2597,14 @@ public:
       close(this->fd);
       throw std::runtime_error("Failed to stat transaction persistence file: " + fname + " (" + std::string(strerror(errno)) + ")");
     }
-    truncMapFile(sb.st_size == 0 ? /*1MB*/1048576 : sb.st_size);
+    // (if the file cannot be sized or mapped, the destructor will not run for
+    // this object, so the descriptor is closed here rather than left open)
+    try {
+      truncMapFile(sb.st_size == 0 ? /*1MB*/1048576 : sb.st_size);
+    } catch (...) {
+      ::close(this->fd);
+      throw;
+    }
   }
 
   // (a persistent transaction lets go of its file. A reader's session makes
@@ -2605,7 +2612,10 @@ public:
   // of at least 10MB behind for as long as its process ran)
   ~Transaction() {
     if (this->fd >= 0) {
-      if (this->data != nullptr && this->data != MAP_FAILED) {
+      // (a transaction that was made over a file has it mapped: the
+      // constructor throws otherwise, and a mapping that cannot be replaced
+      // is kept. 'data' is never MAP_FAILED)
+      if (this->data != nullptr) {
         ::munmap(this->data - sizeof(size_t), this->map_size);
       }
       ::close(this->fd);
@@ -2712,6 +2722,16 @@ private:
   size_t   wi;
   size_t   ri;
 
+  // Grows the file to 'sz' bytes and maps it. If this throws, the object's
+  // own state is as it was before the call: the mapping that it had (if any)
+  // is still in place, and 'file_size' and 'map_size' still describe it, so
+  // what was read in can still be read and the next call tries again from the
+  // same state. The file itself may have grown all the same (when it was
+  // sized but could not be mapped): 'file_size' is then less than the file's
+  // length, which does no harm, as only the first 'file_size' bytes are used
+  // and the next call sizes the file over the same range again.
+  // (The new mapping used to replace the old one before it was known to have
+  // been made, which left 'data' as MAP_FAILED over a size already counted.)
   void truncMapFile(size_t sz) {
     off_t dsz = sz - this->file_size;
     int r = ::posix_fallocate(this->fd, this->file_size, dsz);
@@ -2722,19 +2742,21 @@ private:
         throw std::runtime_error("Failed to expand transaction persistence file");
       }
     }
-    this->file_size = sz;
 
     if (sz > this->map_size) {
-      if (this->data != nullptr) { ::munmap(this->data-sizeof(size_t), this->map_size); }
-
-      this->map_size = align<size_t>(sz, /*10MB*/10485760);
-      this->data = reinterpret_cast<uint8_t*>(mmap(nullptr, this->map_size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, this->fd, 0));
-      if (this->data == MAP_FAILED) {
+      size_t msz = align<size_t>(sz, /*10MB*/10485760);
+      void*  m   = mmap(nullptr, msz, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, this->fd, 0);
+      if (m == MAP_FAILED) {
         throw std::runtime_error("Failed to map transaction persistence file");
       }
+      if (this->data != nullptr) { ::munmap(this->data-sizeof(size_t), this->map_size); }
+
+      this->map_size  = msz;
+      this->data      = reinterpret_cast<uint8_t*>(m);
       this->data_size = reinterpret_cast<size_t*>(this->data);
       this->data      += sizeof(size_t);
     }
+    this->file_size = sz;
   }
 };
 

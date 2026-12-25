@@ -23,6 +23,7 @@
 #include <set>
 #include <thread>
 
+#include <arpa/inet.h>
 #include <dirent.h>
 #include <fcntl.h>
 #include <netdb.h>
@@ -4673,4 +4674,73 @@ TEST(Net, incompleteAndInvalidProtectedRecordsDoNotStallTheListener) {
   EXPECT_TRUE(sendAll(oversized, std::string(reinterpret_cast<const char*>(&tooLarge), sizeof(tooLarge))));
   EXPECT_EQ(recv(oversized, &received, 1, 0), ssize_t(0));
   close(oversized);
+}
+
+// how many descriptors this process has open
+static size_t openDescriptorCount() {
+  struct rlimit lim;
+  long          maxfd = (::getrlimit(RLIMIT_NOFILE, &lim) == 0 && lim.rlim_cur != RLIM_INFINITY) ? static_cast<long>(lim.rlim_cur) : 65536;
+  size_t        n     = 0;
+  for (long fd = 0; fd < std::min<long>(maxfd, 65536); ++fd) {
+    if (::fcntl(static_cast<int>(fd), F_GETFD) != -1) {
+      ++n;
+    }
+  }
+  return n;
+}
+
+// A client may ask to connect from a given local address. When that address
+// could not be bound, the socket made for the attempt was left open. The local
+// address here is from a range kept for documentation (192.0.2.0/24), which
+// no host is given, so the bind fails before anything is sent.
+TEST(Net, connectingFromALocalAddressThatCannotBeBoundLeavesNoSocketOpen) {
+  // A host can be set up to bind addresses that are not its own (on Linux,
+  // net.ipv4.ip_nonlocal_bind), or might have been given this one. The
+  // attempts below would then really try to connect, so there is nothing to
+  // check on such a host.
+  {
+    struct sockaddr_in probeAddr;
+    memset(&probeAddr, 0, sizeof(probeAddr));
+    probeAddr.sin_family = AF_INET;
+    probeAddr.sin_port   = 0;
+    EXPECT_EQ(inet_pton(AF_INET, "192.0.2.1", &probeAddr.sin_addr), 1);
+
+    int probe = socket(AF_INET, SOCK_STREAM, 0);
+    EXPECT_TRUE(probe != -1);
+    const bool bound = bind(probe, reinterpret_cast<const struct sockaddr*>(&probeAddr), sizeof(probeAddr)) == 0;
+    close(probe);
+    if (bound) {
+      std::cout << "      (192.0.2.1 can be bound on this host, so a failed bind cannot be tested here)" << std::endl;
+      return;
+    }
+  }
+
+  // A leak is one descriptor for each attempt, in every round. Other threads
+  // of this process may open or close a descriptor of their own meanwhile, so
+  // the count is not required to stay exactly where it was: a round passes if
+  // it grew by no more than 2 (far below the 20 that a leak adds, even if
+  // another thread closed a few), and one passing round in three is enough
+  // (a leak fails all three; unrelated opens would have to land in each).
+  const size_t attempts = 20;
+  const size_t slack    = 2;
+  bool         steady   = false;
+  for (size_t round = 0; round < 3 && !steady; ++round) {
+    const size_t before = openDescriptorCount();
+    size_t       threw  = 0;
+    for (size_t i = 0; i < attempts; ++i) {
+      try {
+        int s = hobbes::net::makeConnection("192.0.2.1", "127.0.0.1", "9");
+        close(s);
+      } catch (std::exception& ex) {
+        if (std::string(ex.what()).find("Cannot connect to 127.0.0.1:9") == 0) {
+          ++threw;
+        }
+      }
+    }
+    const size_t after = openDescriptorCount();
+
+    EXPECT_EQ(threw, attempts);
+    steady = after <= before + slack;
+  }
+  EXPECT_TRUE(steady);
 }
