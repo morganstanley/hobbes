@@ -433,14 +433,11 @@ it chooses with the one the compiler chose. Over the test suite:
 
 | | Constraints |
 |---|---|
-| Resolve to the instance the compiler chose | 29,554 |
-| Have no instance, as the compiler found | 1,252 |
+| Resolve to the instance the compiler chose | 29,791 |
+| Have no instance, as the compiler found | 1,254 |
 | Differ | 0 |
 | Differ as expected (the ill-typed instance below) | 1 |
-| Outside the search | 237 |
-
-The 237 come to a generator that needs a constraint the search does not
-cover: `SizeOf`, the size of a type as it is laid out.
+| Outside the search | 0 |
 
 What this compares is the choice, not the definitions: the members of an
 instance are not written out, and each instance is given a member that only
@@ -507,10 +504,36 @@ the compiler's:
   a file's variables, a type with a `SLookup` instance) are not covered: the
   function has no answer there, so an instance the compiler chose through
   one would show as a difference, and the tests have none.
+- `SizeOf t n`: `n` is the size in bytes of a value of type `t`. The layout
+  rules are the compiler's (`sizeOfF` and `alignment` in `lang/type.C`,
+  `Record::size`, `Variant::size`): each member of a record at the next
+  multiple of what its type is aligned to, the record ending at a multiple
+  of the strictest of those after its last member that takes any room; a
+  variant as its tag, then room for its largest constructor; a fixed-length
+  array as its length times its element; a pointer for an array, a function,
+  a recursive type and an opaque type kept behind one. The sizes are those
+  of the platforms Hobbes runs on (a pointer and a `long` are 8 bytes). An
+  opaque type is written with its size and whether it is kept in place,
+  which are part of which type it is.
+
+  A record that holds an opaque type in place gives it as the pointer to it
+  when the record is taken apart (`normIfOpaquePtr`), so a record type is
+  kept with both types for each member: the one it is laid out by and the
+  one an instance sees.
+
+  Which instance is chosen seldom turns on a size, so the choice does not
+  show whether the size was worked out right: with `int` taken as 5 bytes
+  the check above gives the same counts. The export therefore also has the
+  compiler's size of each type a class was asked about, and the driver
+  compares the model's size with it: 2,901 types (1,659 of them records and
+  432 variants), none differing. With `int` as 5 bytes 944 differ, with no
+  padding before a record's members 48, and with a variant not rounded up
+  to its alignment 6.
 
 A constraint is outside the search when the search comes to a generator that
-needs any other constraint which is not a class constraint (the size of a
-type), whether or not the generator would have been the one chosen.
+needs any other constraint which is not a class constraint, whether or not
+the generator would have been the one chosen. The kinds below are all that
+the prelude and the tests use, so no constraint is outside it now.
 
 The constraints a class states for itself (`class (Eq a) => Ord a`) are
 covered. The compiler has them hold wherever an instance needs the class, so
