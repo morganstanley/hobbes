@@ -703,10 +703,20 @@ reference to the element, whose members are what has not been written.
   zeros.
 - **Type inference.** The rules say which typings are valid, not how
   `typeinf.C` finds one. Unification and principal types are not modelled.
-- **Qualified types**, apart from class constraints (see
-  [Type classes](#type-classes)): functional dependencies, and every other
-  kind of constraint but the member and constructor lookups in `proj` and
-  `inj`. The calculus describes a program after its constraints are resolved.
+- **Qualified types in the calculus.** The calculus describes a program
+  after its constraints are resolved. Resolving class constraints, with
+  functional dependencies and instances that need themselves, is modelled
+  and proved apart from it (see [Type classes](#type-classes)). The other
+  kinds of constraint an instance can need (a type taken apart or made, the
+  type a name stands for, a member looked up, the size of a type) are
+  functions in the differential test, checked against the compiler, with
+  no theorem about them. A constraint of those kinds on an expression, not
+  on an instance, is modelled only as the member and constructor lookups
+  in `proj` and `inj`.
+- **That the search finds every resolution.** `resolve?` is proved to find
+  only resolutions. Nothing says that it finds one where there is one, or
+  that a constraint has only one; that it chooses as the compiler does is
+  checked on the tests and not proved.
 - **Top-level polymorphism**, and with it `TGen`.
 - **`case` with a default branch**, `switch` on literals, and pattern
   matching, which Hobbes compiles to these. The differential test writes the
@@ -720,7 +730,11 @@ reference to the element, whose members are what has not been written.
   either, and `bnot`.
 - **Fixed-length arrays**, opaque pointers, and type-level numbers, strings
   and functions.
-- **Mutually recursive `letrec`.** The model binds one function. A `letrec`
-  of several functions is bound one function at a time when none refers to
-  another that refers back to it, which is how the pattern-match compiler
-  uses one; functions that do refer to each other are outside the model.
+- **Mutually recursive `letrec`** as a term of its own. The model binds one
+  function. A `letrec` of several functions is bound one function at a time
+  when none refers to another that refers back to it, which is how the
+  pattern-match compiler uses one. Functions that do refer to each other can
+  be written as one recursive function to a record of them (`knot`, with
+  `knot_typed`), which is how the members of an instance that needs itself
+  are modelled; the differential test does not write a `letrec` that way,
+  so such an expression is still outside it.
