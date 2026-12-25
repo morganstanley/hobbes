@@ -2412,7 +2412,9 @@ class CCServer : public Server, public BufferedInvoker {
 public:
   CCServer(cc *c, ReWriteExprFn const &wrExprFn) : c(c), wrExprFn(wrExprFn) {}
 
-  void connect(int) override {}
+  // a connection starts with nothing prepared, whatever an earlier
+  // connection on the same descriptor number left
+  void connect(int c) override { this->cnetFns.erase(c); }
 
   ExprPtr readExpr(const std::string &x) override { return this->c->readExpr(x); }
 
@@ -2455,12 +2457,9 @@ public:
   }
 
   void evaluate(int c, exprid eid) override {
-    auto cfns = this->cnetFns[c];
-    auto f = cfns.find(eid);
-
-    if (f != cfns.end()) {
+    if (NetFn f = invocation(c, eid)) {
       // perform the call
-      f->second(c);
+      f(c);
     } else {
       // invalid expression, disconnect (handler first, then the descriptor)
       unregisterEventHandler(c);
@@ -2469,7 +2468,10 @@ public:
     }
   }
 
-  void disconnect(int) override {}
+  // What a connection prepared goes with it. The entries are keyed by its
+  // descriptor, and the next connection accepted is given the same number:
+  // left here, they would be that peer's to invoke, and would never be freed.
+  void disconnect(int c) override { this->cnetFns.erase(c); }
 
 private:
   cc *c;
@@ -2897,6 +2899,7 @@ void Client::show(std::ostream &out) const {
 
 // read response values from the other end of the connection
 size_t Client::appendReadFn(ReadFn f) {
+  requireUsable();
   this->readFns.push(f);
   return this->reno++;
 }
@@ -2941,6 +2944,15 @@ size_t Client::unsafeAppendReadFn(size_t p, ReadFn f) {
         "unsafeAppendClientReadFn: handle is not a live connection");
   }
   return c->appendReadFn(f);
+}
+
+void Client::unsafeRequireUsable(size_t p) {
+  auto *c = reinterpret_cast<Client *>(p);
+  if (!isAllocatedConnection(c)) {
+    throw std::runtime_error(
+        "unsafeRequireUsableClient: handle is not a live connection");
+  }
+  c->requireUsable();
 }
 
 char *Client::unsafeRead(size_t p, size_t x) {
