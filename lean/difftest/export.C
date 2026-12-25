@@ -63,8 +63,8 @@
  *     to an array element or to a record member a write; any other assignment
  *     is outside the model;
  *   - newPrim() at a fixed-length array type becomes a new array of that
- *     length, salength and saelem its length and an element (read without a
- *     check, as the compiler reads it), and an assignment to saelem a write;
+ *     length, salength and saelem its length and an element, and an
+ *     assignment to saelem a write;
  *   - newPrimZ() at a record type becomes the record of zeros, and at a
  *     fixed-length array type an array with a zero in each element;
  *   - a function the compiler wrote for a type class instance becomes a
@@ -182,6 +182,10 @@ std::string modelType(const MonoTypePtr& t, TyEnv& tenv) {
     }
     if (n->value() <= 0) {
       throw Outside("a fixed-length array of no elements");
+    }
+    // (nor one of elements of no size, which are read without having been written)
+    if (isUnit(fa->type())) {
+      throw Outside("a fixed-length array of elements of no size");
     }
     return "(farr " + modelType(fa->type(), tenv) + " " + std::to_string(n->value()) + ")";
   }
@@ -325,6 +329,7 @@ std::string bits(T x) {
 
 std::string term(const ExprPtr& e, Scope& s);
 bool zeroable(const MonoTypePtr& t);
+bool indexIsChecked();
 
 // an int128 as the model writes one, in decimal with its sign
 std::string decimal(int128_t x) {
@@ -541,12 +546,11 @@ std::string apply(const App* a, Scope& s) {
       if (name == "length" && args.size() == 1 && is<Array>(typeOf(args[0])) != nullptr) {
         return "(alen " + term(args[0], s) + ")";
       }
-      // the compiler compares no index of a fixed-length array with its length
       if (name == "salength" && args.size() == 1) {
         return "(flen " + term(args[0], s) + ")";
       }
       if (name == "saelem" && args.size() == 2) {
-        return "(fidxU " + term(args[0], s) + " " + term(args[1], s) + ")";
+        return std::string(indexIsChecked() ? "(fidx " : "(fidxU ") + term(args[0], s) + " " + term(args[1], s) + ")";
       }
       if (name == "newArray" && args.size() == 1) {
         const Func*  ft = is<Func>(typeOf(fn));
@@ -800,7 +804,7 @@ std::string term(const ExprPtr& ae, Scope& s) {
       const Var* f = is<Var>(stripAssumptions(elem->fn()));
       std::string ignored;
       if (f != nullptr && f->value() == "saelem" && elem->args().size() == 2 && !local(s.env, f->value(), &ignored)) {
-        return "(fsetU " + term(elem->args()[0], s) + " " + term(elem->args()[1], s) + " " + term(as->right(), s) + ")";
+        return std::string(indexIsChecked() ? "(fset " : "(fsetU ") + term(elem->args()[0], s) + " " + term(elem->args()[1], s) + " " + term(as->right(), s) + ")";
       }
     }
     const AIndex* cell = is<AIndex>(left);

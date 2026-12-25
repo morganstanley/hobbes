@@ -505,8 +505,9 @@ public:
   // may set it meanwhile
   std::vector<std::string> moduleOptions() const;
 
-  // Whether xs[i] and xs[i] <- v, for an array xs of type [a], compare i with
-  // the length of xs before they read or write the element. They do unless
+  // Whether xs[i] and xs[i] <- v, for an array xs of type [a], and
+  // saelem(xs, i) and saelem(xs, i) <- v, for one of type [:a|n:], compare i
+  // with the length of xs before they read or write the element. They do unless
   // this is set to false. An index outside the array then raises an error
   // (a std::runtime_error) in place of reading or writing memory that is not
   // the array's. Setting this changes the code compiled from then on, not

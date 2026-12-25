@@ -806,8 +806,8 @@ partial def genTerm (d : Nat) (Γ : List Ty) (T : Ty) : Gen ATerm := do
     let es ← (List.range n).mapM fun _ => genTerm (d - 1) Γ T
     let a := es.foldr ATerm.arrCons (.arrNil T)
     if (← below 3) == 0 then
-      -- or of a fixed-length array, whose indexes the compiler does not check: one it has
-      return .fidx .unchecked (← genValue d Γ (.farr T n)) (.lit (.long (Int64.ofNat (← below n))))
+      -- or of a fixed-length array
+      return .fidx .checked (← genValue d Γ (.farr T n)) (.lit (.long (Int64.ofNat (← below n))))
     if (← below 4) == 0 then return .aidx .checked a (← genTerm (d - 1) Γ (.prim .long))
     else return .aidx .checked a (.lit (.long (Int64.ofNat (← below n))))
   | 9 =>
@@ -873,7 +873,7 @@ partial def genValue (d : Nat) (Γ : List Ty) (T : Ty) : Gen ATerm := do
       genTerm (d - 1) (List.replicate i (Ty.prim .unit) ++ .farr A n :: Γ) A
     let writes := es.zipIdx.foldr
       (fun (e, i) (rest : ATerm) =>
-        .let_ (.fset .unchecked (.var i) (.lit (.long (Int64.ofNat i))) e) rest)
+        .let_ (.fset .checked (.var i) (.lit (.long (Int64.ofNat i))) e) rest)
       (.var n)
     return .let_ (.fnew A n) writes
   | .fn A B => return .lam A (← genTerm (d - 1) (A :: outside Γ) B)

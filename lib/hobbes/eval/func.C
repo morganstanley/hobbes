@@ -470,17 +470,19 @@ class saelem : public op {
     const FixedArray* aty = is<FixedArray>(tys[0]);
     if (aty == nullptr) { throw annotated_error(*es[0], "Cannot index element, not a fixed-length array: " + show(tys[0])); }
 
+    // the index is compared with the length the array's type gives, as the index of
+    // an array of type [a] is compared with the length it carries (jitcc::checkIndex)
+    llvm::Value* ar = c->compile(es[0]);
+    llvm::Value* ix = c->compile(es[1]);
+    c->checkIndex(es[1]->la(), ix, cvalue(aty->requireLength()));
+
     if (isUnit(rty)) {
-      c->compile(es[0]);
-      c->compile(es[1]);
       return cvalue(true);
     }
 
     // an array of no size is a unit: there is no address to index from (nor a valid index),
     // but code that is written for arrays of any length still has to compile
     if (isUnit(tys[0])) {
-      c->compile(es[0]);
-      c->compile(es[1]);
       return withContext([&](auto&) -> llvm::Value* {
         return llvm::Constant::getNullValue(toLLVM(rty, true));
       });
@@ -492,12 +494,12 @@ class saelem : public op {
       // Only use pointer representation for types actually stored as pointers in arrays.
       bool isElemPtr = (is<OpaquePtr>(rty) != nullptr) || (is<Func>(rty) != nullptr);
       llvm::Type* elemLLTy = toLLVM(rty, isElemPtr);
-      llvm::Value* p = offset(c->builder(), elemLLTy, c->compile(es[0]), c->compile(es[1]));
+      llvm::Value* p = offset(c->builder(), elemLLTy, ar, ix);
 #else
 #if LLVM_VERSION_MAJOR >= 16
       llvm::Type* elemLLTy = toLLVM(rty, true);
 #endif
-      llvm::Value* p = offset(c->builder(), c->compile(es[0]), 0, c->compile(es[1]));
+      llvm::Value* p = offset(c->builder(), ar, 0, ix);
 #endif
 
       if (isLargeType(rty)) {

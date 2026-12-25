@@ -419,44 +419,22 @@ public:
 
   // an index is compared with the length the array carries before it is used
   // to read or write an element, unless the compiler has been told not to
-  // (cc::checkArrayBounds). One unsigned comparison refuses a negative index
-  // and one past the end, and it is made here and not in a function that is
-  // called, so that LLVM can drop it where it can show the index is in range.
-  // An index that is refused raises an error (funcdefs.C, failArrayIndex).
+  // (cc::checkArrayBounds, and jitcc::checkIndex for the comparison)
   void checkArrayIndex(const LexicalAnnotation& la, llvm::Value* ar, llvm::Value* ir) const {
     if (!this->c->checkArrayBounds()) {
       return;
     }
 
-    llvm::Function* f = this->c->lookupFunction(".failArrayIndex");
-    if (f == nullptr) { throw std::runtime_error("Internal compiler error -- no array index failure handler defined."); }
-
-    withContext([&](llvm::LLVMContext& ctx) {
-      llvm::Function* thisFn = builder()->GetInsertBlock()->getParent();
-
+    llvm::Value* len = withContext([&](llvm::LLVMContext&) {
 #if LLVM_VERSION_MAJOR >= 18
-      llvm::Value* len = builder()->CreateLoad(longType(), structOffset(builder(), varArrayType(boolType()), ar, 0), false, "alen");
+      return builder()->CreateLoad(longType(), structOffset(builder(), varArrayType(boolType()), ar, 0), false, "alen");
 #elif LLVM_VERSION_MAJOR >= 16
-      llvm::Value* len = builder()->CreateLoad(longType(), structOffset(builder(), ar, 0), false, "alen");
+      return builder()->CreateLoad(longType(), structOffset(builder(), ar, 0), false, "alen");
 #else
-      llvm::Value* len = builder()->CreateLoad(structOffset(builder(), ar, 0), false, "alen");
+      return builder()->CreateLoad(structOffset(builder(), ar, 0), false, "alen");
 #endif
-
-      llvm::BasicBlock* failBlock = llvm::BasicBlock::Create(ctx, "badindex", thisFn);
-      llvm::BasicBlock* okBlock   = llvm::BasicBlock::Create(ctx, "index", thisFn);
-      builder()->CreateCondBr(builder()->CreateICmpULT(ir, len), okBlock, failBlock);
-
-      builder()->SetInsertPoint(failBlock);
-      fncall(builder(), f, f->getFunctionType(), list<llvm::Value*>(
-        this->c->internConstString(la.filename()),
-        cvalue(scast<long>(la.p0.first)),
-        ir,
-        len
-      ));
-      builder()->CreateUnreachable();
-
-      builder()->SetInsertPoint(okBlock);
     });
+    this->c->checkIndex(la, ir, len);
   }
 
   // apply a case expression's default expression across every constructor not accounted for
@@ -953,6 +931,11 @@ private:
         if (f->value() == "saelem" && ap->args().size() == 2) {
           llvm::Value* ar = compile(ap->args()[0]);
           llvm::Value* i  = compile(ap->args()[1]);
+
+          // the element that is assigned to is one the array has, as it is for xs[i] <- v
+          if (const FixedArray* aty = is<FixedArray>(requireMonotype(ap->args()[0]->type()))) {
+            this->c->checkIndex(ap->args()[1]->la(), i, cvalue(aty->requireLength()));
+          }
 
           // an array of no size is a unit: there is no address to index from (nor a valid index),
           // but code that is written for arrays of any length still has to compile

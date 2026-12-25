@@ -443,6 +443,54 @@ TEST(Arrays, Int128ElementsFollowTheLength) {
   EXPECT_TRUE(c().compileFn<bool(const array<int128_t>*)>("ys", "ys == [1H, 2H, 3H]")(ys));
 }
 
+// saelem(xs, i) and saelem(xs, i) <- v compare i with the length the type of
+// xs gives, as xs[i] does with the length an array of type [a] carries
+TEST(Arrays, AnIndexOutsideAFixedLengthArrayIsRefused) {
+  // an array of two with an int after it in the one record: what is done past
+  // the array's end can be seen without touching memory that is not the record's
+  const std::string r = "let r = {a = newPrim()::[:int|2:], b = 13} in do { saelem(r.a, 0L) <- 10; saelem(r.a, 1L) <- 11; ";
+  EXPECT_TRUE(c().checkArrayBounds());
+
+  // an index the array has reads and writes as before
+  EXPECT_EQ(c().compileFn<int()>(r + "return saelem(r.a, 0L) + saelem(r.a, 1L) + r.b }")(), 34);
+  EXPECT_EQ(c().compileFn<int(long)>("i", r + "saelem(r.a, i) <- 7; return saelem(r.a, i) + r.b }")(1), 20);
+  EXPECT_EQ(c().compileFn<long()>("salength(newPrim()::[:int|2:])")(), 2L);
+  // (and the prelude's own loops over one stay inside it)
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char>*()>(r + "return show(r.a) }")()), "[10, 11]");
+
+#if !defined(__APPLE__)
+  // (not on macOS: see AnIndexOutsideAnArrayIsRefused)
+  auto rd = c().compileFn<int(long)>("i", r + "return saelem(r.a, i) }");
+  auto wr = c().compileFn<int(long)>("i", r + "saelem(r.a, i) <- 99; return r.b }");
+  EXPECT_EQ(rd(1), 11);
+  EXPECT_EXCEPTION_MSG(rd(2), std::runtime_error, "Array index out of range: 2 in an array of length 2");
+  EXPECT_EXCEPTION_MSG(rd(-1), std::runtime_error, "Array index out of range: -1");
+  EXPECT_EXCEPTION(rd(std::numeric_limits<long>::max()));
+  EXPECT_EXCEPTION(rd(std::numeric_limits<long>::min()));
+  EXPECT_EQ(wr(1), 13);
+  EXPECT_EXCEPTION_MSG(wr(2), std::runtime_error, "Array index out of range: 2 in an array of length 2");
+  EXPECT_EXCEPTION(wr(-1));
+
+  // an index that is written out, an element that is a record, and an array of arrays
+  EXPECT_EXCEPTION(c().compileFn<int()>(r + "return saelem(r.a, 2L) }")());
+  EXPECT_EXCEPTION(c().compileFn<int()>("saelem(newPrimZ()::[:{x:int,y:long}|3:], 3L).x")());
+  EXPECT_EXCEPTION(c().compileFn<int()>("do { xs = newPrimZ()::[:{x:int,y:long}|3:]; saelem(xs, 3L) <- {x=1,y=2L}; return 0 }")());
+  EXPECT_EXCEPTION(c().compileFn<int()>("saelem(saelem(newPrimZ()::[:[:int|2:]|2:], 1L), 2L)")());
+  EXPECT_EQ(c().compileFn<int()>("saelem(saelem(newPrimZ()::[:[:int|2:]|2:], 1L), 1L)")(), 0);
+  // an array of no elements has no index, and one of units has as many as it says
+  EXPECT_EXCEPTION(c().compileFn<int()>("saelem(newPrim()::[:int|0:], 0L)")());
+  EXPECT_EXCEPTION(c().compileFn<int()>("do { saelem(newPrim()::[:int|0:], 0L) <- 1; return 0 }")());
+  EXPECT_EXCEPTION(c().compileFn<int()>("do { saelem(newPrim()::[:()|3:], 3L); return 0 }")());
+  EXPECT_EQ(c().compileFn<int()>("do { saelem(newPrim()::[:()|3:], 2L); return 0 }")(), 0);
+#endif
+
+  // a compiler that was told not to check does not: the int after the array is read and written
+  cc u;
+  u.checkArrayBounds(false);
+  EXPECT_EQ(u.compileFn<int(long)>("i", r + "return saelem(r.a, i) }")(2), 13);
+  EXPECT_EQ(u.compileFn<int(long)>("i", r + "saelem(r.a, i) <- 99; return r.b }")(2), 99);
+}
+
 // an array of no size is a unit, and has no address to index from or copy to.
 // Code for arrays of any length is compiled for this one too, and the LLVM code
 // made for it was invalid (LLVM crashed on some of it).
