@@ -439,6 +439,11 @@ it chooses with the one the compiler chose. Over the test suite:
 | Differ as expected (the ill-typed instance below) | 1 |
 | Outside the search | 0 |
 
+The lines of the file are checked at the same time, one task each, and the
+check takes about half a minute on eight cores. With `HOBBES_LEAN_PROFILE`
+set it also writes where the time went: the time by class, and each line
+that took more than 0.3 seconds.
+
 What this compares is the choice, not the definitions: the members of an
 instance are not written out, and each instance is given a member that only
 says which instance it is. That the definitions are well typed, which is what

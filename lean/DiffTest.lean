@@ -896,8 +896,15 @@ members before it, in front of what is left after it.
 -/
 
 /-- The hidden members of a record or variant type, in order. -/
-def hiddenTy (hidden : List (String × Ty)) : Ty :=
-  conTy "hidden" (hidden.map fun h => conTy ("string " ++ h.1) [h.2])
+/-
+The members hidden so far are kept newest first, as a chain that each record
+type left after a member shares with the one before it: written out afresh
+each time, a record type of `n` members would be `n * n` in size.
+-/
+def hiddenPush (chain : Ty) (h : String × Ty) : Ty :=
+  .rowCons "" (conTy ("string " ++ h.1) [h.2]) chain
+
+def hiddenTy (chain : Ty) : Ty := .rowCons "hidden" chain .rowNil
 
 /-
 A member's type is kept twice: as the compiler gives it when the type is taken
@@ -924,24 +931,28 @@ def normOpaque (t : Ty) : Ty :=
 
 def isHidden (name : String) : Bool := name.startsWith ".p"
 
-/-- A record type from its members: the members already hidden, then the rest. -/
-def recordTy (tuple : Bool) : List (String × Ty) → List (String × Ty) → Ty
+/-- A record type from its members, after the members already hidden. -/
+def recordTyFrom (tuple : Bool) : Ty → List (String × Ty) → Ty
   | _, [] => unitTy
-  | hidden, (name, t) :: rest =>
-    if isHidden name then recordTy tuple (hidden ++ [(name, t)]) rest
+  | chain, (name, t) :: rest =>
+    if isHidden name then recordTyFrom tuple (hiddenPush chain (name, t)) rest
     else if tuple then
       -- (the first member in sight of a tuple is always the one at position 0)
-      tupleCons (hiddenTy hidden) (normOpaque t) (recordTy tuple (hidden ++ [(".p.f0", t)]) rest) t
+      tupleCons (hiddenTy chain) (normOpaque t) (recordTyFrom tuple (hiddenPush chain (".p.f0", t)) rest) t
     else
-      recordCons (hiddenTy hidden) (conTy ("string " ++ name) []) (normOpaque t)
-        (recordTy tuple (hidden ++ [(".p" ++ name, t)]) rest) t
+      recordCons (hiddenTy chain) (conTy ("string " ++ name) []) (normOpaque t)
+        (recordTyFrom tuple (hiddenPush chain (".p" ++ name, t)) rest) t
 
-def variantTy : List (String × Ty) → List (String × Ty) → Ty
+def recordTy (tuple : Bool) (ms : List (String × Ty)) : Ty := recordTyFrom tuple .rowNil ms
+
+def variantTyFrom : Ty → List (String × Ty) → Ty
   | _, [] => conTy "prim void" []
-  | hidden, (name, t) :: rest =>
-    if isHidden name then variantTy (hidden ++ [(name, t)]) rest
-    else variantCons (hiddenTy hidden) (conTy ("string " ++ name) []) (normOpaque t)
-      (variantTy (hidden ++ [(".p" ++ name, t)]) rest) t
+  | chain, (name, t) :: rest =>
+    if isHidden name then variantTyFrom (hiddenPush chain (name, t)) rest
+    else variantCons (hiddenTy chain) (conTy ("string " ++ name) []) (normOpaque t)
+      (variantTyFrom (hiddenPush chain (".p" ++ name, t)) rest) t
+
+def variantTy (ms : List (String × Ty)) : Ty := variantTyFrom .rowNil ms
 
 /--
 A type as resolutions.C writes it: a tree of constructors, with record,
@@ -959,7 +970,7 @@ partial def treeTy : Sexp → Except String Ty
       | _ => throw "a record member that is not a field"
     -- (a tuple is a record whose members are named for their positions: `dec` in consrecord.C)
     let visible := fields.filter fun f => !isHidden f.1
-    return recordTy (visible.getLast?.any (·.1.startsWith ".f")) [] fields
+    return recordTy (visible.getLast?.any (·.1.startsWith ".f")) fields
   | .list (.atom "c" :: .str "variant" :: ctors) => do
     let ctors ← ctors.mapM fun
       | .list [.atom "c", .str name, t] => do
@@ -967,7 +978,7 @@ partial def treeTy : Sexp → Except String Ty
         | ["constructor", n, _] => return (n, ← treeTy t)
         | _ => throw "a variant member that is not a constructor"
       | _ => throw "a variant member that is not a constructor"
-    return variantTy [] ctors
+    return variantTy ctors
   | .list (.atom "c" :: .str name :: args) => do
     let as ← args.mapM treeTy
     return conTy name as
@@ -1055,26 +1066,34 @@ A record type made of a head and a tail (`{lbl:h*t}=r`, `(h*t)=r`:
 type, the hidden ones among them, are read back from how it is kept here.
 -/
 
-def hiddenList (hidden : Ty) : List (String × Ty) :=
-  match conParts? hidden with
-  | some ("hidden", hs) => hs.filterMap fun h =>
-    match conParts? h with
-    | some (name, [t]) => some (name.drop 7, t)
-    | _ => none
+/-- The hidden members that a type has beyond the first `seen` of them, oldest first. -/
+def hiddenAfter (hidden : Ty) (seen : Nat) : List (String × Ty) :=
+  match hidden with
+  | .rowCons "hidden" chain .rowNil =>
+    let rec entries : Ty → List Ty → List Ty
+      | .rowCons _ e rest, acc => entries rest (e :: acc)
+      | _, acc => acc
+    -- (oldest first now, so the new ones are those after the first `seen`)
+    ((entries chain []).drop seen).filterMap fun h =>
+      match h with
+      | .rowCons name (.rowCons _ t .rowNil) .rowNil => some (name.drop 7, t)
+      | _ => none
   | _ => []
 
 /-- The members of a record or tuple type (a tuple's in sight are all named `.f0` here). -/
 partial def recordMembers (t : Ty) : Option (List (String × Ty)) :=
-  if t == unitTy then some [] else
-  match conParts? t with
-  | some ("record cons", [hidden, label, _, tail, raw]) =>
-    let hs := hiddenList hidden
-    (recordMembers tail).map fun rest =>
-      hs ++ ((conParts? label).map (·.1.drop 7) |>.getD "", raw) :: rest.drop (hs.length + 1)
-  | some ("tuple cons", [hidden, _, tail, raw]) =>
-    let hs := hiddenList hidden
-    (recordMembers tail).map fun rest => hs ++ (".f0", raw) :: rest.drop (hs.length + 1)
-  | _ => none
+  (go t #[]).map (·.toList)
+where
+  go (t : Ty) (acc : Array (String × Ty)) : Option (Array (String × Ty)) :=
+    if t == unitTy then some acc else
+    match conParts? t with
+    | some ("record cons", [hidden, label, _, tail, raw]) =>
+      let acc := acc ++ hiddenAfter hidden acc.size
+      go tail (acc.push ((conParts? label).map (·.1.drop 7) |>.getD "", raw))
+    | some ("tuple cons", [hidden, _, tail, raw]) =>
+      let acc := acc ++ hiddenAfter hidden acc.size
+      go tail (acc.push (".f0", raw))
+    | _ => none
 
 def isTupleTy (t : Ty) : Bool := (conParts? t).any (·.1 == "tuple cons")
 
@@ -1094,9 +1113,9 @@ def headType (r : Ty) : Option Ty :=
 def tailInSight (r : Ty) : Option Ty :=
   match conParts? r with
   | some ("record cons", [_, _, _, tail, _]) =>
-    (recordMembers tail).map fun ms => recordTy false [] (ms.filter fun m => !isHidden m.1)
+    (recordMembers tail).map fun ms => recordTy false (ms.filter fun m => !isHidden m.1)
   | some ("tuple cons", [_, _, tail, _]) =>
-    (recordMembers tail).map fun ms => recordTy true [] (ms.filter fun m => !isHidden m.1)
+    (recordMembers tail).map fun ms => recordTy true (ms.filter fun m => !isHidden m.1)
   | _ => none
 
 /--
@@ -1112,7 +1131,7 @@ def recordMade (tuple : Bool) (label head tail : Ty) : Option Ty := do
   let ms := match slot with
     | some k => ms.take k ++ (name, head) :: ms.drop (k + 1)
     | none => (name, head) :: ms
-  return recordTy tuple [] ms
+  return recordTy tuple ms
 
 /--
 Whether a record type is one made of a member and what is left
@@ -1123,21 +1142,26 @@ def recordOk (tuple : Bool) (r label head tail : Ty) : Option Ty := do
   if isTupleTy r != tuple then none
   let l ← headLabel r
   let h ← headType r
-  let left ← tailInSight r
+  let left ← match conParts? r with
+    | some ("record cons", [_, _, _, t, _]) | some ("tuple cons", [_, _, t, _]) => recordMembers t
+    | _ => none
   let ms ← recordMembers tail
+  -- (the same members in sight is the same type made of them)
   if (tuple || l == label) && h == head &&
-      left == recordTy tuple [] (ms.filter fun m => !isHidden m.1) then some unitTy
+      left.filter (fun m => !isHidden m.1) == ms.filter (fun m => !isHidden m.1) then some unitTy
   else none
 
 /-- The constructors of a variant type, the hidden ones among them. -/
 partial def variantMembers (t : Ty) : Option (List (String × Ty)) :=
-  if t == conTy "prim void" [] then some [] else
-  match conParts? t with
-  | some ("variant cons", [hidden, name, _, tail, raw]) =>
-    let hs := hiddenList hidden
-    (variantMembers tail).map fun rest =>
-      hs ++ ((conParts? name).map (·.1.drop 7) |>.getD "", raw) :: rest.drop (hs.length + 1)
-  | _ => none
+  (go t #[]).map (·.toList)
+where
+  go (t : Ty) (acc : Array (String × Ty)) : Option (Array (String × Ty)) :=
+    if t == conTy "prim void" [] then some acc else
+    match conParts? t with
+    | some ("variant cons", [hidden, name, _, tail, raw]) =>
+      let acc := acc ++ hiddenAfter hidden acc.size
+      go tail (acc.push ((conParts? name).map (·.1.drop 7) |>.getD "", raw))
+    | _ => none
 
 /--
 The variant type made of a constructor and what is left (`consMember` in
@@ -1152,7 +1176,7 @@ def variantMade (name head tail : Ty) : Option Ty := do
   let ms := match slot with
     | some k => ms.take k ++ (name, head) :: ms.drop (k + 1)
     | none => (name, head) :: ms
-  return variantTy [] ms
+  return variantTy ms
 
 /-- The first constructor in sight of a variant type, and those in sight after it. -/
 def variantHead (v : Ty) : Option ((String × Ty) × List (String × Ty)) := do
@@ -1165,7 +1189,7 @@ def variantHeadLabel (v : Ty) : Option Ty :=
 
 def variantHeadType (v : Ty) : Option Ty := (variantHead v).map (normOpaque ·.1.2)
 
-def variantTail (v : Ty) : Option Ty := (variantHead v).map fun p => variantTy [] p.2
+def variantTail (v : Ty) : Option Ty := (variantHead v).map fun p => variantTy p.2
 
 /--
 Whether a variant type is one made of a constructor and what is left
@@ -1186,7 +1210,7 @@ constructors (`truncEnumType` in `lang/preds/vtrunc.C`).
 def variantTrunc (v : Ty) : Option Ty :=
   match conParts? v with
   | some ("variant cons", _) =>
-    (variantMembers v).map fun ms => variantTy [] (ms.map fun m => (m.1, unitTy))
+    (variantMembers v).map fun ms => variantTy (ms.map fun m => (m.1, unitTy))
   | _ => none
 
 /--
@@ -1591,6 +1615,43 @@ def checkResolution (t : ClassTable) (reps : Reps) (cls : String) (tys : List Se
       | none => "the model's answer cannot be read"))
   | .ok _ => throw "a class with other than one member"
 
+/-- What checking one line of the file came to. -/
+inductive LineResult where
+  | bad (why : String)
+  | outside (why : Nat)
+  | agree (none : Bool)
+  | differ (why : String)
+  | size (differs : Option String)
+
+/--
+Check one constraint or one size. It is done apart from reading the file, so
+that the lines can be checked at the same time: nearly all of the time goes
+on a few constraints at types with many members.
+-/
+def checkResolutionLine (worlds : Std.HashMap String ClassTable) (sexp : Sexp) : LineResult :=
+  match sexp with
+  | .list [.atom "resolve", .atom id, .str cls, .list tys, answer, .list (.atom "reps" :: reps)] =>
+    match worlds[id]? with
+    | none => .bad "a constraint in a world that was not written"
+    | some t =>
+      match (readReps reps).bind fun reps => checkResolution t reps cls tys answer with
+      | .error why => .bad why
+      | .ok (.inl why) => .outside why
+      | .ok (.inr none) =>
+        match answer with
+        | .list [.atom "none"] | .list [.atom "many", _] => .agree true
+        | _ => .agree false
+      | .ok (.inr (some why)) => .differ why
+  | .list [.atom "size", t, .atom n, .list (.atom "reps" :: reps)] =>
+    match (do pure (← treeTy t, ← readReps reps) : Except String (Ty × Reps)) with
+    | .error why => .bad why
+    | .ok (t, reps) =>
+      let model := match sizeOfTy reps t with
+        | some k => toString k
+        | none => "none"
+      .size (if model == n then none else some s!"the model's size is {model}")
+  | _ => .bad "a line that is neither a world nor a constraint"
+
 def resolutions (path : String) (knownPath : Option String) (verbose : Bool) (minAgree : Nat) :
     IO UInt32 := do
   let lines := (← IO.FS.lines path).filter (fun l => !l.trim.isEmpty)
@@ -1601,7 +1662,38 @@ def resolutions (path : String) (knownPath : Option String) (verbose : Bool) (mi
         let l := l.trim
         if l.isEmpty || l.startsWith "#" then none else some l)
     | none => pure []
+  let profile := (← IO.getEnv "HOBBES_LEAN_PROFILE").isSome
+  let start ← IO.monoNanosNow
+  -- the worlds are read in order, and each other line is checked in a task of its own
+  -- with the worlds written before it
   let mut worlds : Std.HashMap String ClassTable := {}
+  let mut tasks : Array (String × String × Task (Except IO.Error (LineResult × Nat))) := #[]
+  for line in lines do
+    if line.startsWith "(world " then
+      let read := do
+        let (sexp, _) ← parseSexp line.toList
+        match sexp with
+        | .list (.atom "world" :: .atom id :: .list (.atom "reps" :: reps) :: classes) =>
+          return (id, ← (readReps reps).bind fun reps => readWorld reps classes)
+        | _ => throw "a world that is not written as one"
+      match read with
+      | .ok (id, t) => worlds := worlds.insert id t
+      | .error why =>
+        IO.eprintln s!"cannot read a world of {path}: {why}"
+        return 2
+    else
+      let now := worlds
+      let task ← IO.asTask do
+        let t0 ← IO.monoNanosNow
+        let r ← IO.lazyPure fun _ =>
+          match parseSexp line.toList with
+          | .ok (sexp, _) => checkResolutionLine now sexp
+          | .error why => .bad why
+        return (r, (← IO.monoNanosNow) - t0)
+      let cls := match line.splitOn "\"" with
+        | _ :: c :: _ => c
+        | _ => ""
+      tasks := tasks.push (line, cls, task)
   let mut agree := 0
   let mut agreeNone := 0
   let mut differ := 0
@@ -1610,63 +1702,44 @@ def resolutions (path : String) (knownPath : Option String) (verbose : Bool) (mi
   let mut outside : Array Nat := #[0, 0]
   let mut known := 0
   let mut asked := 0
-  for line in lines do
-    let sexp ← match parseSexp line.toList with
-      | .ok (s, _) => pure s
-      | .error why =>
-        IO.eprintln s!"cannot read a line of {path}: {why}"
-        return 2
-    match sexp with
-    | .list (.atom "world" :: .atom id :: .list (.atom "reps" :: reps) :: classes) =>
-      match (readReps reps).bind fun reps => readWorld reps classes with
-      | .ok t => worlds := worlds.insert id t
-      | .error why =>
-        IO.eprintln s!"cannot read a world of {path}: {why}"
-        return 2
-    | .list [.atom "resolve", .atom id, .str cls, .list tys, answer, .list (.atom "reps" :: reps)] =>
-      asked := asked + 1
-      let some t := worlds[id]?
-        | IO.eprintln s!"{path}: a constraint in a world that was not written"
-          return 2
-      let reps ← match readReps reps with
-        | .ok r => pure r
-        | .error why =>
-          IO.eprintln s!"cannot read a line of {path}: {why}"
-          return 2
-      match checkResolution t reps cls tys answer with
-      | .error why =>
-        IO.eprintln s!"cannot read a line of {path}: {why}\n  {line}"
-        return 2
-      | .ok (.inl why) =>
-        outside := outside.modify why (· + 1)
-        if verbose then IO.println s!"outside{why} {line}"
-      | .ok (.inr none) =>
-        match answer with
-        | .list [.atom "none"] | .list [.atom "many", _] => agreeNone := agreeNone + 1
-        | _ => agree := agree + 1
-        if verbose then IO.println s!"agree   {line}"
-      | .ok (.inr (some why)) =>
-        if knownClasses.contains cls then
-          known := known + 1
-        else
-          differ := differ + 1
-          IO.println s!"DIFFER  {line}\n          {why}"
-    | .list [.atom "size", t, .atom n, .list (.atom "reps" :: reps)] =>
-      match (do pure (← treeTy t, ← readReps reps) : Except String (Ty × Reps)) with
-      | .error why =>
-        IO.eprintln s!"cannot read a line of {path}: {why}\n  {line}"
-        return 2
-      | .ok (t, reps) =>
-        sizes := sizes + 1
-        let model := match sizeOfTy reps t with
-          | some k => toString k
-          | none => "none"
-        if model != n then
-          sizesDiffer := sizesDiffer + 1
-          IO.println s!"DIFFER  {line}\n          the model's size is {model}"
-    | _ =>
-      IO.eprintln s!"{path}: a line that is neither a world nor a constraint"
+  let mut prof : Std.HashMap String (Nat × Nat) := {}
+  for (line, cls, task) in tasks do
+    let (r, ns) ← match task.get with
+      | .ok r => pure r
+      | .error e => throw e
+    let (pn, pc) := prof.getD cls (0, 0)
+    prof := prof.insert cls (pn + ns, pc + 1)
+    if profile && ns > 300000000 then
+      IO.eprintln s!"SLOW {ns / 1000000} ms, length {line.length}, {cls}"
+    match r with
+    | .bad why =>
+      IO.eprintln s!"cannot read a line of {path}: {why}\n  {line}"
       return 2
+    | .size none => sizes := sizes + 1
+    | .size (some why) =>
+      sizes := sizes + 1
+      sizesDiffer := sizesDiffer + 1
+      IO.println s!"DIFFER  {line}\n          {why}"
+    | .outside why =>
+      asked := asked + 1
+      outside := outside.modify why (· + 1)
+      if verbose then IO.println s!"outside{why} {line}"
+    | .agree isNone =>
+      asked := asked + 1
+      if isNone then agreeNone := agreeNone + 1 else agree := agree + 1
+      if verbose then IO.println s!"agree   {line}"
+    | .differ why =>
+      asked := asked + 1
+      if knownClasses.contains cls then
+        known := known + 1
+      else
+        differ := differ + 1
+        IO.println s!"DIFFER  {line}\n          {why}"
+  if profile then
+    let total := prof.fold (fun a _ v => a + v.1) 0
+    IO.eprintln s!"{((← IO.monoNanosNow) - start) / 1000000} ms in all, {total / 1000000} ms of work"
+    for (c, (ns, n)) in (prof.toArray.qsort (fun a b => a.2.1 > b.2.1)).toList.take 15 do
+      IO.eprintln s!"{ns / 1000000} ms  {n} lines  {ns / n / 1000} us each  {c}"
   IO.println s!"{sizes} sizes of types, of which {sizesDiffer} differ from the compiler's"
   IO.println s!"{asked} constraints"
   IO.println s!"  {agree} resolve to the instance the compiler chose"
