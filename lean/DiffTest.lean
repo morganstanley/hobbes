@@ -954,6 +954,181 @@ partial def treeTy : Sexp → Except String Ty
     return conTy name as
   | _ => .error "a type that is neither (c ...) nor (v ...)"
 
+/-!
+An instance can need a type that the compiler works out from another. Each
+kind is a function here, on types as they are kept above.
+-/
+
+/-- The name and arguments of a type kept as a constructor tree. -/
+def conParts? : Ty → Option (String × List Ty)
+  | .rowCons name args .rowNil => some (name, argList args)
+  | _ => none
+where
+  argList : Ty → List Ty
+    | .rowCons _ a r => a :: argList r
+    | _ => []
+
+/--
+Put `args` for the variables that the binders around a type bind: the `j`th
+of them for the variable bound `d + j` binders out, where `d` binders have
+been gone under. A variable bound further out than those is that many binders
+nearer afterwards.
+-/
+partial def substBound (d : Nat) (args : List Ty) (t : Ty) : Ty :=
+  match conParts? t with
+  | some (name, as) =>
+    if name.startsWith "bound " then
+      let k := (name.drop 6).toNat!
+      if k < d then t
+      else if k - d < args.length then args[k - d]!
+      else conTy s!"bound {k - args.length}" []
+    else
+      let d' :=
+        if name == "recursive" || name == "exists" then d + 1
+        else if name.startsWith "abstraction " then d + (name.drop 12).toNat!
+        else d
+      conTy name (as.map (substBound d' args))
+  | none => t
+
+/-- What names stand for: each name with a type it is a name for (a name can have several). -/
+abbrev Reps := List (String × Ty)
+
+/-- The type functions that a type stands for, through the names in between (`repType`). -/
+def repFns (reps : Reps) : Nat → Ty → List Ty
+  | 0, _ => []
+  | n + 1, t =>
+    match conParts? t with
+    | some (name, []) =>
+      if name.startsWith "prim " then
+        (reps.filter (·.1 == name.drop 5)).flatMap fun r => repFns reps n r.2
+      else []
+    | some (name, [_]) => if name.startsWith "abstraction " then [t] else []
+    | _ => []
+
+/--
+`Data t r`: `r` is the type that `t` stands for, one step on (`repTypeStep`).
+A name stands for the type it was given, and a type function that a name
+stands for, applied, for its body with the arguments in it.
+-/
+def dataStep (reps : Reps) (t : Ty) : Option Ty :=
+  match conParts? t with
+  | some (name, []) =>
+    if name.startsWith "prim " then (reps.find? (·.1 == name.drop 5)).map (·.2) else none
+  | some ("application", f :: args) =>
+    let fns := (repFns reps 100 f).filter fun g =>
+      (conParts? g).any (·.1 == s!"abstraction {args.length}")
+    match fns.head?.bind conParts? with
+    | some (_, [body]) =>
+      let r := substBound 0 args.reverse body
+      if r == t then none else some r
+    | _ => none
+  | _ => none
+
+/-- `IsoRecur t u`: `u` is the recursive type `t` with itself put for the variable it binds. -/
+def unrollStep (t : Ty) : Option Ty :=
+  match conParts? t with
+  | some ("recursive", [body]) => some (substBound 0 [t] body)
+  | _ => none
+
+/-!
+A record type made of a head and a tail (`{lbl:h*t}=r`, `(h*t)=r`:
+`RecordDeconstructor` in `lang/preds/consrecord.C`). The members of a record
+type, the hidden ones among them, are read back from how it is kept here.
+-/
+
+def hiddenList (hidden : Ty) : List (String × Ty) :=
+  match conParts? hidden with
+  | some ("hidden", hs) => hs.filterMap fun h =>
+    match conParts? h with
+    | some (name, [t]) => some (name.drop 7, t)
+    | _ => none
+  | _ => []
+
+/-- The members of a record or tuple type (a tuple's in sight are all named `.f0` here). -/
+partial def recordMembers (t : Ty) : Option (List (String × Ty)) :=
+  if t == unitTy then some [] else
+  match conParts? t with
+  | some ("record cons", [hidden, label, head, tail]) =>
+    let hs := hiddenList hidden
+    (recordMembers tail).map fun rest =>
+      hs ++ ((conParts? label).map (·.1.drop 7) |>.getD "", head) :: rest.drop (hs.length + 1)
+  | some ("tuple cons", [hidden, head, tail]) =>
+    let hs := hiddenList hidden
+    (recordMembers tail).map fun rest => hs ++ (".f0", head) :: rest.drop (hs.length + 1)
+  | _ => none
+
+def isTupleTy (t : Ty) : Bool := (conParts? t).any (·.1 == "tuple cons")
+
+def headLabel (r : Ty) : Option Ty :=
+  match conParts? r with
+  | some ("record cons", [_, label, _, _]) => some label
+  | some ("tuple cons", _) => some (conTy "string .f0" [])
+  | _ => none
+
+def headType (r : Ty) : Option Ty :=
+  match conParts? r with
+  | some ("record cons", [_, _, head, _]) => some head
+  | some ("tuple cons", [_, head, _]) => some head
+  | _ => none
+
+/-- What is left of a record type after its first member, without the hidden members. -/
+def tailInSight (r : Ty) : Option Ty :=
+  match conParts? r with
+  | some ("record cons", [_, _, _, tail]) =>
+    (recordMembers tail).map fun ms => recordTy false [] (ms.filter fun m => !isHidden m.1)
+  | some ("tuple cons", [_, _, tail]) =>
+    (recordMembers tail).map fun ms => recordTy true [] (ms.filter fun m => !isHidden m.1)
+  | _ => none
+
+/--
+The record type made of a member and what is left (`consMember` in
+`lang/type.C`): the member goes where the last hidden member of its name is,
+if what is left has one, and in front otherwise.
+-/
+def recordMade (tuple : Bool) (label head tail : Ty) : Option Ty := do
+  let labelParts ← conParts? label
+  let name := if tuple then ".f0" else labelParts.1.drop 7
+  let ms ← recordMembers tail
+  let slot := (ms.reverse.findIdx? (·.1 == ".p" ++ name)).map (ms.length - 1 - ·)
+  let ms := match slot with
+    | some k => ms.take k ++ (name, head) :: ms.drop (k + 1)
+    | none => (name, head) :: ms
+  return recordTy tuple [] ms
+
+/--
+Whether a record type is one made of a member and what is left
+(`RecordDeconstructor::satisfied`): its first member in sight is that member,
+and what is left of it has the same members in sight.
+-/
+def recordOk (tuple : Bool) (r label head tail : Ty) : Option Ty := do
+  if isTupleTy r != tuple then none
+  let l ← headLabel r
+  let h ← headType r
+  let left ← tailInSight r
+  let ms ← recordMembers tail
+  if (tuple || l == label) && h == head &&
+      left == recordTy tuple [] (ms.filter fun m => !isHidden m.1) then some unitTy
+  else none
+
+/--
+The functions of types that an instance can ask for, by name, and the
+functions, in the same order. The first two are kinds of constraint.
+-/
+def typeFnNames : List String :=
+  ["Data", "IsoRecur", "record ok", "tuple ok", "head label", "head type", "tail",
+    "record made", "tuple made"]
+
+def typeFns (reps : Reps) : List (List Ty → Option Ty) :=
+  [ fun | [t] => dataStep reps t | _ => none,
+    fun | [t] => unrollStep t | _ => none,
+    fun | [r, l, h, t] => recordOk false r l h t | _ => none,
+    fun | [r, l, h, t] => recordOk true r l h t | _ => none,
+    fun | [r] => headLabel r | _ => none,
+    fun | [r] => headType r | _ => none,
+    fun | [r] => tailInSight r | _ => none,
+    fun | [l, h, t] => recordMade false l h t | _ => none,
+    fun | [l, h, t] => recordMade true l h t | _ => none ]
+
 /-- The one member of an instance here: a number that says which instance it is. -/
 def instMark (code : Nat) : Term := .lit (.long (Int64.ofNat code))
 
@@ -976,6 +1151,7 @@ structure ClassTable where
   world : World
   without : World
   index : Std.HashMap String Nat
+  reps : Reps
 
 def readNeed (index : Std.HashMap String Nat) : Sexp → Except String (Option Constraint)
   | .list (.atom "need" :: .str name :: tys) => do
@@ -998,7 +1174,12 @@ partial def withReqs (reqs : Array (Option (List Constraint))) (depth : Nat) (c 
     return c :: more.flatten
   | _ => none
 
-def readWorld (classes : List Sexp) : Except String ClassTable := do
+def readReps (reps : List Sexp) : Except String Reps :=
+  reps.mapM fun
+    | .list [.str name, t] => do return (name, ← treeTy t)
+    | _ => throw "what a name stands for, not written as (\"name\" TYPE)"
+
+def readWorld (reps : Reps) (classes : List Sexp) : Except String ClassTable := do
   let mut index : Std.HashMap String Nat := {}
   let mut n := 0
   for c in classes do
@@ -1036,8 +1217,8 @@ def readWorld (classes : List Sexp) : Except String ClassTable := do
         match item with
         | .list (.atom "inst" :: tys) =>
           let pats ← tys.mapM treeTy
-          insts := insts.push ⟨cls, 0, pats, [], [], [], [instMark (2 * declared)]⟩
-          covered := covered.push ⟨cls, 0, pats, [], [], [], [instMark (2 * declared)]⟩
+          insts := insts.push ⟨cls, 0, pats, [], [], [], [], [], [instMark (2 * declared)]⟩
+          covered := covered.push ⟨cls, 0, pats, [], [], [], [], [], [instMark (2 * declared)]⟩
           declared := declared + 1
         | .list (.atom "gen" :: .atom vars :: .list tys :: needs) =>
           let mut vars ← toNat vars
@@ -1049,8 +1230,28 @@ def readWorld (classes : List Sexp) : Except String ClassTable := do
           -- other's variables are found from is for the search to see, as are the variables
           -- that only a constraint the instance needs can give
           let mut same : Array (Ty × Ty) := #[]
+          let mut finds : Array (Nat × List Ty × Ty) := #[]
+          let mut guesses : Array (Nat × List Ty × Ty) := #[]
           for need in needs do
-            if let .list [.atom "consrecord", .atom kind, r, l, h, t] := need then
+            if let .list [.atom "consrecord", .atom kind, .atom "made", r, l, h, t] := need then
+              let r ← treeTy r
+              let l ← treeTy l
+              let h ← treeTy h
+              let t ← treeTy t
+              -- a record type made of a head and a tail: it holds of the four as `consOk`
+              -- has it, and whichever of the type and the tail is not known is looked for
+              -- from the other
+              let tuple := kind == "tuple"
+              if tuple then same := same.push (conTy "string .f0" [], l)
+              finds := finds.push (typeFnNames.idxOf (if tuple then "tuple ok" else "record ok"),
+                [r, l, h, t], unitTy)
+              guesses := guesses ++ #[
+                (typeFnNames.idxOf "head label", [r], l),
+                (typeFnNames.idxOf "head type", [r], h),
+                (typeFnNames.idxOf "tail", [r], t),
+                (typeFnNames.idxOf (if tuple then "tuple made" else "record made"), [l, h, t], r)]
+              continue
+            if let .list [.atom "consrecord", .atom kind, .atom "apart", r, l, h, t] := need then
               let r ← treeTy r
               let l ← treeTy l
               let h ← treeTy h
@@ -1063,7 +1264,7 @@ def readWorld (classes : List Sexp) : Except String ClassTable := do
               else
                 same := same.push (r, recordCons hidden l h t)
               continue
-            if let .list [.atom "consvariant", v, l, h, t] := need then
+            if let .list [.atom "consvariant", .atom "apart", v, l, h, t] := need then
               let hidden := Ty.var vars
               vars := vars + 1
               same := same.push
@@ -1072,6 +1273,10 @@ def readWorld (classes : List Sexp) : Except String ClassTable := do
             if let .list [.atom "apart", a, b] := need then
               apart := apart.push (← treeTy a, ← treeTy b)
               continue
+            if let .list [.atom "other", .str kind, a, b] := need then
+              if let some f := (typeFnNames.take 2).idxOf? kind then
+                finds := finds.push (f, [← treeTy a], ← treeTy b)
+                continue
             match ← readNeed index need with
             | some c =>
               match withReqs reqs 50 c with
@@ -1080,13 +1285,13 @@ def readWorld (classes : List Sexp) : Except String ClassTable := do
             | none => if why == 0 then why := 2
           -- (with no variable the search would take it for a declared instance)
           if why == 0 then
-            let i : Inst := ⟨cls, max vars 1, pats, ns.toList, apart.toList, same.toList,
+            let i : Inst := ⟨cls, max vars 1, pats, ns.toList, apart.toList, same.toList, finds.toList, guesses.toList,
               [instMark (2 * gens + 1)]⟩
             insts := insts.push i
             covered := covered.push i
           else
             -- (the class numbered `n` is the one whose search does not end)
-            insts := insts.push ⟨cls, vars + 1, pats, [⟨n, [.var vars]⟩], [], [], [instMark 0]⟩
+            insts := insts.push ⟨cls, vars + 1, pats, [⟨n, [.var vars]⟩], [], [], [], [], [instMark 0]⟩
           gens := gens + 1
         | _ => throw "a class entry that is neither (inst ...) nor (gen ...)"
       cls := cls + 1
@@ -1096,8 +1301,8 @@ def readWorld (classes : List Sexp) : Except String ClassTable := do
   -- would be taken to hold when it came round again.)
   let classes := ((List.range n).map fun k => (⟨[.prim .unit], deps[k]!⟩ : Class)) ++
     [⟨[.prim .unit], [([], 0)]⟩]
-  insts := insts.push ⟨n, 1, [.var 0], [⟨n, [.var 0]⟩], [], [], [instMark 0]⟩
-  return ⟨⟨classes, insts.toList⟩, ⟨classes, covered.toList⟩, index⟩
+  insts := insts.push ⟨n, 1, [.var 0], [⟨n, [.var 0]⟩], [], [], [], [], [instMark 0]⟩
+  return ⟨⟨classes, insts.toList, []⟩, ⟨classes, covered.toList, []⟩, index, reps⟩
 
 def resolveFuel : Nat := 5000
 
@@ -1106,7 +1311,8 @@ Whether the model chooses as the compiler did, or why the model's search does
 not cover the constraint (`.inl`: 1 where the search comes to an instance that
 is outside it, 0 where it does not end by itself).
 -/
-def checkResolution (t : ClassTable) (cls : String) (tys : List Sexp) (answer : Sexp) :
+def checkResolution (t : ClassTable) (reps : Reps) (cls : String) (tys : List Sexp)
+    (answer : Sexp) :
     Except String (Nat ⊕ Option String) := do
   let some k := t.index[cls]? | throw s!"the class {cls} is not in its world"
   let tys ← tys.mapM treeTy
@@ -1116,9 +1322,10 @@ def checkResolution (t : ClassTable) (cls : String) (tys : List Sexp) (answer : 
     | .list [.atom "none"] => pure none
     | .list [.atom "many", .atom _] => pure none
     | _ => throw "an answer that is none of (inst i), (gen k), (none), (many n)"
-  match resolve? t.world resolveFuel [⟨k, tys⟩] with
+  let fns := typeFns (reps ++ t.reps)
+  match resolve? { t.world with fns := fns } resolveFuel [⟨k, tys⟩] with
   | .stuck =>
-    match resolve? t.without resolveFuel [⟨k, tys⟩] with
+    match resolve? { t.without with fns := fns } resolveFuel [⟨k, tys⟩] with
     | .stuck => return .inl 0
     | _ => return .inl 1
   | .no =>
@@ -1155,18 +1362,23 @@ def resolutions (path : String) (knownPath : Option String) (verbose : Bool) (mi
         IO.eprintln s!"cannot read a line of {path}: {why}"
         return 2
     match sexp with
-    | .list (.atom "world" :: .atom id :: classes) =>
-      match readWorld classes with
+    | .list (.atom "world" :: .atom id :: .list (.atom "reps" :: reps) :: classes) =>
+      match (readReps reps).bind fun reps => readWorld reps classes with
       | .ok t => worlds := worlds.insert id t
       | .error why =>
         IO.eprintln s!"cannot read a world of {path}: {why}"
         return 2
-    | .list [.atom "resolve", .atom id, .str cls, .list tys, answer] =>
+    | .list [.atom "resolve", .atom id, .str cls, .list tys, answer, .list (.atom "reps" :: reps)] =>
       asked := asked + 1
       let some t := worlds[id]?
         | IO.eprintln s!"{path}: a constraint in a world that was not written"
           return 2
-      match checkResolution t cls tys answer with
+      let reps ← match readReps reps with
+        | .ok r => pure r
+        | .error why =>
+          IO.eprintln s!"cannot read a line of {path}: {why}"
+          return 2
+      match checkResolution t reps cls tys answer with
       | .error why =>
         IO.eprintln s!"cannot read a line of {path}: {why}\n  {line}"
         return 2

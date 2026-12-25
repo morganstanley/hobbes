@@ -19,6 +19,12 @@ A class can say that some of its parameters decide another, `class Array a b
 nothing else gives, `instance (Array as a, Show a) => Show as`: the instance
 found for `Array as` at the types that are known says what `a` is.
 
+And an instance can need a type that is worked out from others: the type a
+name stands for (`Data t r`), what a recursive type unrolls to (`IsoRecur t
+u`), the size of a type (`SizeOf t n`). Those are functions of types, which
+the world has (`World.fns`), and the instance says which of its types is
+which function of which others (`Inst.finds`).
+
 Here an overloaded name is a term variable. An expression with constraints
 `cs` is a term typed in the context `evCtx W cs`, which has one variable for
 each member of each constraint, at the member's type; `Resolves W cs ds`
@@ -74,12 +80,34 @@ structure Inst where
   the other is known.
   -/
   same : List (Ty × Ty)
+  /--
+  types that are functions of others: `(f, args, t)` says that `t` is what the
+  function numbered `f` of the world gives for `args`
+  -/
+  finds : List (Nat × List Ty × Ty)
+  /--
+  where the search can look for a type: `(f, args, t)` says to try what the
+  function numbered `f` gives for `args` for the variables of `t` that nothing
+  has given yet. These say nothing about what a resolution is. (A record type
+  made of a head and a tail is the same as one given only up to the members
+  that are hidden, so which of the two the other is found from depends on
+  which is known.)
+  -/
+  guesses : List (Nat × List Ty × Ty)
   members : List Term
 
 /-- The classes and instances that are in scope. -/
 structure World where
   classes : List Class
   insts : List Inst
+  /-- the functions of types that instances can ask for (none where there is no such type) -/
+  fns : List (List Ty → Option Ty)
+
+/-- What the function numbered `f` gives for some types. -/
+def World.fn (W : World) (f : Nat) (args : List Ty) : Option Ty :=
+  match nth? W.fns f with
+  | some g => g args
+  | none => none
 
 /-- The substitution that sends type variable `i` to the `i`th of `tys`. -/
 def params (tys : List Ty) (n : Nat) : Ty := (nth? tys n).getD (.prim .unit)
@@ -169,8 +197,8 @@ def knotMembers (ms : List Term) : List Term :=
 Resolving a list of constraints, given some that are taken to hold (`A`).
 Each is matched by an instance at some types `σ` for the instance's
 variables, at which the types the instance wants apart differ and the ones it
-wants the same are; the constraints the instance needs are resolved at those
-types; and the instance's members, with the names they use replaced by what
+wants the same are, and the ones it has as functions of others are those;
+the constraints the instance needs are resolved at those types; and the instance's members, with the names they use replaced by what
 those resolved to, are the definitions of the constraint's names (`cons`).
 What the instance needs may be resolved taking the constraint itself to hold,
 and then the members are tied together (`recur`). A constraint that is taken
@@ -183,6 +211,7 @@ inductive Resolves (W : World) : List Constraint → List Constraint → List Te
       i ∈ W.insts →
       (∀ p, p ∈ i.apart → p.1.subst σ ≠ p.2.subst σ) →
       (∀ p, p ∈ i.same → p.1.subst σ = p.2.subst σ) →
+      (∀ p, p ∈ i.finds → W.fn p.1 (p.2.1.map (·.subst σ)) = some (p.2.2.subst σ)) →
       Resolves W A (i.needs.map (·.subst σ)) ns →
       Resolves W A cs ds →
       Resolves W A (⟨i.cls, i.pats.map (·.subst σ)⟩ :: cs)
@@ -192,6 +221,7 @@ inductive Resolves (W : World) : List Constraint → List Constraint → List Te
       i ∈ W.insts →
       (∀ p, p ∈ i.apart → p.1.subst σ ≠ p.2.subst σ) →
       (∀ p, p ∈ i.same → p.1.subst σ = p.2.subst σ) →
+      (∀ p, p ∈ i.finds → W.fn p.1 (p.2.1.map (·.subst σ)) = some (p.2.2.subst σ)) →
       Resolves W (⟨i.cls, i.pats.map (·.subst σ)⟩ :: A) (i.needs.map (·.subst σ)) ns →
       Resolves W A cs ds →
       Resolves W A (⟨i.cls, i.pats.map (·.subst σ)⟩ :: cs)
@@ -406,13 +436,13 @@ theorem Resolves.typed {W : World} (hW : W.Ok) {A cs : List Constraint} {ds : Li
     (h : Resolves W A cs ds) : AllTypedIn (W.evCtx A) ds (W.evCtx cs) := by
   induction h with
   | nil => exact .nil
-  | @cons A i σ ns cs ds hi _ _ _ _ ihn ihc =>
+  | @cons A i σ ns cs ds hi _ _ _ _ _ ihn ihc =>
     have hn : AllTypedIn (W.evCtx A) ns (substCtx σ (W.evCtx i.needs)) := by
       rw [W.evCtx_subst σ i.needs]; exact ihn
     have hm := (hW i hi).close σ hn
     rw [W.memberTys_subst ⟨i.cls, i.pats⟩ σ] at hm
     exact hm.append ihc
-  | @recur A i σ ns cs ds hi _ _ _ _ ihn ihc =>
+  | @recur A i σ ns cs ds hi _ _ _ _ _ ihn ihc =>
     have hn : AllTypedIn (W.memberTys ⟨i.cls, i.pats.map (·.subst σ)⟩ ++ W.evCtx A) ns
         (substCtx σ (W.evCtx i.needs)) := by
       rw [W.evCtx_subst σ i.needs]; exact ihn
@@ -509,14 +539,47 @@ def sameStep? : List (Ty × Ty) → List (Option Ty) → Option (List (Option Ty
     | none, some b' => (a.match? b' bs).bind (sameStep? ps)
     | none, none => sameStep? ps bs
 
+/-- The types of a list at what is bound so far, if that is enough to know them all. -/
+def allKnown? (ts : List Ty) (bs : List (Option Ty)) : Option (List Ty) :=
+  ts.mapM (·.known? bs)
+
 /--
-Go through them until nothing more is bound, `n` times at most, so that what
-one pair binds reaches the others.
+Go through the types that are functions of others, binding the variables of
+each whose arguments are known by matching it against what the function
+gives. There is no binding at all where the function gives nothing.
 -/
-def sameSteps? (same : List (Ty × Ty)) : Nat → List (Option Ty) → Option (List (Option Ty))
+def findStep? (fn : Nat → List Ty → Option Ty) :
+    List (Nat × List Ty × Ty) → List (Option Ty) → Option (List (Option Ty))
+  | [], bs => some bs
+  | (f, args, t) :: ps, bs =>
+    match allKnown? args bs with
+    | some args' => ((fn f args').bind fun t' => t.match? t' bs).bind (findStep? fn ps)
+    | none => findStep? fn ps bs
+
+/--
+Go through the places to look for a type, binding the variables of each type
+that is not known yet, and whose arguments are, from what the function gives.
+-/
+def guessStep (fn : Nat → List Ty → Option Ty) :
+    List (Nat × List Ty × Ty) → List (Option Ty) → List (Option Ty)
+  | [], bs => bs
+  | (f, args, t) :: ps, bs =>
+    match t.known? bs, allKnown? args bs with
+    | none, some args' =>
+      guessStep fn ps (((fn f args').bind fun t' => t.match? t' bs).getD bs)
+    | _, _ => guessStep fn ps bs
+
+/--
+Go through all three until nothing more is bound, `n` times at most, so that
+what one binds reaches the others.
+-/
+def sameSteps? (fn : Nat → List Ty → Option Ty) (i : Inst) :
+    Nat → List (Option Ty) → Option (List (Option Ty))
   | 0, bs => some bs
-  | n + 1, bs => (sameStep? same bs).bind fun bs' =>
-    if bs' = bs then some bs else sameSteps? same n bs'
+  | n + 1, bs =>
+    ((sameStep? i.same bs).bind (findStep? fn i.finds)).bind fun bs' =>
+      let bs' := guessStep fn i.guesses bs'
+      if bs' = bs then some bs else sameSteps? fn i n bs'
 
 /-- What a search found: an answer, that there is none, or neither before its fuel ran out. -/
 inductive Found (α : Type) where
@@ -535,14 +598,14 @@ theorem Resolves.single {W : World} {A : List Constraint} {c : Constraint} {d : 
     (h : Resolves W A [c] d) {cs : List Constraint} {ds : List Term} (hcs : Resolves W A cs ds) :
     Resolves W A (c :: cs) (d ++ ds) := by
   cases h with
-  | cons hi hap hsame hn hrest =>
+  | cons hi hap hsame hfinds hn hrest =>
     cases hrest
     rw [List.append_nil]
-    exact .cons hi hap hsame hn hcs
-  | recur hi hap hsame hn hrest =>
+    exact .cons hi hap hsame hfinds hn hcs
+  | recur hi hap hsame hfinds hn hrest =>
     cases hrest
     rw [List.append_nil]
-    exact .recur hi hap hsame hn hcs
+    exact .recur hi hap hsame hfinds hn hcs
   | assumed ho hrest =>
     cases hrest
     rw [List.append_nil]
@@ -616,13 +679,13 @@ def solve {W : World} {A : List Constraint} (i : Inst) (ask : Nat → List (Opti
       Found (List (Option (Answer W A)) × List (Option Ty))
   | 0, got, bs => .ok (got, bs)
   | rounds + 1, got, bs =>
-    match sameSteps? i.same (i.same.length + 1) bs with
+    match sameSteps? W.fn i (i.same.length + i.finds.length + i.guesses.length + 1) bs with
     | none => .no
     | some bs1 =>
       match needsStep W.deps ask i.needs got bs1 with
       | .ok (got', bs') =>
         if got'.all (·.isSome) then
-          (match sameSteps? i.same (i.same.length + 1) bs' with
+          (match sameSteps? W.fn i (i.same.length + i.finds.length + i.guesses.length + 1) bs' with
             | some bs'' => .ok (got', bs'')
             | none => .no)
         else if (got'.filter (·.isSome)).length = (got.filter (·.isSome)).length ∧ bs' = bs then
@@ -641,14 +704,15 @@ structure Solved (W : World) (A : List Constraint) (i : Inst) where
   ns : List Term
   apart : ∀ p, p ∈ i.apart → p.1.subst σ ≠ p.2.subst σ
   same : ∀ p, p ∈ i.same → p.1.subst σ = p.2.subst σ
+  finds : ∀ p, p ∈ i.finds → W.fn p.1 (p.2.1.map (·.subst σ)) = some (p.2.2.subst σ)
   needs : Resolves W A (i.needs.map (·.subst σ)) ns
 
 /--
 Find the types of an instance's variables, given those of a constraint's
 types that are known and how to ask for the constraints the instance needs.
 The types found are used only if, at them, the answers are for the
-constraints the instance needs, the types it wants apart differ and the ones
-it wants the same are; and, as the compiler has it, only if they leave no
+constraints the instance needs, the types it wants apart differ, the ones
+it wants the same are and the ones that are functions of others are those; and, as the compiler has it, only if they leave no
 variable in the instance's pattern or in the types it wants apart.
 -/
 def Inst.solve? {W : World} {A : List Constraint} (i : Inst) (q : List (Option Ty))
@@ -662,10 +726,11 @@ def Inst.solve? {W : World} {A : List Constraint} (i : Inst) (q : List (Option T
       let as := got.filterMap id
       if h : as.map (·.c) = i.needs.map (·.subst σ) ∧
           (∀ p, p ∈ i.apart → p.1.subst σ ≠ p.2.subst σ) ∧
-          (∀ p, p ∈ i.same → p.1.subst σ = p.2.subst σ) then
+          (∀ p, p ∈ i.same → p.1.subst σ = p.2.subst σ) ∧
+          (∀ p, p ∈ i.finds → W.fn p.1 (p.2.1.map (·.subst σ)) = some (p.2.2.subst σ)) then
         if i.pats.all (fun p => (p.known? bs).isSome) &&
             i.apart.all (fun p => (p.1.known? bs).isSome && (p.2.known? bs).isSome) then
-          .ok ⟨σ, Answer.terms as, h.2.1, h.2.2, h.1 ▸ Answer.all as⟩
+          .ok ⟨σ, Answer.terms as, h.2.1, h.2.2.1, h.2.2.2, h.1 ▸ Answer.all as⟩
         else .no
       else .no
     | .no => .no
@@ -678,7 +743,7 @@ def Inst.use? {W : World} {A : List Constraint} (i : Inst) (hi : i ∈ W.insts)
   match i.solve? q ask with
   | .ok s =>
     .ok ⟨⟨i.cls, i.pats.map (·.subst s.σ)⟩, i.members.map (·.subst (envOf s.ns)), by
-      have hr := Resolves.cons hi s.apart s.same s.needs .nil
+      have hr := Resolves.cons hi s.apart s.same s.finds s.needs .nil
       rw [List.append_nil] at hr
       exact hr⟩
   | .no => .no
@@ -692,11 +757,11 @@ def Inst.useRec? {W : World} {A : List Constraint} (i : Inst) (hi : i ∈ W.inst
     (c : Constraint) (ask : Nat → List (Option Ty) → Found (Answer W (c :: A))) :
     Found (Answer W A) :=
   match i.solve? (c.tys.map some) ask with
-  | .ok ⟨σ, ns, hap, hsame, hneeds⟩ =>
+  | .ok ⟨σ, ns, hap, hsame, hfinds, hneeds⟩ =>
     if h : c = ⟨i.cls, i.pats.map (·.subst σ)⟩ then
       .ok ⟨c, knotMembers (i.members.map (·.subst (envOf ns))), by
         subst h
-        have hr := Resolves.recur hi hap hsame hneeds .nil
+        have hr := Resolves.recur hi hap hsame hfinds hneeds .nil
         rw [List.append_nil] at hr
         exact hr⟩
     else .no
