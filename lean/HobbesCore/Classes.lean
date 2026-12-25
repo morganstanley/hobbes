@@ -36,6 +36,38 @@ import HobbesCore.Soundness
 
 namespace HobbesCore
 
+/--
+Whether two types are the same, answered at once when they are one object in
+memory. A search compares a type with one made by putting what a variable is
+bound to into a pattern, and what is bound is a part of the type it was
+matched against: the two are then mostly the same objects, and comparing them
+part by part takes time that grows with the square of the number of members
+of a record type. What is decided is the same either way (`withPtrEqDecEq`
+gives a `Decidable (a = b)`, with the proof).
+-/
+def Ty.decEqFast (a b : Ty) : Decidable (a = b) :=
+  withPtrEqDecEq a b fun _ =>
+    match a, b with
+    | .rowCons l t r, .rowCons l' t' r' =>
+      if hl : l = l' then
+        match Ty.decEqFast t t' with
+        | isTrue ht =>
+          match Ty.decEqFast r r' with
+          | isTrue hr => isTrue (by rw [hl, ht, hr])
+          | isFalse hr => isFalse (fun h => hr (by cases h; rfl))
+        | isFalse ht => isFalse (fun h => ht (by cases h; rfl))
+      else isFalse (fun h => hl (by cases h; rfl))
+    | .fn t r, .fn t' r' =>
+      match Ty.decEqFast t t' with
+      | isTrue ht =>
+        match Ty.decEqFast r r' with
+        | isTrue hr => isTrue (by rw [ht, hr])
+        | isFalse hr => isFalse (fun h => hr (by cases h; rfl))
+      | isFalse ht => isFalse (fun h => ht (by cases h; rfl))
+    | a, b => instDecidableEqTy a b
+
+instance (priority := high) : DecidableEq Ty := Ty.decEqFast
+
 /-- A constraint: the class numbered `cls`, at the types `tys`. -/
 structure Constraint where
   cls : Nat
