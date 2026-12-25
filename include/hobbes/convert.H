@@ -47,6 +47,9 @@ template <typename T>
         const ty::Prim* pt = reinterpret_cast<const ty::Prim*>(t.get()); \
         if (t->tid != PRIV_HPPF_TYCTOR_PRIM) { \
           throw std::runtime_error("Can't convert non-primitive type " + ty::show(t) + " to " + hobbes::string::demangle<To>()); \
+        } else if (pt->rep) { \
+          /* the layout functions size such a primitive by its representation, not by its name */ \
+          throw std::runtime_error("Can't convert from primitive type '" + pt->n + "' with a representation (" + ty::show(t) + ") to " + hobbes::string::demangle<To>()); \
         } else if (pt->n == ToName) {  \
           return [](const void* from, To* to) { *to = *reinterpret_cast<const To*>(from); }; /* identity */ \
         } else { \
@@ -67,6 +70,9 @@ template <typename T>
         const ty::Prim* pt = reinterpret_cast<const ty::Prim*>(t.get()); \
         if (t->tid != PRIV_HPPF_TYCTOR_PRIM) { \
           throw std::runtime_error("Can't convert non-primitive type " + ty::show(t) + " to " + hobbes::string::demangle<To>()); \
+        } else if (pt->rep) { \
+          /* the layout functions size such a primitive by its representation, not by its name */ \
+          throw std::runtime_error("Can't convert from primitive type '" + pt->n + "' with a representation (" + ty::show(t) + ") to " + hobbes::string::demangle<To>()); \
         } else if (pt->n == ToName) {  \
           return [](const void* from, To* to) { *to = *reinterpret_cast<const To*>(from); }; /* identity */ \
         PRIV_HPPF_MAP(PRIV_HCONV_PCONV_FROM, From) \
@@ -150,6 +156,123 @@ template <typename T>
     };
   };
 
+// the most bytes that a value of the described type can take up in any layout that a stated offset may come from
+//   this is 'ty::sizeOf' (see its cases in reflect.H) except that unit takes a byte, as an empty C++ type does:
+//   the C++ tuple layout (offsetInfo in reflect.H) gives unit 1 byte where 'ty::sizeOf' gives it 0,
+//   and offsets taken from that layout are stated in descriptions (storage.H makes them for tuples)
+inline size_t maxSizeOf(const ty::desc& t) {
+  ty::reflectDecodeGuard guard;
+
+  switch (t->tid) {
+  case PRIV_HPPF_TYCTOR_PRIM: {
+      const auto* pt = reinterpret_cast<const ty::Prim*>(t.get());
+      if (pt->rep) {
+        return maxSizeOf(pt->rep);
+      } else if (pt->n == "unit") {
+        return 1;
+      }
+      break;
+    }
+
+  case PRIV_HPPF_TYCTOR_FIXEDARR: {
+      const auto* pfa = reinterpret_cast<const ty::FArr*>(t.get());
+      if (pfa->len->tid == PRIV_HPPF_TYCTOR_SIZE) {
+        size_t elemSize = maxSizeOf(pfa->t);
+        size_t len      = reinterpret_cast<const ty::Nat*>(pfa->len.get())->x;
+        if (len != 0 && elemSize > static_cast<size_t>(-1) / len) {
+          throw std::runtime_error("Can't determine size of fixed array: " + ty::show(t));
+        }
+        return elemSize * len;
+      }
+      break;
+    }
+
+  case PRIV_HPPF_TYCTOR_VARIANT: {
+      const auto* pv = reinterpret_cast<const ty::Variant*>(t.get());
+      size_t maxSize  = 4; // the variant tag is an int
+      size_t maxAlign = 4;
+      for (const auto& ctor : pv->ctors) {
+        maxSize  = std::max<size_t>(maxSize,  maxSizeOf(ctor.at<2>()));
+        maxAlign = std::max<size_t>(maxAlign, ty::alignOf(ctor.at<2>()));
+      }
+      return pv->ctors.empty() ? 4 : alignTo(alignTo(4, maxAlign) + maxSize, maxAlign);
+    }
+
+  case PRIV_HPPF_TYCTOR_STRUCT: {
+      const auto* ps = reinterpret_cast<const ty::Struct*>(t.get());
+      size_t maxAlign = 1;
+      size_t offset   = 0;
+      for (const auto& field : ps->fields) {
+        size_t align = ty::alignOf(field.at<2>());
+        maxAlign = std::max<size_t>(maxAlign, align);
+        offset   = alignTo(offset, align) + maxSizeOf(field.at<2>());
+      }
+      return std::max<size_t>(1, alignTo(offset, maxAlign));
+    }
+
+  default:
+    break;
+  }
+
+  // everything else is as big as 'ty::sizeOf' says (which takes over this node)
+  guard.release();
+  return ty::sizeOf(t);
+}
+
+// decide where a field of a described source struct is read from
+//   * an offset of -1 means that the description does not state one (as in the descriptions that net.H makes),
+//     so the field is where the standard layout puts it (the one that 'ty::sizeOf' assumes for the whole struct)
+//   * any other negative offset is refused
+//   * a stated offset is refused if the field would not lie within the largest struct that the description
+//     could stand for ('maxSizeOf', so that no offset that a C++ struct or tuple of these fields has is refused)
+//
+// What is checked is the description against itself. A converter is given a pointer and no length, so nothing
+// here knows how many bytes the source really has. And if the struct can't be sized, because some field of it
+// has no size as described, a stated offset is used as it is. A caller that converts from a description it does
+// not trust must also check that the described size is no more than the bytes it holds.
+inline size_t srcFieldOffset(const ty::Struct* srcTy, const ty::Struct::Field& srcField) {
+  const std::string& fname  = srcField.at<0>();
+  int                stated = srcField.at<1>();
+
+  if (stated == -1) {
+    size_t offset = 0;
+    for (const auto& field : srcTy->fields) {
+      if (&field == &srcField) {
+        break;
+      }
+      offset = alignTo(offset, ty::alignOf(field.at<2>())) + ty::sizeOf(field.at<2>());
+    }
+    return alignTo(offset, ty::alignOf(srcField.at<2>()));
+  } else if (stated < 0) {
+    throw std::runtime_error("The field '" + fname + "' has an invalid offset (" + hobbes::string::from(stated) + ")");
+  } else {
+    size_t structSize = 0;
+    size_t fieldSize  = 0;
+    try {
+      // (the struct case of 'maxSizeOf', which wants a desc where there is just the struct here)
+      size_t maxAlign = 1;
+      for (const auto& field : srcTy->fields) {
+        size_t align = ty::alignOf(field.at<2>());
+        maxAlign   = std::max<size_t>(maxAlign, align);
+        structSize = alignTo(structSize, align) + maxSizeOf(field.at<2>());
+      }
+      structSize = alignTo(structSize, maxAlign);
+      fieldSize  = maxSizeOf(srcField.at<2>());
+    } catch (std::exception&) {
+      return static_cast<size_t>(stated); // the struct can't be sized, so there is nothing to check the offset against
+    }
+
+    auto offset = static_cast<size_t>(stated);
+    if (fieldSize > structSize || offset > structSize - fieldSize) {
+      throw std::runtime_error(
+        "The field '" + fname + "' at offset " + hobbes::string::from(stated) + " with size " + hobbes::string::from(fieldSize) +
+        " is not within its struct of size " + hobbes::string::from(structSize)
+      );
+    }
+    return offset;
+  }
+}
+
 // a whole-struct conversion function is a tuple of 'StructConvField' at each field of the destination structure
 // to produce this function, we need to consider each field of the destination structure,
 // find its source in the source structure, and produce the conversion function at each field
@@ -172,7 +295,7 @@ template <typename DstStructT, typename StructConvF, size_t i, size_t n, typenam
       const ty::Struct::Field& srcField = namedField(srcTy, DstStructT::template _hmeta_field_name<i>());
 
       auto& convF     = convFs->template at<i>();
-      convF.srcOffset = srcField.template at<1>();
+      convF.srcOffset = srcFieldOffset(srcTy, srcField);
       convF.dstOffset = offsetAt<i, typename DstStructT::as_tuple_type::offs>::value;
       convF.convert   = into<typename nth<i, Ts...>::type>::from(srcField.at<2>());
 
@@ -259,6 +382,10 @@ template <typename T>
 
     void apply(const void* src, T* dst) const {
       auto c = this->ctors.find(*reinterpret_cast<const uint32_t*>(src));
+      if (c == this->ctors.end()) {
+        // the source value has a constructor that the destination doesn't (or a tag that is no constructor at all)
+        throw std::runtime_error("Can't convert variant value with constructor tag " + hobbes::string::from(*reinterpret_cast<const uint32_t*>(src)));
+      }
       c->second(reinterpret_cast<const uint8_t*>(src) + this->srcPayloadOffset, dst);
     }
   };
@@ -324,6 +451,17 @@ template <typename T>
 
         // prepare the conversion map out of the source into the dest
         VariantConvF<VT> vcf;
+
+        // the payload is placed by the alignment of every constructor of the source, also those that the destination lacks
+        // (one whose alignment can't be determined is left out, it could not be converted either)
+        for (const auto& ctor : pv->ctors) {
+          try {
+            vcf.maxAlign = std::max<size_t>(vcf.maxAlign, ty::alignOf(ctor.template at<2>()));
+          } catch (std::exception&) {
+          }
+        }
+        vcf.srcPayloadOffset = alignTo(4, vcf.maxAlign);
+
         MakeVariantConvF<T, VT, VariantConvF<VT>, 0, VT::count>::init(pv, &vcf);
 
         // finally, if we could construct this conversion map, then we can produce a convert function that applies it
