@@ -4,6 +4,7 @@
 #include <hobbes/net.H>
 #include <hobbes/util/str.H>
 
+#include <memory>
 #include <sstream>
 #include <stdexcept>
 
@@ -499,14 +500,23 @@ int listenHTTPD(const std::string& host, int port, const HTTPListener& l) {
   // (before it listens) when the host has no loopback address.
   int s = allocateHTTPServer(port, host, l.auth == nullptr);
 
-  auto* listener = new HTTPListener(l);
+  const HTTPListener* listener = new HTTPListener(l);
+
+  // An accept() that fails for want of something (descriptors, say) leaves
+  // the connection waiting and the socket readable, and the event loop would
+  // call this handler again at once, for as long as that lasted. The socket
+  // is left for 100ms after such a failure instead (see AcceptPause), which is
+  // said once on standard error for as long as the error stays the same.
+  const auto pause = std::make_shared<AcceptPause>(s, reportAcceptPauseToStderr("the HTTP listener on descriptor " + str::from(s)));
 
   registerEventHandler(
     s,
-    [](int s, void* d) {
-      int c = accept(s, nullptr, nullptr);
-      if (c != -1) {
-        auto* listener = reinterpret_cast<const HTTPListener*>(d);
+    [listener, pause](int s) {
+      int c = acceptConnection(s);
+      if (c == -1) {
+        pause->failed(errno);
+      } else {
+        pause->accepted();
 
         // best effort: if this cannot be set the connection still works, and
         // a handler's blocking sends are unbounded as they were
@@ -518,8 +528,7 @@ int listenHTTPD(const std::string& host, int port, const HTTPListener& l) {
         fcntl(c, F_SETFL, fcntl(c, F_GETFL) | O_NONBLOCK);
         registerEventHandler(c, &evaluatePartialHTTPRequest, reinterpret_cast<void*>(new PartialHTTPRequestState(c, listener)));
       }
-    },
-    listener
+    }
   );
 
   return s;

@@ -2592,13 +2592,15 @@ TEST(Hog, GroupHostHoldsOffAfterAnAcceptThatFails) {
   // again on every pass for as long as that lasted, and each call printed
   // "new connection" for a connection that there wasn't.
   //
-  // (accept() is made to fail here, rather than by using up descriptors. This
-  // is the last test of the group, as it leaves a timer on this thread that
-  // repeats every 100ms. On Linux a step of the event loop waits for the next
-  // timer and not for what it was asked to, so the tests that poll with one
-  // would take longer after this; when the whole suite is run in one process
-  // that goes for the groups after Hog as well, since the timer stays for as
-  // long as the main thread does)
+  // (accept() is made to fail here, rather than by using up descriptors. The
+  // timer that has sockets watched again runs once for each time that they
+  // are left, see hobbes::AcceptPause, and not for the life of the thread. A
+  // test that returned with a socket just left, or just closed while it was
+  // left, would leave one such timer due on this thread, and whichever test
+  // stepped this thread's loop next would run it: on Linux that step may wait
+  // up to 100ms for it, and on macOS it returns as if for an event. This one
+  // ends with a connection accepted after the last time a socket was left,
+  // which is after that timer ran, so it leaves none)
   int    failWith = EMFILE; // what accept() fails with, if not 0
   bool   failOnce = false;
   size_t failed   = 0;      // how many times it failed

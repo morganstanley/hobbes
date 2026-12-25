@@ -15,6 +15,7 @@
 #include <future>
 #include <iostream>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -24,6 +25,8 @@
 #include <cstdlib>
 #include <cstdio>
 #include <fstream>
+#include <functional>
+#include <sstream>
 
 #include <fcntl.h>
 #include <ftw.h>
@@ -1366,4 +1369,363 @@ TEST(HTTP, DefaultPageLeavesNothingInTheTypeMemo) {
   EXPECT_TRUE(memoOnly.expired());
 
   in.restore();
+}
+
+namespace {
+
+// accept() as the listeners of the tests below call it (see
+// setAcceptConnection): it fails with 'acceptFailsWith', while that is not 0,
+// on the sockets 'acceptFailsOn', and is accept() for every other listener of
+// the process
+std::atomic<int>    acceptFailsOn[2];
+std::atomic<int>    acceptFailsWith{0};
+std::atomic<size_t> acceptsFailed[2];
+
+int acceptThatFails(int s) {
+  const int err = acceptFailsWith.load();
+  if (err != 0) {
+    for (size_t i = 0; i < 2; ++i) {
+      if (s == acceptFailsOn[i].load()) {
+        ++acceptsFailed[i];
+        errno = err;
+        return -1;
+      }
+    }
+  }
+  return ::accept(s, nullptr, nullptr);
+}
+
+// what the library's listeners have said about accepting (it is given to
+// this, and not written to standard error: see setAcceptPauseLine)
+std::mutex  acceptPauseLinesMutex;
+std::string acceptPauseLines;
+
+void noteAcceptPauseLine(const std::string& line) {
+  std::lock_guard<std::mutex> lock(acceptPauseLinesMutex);
+  acceptPauseLines += line + "\n";
+}
+
+size_t acceptPauseLinesWith(const std::string& what) {
+  std::lock_guard<std::mutex> lock(acceptPauseLinesMutex);
+  size_t n = 0;
+  for (size_t i = acceptPauseLines.find(what); i != std::string::npos; i = acceptPauseLines.find(what, i + 1)) { ++n; }
+  return n;
+}
+
+// for as long as this lives, accepting fails as said above and what is said
+// about it is kept
+struct FailingAccepts {
+  FailingAccepts() {
+    acceptFailsWith = 0;
+    for (size_t i = 0; i < 2; ++i) {
+      acceptFailsOn[i] = -1;
+      acceptsFailed[i] = 0;
+    }
+    {
+      std::lock_guard<std::mutex> lock(acceptPauseLinesMutex);
+      acceptPauseLines.clear();
+    }
+    this->accept = setAcceptConnection(&acceptThatFails);
+    this->line   = setAcceptPauseLine(&noteAcceptPauseLine);
+  }
+  ~FailingAccepts() {
+    acceptFailsWith = 0;
+    for (size_t i = 0; i < 2; ++i) {
+      acceptFailsOn[i] = -1;
+    }
+    setAcceptPauseLine(this->line);
+    setAcceptConnection(this->accept);
+  }
+  FailingAccepts(const FailingAccepts&) = delete;
+  FailingAccepts& operator=(const FailingAccepts&) = delete;
+
+  AcceptConnectionFn accept;
+  AcceptPauseLineFn  line;
+};
+
+// the errors of accept() that say nothing about the next connection: it is
+// just tried again
+std::vector<int> acceptErrorsOfOneConnection() {
+  std::vector<int> errs = {EINTR, EAGAIN, ECONNABORTED, ENETDOWN, EPROTO, ENOPROTOOPT, EHOSTDOWN, EHOSTUNREACH, EOPNOTSUPP, ENETUNREACH};
+#ifdef ENONET
+  errs.push_back(ENONET);
+#endif
+  return errs;
+}
+
+// one pass of this thread's event loop, with or without anything for it to do
+void passEventLoop(int waitMS) {
+  bool passed = false;
+  stepEventLoop(waitMS, [&]() { const bool stop = passed; passed = true; return stop; });
+}
+
+// passes until 'done' says so, and whether it did before long
+bool passEventLoopUntil(const std::function<bool()>& done) {
+  const auto giveUp = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+  while (!done()) {
+    if (std::chrono::steady_clock::now() > giveUp) { return false; }
+    passEventLoop(10);
+  }
+  return true;
+}
+
+// Run 'f' on a thread of its own and fail the test with what it found wrong.
+// An event loop and its timers belong to a thread, so nothing of a listener
+// that 'f' makes is left on the loop that the other tests use.
+void onAnEventLoopOfItsOwn(const std::function<void(std::vector<std::string>&)>& f) {
+  std::vector<std::string> wrong;
+  std::thread t([&]() {
+    try {
+      f(wrong);
+    } catch (std::exception& ex) {
+      wrong.push_back(std::string("exception: ") + ex.what());
+    }
+  });
+  t.join();
+
+  std::string all;
+  for (const auto& w : wrong) {
+    all += (all.empty() ? "" : "; ") + w;
+  }
+  if (!all.empty()) {
+    throw std::runtime_error("not so: " + all);
+  }
+}
+#define LISTENER_CHECK(p) \
+  if (!(p)) { wrong.push_back(#p " (line " + std::to_string(__LINE__) + ")"); }
+
+// a client that has sent a whole request, for as long as this lives
+class TestPeer {
+public:
+  explicit TestPeer(int listener) : fd(connectHTTPClient(listener)) {
+    const std::string request = "GET / HTTP/1.0\r\n\r\n";
+    if (send(this->fd, request.data(), request.size(), 0) != static_cast<ssize_t>(request.size())) {
+      close(this->fd);
+      throw std::runtime_error("Unable to send an HTTP request");
+    }
+  }
+  ~TestPeer() { close(this->fd); }
+  TestPeer(const TestPeer&) = delete;
+  TestPeer& operator=(const TestPeer&) = delete;
+
+  // has the server closed its end (as it does when a request has been served)
+  bool closedByServer() const {
+    char b[64];
+    ssize_t n = 0;
+    do {
+      n = recv(this->fd, b, sizeof(b), MSG_DONTWAIT);
+    } while (n > 0);
+    return n == 0;
+  }
+private:
+  int fd;
+};
+
+// has the server let go of a connection that it served: nothing of it is
+// left on the event loop then, nor its descriptor open
+bool letGo(const TestPeer& p) {
+  return p.closedByServer();
+}
+
+} // namespace
+
+TEST(HTTP, ListenerHoldsOffAfterAnAcceptThatFails) {
+  // A connection that accept() can't take (the process is out of descriptors,
+  // say) stays waiting, and its socket readable. The event loop called the
+  // listener's handler again on every pass for as long as that lasted, and
+  // nothing said why a core was busy.
+  //
+  // (accept() is made to fail here, rather than by using up descriptors)
+  onAnEventLoopOfItsOwn([](std::vector<std::string>& wrong) {
+    FailingAccepts failing;
+    auto failed = []() { return acceptsFailed[0].load(); };
+    auto count  = &acceptPauseLinesWith;
+    auto until  = &passEventLoopUntil;
+
+    // How often a socket has been watched again. A failed accept() has the
+    // handler not called until then, so however long a pass of the loop
+    // takes there is at most one more failure than this, and a socket is
+    // watched again only after a failure.
+    const size_t watchedBefore = acceptPausesEnded();
+    auto watchedAgain = [&]() { return acceptPausesEnded() - watchedBefore; };
+
+    const std::string failure = "failed to accept a connection on the HTTP listener on descriptor ";
+    const std::string again   = "accepting connections on the HTTP listener on descriptor ";
+
+    // (a request that was served is one that the handler was given)
+    int requests = 0;
+    auto served = [&]() { return static_cast<size_t>(requests); };
+
+    {
+      RegisteredHTTPListener l(installHTTPD(0, &countRequest, &requests));
+      acceptFailsOn[0] = l.get();
+      acceptFailsWith  = EMFILE;
+      TestPeer a(l.get());
+      LISTENER_CHECK(until([&]() { return failed() >= 1; }));
+
+      // the connection is still waiting, and the loop goes round: a pass
+      // used to be a call (this many passes, so that it ends either way)
+      for (size_t i = 0; i < 20; ++i) {
+        passEventLoop(0);
+      }
+      LISTENER_CHECK(failed() <= 1 + watchedAgain());
+      LISTENER_CHECK(watchedAgain() <= failed());
+      LISTENER_CHECK(served() == 0);
+
+      // the socket is watched again, and the connection is tried again, a
+      // few times: the handler is called only if it is, and that it failed
+      // is said once
+      LISTENER_CHECK(until([&]() { return failed() >= 4; }));
+      LISTENER_CHECK(watchedAgain() >= 3);
+      LISTENER_CHECK(failed() <= 1 + watchedAgain());
+      LISTENER_CHECK(count(failure + std::to_string(l.get()) + ": " + strerror(EMFILE)) == 1);
+      LISTENER_CHECK(count(failure) == 1);
+
+      // (and once more if it fails for another reason)
+      {
+        const size_t failedBefore = failed();
+        acceptFailsWith = ENFILE;
+        LISTENER_CHECK(until([&]() { return failed() >= failedBefore + 3; }));
+        LISTENER_CHECK(count(failure + std::to_string(l.get()) + ": " + strerror(ENFILE)) == 1);
+        LISTENER_CHECK(count(failure) == 2);
+        LISTENER_CHECK(count(again) == 0);
+      }
+
+      // the connection is accepted once it can be, which is said as well,
+      // and it is served as it would have been
+      acceptFailsWith = 0;
+      LISTENER_CHECK(until([&]() { return served() == 1; }));
+      LISTENER_CHECK(until([&]() { return letGo(a); }));
+      LISTENER_CHECK(count(again + std::to_string(l.get()) + " again") == 1);
+      LISTENER_CHECK(count(failure) == 2);
+      LISTENER_CHECK(failed() <= 1 + watchedAgain());
+      LISTENER_CHECK(watchedAgain() <= failed());
+
+      // so is the next one, with no more said and nothing left for a while
+      {
+        const size_t failedBefore = failed(), watchedSoFar = watchedAgain();
+        TestPeer b(l.get());
+        LISTENER_CHECK(until([&]() { return served() == 2; }));
+        LISTENER_CHECK(until([&]() { return letGo(b); }));
+        LISTENER_CHECK(failed() == failedBefore);
+        LISTENER_CHECK(watchedAgain() == watchedSoFar);
+        LISTENER_CHECK(count(failure) == 2);
+        LISTENER_CHECK(count(again) == 1);
+      }
+
+      // an accept() that was interrupted, or found that the connection had
+      // gone or failed, is just tried again: nothing is said and the socket
+      // stays watched
+      for (int err : acceptErrorsOfOneConnection()) {
+        const size_t failedBefore = failed(), watchedSoFar = watchedAgain(), servedBefore = served();
+        acceptFailsWith = err;
+        TestPeer c(l.get());
+        LISTENER_CHECK(until([&]() { return failed() >= failedBefore + 3; }));
+        LISTENER_CHECK(watchedAgain() == watchedSoFar);
+        acceptFailsWith = 0;
+        LISTENER_CHECK(until([&]() { return served() == servedBefore + 1; }));
+        LISTENER_CHECK(until([&]() { return letGo(c); }));
+        LISTENER_CHECK(watchedAgain() == watchedSoFar);
+      }
+      LISTENER_CHECK(count(failure) == 2);
+      LISTENER_CHECK(count(again) == 1);
+
+      // a listener that is closed while its socket is not watched is
+      // forgotten, and whatever has its descriptor next is left as it is
+      // (accepting no longer fails by the time that the number is free)
+      const size_t failedBefore = failed();
+      acceptFailsWith = EMFILE;
+      TestPeer d(l.get());
+      LISTENER_CHECK(until([&]() { return failed() > failedBefore; }));
+      acceptFailsWith  = 0;
+      acceptFailsOn[0] = -1;
+    }
+    {
+      const size_t servedBefore = served(), watchedSoFar = watchedAgain();
+      RegisteredHTTPListener next(installHTTPD(0, &countRequest, &requests));
+      acceptFailsOn[0] = next.get();
+      TestPeer a(next.get());
+      LISTENER_CHECK(until([&]() { return served() == servedBefore + 1; }));
+      LISTENER_CHECK(until([&]() { return letGo(a); }));
+      LISTENER_CHECK(count(again) == 1);
+
+      // (the time comes with the socket that was closed nowhere to be
+      // found, and this one is left and watched again like the first)
+      const size_t failedBefore = failed();
+      acceptFailsWith = EMFILE;
+      TestPeer b(next.get());
+      LISTENER_CHECK(until([&]() { return failed() >= failedBefore + 3; }));
+      LISTENER_CHECK(watchedAgain() >= watchedSoFar + 2);
+      acceptFailsWith = 0;
+      LISTENER_CHECK(until([&]() { return served() == servedBefore + 2; }));
+      LISTENER_CHECK(until([&]() { return letGo(b); }));
+      LISTENER_CHECK(count(again + std::to_string(next.get()) + " again") >= 1);
+      LISTENER_CHECK(count(again) == 2);
+      LISTENER_CHECK(count(failure) == 4);
+      acceptFailsOn[0] = -1;
+    }
+    LISTENER_CHECK(watchedAgain() <= failed());
+    LISTENER_CHECK(count("can't ") == 0);
+  });
+}
+
+TEST(HTTP, ListenersOfOneThreadEachHoldOffAfterAcceptsThatFail) {
+  // Two listeners of one event loop that can't accept: the one timer of the
+  // thread has both watched again, and each says once that it is failing and
+  // once that it is accepting again.
+  onAnEventLoopOfItsOwn([](std::vector<std::string>& wrong) {
+    FailingAccepts failing;
+    auto count = &acceptPauseLinesWith;
+    auto until = &passEventLoopUntil;
+
+    const size_t watchedBefore = acceptPausesEnded();
+    auto watchedAgain = [&]() { return acceptPausesEnded() - watchedBefore; };
+    auto failedOn     = [](size_t i) { return acceptsFailed[i].load(); };
+
+    int requests[2] = {0, 0};
+    RegisteredHTTPListener first(installHTTPD(0, &countRequest, &requests[0]));
+    RegisteredHTTPListener second(installHTTPD(0, &countRequest, &requests[1]));
+    const std::string failure[2] = {
+      "failed to accept a connection on the HTTP listener on descriptor " + std::to_string(first.get()) + ": ",
+      "failed to accept a connection on the HTTP listener on descriptor " + std::to_string(second.get()) + ": "
+    };
+    const std::string again[2] = {
+      "accepting connections on the HTTP listener on descriptor " + std::to_string(first.get()) + " again",
+      "accepting connections on the HTTP listener on descriptor " + std::to_string(second.get()) + " again"
+    };
+
+    acceptFailsOn[0] = first.get();
+    acceptFailsOn[1] = second.get();
+    acceptFailsWith  = EMFILE;
+    TestPeer a(first.get());
+    TestPeer b(second.get());
+
+    // both are tried again and again, and neither more often than it is
+    // watched again: each failure but a listener's first follows one of those
+    LISTENER_CHECK(until([&]() { return failedOn(0) >= 4 && failedOn(1) >= 4; }));
+    for (size_t i = 0; i < 20; ++i) {
+      passEventLoop(0);
+    }
+    LISTENER_CHECK(failedOn(0) + failedOn(1) <= 2 + watchedAgain());
+    LISTENER_CHECK(watchedAgain() <= failedOn(0) + failedOn(1));
+    for (size_t i = 0; i < 2; ++i) {
+      LISTENER_CHECK(count(failure[i] + strerror(EMFILE)) == 1);
+      LISTENER_CHECK(count(failure[i]) == 1);
+      LISTENER_CHECK(count(again[i]) == 0);
+    }
+    LISTENER_CHECK(requests[0] == 0 && requests[1] == 0);
+
+    // and both accept once they can, which each says once
+    acceptFailsWith = 0;
+    LISTENER_CHECK(until([&]() { return requests[0] == 1 && requests[1] == 1; }));
+    LISTENER_CHECK(until([&]() { return letGo(a) && letGo(b); }));
+    for (size_t i = 0; i < 2; ++i) {
+      LISTENER_CHECK(count(failure[i]) == 1);
+      LISTENER_CHECK(count(again[i]) == 1);
+    }
+    LISTENER_CHECK(failedOn(0) + failedOn(1) <= 2 + watchedAgain());
+    LISTENER_CHECK(count("can't ") == 0);
+    acceptFailsOn[0] = -1;
+    acceptFailsOn[1] = -1;
+  });
 }
