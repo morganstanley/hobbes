@@ -93,6 +93,7 @@ About type classes (`HobbesCore/Classes.lean`):
 | Theorem | Statement |
 |---|---|
 | `Resolves.typed` | What a list of constraints resolves to has the types the classes state for their members, when every instance's members have the types its class states. |
+| `knot_typed` | Members that use one another, tied into one recursive function, have the members' types and no longer use one another's names. |
 | `resolve_sound` | An expression typed with the names of its constraints, with what the constraints resolve to put for the names, is a closed term of the same type that the core rules accept. |
 | `resolve?_sound`, `resolve?_typed` | What the search `resolve?` finds is a resolution, so the same holds of an expression resolved by it. |
 
@@ -405,6 +406,21 @@ resolution is found and not what one is, so `Resolves` does not mention it:
 an answer carries the fact that it is a resolution (`Answer`), and the types
 found are checked against the instance once they are all in.
 
+An instance for a recursive type needs itself: `Show` of a list needs `Show`
+of what a list unrolls to, which needs `Show` of the list. The compiler takes
+a constraint to hold while it resolves what the constraint's instance needs
+(`TClass::matches` keeps what it is trying in a memo), and the functions it
+makes for the members then call one another. `Resolves` has the constraints
+that are taken to hold as well: one of them resolves to its own names
+(`assumed`), and an instance whose needs were resolved with its own constraint
+taken to hold has its members tied together (`recur`). The calculus has one
+recursive function at a time (`fixfn`) and needs no more for this: the
+members become one recursive function from unit to the record of them all
+(`knot`), in which a member is that member of the function applied again.
+`knot_typed` says the members made that way have the types they had. The
+search takes every constraint whose types are all known to hold while it asks
+for what the instance needs.
+
 ### Checking the choice of instance
 
 `difftest.sh` also checks that search against the compiler. While the tests
@@ -417,14 +433,14 @@ it chooses with the one the compiler chose. Over the test suite:
 
 | | Constraints |
 |---|---|
-| Resolve to the instance the compiler chose | 28,804 |
-| Have no instance, as the compiler found | 906 |
+| Resolve to the instance the compiler chose | 29,107 |
+| Have no instance, as the compiler found | 907 |
 | Differ | 0 |
 | Differ as expected (the ill-typed instance below) | 1 |
-| Outside the search | 1,163 |
+| Outside the search | 859 |
 
-Of the 1,163, 859 come to a generator that needs a constraint the search does
-not cover, and for 304 the search does not end.
+The 859 come to a generator that needs a constraint the search does not
+cover.
 
 What this compares is the choice, not the definitions: the members of an
 instance are not written out, and each instance is given a member that only
@@ -466,9 +482,7 @@ is one the search never finds to apply.
 A constraint is outside the search when the search comes to a generator that
 needs any other constraint which is not a class constraint (a member lookup,
 a type equality), whether or not the generator would have been the one
-chosen. So is one where the search does not end: the
-compiler resolves an instance for a recursive type by assuming the instance
-while it makes it, and the model's search has no such step.
+chosen.
 
 The constraints a class states for itself (`class (Eq a) => Ord a`) are
 covered. The compiler has them hold wherever an instance needs the class, so

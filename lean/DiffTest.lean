@@ -954,12 +954,13 @@ partial def treeTy : Sexp → Except String Ty
     return conTy name as
   | _ => .error "a type that is neither (c ...) nor (v ...)"
 
-def instMark (code needs : Nat) : Term :=
-  (List.range needs).foldl (fun f i => .app f (.var i)) (.lit (.long (Int64.ofNat code)))
+/-- The one member of an instance here: a number that says which instance it is. -/
+def instMark (code : Nat) : Term := .lit (.long (Int64.ofNat code))
 
+/-- The number of the instance a constraint resolved to (through `knotMembers`, if it is there). -/
 partial def markOf : Term → Option Int
   | .lit (.long n) => some n.toInt
-  | .app f _ => markOf f
+  | .proj (.app (.fixfn (.recCons _ m _)) _) _ => markOf m
   | _ => none
 
 /--
@@ -1035,8 +1036,8 @@ def readWorld (classes : List Sexp) : Except String ClassTable := do
         match item with
         | .list (.atom "inst" :: tys) =>
           let pats ← tys.mapM treeTy
-          insts := insts.push ⟨cls, 0, pats, [], [], [], [instMark (2 * declared) 0]⟩
-          covered := covered.push ⟨cls, 0, pats, [], [], [], [instMark (2 * declared) 0]⟩
+          insts := insts.push ⟨cls, 0, pats, [], [], [], [instMark (2 * declared)]⟩
+          covered := covered.push ⟨cls, 0, pats, [], [], [], [instMark (2 * declared)]⟩
           declared := declared + 1
         | .list (.atom "gen" :: .atom vars :: .list tys :: needs) =>
           let mut vars ← toNat vars
@@ -1080,19 +1081,22 @@ def readWorld (classes : List Sexp) : Except String ClassTable := do
           -- (with no variable the search would take it for a declared instance)
           if why == 0 then
             let i : Inst := ⟨cls, max vars 1, pats, ns.toList, apart.toList, same.toList,
-              [instMark (2 * gens + 1) ns.size]⟩
+              [instMark (2 * gens + 1)]⟩
             insts := insts.push i
             covered := covered.push i
           else
             -- (the class numbered `n` is the one whose search does not end)
-            insts := insts.push ⟨cls, max vars 1, pats, [⟨n, []⟩], [], [], [instMark 0 1]⟩
+            insts := insts.push ⟨cls, vars + 1, pats, [⟨n, [.var vars]⟩], [], [], [instMark 0]⟩
           gens := gens + 1
         | _ => throw "a class entry that is neither (inst ...) nor (gen ...)"
       cls := cls + 1
     | _ => throw "a world entry that is not a class"
+  -- the class whose search does not end: nothing decides its type, and its one instance
+  -- needs it again at a type that is no more known. (A constraint with its types known
+  -- would be taken to hold when it came round again.)
   let classes := ((List.range n).map fun k => (⟨[.prim .unit], deps[k]!⟩ : Class)) ++
-    [⟨[.prim .unit], []⟩]
-  insts := insts.push ⟨n, 1, [], [⟨n, []⟩], [], [], [instMark 0 1]⟩
+    [⟨[.prim .unit], [([], 0)]⟩]
+  insts := insts.push ⟨n, 1, [.var 0], [⟨n, [.var 0]⟩], [], [], [instMark 0]⟩
   return ⟨⟨classes, insts.toList⟩, ⟨classes, covered.toList⟩, index⟩
 
 def resolveFuel : Nat := 5000

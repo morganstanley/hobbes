@@ -98,13 +98,15 @@ def World.evCtx (W : World) : List Constraint → Ctx
 /-- The substitution that sends term variable `k` to the `k`th of `ds`. -/
 def envOf (ds : List Term) (n : Nat) : Term := (nth? ds n).getD (.lit .unit)
 
-/-- Each term of a list has the type at its place in a context. -/
-inductive AllTyped : List Term → Ctx → Prop
-  | nil : AllTyped [] []
-  | cons {d : Term} {ds : List Term} {T : Ty} {Ts : Ctx} :
-      HasType [] [] d T → AllTyped ds Ts → AllTyped (d :: ds) (T :: Ts)
+/--
+Where the names of a constraint start in the context of some constraints, if
+it is one of them.
+-/
+def World.offset? (W : World) : List Constraint → Constraint → Option Nat
+  | [], _ => none
+  | a :: A, c => if a = c then some 0 else (W.offset? A c).map (· + (W.memberTys a).length)
 
-/-- The same, for terms that use the names of some constraints. -/
+/-- Each term of a list has the type at its place in a context, given the variables of `Γ`. -/
 inductive AllTypedIn (Γ : Ctx) : List Term → Ctx → Prop
   | nil : AllTypedIn Γ [] []
   | cons {d : Term} {ds : List Term} {T : Ty} {Ts : Ctx} :
@@ -120,24 +122,85 @@ def World.InstOk (W : World) (i : Inst) : Prop :=
 
 def World.Ok (W : World) : Prop := ∀ i, i ∈ W.insts → W.InstOk i
 
-/--
-Resolving a list of constraints. Each is matched by an instance at some
-types `σ` for the instance's variables, at which the types the instance wants
-apart differ and the ones it wants the same are; the constraints the instance needs
-are resolved at those types; and the instance's members, with the names they
-use replaced by what those resolved to, are the definitions of the
-constraint's names.
+/-! ## Members that use one another
+
+The compiler resolves a constraint for a recursive type by taking the
+constraint to hold while it resolves what the instance needs
+(`TClass::matches` keeps it in a memo of what is being tried). The members it
+makes then call one another, and themselves. Here that is one recursive
+function, `knot`, from unit to the record of the members: inside it a member
+is the member of that name of the function applied again, and outside it the
+same.
 -/
-inductive Resolves (W : World) : List Constraint → List Term → Prop
-  | nil : Resolves W [] []
-  | cons {i : Inst} {σ : Nat → Ty} {ns : List Term} {cs : List Constraint} {ds : List Term} :
+
+/-- The terms `g k`, `g (k + 1)`, ..., `n` of them. -/
+def tabulate (g : Nat → Term) : Nat → Nat → List Term
+  | _, 0 => []
+  | k, n + 1 => g k :: tabulate g (k + 1) n
+
+/-- The name of the `k`th member in the record of a constraint's members. -/
+def memberLabel (k : Nat) : String := String.mk (List.replicate (k + 1) 'm')
+
+def membersRow : Nat → List Ty → Ty
+  | _, [] => .rowNil
+  | k, T :: Ts => .rowCons (memberLabel k) T (membersRow (k + 1) Ts)
+
+def membersRec : Nat → List Term → Term
+  | _, [] => .recNil
+  | k, m :: ms => .recCons (memberLabel k) m (membersRec (k + 1) ms)
+
+/--
+Inside the function: the first `n` variables are the members, each got from
+the function (variable 1) applied again, and the rest are moved past the two
+variables the function binds.
+-/
+def knotEnv (n : Nat) (x : Nat) : Term :=
+  if x < n then .proj (.app (.var 1) (.lit .unit)) (memberLabel x) else .var (x - n + 2)
+
+/-- The recursive function that gives the record of some members that use one another. -/
+def knot (ms : List Term) : Term :=
+  .fixfn (membersRec 0 (ms.map (·.subst (knotEnv ms.length))))
+
+/-- Members whose first variables are the members themselves, as terms that do not use them. -/
+def knotMembers (ms : List Term) : List Term :=
+  tabulate (fun k => .proj (.app (knot ms) (.lit .unit)) (memberLabel k)) 0 ms.length
+
+/--
+Resolving a list of constraints, given some that are taken to hold (`A`).
+Each is matched by an instance at some types `σ` for the instance's
+variables, at which the types the instance wants apart differ and the ones it
+wants the same are; the constraints the instance needs are resolved at those
+types; and the instance's members, with the names they use replaced by what
+those resolved to, are the definitions of the constraint's names (`cons`).
+What the instance needs may be resolved taking the constraint itself to hold,
+and then the members are tied together (`recur`). A constraint that is taken
+to hold resolves to its own names (`assumed`).
+-/
+inductive Resolves (W : World) : List Constraint → List Constraint → List Term → Prop
+  | nil {A : List Constraint} : Resolves W A [] []
+  | cons {A : List Constraint} {i : Inst} {σ : Nat → Ty} {ns : List Term} {cs : List Constraint}
+      {ds : List Term} :
       i ∈ W.insts →
       (∀ p, p ∈ i.apart → p.1.subst σ ≠ p.2.subst σ) →
       (∀ p, p ∈ i.same → p.1.subst σ = p.2.subst σ) →
-      Resolves W (i.needs.map (·.subst σ)) ns →
-      Resolves W cs ds →
-      Resolves W (⟨i.cls, i.pats.map (·.subst σ)⟩ :: cs)
+      Resolves W A (i.needs.map (·.subst σ)) ns →
+      Resolves W A cs ds →
+      Resolves W A (⟨i.cls, i.pats.map (·.subst σ)⟩ :: cs)
         (i.members.map (·.subst (envOf ns)) ++ ds)
+  | recur {A : List Constraint} {i : Inst} {σ : Nat → Ty} {ns : List Term} {cs : List Constraint}
+      {ds : List Term} :
+      i ∈ W.insts →
+      (∀ p, p ∈ i.apart → p.1.subst σ ≠ p.2.subst σ) →
+      (∀ p, p ∈ i.same → p.1.subst σ = p.2.subst σ) →
+      Resolves W (⟨i.cls, i.pats.map (·.subst σ)⟩ :: A) (i.needs.map (·.subst σ)) ns →
+      Resolves W A cs ds →
+      Resolves W A (⟨i.cls, i.pats.map (·.subst σ)⟩ :: cs)
+        (knotMembers (i.members.map (·.subst (envOf ns))) ++ ds)
+  | assumed {A : List Constraint} {c : Constraint} {o : Nat} {cs : List Constraint}
+      {ds : List Term} :
+      W.offset? A c = some o →
+      Resolves W A cs ds →
+      Resolves W A (c :: cs) (tabulate .var o (W.memberTys c).length ++ ds)
 
 /-! ## Resolution gives terms of the members' types -/
 
@@ -186,15 +249,21 @@ theorem World.evCtx_subst (W : World) (σ : Nat → Ty) : ∀ (cs : List Constra
       W.memberTys (c.subst σ) ++ W.evCtx (cs.map (·.subst σ))
     rw [substCtx_append, W.memberTys_subst c σ, W.evCtx_subst σ cs]
 
-theorem AllTyped.append {ds es : List Term} {Ts Us : Ctx} (h1 : AllTyped ds Ts)
-    (h2 : AllTyped es Us) : AllTyped (ds ++ es) (Ts ++ Us) := by
+theorem AllTypedIn.append {Γ : Ctx} {ds es : List Term} {Ts Us : Ctx} (h1 : AllTypedIn Γ ds Ts)
+    (h2 : AllTypedIn Γ es Us) : AllTypedIn Γ (ds ++ es) (Ts ++ Us) := by
   induction h1 with
   | nil => exact h2
   | cons hd _ ih => exact .cons hd ih
 
+theorem AllTypedIn.length {Γ : Ctx} {ds : List Term} {Ts : Ctx} (h : AllTypedIn Γ ds Ts) :
+    ds.length = Ts.length := by
+  induction h with
+  | nil => rfl
+  | cons _ _ ih => exact congrArg Nat.succ ih
+
 /-- The terms of a typed list, looked up by position, have the types at their positions. -/
-theorem AllTyped.env {ds : List Term} {Ts : Ctx} (h : AllTyped ds Ts) :
-    ∀ x A, lookup Ts x = some A → HasType [] [] (envOf ds x) A := by
+theorem AllTypedIn.env {Γ : Ctx} {ds : List Term} {Ts : Ctx} (h : AllTypedIn Γ ds Ts) :
+    ∀ x A, lookup Ts x = some A → HasType [] Γ (envOf ds x) A := by
   induction h with
   | nil => intro x A hx; exact (lookup_nil hx).elim
   | cons hd _ ih =>
@@ -206,28 +275,152 @@ theorem AllTyped.env {ds : List Term} {Ts : Ctx} (h : AllTyped ds Ts) :
       exact hd
     | succ n => exact ih n A hx
 
-/-- Members that use some names, with definitions put for the names, are closed and typed. -/
-theorem AllTypedIn.close {Γ : Ctx} {ms : List Term} {Ts : Ctx} (h : AllTypedIn Γ ms Ts)
-    (σ : Nat → Ty) {ns : List Term} (hns : AllTyped ns (substCtx σ Γ)) :
-    AllTyped (ms.map (·.subst (envOf ns))) (substCtx σ Ts) := by
+/-- Members that use some names, with definitions put for the names, have the members' types. -/
+theorem AllTypedIn.close {Γ Δ : Ctx} {ms : List Term} {Ts : Ctx} (h : AllTypedIn Γ ms Ts)
+    (σ : Nat → Ty) {ns : List Term} (hns : AllTypedIn Δ ns (substCtx σ Γ)) :
+    AllTypedIn Δ (ms.map (·.subst (envOf ns))) (substCtx σ Ts) := by
   induction h with
   | nil => exact .nil
   | cons hd _ ih => exact .cons ((hd.tsubst σ).subst (envOf ns) hns.env) ih
 
+theorem tabulate_typed {Γ : Ctx} {g : Nat → Term} : ∀ (Ts : Ctx) (k : Nat),
+    (∀ j A, lookup Ts j = some A → HasType [] Γ (g (k + j)) A) →
+    AllTypedIn Γ (tabulate g k Ts.length) Ts
+  | [], _, _ => .nil
+  | T :: Ts, k, h =>
+    .cons (h 0 T rfl) (tabulate_typed Ts (k + 1) (fun j A hj => by
+      have := h (j + 1) A hj
+      rw [show k + (j + 1) = k + 1 + j by omega] at this
+      exact this))
+
+theorem lookup_append (Ts Γ : Ctx) : ∀ (x : Nat),
+    lookup (Ts ++ Γ) x = if x < Ts.length then lookup Ts x else lookup Γ (x - Ts.length) := by
+  induction Ts with
+  | nil => intro x; simp
+  | cons T Ts ih =>
+    intro x
+    cases x with
+    | zero => simp [lookup]
+    | succ x => simp [lookup, ih x]
+
+theorem memberLabel_inj {a b : Nat} (h : memberLabel a = memberLabel b) : a = b := by
+  have h1 : List.replicate (a + 1) 'm' = List.replicate (b + 1) 'm' := congrArg String.data h
+  have h2 := congrArg List.length h1
+  simp only [List.length_replicate] at h2
+  omega
+
+theorem membersRow_field? : ∀ (Ts : List Ty) (k j : Nat) (A : Ty), lookup Ts j = some A →
+    (membersRow k Ts).field? (memberLabel (k + j)) = some A
+  | [], _, _, _, h => (lookup_nil h).elim
+  | T :: Ts, k, 0, A, h => by
+    have hTA : T = A := Option.some.inj h
+    subst hTA
+    exact Ty.field?_cons_eq _ _ _
+  | T :: Ts, k, j + 1, A, h => by
+    have hne : memberLabel (k + (j + 1)) ≠ memberLabel k := fun e => by
+      have := memberLabel_inj e
+      omega
+    show (Ty.rowCons (memberLabel k) T (membersRow (k + 1) Ts)).field? _ = some A
+    rw [Ty.field?_cons_ne T _ hne, show k + (j + 1) = k + 1 + j by omega]
+    exact membersRow_field? Ts (k + 1) j A h
+
+theorem membersRec_typed {Δ : Ctx} {ms : List Term} {Ts : Ctx} (h : AllTypedIn Δ ms Ts) :
+    ∀ k, HasType [] Δ (membersRec k ms) (.record (membersRow k Ts)) := by
+  induction h with
+  | nil => intro k; exact .recNil
+  | cons hd _ ih => intro k; exact .recCons hd (ih (k + 1))
+
+theorem knotEnv_typed (Ts Γ : Ctx) : ∀ x A, lookup (Ts ++ Γ) x = some A →
+    HasType [] (.prim .unit :: .fn (.prim .unit) (.record (membersRow 0 Ts)) :: Γ)
+      (knotEnv Ts.length x) A := by
+  intro x A h
+  rw [lookup_append] at h
+  unfold knotEnv
+  by_cases hx : x < Ts.length
+  · rw [if_pos hx] at h
+    rw [if_pos hx]
+    have hf := membersRow_field? Ts 0 x A h
+    rw [Nat.zero_add] at hf
+    exact .proj (.app (.var rfl) .lit) hf
+  · rw [if_neg hx] at h
+    rw [if_neg hx]
+    exact .var h
+
+/--
+Members that use one another, tied together, have the members' types and no
+longer use the names of the members.
+-/
+theorem knot_typed {Γ : Ctx} {ms : List Term} {Ts : Ctx} (h : AllTypedIn (Ts ++ Γ) ms Ts) :
+    AllTypedIn Γ (knotMembers ms) Ts := by
+  have hin : ∀ {ms : List Term} {Us : Ctx}, AllTypedIn (Ts ++ Γ) ms Us →
+      AllTypedIn (.prim .unit :: .fn (.prim .unit) (.record (membersRow 0 Ts)) :: Γ)
+        (ms.map (·.subst (knotEnv Ts.length))) Us := by
+    intro ms Us hm
+    induction hm with
+    | nil => exact .nil
+    | cons hd _ ih => exact .cons (hd.subst _ (knotEnv_typed Ts Γ)) ih
+  have hl := h.length
+  have hk : HasType [] Γ (knot ms) (.fn (.prim .unit) (.record (membersRow 0 Ts))) := by
+    unfold knot
+    rw [hl]
+    exact .fixfn (membersRec_typed (hin h) 0)
+  unfold knotMembers
+  rw [hl]
+  refine tabulate_typed Ts 0 ?_
+  intro j A hj
+  have hf := membersRow_field? Ts 0 j A hj
+  exact .proj (.app hk .lit) hf
+
+theorem World.offset?_lookup (W : World) : ∀ (A : List Constraint) (c : Constraint) (o : Nat),
+    W.offset? A c = some o → ∀ j T, lookup (W.memberTys c) j = some T →
+      lookup (W.evCtx A) (o + j) = some T
+  | [], _, _, h => by cases h
+  | a :: A, c, o, h => by
+    intro j T hj
+    show lookup (W.memberTys a ++ W.evCtx A) (o + j) = some T
+    unfold World.offset? at h
+    by_cases hac : a = c
+    · rw [if_pos hac] at h
+      have ho : 0 = o := Option.some.inj h
+      subst ho
+      subst hac
+      rw [Nat.zero_add]
+      exact lookup_append_left _ hj
+    · rw [if_neg hac] at h
+      cases ho : W.offset? A c with
+      | none => rw [ho] at h; cases h
+      | some o' =>
+        rw [ho] at h
+        have hoo : o' + (W.memberTys a).length = o := Option.some.inj h
+        subst hoo
+        rw [lookup_append, if_neg (by omega),
+          show o' + (W.memberTys a).length + j - (W.memberTys a).length = o' + j by omega]
+        exact W.offset?_lookup A c o' ho j T hj
+
 /--
 What a list of constraints resolves to has the types of the constraints'
-members, when every instance is well formed.
+members, given the names of the constraints taken to hold, when every instance
+is well formed.
 -/
-theorem Resolves.typed {W : World} (hW : W.Ok) {cs : List Constraint} {ds : List Term}
-    (h : Resolves W cs ds) : AllTyped ds (W.evCtx cs) := by
+theorem Resolves.typed {W : World} (hW : W.Ok) {A cs : List Constraint} {ds : List Term}
+    (h : Resolves W A cs ds) : AllTypedIn (W.evCtx A) ds (W.evCtx cs) := by
   induction h with
   | nil => exact .nil
-  | @cons i σ ns cs ds hi _ _ _ _ ihn ihc =>
-    have hn : AllTyped ns (substCtx σ (W.evCtx i.needs)) := by
+  | @cons A i σ ns cs ds hi _ _ _ _ ihn ihc =>
+    have hn : AllTypedIn (W.evCtx A) ns (substCtx σ (W.evCtx i.needs)) := by
       rw [W.evCtx_subst σ i.needs]; exact ihn
     have hm := (hW i hi).close σ hn
     rw [W.memberTys_subst ⟨i.cls, i.pats⟩ σ] at hm
     exact hm.append ihc
+  | @recur A i σ ns cs ds hi _ _ _ _ ihn ihc =>
+    have hn : AllTypedIn (W.memberTys ⟨i.cls, i.pats.map (·.subst σ)⟩ ++ W.evCtx A) ns
+        (substCtx σ (W.evCtx i.needs)) := by
+      rw [W.evCtx_subst σ i.needs]; exact ihn
+    have hm := (hW i hi).close σ hn
+    rw [W.memberTys_subst ⟨i.cls, i.pats⟩ σ] at hm
+    exact (knot_typed hm).append ihc
+  | @assumed A c o cs ds ho _ ih =>
+    exact (tabulate_typed _ o (fun j T hj => .var (W.offset?_lookup A c o ho j T hj))).append ih
 
 /--
 Resolving the constraints of an expression gives a term the core rules accept:
@@ -235,7 +428,7 @@ an expression typed with the names of its constraints, with what the
 constraints resolve to put for the names, is a closed term of the same type.
 -/
 theorem resolve_sound {W : World} (hW : W.Ok) {cs : List Constraint} {ds : List Term}
-    {e : Term} {T : Ty} (he : HasType [] (W.evCtx cs) e T) (h : Resolves W cs ds) :
+    {e : Term} {T : Ty} (he : HasType [] (W.evCtx cs) e T) (h : Resolves W [] cs ds) :
     HasType [] [] (e.subst (envOf ds)) T :=
   he.subst (envOf ds) (h.typed hW).env
 
@@ -331,29 +524,37 @@ inductive Found (α : Type) where
   | no
   | stuck
 
-/-- A constraint, what it resolves to, and that it does. -/
-structure Answer (W : World) where
+/-- A constraint, what it resolves to given some that are taken to hold, and that it does. -/
+structure Answer (W : World) (A : List Constraint) where
   c : Constraint
   d : List Term
-  ok : Resolves W [c] d
+  ok : Resolves W A [c] d
 
 /-- A resolution of one constraint goes in front of a resolution of others. -/
-theorem Resolves.single {W : World} {c : Constraint} {d : List Term} (h : Resolves W [c] d)
-    {cs : List Constraint} {ds : List Term} (hcs : Resolves W cs ds) :
-    Resolves W (c :: cs) (d ++ ds) := by
+theorem Resolves.single {W : World} {A : List Constraint} {c : Constraint} {d : List Term}
+    (h : Resolves W A [c] d) {cs : List Constraint} {ds : List Term} (hcs : Resolves W A cs ds) :
+    Resolves W A (c :: cs) (d ++ ds) := by
   cases h with
   | cons hi hap hsame hn hrest =>
     cases hrest
     rw [List.append_nil]
     exact .cons hi hap hsame hn hcs
+  | recur hi hap hsame hn hrest =>
+    cases hrest
+    rw [List.append_nil]
+    exact .recur hi hap hsame hn hcs
+  | assumed ho hrest =>
+    cases hrest
+    rw [List.append_nil]
+    exact .assumed ho hcs
 
 /-- What a list of answers resolves to, one after another. -/
-def Answer.terms {W : World} : List (Answer W) → List Term
+def Answer.terms {W : World} {A : List Constraint} : List (Answer W A) → List Term
   | [] => []
   | a :: as => a.d ++ Answer.terms as
 
-theorem Answer.all {W : World} : ∀ (as : List (Answer W)),
-    Resolves W (as.map (·.c)) (Answer.terms as)
+theorem Answer.all {W : World} {A : List Constraint} : ∀ (as : List (Answer W A)),
+    Resolves W A (as.map (·.c)) (Answer.terms as)
   | [] => .nil
   | a :: as => a.ok.single (Answer.all as)
 
@@ -378,13 +579,13 @@ yet and can be asked, and binding the instance's variables from the answer. A
 constraint asked with all its types known has to have an answer; one asked
 with some is left for later if it has none.
 -/
-def needsStep {W : World} (deps : Nat → List (List Nat × Nat))
-    (ask : Nat → List (Option Ty) → Found (Answer W)) :
-    List Constraint → List (Option (Answer W)) → List (Option Ty) →
-      Found (List (Option (Answer W)) × List (Option Ty))
+def needsStep {W : World} {A : List Constraint} (deps : Nat → List (List Nat × Nat))
+    (ask : Nat → List (Option Ty) → Found (Answer W A)) :
+    List Constraint → List (Option (Answer W A)) → List (Option Ty) →
+      Found (List (Option (Answer W A)) × List (Option Ty))
   | n :: ns, none :: got, bs =>
     let q := n.tys.map (·.known? bs)
-    let later := fun (a : Option (Answer W)) (bs : List (Option Ty)) =>
+    let later := fun (a : Option (Answer W A)) (bs : List (Option Ty)) =>
       match needsStep deps ask ns got bs with
       | .ok (got', bs') => Found.ok (a :: got', bs')
       | .no => .no
@@ -410,9 +611,9 @@ Find the types of an instance's variables and the answers to the constraints
 it needs, going round until every constraint has an answer or a round finds
 nothing new.
 -/
-def solve {W : World} (i : Inst) (ask : Nat → List (Option Ty) → Found (Answer W)) :
-    Nat → List (Option (Answer W)) → List (Option Ty) →
-      Found (List (Option (Answer W)) × List (Option Ty))
+def solve {W : World} {A : List Constraint} (i : Inst) (ask : Nat → List (Option Ty) → Found (Answer W A)) :
+    Nat → List (Option (Answer W A)) → List (Option Ty) →
+      Found (List (Option (Answer W A)) × List (Option Ty))
   | 0, got, bs => .ok (got, bs)
   | rounds + 1, got, bs =>
     match sameSteps? i.same (i.same.length + 1) bs with
@@ -431,16 +632,27 @@ def solve {W : World} (i : Inst) (ask : Nat → List (Option Ty) → Found (Answ
       | .stuck => .stuck
 
 /--
-What a constraint resolves to by one instance, and its types, given those of
-its types that are known and how to ask for the constraints the instance
-needs. The types found for the instance's variables are used only if, at
-them, the answers are for the constraints the instance needs, the types it
-wants apart differ and the ones it wants the same are; and, as the compiler
-has it, only if they leave no variable in the instance's pattern or in the
-types it wants apart.
+The types found for an instance's variables, what the constraints it needs
+resolve to at them, and that at them the types it wants apart differ and the
+ones it wants the same are.
 -/
-def Inst.use? {W : World} (i : Inst) (hi : i ∈ W.insts) (q : List (Option Ty))
-    (ask : Nat → List (Option Ty) → Found (Answer W)) : Found (Answer W) :=
+structure Solved (W : World) (A : List Constraint) (i : Inst) where
+  σ : Nat → Ty
+  ns : List Term
+  apart : ∀ p, p ∈ i.apart → p.1.subst σ ≠ p.2.subst σ
+  same : ∀ p, p ∈ i.same → p.1.subst σ = p.2.subst σ
+  needs : Resolves W A (i.needs.map (·.subst σ)) ns
+
+/--
+Find the types of an instance's variables, given those of a constraint's
+types that are known and how to ask for the constraints the instance needs.
+The types found are used only if, at them, the answers are for the
+constraints the instance needs, the types it wants apart differ and the ones
+it wants the same are; and, as the compiler has it, only if they leave no
+variable in the instance's pattern or in the types it wants apart.
+-/
+def Inst.solve? {W : World} {A : List Constraint} (i : Inst) (q : List (Option Ty))
+    (ask : Nat → List (Option Ty) → Found (Answer W A)) : Found (Solved W A i) :=
   match matchKnown? i.pats q (List.replicate i.vars none) with
   | none => .no
   | some bs0 =>
@@ -453,14 +665,43 @@ def Inst.use? {W : World} (i : Inst) (hi : i ∈ W.insts) (q : List (Option Ty))
           (∀ p, p ∈ i.same → p.1.subst σ = p.2.subst σ) then
         if i.pats.all (fun p => (p.known? bs).isSome) &&
             i.apart.all (fun p => (p.1.known? bs).isSome && (p.2.known? bs).isSome) then
-          .ok ⟨⟨i.cls, i.pats.map (·.subst σ)⟩, i.members.map (·.subst (envOf (Answer.terms as))), by
-            have hr := Resolves.cons hi h.2.1 h.2.2 (h.1 ▸ Answer.all as) .nil
-            rw [List.append_nil] at hr
-            exact hr⟩
+          .ok ⟨σ, Answer.terms as, h.2.1, h.2.2, h.1 ▸ Answer.all as⟩
         else .no
       else .no
     | .no => .no
     | .stuck => .stuck
+
+/-- What a constraint of which some types are known resolves to by one instance, and its types. -/
+def Inst.use? {W : World} {A : List Constraint} (i : Inst) (hi : i ∈ W.insts)
+    (q : List (Option Ty)) (ask : Nat → List (Option Ty) → Found (Answer W A)) :
+    Found (Answer W A) :=
+  match i.solve? q ask with
+  | .ok s =>
+    .ok ⟨⟨i.cls, i.pats.map (·.subst s.σ)⟩, i.members.map (·.subst (envOf s.ns)), by
+      have hr := Resolves.cons hi s.apart s.same s.needs .nil
+      rw [List.append_nil] at hr
+      exact hr⟩
+  | .no => .no
+  | .stuck => .stuck
+
+/--
+What a constraint resolves to by one instance, where what the instance needs
+is asked for with the constraint itself taken to hold.
+-/
+def Inst.useRec? {W : World} {A : List Constraint} (i : Inst) (hi : i ∈ W.insts)
+    (c : Constraint) (ask : Nat → List (Option Ty) → Found (Answer W (c :: A))) :
+    Found (Answer W A) :=
+  match i.solve? (c.tys.map some) ask with
+  | .ok ⟨σ, ns, hap, hsame, hneeds⟩ =>
+    if h : c = ⟨i.cls, i.pats.map (·.subst σ)⟩ then
+      .ok ⟨c, knotMembers (i.members.map (·.subst (envOf ns))), by
+        subst h
+        have hr := Resolves.recur hi hap hsame hneeds .nil
+        rw [List.append_nil] at hr
+        exact hr⟩
+    else .no
+  | .no => .no
+  | .stuck => .stuck
 
 /-- Whether an instance's types are those of a constraint's that are known. -/
 def agrees : List Ty → List (Option Ty) → Bool
@@ -477,28 +718,57 @@ def World.ground (W : World) (cls : Nat) (q : List (Option Ty)) : List { i : Ins
 def World.generators (W : World) (cls : Nat) : List { i : Inst // i ∈ W.insts } :=
   W.insts.attach.filter fun i => i.1.vars != 0 && i.1.cls == cls
 
+/-- The types of a constraint, if they are all known. -/
+def allKnown : List (Option Ty) → Option (List Ty)
+  | [] => some []
+  | some t :: q => (allKnown q).map (t :: ·)
+  | none :: _ => none
+
 mutual
 /--
 The answer to a constraint of the class `cls` of whose types `q` are known,
-if the search ends within `fuel` steps.
+given the constraints `A` that are being resolved and so are taken to hold,
+if the search ends within `fuel` steps. A constraint with all its types known
+that is one of `A` is answered by that; any other with all its types known is
+itself taken to hold while what its instance needs is asked for.
 -/
-def answer? (W : World) : Nat → Nat → List (Option Ty) → Found (Answer W)
-  | 0, _, _ => .stuck
-  | fuel + 1, cls, q =>
-    match W.ground cls q with
-    | [i] => i.1.use? i.2 q (answer? W fuel)
-    | [] => firstOf? W fuel q (W.generators cls)
-    | _ => .no
+def answer? (W : World) : Nat → (A : List Constraint) → Nat → List (Option Ty) →
+    Found (Answer W A)
+  | 0, _, _, _ => .stuck
+  | fuel + 1, A, cls, q =>
+    match allKnown q with
+    | some tys =>
+      (match h : W.offset? A ⟨cls, tys⟩ with
+        | some o =>
+          .ok ⟨⟨cls, tys⟩, tabulate .var o (W.memberTys ⟨cls, tys⟩).length, by
+            have hr := Resolves.assumed h (Resolves.nil (W := W) (A := A))
+            rw [List.append_nil] at hr
+            exact hr⟩
+        | none =>
+          match W.ground cls q with
+          | [i] => i.1.useRec? i.2 ⟨cls, tys⟩ (answer? W fuel (⟨cls, tys⟩ :: A))
+          | [] => firstOf? W fuel A q (some ⟨cls, tys⟩) (W.generators cls)
+          | _ => .no)
+    | none =>
+      match W.ground cls q with
+      | [i] => i.1.use? i.2 q (answer? W fuel A)
+      | [] => firstOf? W fuel A q none (W.generators cls)
+      | _ => .no
 
-/-- The answer by the first of some instances that gives one. -/
-def firstOf? (W : World) : Nat → List (Option Ty) → List { i : Inst // i ∈ W.insts } →
-    Found (Answer W)
-  | 0, _, _ => .stuck
-  | _ + 1, _, [] => .no
-  | fuel + 1, q, i :: is =>
-    match i.1.use? i.2 q (answer? W fuel) with
+/--
+The answer by the first of some instances that gives one. `self` is the
+constraint, if all its types are known.
+-/
+def firstOf? (W : World) : Nat → (A : List Constraint) → List (Option Ty) → Option Constraint →
+    List { i : Inst // i ∈ W.insts } → Found (Answer W A)
+  | 0, _, _, _, _ => .stuck
+  | _ + 1, _, _, _, [] => .no
+  | fuel + 1, A, q, self, i :: is =>
+    match (match self with
+      | some c => i.1.useRec? i.2 c (answer? W fuel (c :: A))
+      | none => i.1.use? i.2 q (answer? W fuel A)) with
     | .ok a => .ok a
-    | .no => firstOf? W fuel q is
+    | .no => firstOf? W fuel A q self is
     | .stuck => .stuck
 end
 
@@ -506,7 +776,7 @@ end
 def resolve? (W : World) (fuel : Nat) : List Constraint → Found (List Term)
   | [] => .ok []
   | c :: cs =>
-    match answer? W fuel c.cls (c.tys.map some) with
+    match answer? W fuel [] c.cls (c.tys.map some) with
     | .ok a =>
       if a.c = c then
         (match resolve? W fuel cs with
@@ -519,7 +789,7 @@ def resolve? (W : World) (fuel : Nat) : List Constraint → Found (List Term)
 
 /-- What the search finds is a resolution. -/
 theorem resolve?_sound (W : World) (fuel : Nat) : ∀ (cs : List Constraint) (ds : List Term),
-    resolve? W fuel cs = .ok ds → Resolves W cs ds
+    resolve? W fuel cs = .ok ds → Resolves W [] cs ds
   | [], ds, h => by
     unfold resolve? at h
     have hd : [] = ds := Found.ok.inj h
@@ -527,7 +797,7 @@ theorem resolve?_sound (W : World) (fuel : Nat) : ∀ (cs : List Constraint) (ds
     exact .nil
   | c :: cs, ds, h => by
     unfold resolve? at h
-    cases ha : answer? W fuel c.cls (c.tys.map some) with
+    cases ha : answer? W fuel [] c.cls (c.tys.map some) with
     | no => rw [ha] at h; cases h
     | stuck => rw [ha] at h; cases h
     | ok a =>
