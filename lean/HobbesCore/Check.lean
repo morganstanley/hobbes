@@ -92,6 +92,7 @@ checks each proposal by comparing types before it relies on one.
 /-- `t` with type variable `k` removed and the ones above it lowered, if `k` is not used. -/
 def Ty.lower? : Ty → Nat → Option Ty
   | .prim p, _ => some (.prim p)
+  | .ptr n, _ => some (.ptr n)
   | .var n, k => if n < k then some (.var n) else if n = k then none else some (.var (n - 1))
   | .fn a b, k => do some (.fn (← a.lower? k) (← b.lower? k))
   | .arr t, k => do some (.arr (← t.lower? k))

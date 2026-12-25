@@ -32,6 +32,7 @@ theorem Ty.rename_rename' (t : Ty) :
       (t.rename ξ).rename ζ = t.rename θ := by
   induction t with
   | prim p => intro _ _ _ _; rfl
+  | ptr n => intro _ _ _ _; rfl
   | var n => intro ξ ζ θ h; exact congrArg Ty.var (h n)
   | fn a b iha ihb => intro ξ ζ θ h; exact congr2 Ty.fn (iha ξ ζ θ h) (ihb ξ ζ θ h)
   | arr t ih => intro ξ ζ θ h; exact congrArg Ty.arr (ih ξ ζ θ h)
@@ -65,6 +66,7 @@ theorem Ty.rename_subst' (t : Ty) :
       (t.rename ξ).subst σ = t.subst τ := by
   induction t with
   | prim p => intro _ _ _ _; rfl
+  | ptr n => intro _ _ _ _; rfl
   | var n => intro ξ σ τ h; exact h n
   | fn a b iha ihb => intro ξ σ τ h; exact congr2 Ty.fn (iha ξ σ τ h) (ihb ξ σ τ h)
   | arr t ih => intro ξ σ τ h; exact congrArg Ty.arr (ih ξ σ τ h)
@@ -101,6 +103,7 @@ theorem Ty.subst_rename' (t : Ty) :
       (t.subst σ).rename ξ = t.subst τ := by
   induction t with
   | prim p => intro _ _ _ _; rfl
+  | ptr n => intro _ _ _ _; rfl
   | var n => intro σ ξ τ h; exact h n
   | fn a b iha ihb => intro σ ξ τ h; exact congr2 Ty.fn (iha σ ξ τ h) (ihb σ ξ τ h)
   | arr t ih => intro σ ξ τ h; exact congrArg Ty.arr (ih σ ξ τ h)
@@ -136,6 +139,7 @@ theorem Ty.subst_subst' (t : Ty) :
       (t.subst σ).subst τ = t.subst θ := by
   induction t with
   | prim p => intro _ _ _ _; rfl
+  | ptr n => intro _ _ _ _; rfl
   | var n => intro σ τ θ h; exact h n
   | fn a b iha ihb => intro σ τ θ h; exact congr2 Ty.fn (iha σ τ θ h) (ihb σ τ θ h)
   | arr t ih => intro σ τ θ h; exact congrArg Ty.arr (ih σ τ θ h)
@@ -168,6 +172,7 @@ theorem Ty.subst_id' (t : Ty) :
     ∀ (σ : Nat → Ty), (∀ n, σ n = .var n) → t.subst σ = t := by
   induction t with
   | prim p => intro _ _; rfl
+  | ptr n => intro _ _; rfl
   | var n => intro σ h; exact h n
   | fn a b iha ihb => intro σ h; exact congr2 Ty.fn (iha σ h) (ihb σ h)
   | arr t ih => intro σ h; exact congrArg Ty.arr (ih σ h)
@@ -190,6 +195,7 @@ theorem Ty.rename_eq_subst' (t : Ty) :
       t.rename ξ = t.subst σ := by
   induction t with
   | prim p => intro _ _ _; rfl
+  | ptr n => intro _ _ _; rfl
   | var n => intro ξ σ h; exact (h n).symm
   | fn a b iha ihb => intro ξ σ h; exact congr2 Ty.fn (iha ξ σ h) (ihb ξ σ h)
   | arr t ih => intro ξ σ h; exact congrArg Ty.arr (ih ξ σ h)

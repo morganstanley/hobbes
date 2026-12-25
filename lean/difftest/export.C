@@ -167,6 +167,13 @@ std::string modelType(const MonoTypePtr& t, TyEnv& tenv) {
   if (const Array* a = is<Array>(t)) {
     return "(arr " + modelType(a->type(), tenv) + ")";
   }
+  // an opaque type is what a C++ type is to Hobbes: a name. The model has no value of
+  // one, so an expression at such a type can only pass along what it is given. (The
+  // compiler also keeps whether the value is held in place or behind a pointer, and gives
+  // a member held in place as the pointer when it is read: here both are the one type.)
+  if (const OpaquePtr* o = is<OpaquePtr>(t)) {
+    return "(ptr " + quote(o->name()) + ")";
+  }
   if (const Record* r = is<Record>(t)) {
     std::string s = "(rec";
     for (const auto& m : r->members()) {
@@ -224,6 +231,13 @@ struct Scope {
 };
 
 std::string global(const std::string& name, const MonoTypePtr& ty, Scope& s) {
+  // a C++ object passed as one of its base classes has its pointer adjusted by one of
+  // these where it is passed (ObjUnqualify in lang/preds/subtype/obj.C). The function it
+  // is passed to is left with the type it had before, which takes the derived class, so
+  // the expression as the compiler leaves it is not typed by its own annotations
+  if (name == ".adjustPtr" || name == ".adjustVtblPtr") {
+    throw Outside("a C++ object passed as one of its base classes");
+  }
   if (s.globals == nullptr) {
     throw Outside("the global " + name);
   }

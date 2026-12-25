@@ -514,6 +514,7 @@ theorem Ty.field?_idx : ∀ (R : Ty) {l : String} {A : Ty}, R.field? l = some A 
 /-- The size of a type: one for each type former in it. -/
 def Ty.size : Ty → Nat
   | .prim _ => 1
+  | .ptr _ => 1
   | .var _ => 1
   | .fn a b => a.size + b.size + 1
   | .arr t => t.size + 1
