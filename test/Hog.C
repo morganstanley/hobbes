@@ -10,6 +10,7 @@
 #include "../bin/hog/path.H"
 #include "../bin/hog/grouphost.H"
 #include "../bin/hog/queuesession.H"
+#include "../bin/hog/recovery.H"
 #include "../bin/hog/session.H"
 #include "../bin/hog/stat.H"
 #include "../bin/hog/typecost.H"
@@ -1451,6 +1452,455 @@ TEST(Hog, BatchSendSessionsDoNotShareADirectory) {
   EXPECT_TRUE(hog::makeSessionDir(group, id) == group + "/tmp_12-34.2/");
   EXPECT_TRUE(hog::makeSessionDir(group, id) == group + "/tmp_12-34.3/");
   EXPECT_TRUE(std::filesystem::is_directory(group + "/tmp_12-34.3"));
+}
+
+// ---------------------------------------------------------------------------
+// Start-up recovery: which reader and sender of a session go together, and
+// which of them are still to be finished (bin/hog/recovery.H). These work on
+// lists of stat records made here, as they would be read from one session's
+// part of a hogstat.db.
+// ---------------------------------------------------------------------------
+namespace {
+
+using RecoveryPairs = std::vector<hog::ReaderSenderPairing::Pair>;
+
+struct StatRecords {
+  std::vector<hog::ReaderRegistration> readers;
+  std::vector<hog::SenderRegistration> senders;
+  std::vector<hog::SenderState>        states;
+  std::vector<hog::SessionRecovered>   recovered;
+
+  // (thread ids are of the one process 1, and the session's hash is 1)
+  static hobbes::storage::ProcThread thread(uint64_t tid) { return hobbes::storage::ProcThread(1, tid); }
+
+  // a reader with thread id 'tid' registers the queue of group 'group' at time 't'
+  StatRecords& reader(int64_t t, uint64_t tid, const std::string& group) {
+    this->readers.push_back(hog::ReaderRegistration{hobbes::datetimeT(t), 1, hobbes::storage::ProcThread(2, this->readers.size()), thread(tid), "/" + group + ".queue", group});
+    return *this;
+  }
+  // the sender with thread id 'tid' of the reader with thread id 'readerTid' registers at time 't'
+  StatRecords& sender(int64_t t, uint64_t readerTid, uint64_t tid) {
+    this->senders.push_back(hog::SenderRegistration{hobbes::datetimeT(t), 1, thread(readerTid), thread(tid), "dir" + std::to_string(this->senders.size()) + "/", {}});
+    return *this;
+  }
+  StatRecords& state(int64_t t, uint64_t tid, hog::SenderStatus::Enum status) {
+    this->states.push_back(hog::SenderState{hobbes::datetimeT(t), 1, thread(tid), status});
+    return *this;
+  }
+  // a sender logs that it waits, starts and (if 'closed') has sent everything, from time 't' on
+  StatRecords& ran(int64_t t, uint64_t tid, bool closed) {
+    state(t, tid, hog::SenderStatus::Enum::Suspended);
+    state(t + 1, tid, hog::SenderStatus::Enum::Started);
+    return closed ? state(t + 2, tid, hog::SenderStatus::Enum::Closed) : *this;
+  }
+  // a later hog logs that it has finished a sender, with 'original' for the time that it keeps
+  StatRecords& recoveredSender(uint64_t readerTid, uint64_t tid, int64_t original) {
+    this->recovered.push_back(hog::SessionRecovered{hobbes::datetimeT(1000000), 1, thread(tid), thread(readerTid), hobbes::datetimeT(original)});
+    return *this;
+  }
+
+  hog::SessionRecoveryPlan plan() const {
+    return hog::planSessionRecovery(this->readers, this->senders, this->states, this->recovered);
+  }
+  hog::ReaderSenderPairing pairing() const {
+    return hog::pairSendersWithReaders(this->readers, this->senders);
+  }
+
+  // What recovery decided before it took thread ids to repeat: a sender went
+  // with every reader that had its reader id, it was closed if the last state
+  // with its id said so, and recovered if any record had its ids.
+  RecoveryPairs formerPlan() const {
+    RecoveryPairs r;
+    for (size_t s = 0; s < this->senders.size(); ++s) {
+      const auto& sr = this->senders[s];
+      bool done = false;
+      for (const auto& st : this->states) {
+        if (st.id == sr.senderId) { done = st.status.value == hog::SenderStatus::Enum::Closed; }
+      }
+      for (const auto& rec : this->recovered) {
+        if (rec.senderId == sr.senderId && rec.readerId == sr.readerId) { done = true; }
+      }
+      for (size_t rd = 0; rd < this->readers.size() && !done; ++rd) {
+        if (this->readers[rd].readerId == sr.readerId) { r.emplace_back(rd, s); }
+      }
+    }
+    return r;
+  }
+};
+
+const int64_t sessionStart = 5; // (what a hog from before logged as the time of a session that it recovered)
+
+}
+
+TEST(Hog, RecoveryWithNoThreadIdUsedTwiceDecidesAsBefore) {
+  // one that closed, one that was sending, one that never logged a state
+  StatRecords three;
+  three.reader(10, 11, "a").sender(11, 11, 21).ran(12, 21, true)
+       .reader(20, 12, "b").sender(21, 12, 22).ran(22, 22, false)
+       .reader(30, 13, "c").sender(31, 13, 23);
+  EXPECT_TRUE(three.plan().recover == RecoveryPairs({{1, 1}, {2, 2}}));
+  EXPECT_TRUE(three.plan().recover == three.formerPlan());
+  EXPECT_TRUE(three.plan().leftInPlace.empty());
+
+  // one of them was recovered by a hog from before, and then the other by this one
+  three.recoveredSender(12, 22, sessionStart);
+  EXPECT_TRUE(three.plan().recover == RecoveryPairs({{2, 2}}));
+  EXPECT_TRUE(three.plan().recover == three.formerPlan());
+  three.recoveredSender(13, 23, 31);
+  EXPECT_TRUE(three.plan().recover.empty());
+  EXPECT_TRUE(three.formerPlan().empty());
+
+  // the senders registered in another order than their readers, the clock was
+  // set back before one sender registered and again before it logged its
+  // states, a reader has no sender (as all in local mode), and a sender has
+  // no reader in the file
+  StatRecords odd;
+  odd.reader(10, 11, "a").reader(20, 12, "b").reader(30, 13, "c").reader(40, 14, "d")
+     .sender(21, 12, 22).sender(11, 11, 21).sender(5, 13, 23).sender(50, 19, 29)
+     .ran(22, 22, true).ran(12, 21, false).ran(1, 23, true);
+  EXPECT_TRUE(odd.plan().recover == RecoveryPairs({{0, 1}}));
+  EXPECT_TRUE(odd.plan().recover == odd.formerPlan());
+  EXPECT_TRUE(odd.plan().leftInPlace == std::vector<size_t>({3})); // (nothing was said about this one before)
+
+  StatRecords oddOpen;
+  oddOpen.reader(30, 13, "c").sender(5, 13, 23).ran(1, 23, false);
+  EXPECT_TRUE(oddOpen.plan().recover == RecoveryPairs({{0, 0}}));
+  EXPECT_TRUE(oddOpen.plan().recover == oddOpen.formerPlan());
+
+  // and whatever a session without a repeated id has in it
+  std::mt19937 rng(20261224);
+  const auto upTo = [&rng](int n) { return static_cast<int>(rng() % static_cast<unsigned>(n)); };
+  size_t twins = 0;
+  for (size_t i = 0; i < 2000; ++i) {
+    StatRecords x;
+    std::vector<uint64_t> twinSenders; // the ids of senders that have a reader with another sender
+    const int n = 1 + upTo(6);
+    for (int k = 0; k < n; ++k) {
+      const uint64_t rid = 100 + static_cast<uint64_t>(k), sid = 200 + static_cast<uint64_t>(k);
+      const int64_t  t   = 10 + upTo(50);
+      const bool hasReader = upTo(8) != 0, hasSender = upTo(8) != 0;
+      if (hasReader) { x.reader(10 + upTo(50), rid, "g" + std::to_string(k)); }
+      if (hasSender) { x.sender(t, rid, sid); }
+      if (hasSender && upTo(10) == 0) {
+        // A second sender, with an id of its own, names the same reader (no
+        // hog logs this without an id used twice, but a file can have it).
+        // Both were read for before. Now neither is: a reader starts one sender.
+        x.sender(10 + upTo(50), rid, sid + 100);
+        if (upTo(2) == 0) { x.ran(10 + upTo(50), sid + 100, upTo(2) == 0); }
+        if (hasReader) {
+          twinSenders.push_back(sid);
+          twinSenders.push_back(sid + 100);
+        }
+      }
+      switch (upTo(4)) {
+      case 0: break;
+      case 1: x.ran(10 + upTo(50), sid, true); break;
+      case 2: x.ran(10 + upTo(50), sid, false); break;
+      default: x.ran(10 + upTo(50), sid, true).state(10 + upTo(50), sid, hog::SenderStatus::Enum::Started); break;
+      }
+      switch (upTo(6)) {
+      case 0: x.recoveredSender(rid, sid, sessionStart); break;
+      case 1: x.recoveredSender(rid, sid, t); break;
+      case 2: x.recoveredSender(rid, sid + 1, t); break; // (not for this sender)
+      default: break;
+      }
+    }
+    std::shuffle(x.readers.begin(), x.readers.end(), rng);
+    std::shuffle(x.senders.begin(), x.senders.end(), rng);
+    std::shuffle(x.states.begin(), x.states.end(), rng);
+
+    const auto isTwin = [&](size_t s) {
+      return std::find(twinSenders.begin(), twinSenders.end(), x.senders[s].senderId.second) != twinSenders.end();
+    };
+    RecoveryPairs expected;
+    std::vector<size_t> expectedLeft;
+    for (const auto& p : x.formerPlan()) {
+      if (isTwin(p.second)) {
+        expectedLeft.push_back(p.second);
+      } else {
+        expected.push_back(p);
+      }
+    }
+    twins += expectedLeft.size();
+
+    const auto plan = x.plan();
+    EXPECT_TRUE(plan.recover == expected);
+    for (const size_t s : expectedLeft) {
+      EXPECT_TRUE(std::find(plan.leftInPlace.begin(), plan.leftInPlace.end(), s) != plan.leftInPlace.end());
+    }
+    for (const size_t s : plan.leftInPlace) {
+      // (the others that are left have no reader in the file, and nothing was done about them before either)
+      EXPECT_TRUE(isTwin(s) || std::none_of(x.readers.begin(), x.readers.end(), [&](const hog::ReaderRegistration& r) { return r.readerId == x.senders[s].readerId; }));
+    }
+  }
+  EXPECT_TRUE(twins > 50);
+}
+
+TEST(Hog, RecoveryOfSessionsWithReusedThreadIdsFindsWhatWasLeft) {
+  // Sessions as hog logs them, one after another with a clock that goes
+  // forward, a few thread ids used over and over for readers and for senders:
+  // recovery is for the senders that had not closed and were not recovered
+  // yet, each with its own reader
+  std::mt19937 rng(20261225);
+  const auto upTo = [&rng](int n) { return static_cast<int>(rng() % static_cast<unsigned>(n)); };
+  size_t reusedAndStateless = 0;
+  for (size_t i = 0; i < 2000; ++i) {
+    StatRecords x;
+    RecoveryPairs unfinished;
+    std::vector<uint64_t> senderIds;
+    int64_t t = 10;
+    const int n = 1 + upTo(12);
+    for (int k = 0; k < n; ++k) {
+      const uint64_t rid = 100 + static_cast<uint64_t>(upTo(3)), sid = 200 + static_cast<uint64_t>(upTo(3));
+      x.reader(t += 1 + upTo(3), rid, "g" + std::to_string(k));
+      if (upTo(6) == 0) { continue; } // (a reader that started no sender)
+
+      const int64_t registered = (t += upTo(3)); // (maybe at the time of its reader)
+      x.sender(registered, rid, sid);
+      const int ending = upTo(4); // nothing logged, sending, closed, closed and then recovered all the same
+      if (ending == 0 && std::find(senderIds.begin(), senderIds.end(), sid) != senderIds.end()) { ++reusedAndStateless; }
+      senderIds.push_back(sid);
+      if (ending != 0) {
+        x.state(t += upTo(2), sid, hog::SenderStatus::Enum::Suspended);
+        x.state(t += upTo(2), sid, hog::SenderStatus::Enum::Started);
+      }
+      if (ending >= 2) {
+        x.state(t += upTo(2), sid, hog::SenderStatus::Enum::Closed);
+      }
+      if (ending < 2) {
+        if (upTo(3) == 0) {
+          x.recoveredSender(rid, sid, registered);
+        } else {
+          unfinished.emplace_back(x.readers.size() - 1, x.senders.size() - 1);
+        }
+      } else if (ending == 3) {
+        x.recoveredSender(rid, sid, registered);
+      }
+      t += 1; // (the next registration with an id is after the last state of the one before)
+    }
+    const auto plan = x.plan();
+    EXPECT_TRUE(plan.recover == unfinished);
+    EXPECT_TRUE(plan.leftInPlace.empty());
+    EXPECT_EQ(x.pairing().pairs.size(), x.senders.size());
+  }
+  EXPECT_TRUE(reusedAndStateless > 100);
+}
+
+TEST(Hog, RecoveryPairsASenderWithTheReaderThatStartedIt) {
+  // The reader of group 'a' ended, and the reader of group 'b' was given its
+  // thread id, and its sender the id of the first one's sender. The first
+  // sender had sent everything, the second was sending when hog was killed.
+  // Each sender was paired with both readers, so both groups' queues were
+  // read into both directories, and the first sender counted as unfinished.
+  StatRecords once;
+  once.reader(10, 7, "a").sender(11, 7, 8).ran(12, 8, true)
+      .reader(50, 7, "b").sender(51, 7, 8).ran(52, 8, false);
+  EXPECT_TRUE(once.pairing().pairs == RecoveryPairs({{0, 0}, {1, 1}}));
+  EXPECT_TRUE(once.pairing().unpaired.empty());
+  EXPECT_TRUE(once.plan().recover == RecoveryPairs({{1, 1}}));
+  EXPECT_TRUE(once.plan().leftInPlace.empty());
+  EXPECT_TRUE(once.formerPlan() == RecoveryPairs({{0, 0}, {1, 0}, {0, 1}, {1, 1}}));
+
+  // The other way around, the first had not sent what it had (its reader
+  // failed, say) and the second had: nothing was recovered.
+  StatRecords reversed;
+  reversed.reader(10, 7, "a").sender(11, 7, 8).ran(12, 8, false)
+          .reader(50, 7, "b").sender(51, 7, 8).ran(52, 8, true);
+  EXPECT_TRUE(reversed.plan().recover == RecoveryPairs({{0, 0}}));
+  EXPECT_TRUE(reversed.formerPlan().empty());
+
+  // An id used several times, the senders' ids repeating in another pattern
+  // than the readers', with a reader of another id in between, a reader that
+  // started no sender, and the states of the senders logged late
+  StatRecords many;
+  many.reader(10, 7, "a").sender(11, 7, 8)
+      .reader(20, 7, "b").sender(21, 7, 9)
+      .reader(25, 3, "x").sender(26, 3, 4)
+      .reader(30, 7, "c")
+      .reader(40, 7, "d").sender(41, 7, 8)
+      .reader(50, 7, "e").sender(51, 7, 9)
+      .ran(12, 8, false).ran(22, 9, true).ran(27, 4, false).ran(42, 8, true).ran(52, 9, false);
+  EXPECT_TRUE(many.pairing().pairs == RecoveryPairs({{0, 0}, {1, 1}, {2, 2}, {4, 3}, {5, 4}}));
+  EXPECT_TRUE(many.pairing().unpaired.empty());
+  EXPECT_TRUE(many.plan().recover == RecoveryPairs({{0, 0}, {2, 2}, {5, 4}}));
+  EXPECT_TRUE(many.plan().leftInPlace.empty());
+  EXPECT_FALSE(many.formerPlan() == many.plan().recover);
+  EXPECT_EQ(many.formerPlan().size(), size_t(11)); // (the two with the sender id that closed last, none; the two with the other one, all 5 readers of their id each)
+
+  // the states of an id in the order of the file, not of their times: the
+  // last one logged between two registrations is the one that counts
+  StatRecords late;
+  late.reader(10, 7, "a").sender(11, 7, 8).state(14, 8, hog::SenderStatus::Enum::Closed).state(13, 8, hog::SenderStatus::Enum::Started)
+      .reader(50, 7, "b").sender(51, 7, 8).state(52, 8, hog::SenderStatus::Enum::Closed);
+  EXPECT_TRUE(late.plan().recover == RecoveryPairs({{0, 0}}));
+}
+
+TEST(Hog, RecoveryIsRecordedForOneSenderOfAnId) {
+  // two senders with the same ids were both left unfinished
+  StatRecords both;
+  both.reader(10, 7, "a").sender(11, 7, 8).ran(12, 8, false)
+      .reader(50, 7, "b").sender(51, 7, 8).ran(52, 8, false);
+  EXPECT_TRUE(both.plan().recover == RecoveryPairs({{0, 0}, {1, 1}}));
+
+  // the recovery of one of them used to count for both
+  StatRecords first = both;
+  first.recoveredSender(7, 8, 11);
+  EXPECT_TRUE(first.plan().recover == RecoveryPairs({{1, 1}}));
+  EXPECT_TRUE(first.formerPlan().empty());
+
+  StatRecords second = both;
+  second.recoveredSender(7, 8, 51);
+  EXPECT_TRUE(second.plan().recover == RecoveryPairs({{0, 0}}));
+
+  second.recoveredSender(7, 8, 11);
+  EXPECT_TRUE(second.plan().recover.empty());
+
+  // a record that a hog from before wrote says nothing of which one it was,
+  // and still counts for both
+  StatRecords before = both;
+  before.recoveredSender(7, 8, sessionStart);
+  EXPECT_TRUE(before.plan().recover.empty());
+  EXPECT_TRUE(before.formerPlan().empty());
+
+  // (a record of other ids counts for neither)
+  StatRecords other = both;
+  other.recoveredSender(7, 9, 11).recoveredSender(6, 8, 51);
+  EXPECT_TRUE(other.plan().recover == RecoveryPairs({{0, 0}, {1, 1}}));
+}
+
+TEST(Hog, RecoveryDoesNotGuessAReaderWhenTheClockWasSetBack) {
+  // set back between two sessions with one id: each sender still follows its reader
+  StatRecords between;
+  between.reader(100, 7, "a").sender(101, 7, 8).ran(102, 8, false)
+         .reader(40, 7, "b").sender(41, 7, 9).ran(42, 9, false);
+  EXPECT_TRUE(between.plan().recover == RecoveryPairs({{0, 0}, {1, 1}}));
+
+  // set back between a reader's registration and its sender's, with the id
+  // used again later: the first sender could be either reader's, so it is
+  // left, and then the times can't be trusted for the second one either
+  StatRecords within;
+  within.reader(100, 7, "a").sender(95, 7, 8).ran(96, 8, false)
+        .reader(200, 7, "b").sender(201, 7, 9).ran(202, 9, false)
+        .reader(150, 5, "c").sender(151, 5, 4).ran(152, 4, false);
+  EXPECT_TRUE(within.pairing().pairs == RecoveryPairs({{2, 2}}));
+  EXPECT_TRUE(within.pairing().unpaired == std::vector<size_t>({0, 1}));
+  EXPECT_TRUE(within.plan().recover == RecoveryPairs({{2, 2}})); // (another id's are not in doubt)
+  EXPECT_TRUE(within.plan().leftInPlace == std::vector<size_t>({0, 1}));
+
+  // This is why: the second reader registered where the times make it the
+  // first one. Its sender was given the first reader, whose own sender had
+  // none, so group a's queue was read into b's directory and b's not at all.
+  StatRecords crossed;
+  crossed.reader(91, 8, "a").sender(88, 8, 1).ran(89, 1, false)
+         .reader(90, 8, "b").sender(91, 8, 2).ran(92, 2, false);
+  EXPECT_TRUE(crossed.pairing().pairs.empty());
+  EXPECT_TRUE(crossed.pairing().unpaired == std::vector<size_t>({0, 1}));
+  EXPECT_TRUE(crossed.plan().recover.empty());
+  EXPECT_TRUE(crossed.plan().leftInPlace == std::vector<size_t>({0, 1}));
+
+  // (a sender that had closed is not reported as left)
+  StatRecords withinClosed;
+  withinClosed.reader(100, 7, "a").sender(95, 7, 8).ran(96, 8, true)
+              .reader(200, 7, "b").sender(201, 7, 9).ran(202, 9, false);
+  EXPECT_TRUE(withinClosed.plan().recover.empty());
+  EXPECT_TRUE(withinClosed.plan().leftInPlace == std::vector<size_t>({1}));
+
+  // A KNOWN LIMIT: the clock was set back after a sender registered, and a
+  // reader that then got its reader's id started no sender (its session
+  // failed first). By the times the sender has one reader and no rival for
+  // it, the wrong one: group b's queue is read into a's directory. Nothing in
+  // the records tells this from a reader with no sender followed by a reader
+  // with one, so it is not caught (see pairSendersWithReaders).
+  StatRecords noSender;
+  noSender.reader(100, 7, "a").sender(110, 7, 8).ran(111, 8, false)
+          .reader(105, 7, "b");
+  EXPECT_TRUE(noSender.plan().recover == RecoveryPairs({{1, 0}}));
+  EXPECT_TRUE(noSender.plan().leftInPlace.empty());
+
+  // with one reader of the id there is nothing to guess (and this is what was done before)
+  StatRecords sole;
+  sole.reader(100, 7, "a").sender(95, 7, 8).ran(96, 8, false);
+  EXPECT_TRUE(sole.plan().recover == RecoveryPairs({{0, 0}}));
+  EXPECT_TRUE(sole.plan().recover == sole.formerPlan());
+
+  // the clock was put forward and back so that two senders follow one reader
+  // by their times: a reader starts one sender, so neither is read for
+  StatRecords contested;
+  contested.reader(100, 7, "a").sender(101, 7, 8).ran(102, 8, false)
+           .reader(500, 7, "b").sender(120, 7, 9).ran(121, 9, false);
+  EXPECT_TRUE(contested.pairing().pairs.empty());
+  EXPECT_TRUE(contested.plan().recover.empty());
+  EXPECT_TRUE(contested.plan().leftInPlace == std::vector<size_t>({0, 1}));
+  EXPECT_EQ(contested.formerPlan().size(), size_t(4));
+
+  // a sender id used again after the clock was set back: the times leave the
+  // first sender no state, so it is recovered again though it had closed, and
+  // the second is judged by the last state in the file, which is its own
+  StatRecords senderId;
+  senderId.reader(100, 7, "a").sender(101, 7, 8).ran(102, 8, true)
+          .reader(40, 6, "b").sender(41, 6, 8).ran(42, 8, false);
+  EXPECT_TRUE(senderId.plan().recover == RecoveryPairs({{0, 0}, {1, 1}}));
+
+  StatRecords senderIdClosed;
+  senderIdClosed.reader(100, 7, "a").sender(101, 7, 8).ran(102, 8, false)
+                .reader(40, 6, "b").sender(41, 6, 8).ran(42, 8, true);
+  EXPECT_TRUE(senderIdClosed.plan().recover == RecoveryPairs({{0, 0}}));
+}
+
+TEST(Hog, RecoveryWithRegistrationsAtTheSameTime) {
+  // a sender that registers at the time of its reader follows it
+  StatRecords same;
+  same.reader(10, 7, "a").sender(10, 7, 8).ran(10, 8, false)
+      .reader(20, 7, "b").sender(20, 7, 8).state(20, 8, hog::SenderStatus::Enum::Closed);
+  EXPECT_TRUE(same.plan().recover == RecoveryPairs({{0, 0}}));
+
+  // (a state at the time of the next registration of its id is the next sender's)
+  StatRecords edge;
+  edge.reader(10, 7, "a").sender(11, 7, 8).ran(12, 8, true)
+      .reader(20, 7, "b").sender(21, 7, 8).state(21, 8, hog::SenderStatus::Enum::Suspended);
+  EXPECT_TRUE(edge.plan().recover == RecoveryPairs({{1, 1}}));
+
+  // of two readers with one id and one time, a sender follows the one logged last
+  StatRecords twoReaders;
+  twoReaders.reader(10, 7, "a").reader(10, 7, "b").sender(12, 7, 8);
+  EXPECT_TRUE(twoReaders.pairing().pairs == RecoveryPairs({{1, 0}}));
+
+  // and if each had a sender, there is no telling them apart: neither is read for
+  twoReaders.sender(12, 7, 9);
+  EXPECT_TRUE(twoReaders.pairing().pairs.empty());
+  EXPECT_TRUE(twoReaders.pairing().unpaired == std::vector<size_t>({0, 1}));
+  EXPECT_TRUE(twoReaders.plan().recover.empty());
+  EXPECT_TRUE(twoReaders.plan().leftInPlace == std::vector<size_t>({0, 1}));
+
+  // two senders with one id and one time: the first has no time of its own,
+  // so it is taken not to have closed, and the second is judged by the last
+  // state in the file
+  StatRecords twoSenders;
+  twoSenders.reader(10, 7, "a").sender(20, 7, 8).ran(20, 8, true)
+            .reader(15, 6, "b").sender(20, 6, 8).ran(22, 8, false);
+  EXPECT_FALSE(hog::senderWasClosed(twoSenders.senders, twoSenders.states, 0));
+  EXPECT_FALSE(hog::senderWasClosed(twoSenders.senders, twoSenders.states, 1));
+  twoSenders.state(30, 8, hog::SenderStatus::Enum::Closed);
+  EXPECT_FALSE(hog::senderWasClosed(twoSenders.senders, twoSenders.states, 0));
+  EXPECT_TRUE(hog::senderWasClosed(twoSenders.senders, twoSenders.states, 1));
+}
+
+TEST(Hog, RecoveriesOfOneQueueOrDirectoryTakeTurns) {
+  // (a producer that registers its queue again after its reader has ended
+  // gets a second session on that queue, and sessions of a hog from before
+  // could share a directory)
+  using Rounds = std::vector<std::vector<size_t>>;
+  EXPECT_TRUE(hog::recoveryRounds({}).empty());
+
+  // as before: all at once, but for a sender that waited for those before it
+  EXPECT_TRUE(hog::recoveryRounds({{"/a", "a/1/", false}, {"/b", "b/1/", false}, {"/c", "c/1/", false}}) == Rounds({{0, 1, 2}}));
+  EXPECT_TRUE(hog::recoveryRounds({{"/a", "a/1/", true}, {"/b", "b/1/", false}, {"/c", "c/1/", true}, {"/d", "d/1/", false}}) == Rounds({{0, 1}, {2, 3}}));
+
+  // one queue, or one directory, is not read for twice at a time
+  EXPECT_TRUE(hog::recoveryRounds({{"/a", "a/1/", false}, {"/b", "b/1/", false}, {"/a", "a/2/", false}, {"/c", "c/1/", false}}) == Rounds({{0, 1}, {2, 3}}));
+  EXPECT_TRUE(hog::recoveryRounds({{"/a", "a/1/", false}, {"/b", "a/1/", false}, {"/c", "a/1/", false}}) == Rounds({{0}, {1}, {2}}));
+  // (what was started two rounds ago is done)
+  EXPECT_TRUE(hog::recoveryRounds({{"/a", "a/1/", false}, {"/a", "a/2/", false}, {"/b", "a/1/", false}}) == Rounds({{0}, {1, 2}}));
 }
 
 namespace {
