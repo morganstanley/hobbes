@@ -217,8 +217,20 @@ jobs:
             | grep -qx "fpr:::::::::${LLVM_APT_KEY_FPR}:"
           sudo install -m 0644 .github/apt.llvm.org.asc \
             /etc/apt/trusted.gpg.d/apt.llvm.org.asc
-          wget -q -O /tmp/llvm.sh \
-            "https://raw.githubusercontent.com/opencollab/llvm-jenkins.debian.net/${LLVM_SH_COMMIT}/llvm.sh"
+          # (raw.githubusercontent.com now and then answers a runner with an
+          # error, which wget reports and does not retry by itself; what comes
+          # back is checked against the hash whichever attempt fetched it)
+          ok=
+          wait=5
+          for i in 1 2 3 4 5 6; do
+            if wget -q -O /tmp/llvm.sh \
+              "https://raw.githubusercontent.com/opencollab/llvm-jenkins.debian.net/${LLVM_SH_COMMIT}/llvm.sh"; then ok=1; break; fi
+            [ "$i" = 6 ] && break
+            echo "fetching llvm.sh failed (attempt $i), retrying in ${wait}s"
+            sleep "$wait"
+            wait=$((wait * 2))
+          done
+          [ -n "$ok" ]
           echo "${LLVM_SH_SHA256}  /tmp/llvm.sh" | sha256sum -c -
           # the installer asks apt.llvm.org for its repository index to decide
           # whether this distribution is supported, and reports a request that

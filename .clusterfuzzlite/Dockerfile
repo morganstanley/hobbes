@@ -65,8 +65,16 @@ RUN apt-get update && \
         wget gnupg lsb-release software-properties-common && \
     gpg --show-keys --with-colons /etc/apt/trusted.gpg.d/apt.llvm.org.asc \
       | grep -qx "fpr:::::::::${LLVM_APT_KEY_FPR}:" && \
-    wget -q -O /tmp/llvm.sh \
-      "https://raw.githubusercontent.com/opencollab/llvm-jenkins.debian.net/${LLVM_SH_COMMIT}/llvm.sh" && \
+    ( wait=5; \
+      for i in 1 2 3 4 5 6; do \
+        wget -q -O /tmp/llvm.sh \
+          "https://raw.githubusercontent.com/opencollab/llvm-jenkins.debian.net/${LLVM_SH_COMMIT}/llvm.sh" && exit 0; \
+        [ "$i" = 6 ] && break; \
+        echo "fetching llvm.sh failed (attempt $i), retrying in ${wait}s"; \
+        sleep "$wait"; \
+        wait=$((wait * 2)); \
+      done; \
+      exit 1 ) && \
     echo "${LLVM_SH_SHA256}  /tmp/llvm.sh" | sha256sum -c - && \
     ( wait=15; \
       for i in 1 2 3 4 5 6; do \
