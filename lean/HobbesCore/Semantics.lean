@@ -39,7 +39,7 @@ inductive Shared (μ : Store) : Term → Prop
 `CopyAll μ ds ss μ' rs`: storing the values `ss` in cells that now hold `ds`
 leaves the store `μ'` and the cells holding `rs`.
 
-A record or a variant is stored in an object by value: the cell gets a copy
+A record, a variant or a fixed-length array is stored in an object by value: the cell gets a copy
 that is the cell's own, and members that are records or variants are copied
 the same way. Where the cell already holds a record, the copy is written over
 that record, member by member, so a reference to it taken earlier sees what
@@ -65,6 +65,17 @@ inductive CopyAll : Store → Cells → Cells → Store → Cells → Prop
       nth? μ s = some (.record ls cs) → nth? μ c = some (.record ls0 cs0) →
       CopyAll μ cs0 cs μ1 cs1 →
       CopyAll (setNth μ1 c (.record ls cs1)) ds ss μ' rs →
+      CopyAll μ (some (.loc c) :: ds) (some (.loc s) :: ss) μ' (some (.loc c) :: rs)
+  /-- A fixed-length array stored in an unwritten cell is copied to a new one. -/
+  | farrNew {μ μ1 μ' : Store} {s : Nat} {cs cs1 ds ss rs : Cells} :
+      nth? μ s = some (.farray cs) → CopyAll μ (blank cs) cs μ1 cs1 →
+      CopyAll (μ1 ++ [.farray cs1]) ds ss μ' rs →
+      CopyAll μ (none :: ds) (some (.loc s) :: ss) μ' (some (.loc μ1.length) :: rs)
+  /-- A fixed-length array stored in a cell that holds one is copied over it. -/
+  | farrInto {μ μ1 μ' : Store} {s c : Nat} {cs cs0 cs1 ds ss rs : Cells} :
+      nth? μ s = some (.farray cs) → nth? μ c = some (.farray cs0) →
+      CopyAll μ cs0 cs μ1 cs1 →
+      CopyAll (setNth μ1 c (.farray cs1)) ds ss μ' rs →
       CopyAll μ (some (.loc c) :: ds) (some (.loc s) :: ss) μ' (some (.loc c) :: rs)
   /-- A variant stored in an unwritten cell is copied to a new variant. -/
   | varNew {μ μ1 μ' : Store} {s : Nat} {l : String} {v v1 : Term} {ds ss rs : Cells} :
@@ -164,6 +175,22 @@ inductive Step : Store → Term → Store → Term → Prop
       Value v → nth? μ l = some (.array cs) → 0 ≤ n.toInt → nth? cs n.toInt.toNat = some d →
       CopyAll μ [d] [some v] μ' [c] →
       Step μ (.aset k (.loc l) (.lit (.long n)) v) (setCell μ' l n.toInt.toNat c) (.lit .unit)
+  /-- A new fixed-length array of `n` elements has `n` cells, none of them written. -/
+  | newFarray {μ : Store} {n : Nat} :
+      Step μ (.fnew n) (μ ++ [.farray (List.replicate n none)]) (.loc μ.length)
+  /-- As for an array: an element that is a record, a variant or a
+  fixed-length array is read as a reference to it. -/
+  | fread {μ : Store} {k : Bounds} {l : Nat} {cs : Cells} {n : Int64} {v : Term} :
+      nth? μ l = some (.farray cs) → 0 ≤ n.toInt → nth? cs n.toInt.toNat = some (some v) →
+      Step μ (.fidx k (.loc l) (.lit (.long n))) μ v
+  | flength {μ : Store} {l : Nat} {cs : Cells} :
+      nth? μ l = some (.farray cs) →
+      Step μ (.flen (.loc l)) μ (.lit (.long (Int64.ofNat cs.length)))
+  | fwrite {μ μ' : Store} {k : Bounds} {l : Nat} {cs : Cells} {n : Int64} {d c : Option Term}
+      {v : Term} :
+      Value v → nth? μ l = some (.farray cs) → 0 ≤ n.toInt → nth? cs n.toInt.toNat = some d →
+      CopyAll μ [d] [some v] μ' [c] →
+      Step μ (.fset k (.loc l) (.lit (.long n)) v) (setCell μ' l n.toInt.toNat c) (.lit .unit)
   | unrollRoll {μ : Store} {v : Term} : Value v → Step μ (.unroll (.roll v)) μ v
   | unpackPack {μ : Store} {v b : Term} : Value v → Step μ (.unpack (.pack v) b) μ (b.subst0 v)
   -- evaluation inside a term
@@ -205,6 +232,15 @@ inductive Step : Store → Term → Store → Term → Prop
       Value a → Step μ i μ' i' → Step μ (.aset k a i v) μ' (.aset k a i' v)
   | asetV {μ μ' : Store} {k : Bounds} {a i v v' : Term} :
       Value a → Value i → Step μ v μ' v' → Step μ (.aset k a i v) μ' (.aset k a i v')
+  | fidxL {μ μ' : Store} {k : Bounds} {a a' i : Term} : Step μ a μ' a' → Step μ (.fidx k a i) μ' (.fidx k a' i)
+  | fidxR {μ μ' : Store} {k : Bounds} {a i i' : Term} : Value a → Step μ i μ' i' → Step μ (.fidx k a i) μ' (.fidx k a i')
+  | flen {μ μ' : Store} {a a' : Term} : Step μ a μ' a' → Step μ (.flen a) μ' (.flen a')
+  | fsetA {μ μ' : Store} {k : Bounds} {a a' i v : Term} :
+      Step μ a μ' a' → Step μ (.fset k a i v) μ' (.fset k a' i v)
+  | fsetI {μ μ' : Store} {k : Bounds} {a i i' v : Term} :
+      Value a → Step μ i μ' i' → Step μ (.fset k a i v) μ' (.fset k a i' v)
+  | fsetV {μ μ' : Store} {k : Bounds} {a i v v' : Term} :
+      Value a → Value i → Step μ v μ' v' → Step μ (.fset k a i v) μ' (.fset k a i v')
   | roll {μ μ' : Store} {e e' : Term} : Step μ e μ' e' → Step μ (.roll e) μ' (.roll e')
   | unroll {μ μ' : Store} {e e' : Term} : Step μ e μ' e' → Step μ (.unroll e) μ' (.unroll e')
   | pack {μ μ' : Store} {e e' : Term} : Step μ e μ' e' → Step μ (.pack e) μ' (.pack e')
@@ -269,6 +305,15 @@ inductive Fault : FaultKind → Store → Term → Prop
   | writeIndex {μ : Store} {k : Bounds} {l : Nat} {cs : Cells} {n : Int64} {v : Term} :
       Value v → nth? μ l = some (.array cs) → n.toInt < 0 ∨ cs.length ≤ n.toInt.toNat →
       Fault k.fault μ (.aset k (.loc l) (.lit (.long n)) v)
+  | freadIndex {μ : Store} {k : Bounds} {l : Nat} {cs : Cells} {n : Int64} :
+      nth? μ l = some (.farray cs) → n.toInt < 0 ∨ cs.length ≤ n.toInt.toNat →
+      Fault k.fault μ (.fidx k (.loc l) (.lit (.long n)))
+  | freadUnwritten {μ : Store} {k : Bounds} {l : Nat} {cs : Cells} {n : Int64} :
+      nth? μ l = some (.farray cs) → 0 ≤ n.toInt → nth? cs n.toInt.toNat = some none →
+      Fault .unwritten μ (.fidx k (.loc l) (.lit (.long n)))
+  | fwriteIndex {μ : Store} {k : Bounds} {l : Nat} {cs : Cells} {n : Int64} {v : Term} :
+      Value v → nth? μ l = some (.farray cs) → n.toInt < 0 ∨ cs.length ≤ n.toInt.toNat →
+      Fault k.fault μ (.fset k (.loc l) (.lit (.long n)) v)
   | projUnwritten {μ : Store} {l : String} {r k : Nat} {ls : List String} {cs : Cells} :
       nth? μ r = some (.record ls cs) → idx? ls l = some k → nth? cs k = some none →
       Fault .unwritten μ (.proj (.loc r) l)
@@ -308,6 +353,13 @@ inductive Fault : FaultKind → Store → Term → Prop
   | asetI {q : FaultKind} {μ : Store} {k : Bounds} {a i v : Term} : Value a → Fault q μ i → Fault q μ (.aset k a i v)
   | asetV {q : FaultKind} {μ : Store} {k : Bounds} {a i v : Term} :
       Value a → Value i → Fault q μ v → Fault q μ (.aset k a i v)
+  | fidxL {q : FaultKind} {μ : Store} {k : Bounds} {a i : Term} : Fault q μ a → Fault q μ (.fidx k a i)
+  | fidxR {q : FaultKind} {μ : Store} {k : Bounds} {a i : Term} : Value a → Fault q μ i → Fault q μ (.fidx k a i)
+  | flen {q : FaultKind} {μ : Store} {a : Term} : Fault q μ a → Fault q μ (.flen a)
+  | fsetA {q : FaultKind} {μ : Store} {k : Bounds} {a i v : Term} : Fault q μ a → Fault q μ (.fset k a i v)
+  | fsetI {q : FaultKind} {μ : Store} {k : Bounds} {a i v : Term} : Value a → Fault q μ i → Fault q μ (.fset k a i v)
+  | fsetV {q : FaultKind} {μ : Store} {k : Bounds} {a i v : Term} :
+      Value a → Value i → Fault q μ v → Fault q μ (.fset k a i v)
   | roll {q : FaultKind} {μ : Store} {e : Term} : Fault q μ e → Fault q μ (.roll e)
   | unroll {q : FaultKind} {μ : Store} {e : Term} : Fault q μ e → Fault q μ (.unroll e)
   | pack {q : FaultKind} {μ : Store} {e : Term} : Fault q μ e → Fault q μ (.pack e)

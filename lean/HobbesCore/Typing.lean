@@ -93,6 +93,17 @@ inductive HasType : Ctx → Ctx → Term → Ty → Prop
   | aset {S Γ : Ctx} {k : Bounds} {a i v : Term} {A : Ty} :
       HasType S Γ a (.arr A) → HasType S Γ i (.prim .long) → HasType S Γ v A →
       HasType S Γ (.aset k a i v) (.prim .unit)
+  /-- A new fixed-length array can be of any element type; nothing is in it yet. -/
+  | fnew {S Γ : Ctx} {n : Nat} {A : Ty} : HasType S Γ (.fnew n) (.farr A n)
+  | flen {S Γ : Ctx} {a : Term} {A : Ty} {n : Nat} :
+      HasType S Γ a (.farr A n) → HasType S Γ (.flen a) (.prim .long)
+  | fidx {S Γ : Ctx} {k : Bounds} {a i : Term} {A : Ty} {n : Nat} :
+      HasType S Γ a (.farr A n) → HasType S Γ i (.prim .long) → HasType S Γ (.fidx k a i) A
+  | fset {S Γ : Ctx} {k : Bounds} {a i v : Term} {A : Ty} {n : Nat} :
+      HasType S Γ a (.farr A n) → HasType S Γ i (.prim .long) → HasType S Γ v A →
+      HasType S Γ (.fset k a i v) (.prim .unit)
+  | locFarr {S Γ : Ctx} {l : Nat} {A : Ty} {n : Nat} :
+      lookup S l = some (.farr A n) → HasType S Γ (.loc l) (.farr A n)
   /-- The store typing `S` gives the type of the array or record at each address. -/
   | locArr {S Γ : Ctx} {l : Nat} {A : Ty} :
       lookup S l = some (.arr A) → HasType S Γ (.loc l) (.arr A)

@@ -36,6 +36,7 @@ theorem Ty.rename_rename' (t : Ty) :
   | var n => intro ξ ζ θ h; exact congrArg Ty.var (h n)
   | fn a b iha ihb => intro ξ ζ θ h; exact congr2 Ty.fn (iha ξ ζ θ h) (ihb ξ ζ θ h)
   | arr t ih => intro ξ ζ θ h; exact congrArg Ty.arr (ih ξ ζ θ h)
+  | farr t n ih => intro ξ ζ θ h; exact congrArg (Ty.farr · n) (ih ξ ζ θ h)
   | rowNil => intro _ _ _ _; rfl
   | rowCons l t r iht ihr =>
     intro ξ ζ θ h; exact congr2 (Ty.rowCons l) (iht ξ ζ θ h) (ihr ξ ζ θ h)
@@ -70,6 +71,7 @@ theorem Ty.rename_subst' (t : Ty) :
   | var n => intro ξ σ τ h; exact h n
   | fn a b iha ihb => intro ξ σ τ h; exact congr2 Ty.fn (iha ξ σ τ h) (ihb ξ σ τ h)
   | arr t ih => intro ξ σ τ h; exact congrArg Ty.arr (ih ξ σ τ h)
+  | farr t n ih => intro ξ σ τ h; exact congrArg (Ty.farr · n) (ih ξ σ τ h)
   | rowNil => intro _ _ _ _; rfl
   | rowCons l t r iht ihr =>
     intro ξ σ τ h; exact congr2 (Ty.rowCons l) (iht ξ σ τ h) (ihr ξ σ τ h)
@@ -107,6 +109,7 @@ theorem Ty.subst_rename' (t : Ty) :
   | var n => intro σ ξ τ h; exact h n
   | fn a b iha ihb => intro σ ξ τ h; exact congr2 Ty.fn (iha σ ξ τ h) (ihb σ ξ τ h)
   | arr t ih => intro σ ξ τ h; exact congrArg Ty.arr (ih σ ξ τ h)
+  | farr t n ih => intro σ ξ τ h; exact congrArg (Ty.farr · n) (ih σ ξ τ h)
   | rowNil => intro _ _ _ _; rfl
   | rowCons l t r iht ihr =>
     intro σ ξ τ h; exact congr2 (Ty.rowCons l) (iht σ ξ τ h) (ihr σ ξ τ h)
@@ -143,6 +146,7 @@ theorem Ty.subst_subst' (t : Ty) :
   | var n => intro σ τ θ h; exact h n
   | fn a b iha ihb => intro σ τ θ h; exact congr2 Ty.fn (iha σ τ θ h) (ihb σ τ θ h)
   | arr t ih => intro σ τ θ h; exact congrArg Ty.arr (ih σ τ θ h)
+  | farr t n ih => intro σ τ θ h; exact congrArg (Ty.farr · n) (ih σ τ θ h)
   | rowNil => intro _ _ _ _; rfl
   | rowCons l t r iht ihr =>
     intro σ τ θ h; exact congr2 (Ty.rowCons l) (iht σ τ θ h) (ihr σ τ θ h)
@@ -176,6 +180,7 @@ theorem Ty.subst_id' (t : Ty) :
   | var n => intro σ h; exact h n
   | fn a b iha ihb => intro σ h; exact congr2 Ty.fn (iha σ h) (ihb σ h)
   | arr t ih => intro σ h; exact congrArg Ty.arr (ih σ h)
+  | farr t n ih => intro σ h; exact congrArg (Ty.farr · n) (ih σ h)
   | rowNil => intro _ _; rfl
   | rowCons l t r iht ihr => intro σ h; exact congr2 (Ty.rowCons l) (iht σ h) (ihr σ h)
   | record r ih => intro σ h; exact congrArg Ty.record (ih σ h)
@@ -199,6 +204,7 @@ theorem Ty.rename_eq_subst' (t : Ty) :
   | var n => intro ξ σ h; exact (h n).symm
   | fn a b iha ihb => intro ξ σ h; exact congr2 Ty.fn (iha ξ σ h) (ihb ξ σ h)
   | arr t ih => intro ξ σ h; exact congrArg Ty.arr (ih ξ σ h)
+  | farr t n ih => intro ξ σ h; exact congrArg (Ty.farr · n) (ih ξ σ h)
   | rowNil => intro _ _ _; rfl
   | rowCons l t r iht ihr =>
     intro ξ σ h; exact congr2 (Ty.rowCons l) (iht ξ σ h) (ihr ξ σ h)

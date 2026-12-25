@@ -40,13 +40,14 @@ About the calculus (`HobbesCore/Soundness.lean`):
 Arrays and records can be written to, and Hobbes passes them and variants
 around by reference. So they live in a store, and a term refers to one by its
 address. A store agrees with its typing (`StoreOk`) when every array cell
-that has been written holds a value of the array's element type, every record
+that has been written holds a value of the array's element type, every
+fixed-length array has as many cells as its type says, every record
 has a member of the right type for each member of its type, and every variant
 a payload of its constructor's type; that is what keeps a read well typed
 after any number of writes through any number of references.
 
-A record or variant that is stored in an array, a record or a variant is
-stored by value (`CopyAll` in `HobbesCore/Semantics.lean`). Two more theorems
+A record, a variant or a fixed-length array that is stored in an array, a
+record or a variant is stored by value (`CopyAll` in `HobbesCore/Semantics.lean`). Two more theorems
 are about that:
 
 | Theorem | Statement |
@@ -84,9 +85,13 @@ About checked indexes (`HobbesCore/BoundsChecked.lean`):
 
 What that rests on is that the compiled code makes the comparison the model
 says a checked index makes. `test/Arrays.C` tests that it does; Lean does not
-prove it. It is about `a[i]` and `a[i] <- v` for an array of type `[a]`, the
-only indexes the model has: fixed-length arrays, `<std.string>`, C strings
-and pointers are read through other functions, which are not checked.
+prove it. It is about `a[i]` and `a[i] <- v` for an array of type `[a]`.
+The model also has the elements of a fixed-length array, `saelem(a, i)`, and
+the theorem covers an index of one that is checked; but the compiler
+compares no such index with the array's length, so every one a Hobbes
+program has today is unchecked, and the theorem says nothing of a program
+that has one. `<std.string>`, C strings and pointers are read through other
+functions, which the model does not have and which are not checked either.
 
 About type classes (`HobbesCore/Classes.lean`):
 
@@ -117,7 +122,7 @@ rules accept, and the evaluator may stop where the calculus could go on.
 |---|---|
 | `HobbesCore/Syntax.lean` | Primitive types, constants and operators; types, terms, renaming and substitution |
 | `HobbesCore/Typing.lean` | The typing rules (`HasType`) |
-| `HobbesCore/Store.lean` | The store that arrays, records and variants live in |
+| `HobbesCore/Store.lean` | The store that arrays, fixed-length arrays, records and variants live in |
 | `HobbesCore/Semantics.lean` | Values, storing a value in an object, single steps against a store, and the failures the types allow |
 | `HobbesCore/TypeSubst.lean` | How substitutions of type variables compose |
 | `HobbesCore/Soundness.lean` | Progress, preservation, type safety |
@@ -153,6 +158,10 @@ Each typing rule is the declarative reading of one case of `expTypeInfF` in
 | `alen` | `length(a)` | the type of the built-in `length` |
 | `anew` | `newArray(n)` | the type of the built-in `newArray` |
 | `aset` | `a[i] <- v`, checked or not | `with(Assign*)`, where the left side is an array element |
+| `fnew` | `newPrim()` at a type `[:a\|n:]` | the type of the built-in `newPrim` |
+| `flen` | `salength(a)` | the type of the built-in `salength` |
+| `fidx` | `saelem(a, i)`, which the compiler does not check | the type of the built-in `saelem` |
+| `fset` | `saelem(a, i) <- v` | `with(Assign*)`, where the left side is an element of a fixed-length array |
 | `roll`, `unroll` | `roll`, `unroll` | the constraint in `preds/recty.C` |
 | `pack`, `unpack` | `pack`, `unpack` | `with(Pack*)`, `with(Unpack*)` |
 | `ite` | `if c then t else e` | none: an application of the built-in function `if` |
@@ -212,23 +221,24 @@ nested function has already become a packed pair of code and environment.
 This checks the core rules on real compiler output. It does not check
 constraint resolution itself.
 
-Today the tests compile 3,157 distinct expressions:
+Today the tests compile 3,155 distinct expressions:
 
 | | Expressions |
 |---|---|
 | Agree on type and value | 322 |
-| Agree on type; the result is not a primitive value to compare | 590 |
-| Agree on type; uses names its test binds, so there is nothing to run | 850 |
+| Agree on type; the result is not a primitive value to compare | 591 |
+| Agree on type; uses names its test binds, so there is nothing to run | 851 |
 | Differ | 0 |
-| Outside the model | 1,395 |
+| Outside the model | 1,391 |
 
-Of the 1,395 outside the model, 888 use a global the model has nothing for
-and 390 a type it does not have. Most of the 888 are `newPrim` (523), which
-makes a value with nothing written to it; nearly all of those are the code
-that reads a value from a network connection. The types are mostly a storage
-file's type (190) and fixed length arrays (97). Forty pass a C++ object as
-one of its base classes (see below), four assign to a variable, and seven
-stop with an error when they are run, as they are meant to.
+Of the 1,391 outside the model, 973 use a global the model has nothing for
+and 293 a type it does not have. Most of the 973 are `newPrim` (558) at a
+type other than a fixed-length array, which makes a value with nothing
+written to it; nearly all of those are the code that reads a value from a
+network connection. The types are mostly a storage file's. Forty pass a C++
+object as one of its base classes (see below), eight are at a fixed-length
+array of no elements, four assign to a variable, and seven stop with an
+error when they are run, as they are meant to.
 
 A type a test binds from C++ (`<std.string>`, `<char>`) is in the model as a
 name (`Ty.ptr`). The model has no value of such a type and no operator on
@@ -341,6 +351,7 @@ A term is built from a result type down, with constants at the edges of
 their types and every operator the model has but those on `float`, and uses
 `if`, `let`, records
 and tuples and their members, arrays and their elements and lengths,
+fixed-length arrays that are made, written in full and then read,
 variants and `case`, functions and calls, and recursive functions that count
 down. `difftest.sh` checks 2,000 from one seed on every change, so a failure
 there is one the change made. `.github/workflows/lean-nightly.yml` checks
@@ -584,15 +595,15 @@ suite:
 
 | | Functions |
 |---|---|
-| Agree on type | 7,351 |
-| Agree on type; uses names from outside it | 402 |
+| Agree on type | 7,618 |
+| Agree on type; uses names from outside it | 522 |
 | Differ | 0 |
-| Outside the model | 2,858 |
+| Outside the model | 2,493 |
 
-Those outside are nearly all at a type the model does not have (1,646, of
-which 937 are fixed length arrays) or use a global it has nothing for
-(1,178, of which 699 are `.recordTail`, what is left of a record value
-after its first member).
+Those outside are nearly all at a type the model does not have (780, of
+which more than half are a storage file's) or use a global it has nothing
+for (1,590, of which 709 are `.recordTail`, what is left of a record value
+after its first member, and 212 `unsafeCast`).
 
 A member that is not a function (one defined as another name, or as a
 value) is not written a function for, and is not checked here.
@@ -745,7 +756,10 @@ reference to the element, whose members are what has not been written.
   (morganstanley/hobbes#829). The model has neither yet.
 - **Shifts and bitwise operators at `short`**, which Hobbes does not have
   either, and `bnot`.
-- **Fixed-length arrays**, and type-level numbers, strings and functions.
+- **Type-level numbers, strings and functions.** A fixed-length array is in
+  the model when its length is a number, and not when it is a type variable
+  or is computed. One of no elements, which is a unit to the compiler, is
+  left out as well, and so is `saacopy`, which copies an array into one.
 - **Anything done to a C++ value.** Its type is in the model as a name, and
   the functions a program binds from C++ to work on one are not. Passing an
   object as one of its base classes is not either.

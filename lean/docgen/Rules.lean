@@ -74,6 +74,7 @@ partial def ty (e : Expr) : MetaM String := do
     let sa := if (sa.splitOn " -> ").length > 1 then s!"({sa})" else sa
     return s!"{sa} -> {← ty b}"
   | Ty.arr t => return s!"[{← ty t}]"
+  | Ty.farr t n => return s!"[:{← ty t}|{← fallback n}:]"
   | Ty.record r => return "{" ++ (← row r) ++ "}"
   | Ty.variant r => return s!"|{← row r}|"
   | Ty.mu t => return s!"^t.{← ty t}"
@@ -147,6 +148,10 @@ partial def term (e : Expr) : MetaM String := do
   | Term.alen a => return s!"length({← term a})"
   | Term.anew n => return s!"newArray({← term n})"
   | Term.aset _ a i v => return s!"{atom (← term a)}[{← term i}] <- {← term v}"
+  | Term.fnew _ => return "newPrim()"
+  | Term.flen a => return s!"salength({← term a})"
+  | Term.fidx _ a i => return s!"saelem({← term a}, {← term i})"
+  | Term.fset _ a i v => return s!"saelem({← term a}, {← term i}) <- {← term v}"
   | Term.loc l =>
     -- the address a new object gets is the number of objects there were
     match_expr l with
@@ -196,6 +201,7 @@ partial def labels (e : Expr) : MetaM String := do
 def obj (e : Expr) : MetaM String := do
   match_expr e with
   | Obj.array cs => return s!"array {← cells cs}"
+  | Obj.farray cs => return s!"fixed {← cells cs}"
   | Obj.record ls cs => return s!"record {← labels ls} {← cells cs}"
   | Obj.variant l v => return s!"|{← fallback l} = {← term v}|"
   | _ => fallback e
@@ -246,6 +252,7 @@ partial def judgment (e : Expr) : MetaM String := do
         | Option.some _ v => return s!"{← fallback xs}({← num k}) = {← term v}"
         | Option.none _ => return s!"{← fallback xs}({← num k}) is unwritten"
         | Obj.array _ => return s!"{← fallback xs}(#{← num k}) = {← obj r}"
+        | Obj.farray _ => return s!"{← fallback xs}(#{← num k}) = {← obj r}"
         | Obj.record _ _ => return s!"{← fallback xs}(#{← num k}) = {← obj r}"
         | Obj.variant _ _ => return s!"{← fallback xs}(#{← num k}) = {← obj r}"
         | _ => return s!"{← fallback xs}({← num k}) = {← fallback r}"
@@ -330,6 +337,7 @@ def computes (ctor : Name) : Bool :=
    ``Step.projRead, ``Step.projWrite, ``Step.mkInj, ``Step.caseHere, ``Step.caseThere,
    ``Step.mkNil, ``Step.mkCons,
    ``Step.newArray, ``Step.read, ``Step.length, ``Step.write,
+   ``Step.newFarray, ``Step.fread, ``Step.flength, ``Step.fwrite,
    ``Step.unrollRoll, ``Step.unpackPack].contains ctor
 
 def page : MetaM String := do
@@ -359,7 +367,8 @@ the empty one. ``e ⟶ e'`` reads \"``e`` evaluates to ``e'`` in one step\".
 Arrays and records can be written to, and Hobbes passes them and variants
 around by reference. So they live in a store, ``μ``, and a term refers to one
 by its address, ``#l``. ``μ(#l) = array cs`` says that the object at ``#l`` is
-an array with the cells ``cs``, ``μ(#l) = record ls cs`` that it is a record
+an array with the cells ``cs``, ``μ(#l) = fixed cs`` that it is a
+fixed-length array with them, ``μ(#l) = record ls cs`` that it is a record
 whose members have the labels ``ls`` and the cells ``cs``, and
 ``μ(#l) = |l = v|`` that it is a variant made with constructor ``l`` and
 payload ``v``. ``cs(n) = v`` says that cell ``n`` holds ``v``; a cell of a new
@@ -403,8 +412,8 @@ type.
     ++ heading "Values" '=' ++ "
 A value is a term that is fully evaluated.\n\n" ++ (← rules ``Value) ++ "\n"
     ++ heading "Storing a value" '=' ++ "
-A record or a variant that is put in an array, a record or a variant is
-stored there by value: what is stored is a copy. Compiled code keeps such a
+A record, a variant or a fixed-length array that is put in an array, a record
+or a variant is stored there by value: what is stored is a copy. Compiled code keeps such a
 member inside the object it is a member of. Here the member is an object of
 its own that only that one cell refers to, which comes to the same thing.
 Everything else is *shared*: it is stored as it is.
@@ -429,6 +438,11 @@ with an error. A compiler that was told to leave the comparison out
 (``cc::checkArrayBounds``) does not: the index is then *unchecked*, and the
 compiled code reads or writes memory that is not the array's. The model has
 both kinds of index, with the same typing and evaluation rules.
+
+The length of a fixed-length array, ``[:a|n:]``, is part of its type, and
+Hobbes compares no index of one with it: ``saelem(a, i)`` and
+``saelem(a, i) <- v`` are unchecked whatever the compiler was told. The model
+has the checked kind as well, which no Hobbes program has yet.
 
 Hobbes also stops a program that asks for an array of negative length. It
 does not check for a read of a new array's element before anything was

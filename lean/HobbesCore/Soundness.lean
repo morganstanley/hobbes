@@ -122,10 +122,15 @@ theorem HasType.tsubst {S Γ : Ctx} {e : Term} {T : Ty} (h : HasType S Γ e T) :
   | arrNil => intro σ; exact .arrNil
   | arrCons _ _ ihe iha => intro σ; exact .arrCons (ihe σ) (iha σ)
   | aidx _ _ iha ihi => intro σ; exact .aidx (iha σ) (ihi σ)
+  | fidx _ _ iha ihi => intro σ; exact .fidx (iha σ) (ihi σ)
   | alen _ ih => intro σ; exact .alen (ih σ)
+  | flen _ ih => intro σ; exact .flen (ih σ)
   | anew _ ih => intro σ; exact .anew (ih σ)
+  | fnew => intro σ; exact .fnew
   | aset _ _ _ iha ihi ihv => intro σ; exact .aset (iha σ) (ihi σ) (ihv σ)
+  | fset _ _ _ iha ihi ihv => intro σ; exact .fset (iha σ) (ihi σ) (ihv σ)
   | locArr hl => intro σ; exact .locArr (lookup_substCtx σ _ _ _ hl)
+  | locFarr hl => intro σ; exact .locFarr (lookup_substCtx σ _ _ _ hl)
   | locRec hl => intro σ; exact .locRec (lookup_substCtx σ _ _ _ hl)
   | locVar hl hf => intro σ; exact .locVar (lookup_substCtx σ _ _ _ hl) (Ty.field?_subst σ _ hf)
   | roll _ ih =>
@@ -187,10 +192,15 @@ theorem HasType.weakenStore {S Γ : Ctx} {e : Term} {T : Ty} (h : HasType S Γ e
   | arrNil => intro X; exact .arrNil
   | arrCons _ _ ihe iha => intro X; exact .arrCons (ihe X) (iha X)
   | aidx _ _ iha ihi => intro X; exact .aidx (iha X) (ihi X)
+  | fidx _ _ iha ihi => intro X; exact .fidx (iha X) (ihi X)
   | alen _ ih => intro X; exact .alen (ih X)
+  | flen _ ih => intro X; exact .flen (ih X)
   | anew _ ih => intro X; exact .anew (ih X)
+  | fnew => intro X; exact .fnew
   | aset _ _ _ iha ihi ihv => intro X; exact .aset (iha X) (ihi X) (ihv X)
+  | fset _ _ _ iha ihi ihv => intro X; exact .fset (iha X) (ihi X) (ihv X)
   | locArr hl => intro X; exact .locArr (lookup_append_left X hl)
+  | locFarr hl => intro X; exact .locFarr (lookup_append_left X hl)
   | locRec hl => intro X; exact .locRec (lookup_append_left X hl)
   | locVar hl hf => intro X; exact .locVar (lookup_append_left X hl) hf
   | roll _ ih => intro X; exact .roll (ih X)
@@ -249,10 +259,15 @@ theorem HasType.rename {S Γ : Ctx} {e : Term} {T : Ty} (h : HasType S Γ e T) :
   | arrNil => intro Δ ξ hξ; exact .arrNil
   | arrCons _ _ ihe iha => intro Δ ξ hξ; exact .arrCons (ihe ξ hξ) (iha ξ hξ)
   | aidx _ _ iha ihi => intro Δ ξ hξ; exact .aidx (iha ξ hξ) (ihi ξ hξ)
+  | fidx _ _ iha ihi => intro Δ ξ hξ; exact .fidx (iha ξ hξ) (ihi ξ hξ)
   | alen _ ih => intro Δ ξ hξ; exact .alen (ih ξ hξ)
+  | flen _ ih => intro Δ ξ hξ; exact .flen (ih ξ hξ)
   | anew _ ih => intro Δ ξ hξ; exact .anew (ih ξ hξ)
+  | fnew => intro Δ ξ hξ; exact .fnew
   | aset _ _ _ iha ihi ihv => intro Δ ξ hξ; exact .aset (iha ξ hξ) (ihi ξ hξ) (ihv ξ hξ)
+  | fset _ _ _ iha ihi ihv => intro Δ ξ hξ; exact .fset (iha ξ hξ) (ihi ξ hξ) (ihv ξ hξ)
   | locArr hl => intro Δ ξ hξ; exact .locArr hl
+  | locFarr hl => intro Δ ξ hξ; exact .locFarr hl
   | locRec hl => intro Δ ξ hξ; exact .locRec hl
   | locVar hl hf => intro Δ ξ hξ; exact .locVar hl hf
   | roll _ ih => intro Δ ξ hξ; exact .roll (ih ξ hξ)
@@ -312,10 +327,15 @@ theorem HasType.subst {S Γ : Ctx} {e : Term} {T : Ty} (h : HasType S Γ e T) :
   | arrNil => intro Δ σ hσ; exact .arrNil
   | arrCons _ _ ihe iha => intro Δ σ hσ; exact .arrCons (ihe σ hσ) (iha σ hσ)
   | aidx _ _ iha ihi => intro Δ σ hσ; exact .aidx (iha σ hσ) (ihi σ hσ)
+  | fidx _ _ iha ihi => intro Δ σ hσ; exact .fidx (iha σ hσ) (ihi σ hσ)
   | alen _ ih => intro Δ σ hσ; exact .alen (ih σ hσ)
+  | flen _ ih => intro Δ σ hσ; exact .flen (ih σ hσ)
   | anew _ ih => intro Δ σ hσ; exact .anew (ih σ hσ)
+  | fnew => intro Δ σ hσ; exact .fnew
   | aset _ _ _ iha ihi ihv => intro Δ σ hσ; exact .aset (iha σ hσ) (ihi σ hσ) (ihv σ hσ)
+  | fset _ _ _ iha ihi ihv => intro Δ σ hσ; exact .fset (iha σ hσ) (ihi σ hσ) (ihv σ hσ)
   | locArr hl => intro Δ σ hσ; exact .locArr hl
+  | locFarr hl => intro Δ σ hσ; exact .locFarr hl
   | locRec hl => intro Δ σ hσ; exact .locRec hl
   | locVar hl hf => intro Δ σ hσ; exact .locVar hl hf
   | roll _ ih => intro Δ σ hσ; exact .roll (ih σ hσ)
@@ -465,6 +485,15 @@ theorem canon_arr {S Γ : Ctx} {v : Term} {A : Ty} (hv : Value v)
     | locArr hl => exact ⟨_, rfl, hl⟩
   | _ => cases ht
 
+/-- A value of fixed-length array type is the address of one of that type. -/
+theorem canon_farr {S Γ : Ctx} {v : Term} {A : Ty} {n : Nat} (hv : Value v)
+    (ht : HasType S Γ v (.farr A n)) : ∃ l, v = .loc l ∧ lookup S l = some (.farr A n) := by
+  cases hv with
+  | loc =>
+    cases ht with
+    | locFarr hl => exact ⟨_, rfl, hl⟩
+  | _ => cases ht
+
 /-- A value of record type is the address of a record of that type. -/
 theorem canon_rec {S Γ : Ctx} {v : Term} {R : Ty} (hv : Value v)
     (ht : HasType S Γ v (.record R)) : ∃ l, v = .loc l ∧ lookup S l = some (.record R) := by
@@ -518,6 +547,7 @@ def Ty.size : Ty → Nat
   | .var _ => 1
   | .fn a b => a.size + b.size + 1
   | .arr t => t.size + 1
+  | .farr t n => n * (t.size + 1) + 1
   | .rowNil => 1
   | .rowCons _ t r => t.size + r.size + 1
   | .record r => r.size + 1
@@ -529,6 +559,13 @@ def Ty.size : Ty → Nat
 def sizes : List Ty → Nat
   | [] => 0
   | T :: Ts => T.size + 1 + sizes Ts
+
+theorem sizes_replicate (A : Ty) : ∀ (n : Nat), sizes (List.replicate n A) = n * (A.size + 1)
+  | 0 => by simp [sizes]
+  | n + 1 => by
+    simp [List.replicate_succ, sizes, sizes_replicate A n]
+    rw [Nat.add_mul]
+    omega
 
 theorem Ty.sizes_tys : ∀ (R : Ty), sizes R.tys < R.size := by
   intro R
@@ -580,6 +617,8 @@ was made with.
 inductive ObjOk (S : Ctx) : Obj → Ty → Prop
   | array {cs : Cells} {A : Ty} :
       CellsOk S cs (List.replicate cs.length A) → ObjOk S (.array cs) (.arr A)
+  | farray {cs : Cells} {A : Ty} {n : Nat} :
+      cs.length = n → CellsOk S cs (List.replicate n A) → ObjOk S (.farray cs) (.farr A n)
   | record {ls : List String} {cs : Cells} {R : Ty} :
       ls = R.labels → CellsOk S cs R.tys → ObjOk S (.record ls cs) (.record R)
   | variant {l : String} {v : Term} {A : Ty} :
@@ -695,6 +734,7 @@ theorem ObjOk.weaken {S : Ctx} {o : Obj} {T : Ty} (h : ObjOk S o T) (X : Ctx) :
     ObjOk (S ++ X) o T := by
   cases h with
   | array h => exact .array (h.weaken X)
+  | farray hn h => exact .farray hn (h.weaken X)
   | record hl h => exact .record hl (h.weaken X)
   | variant hv ht => exact .variant hv (ht.weakenStore X)
 
@@ -765,6 +805,20 @@ theorem StoreOk.arrAt {S : Ctx} {μ : Store} {l : Nat} {cs : Cells} {T : Ty} (ho
   | locArr h =>
     cases hok.2 _ _ _ hl h with
     | array hcs => exact ⟨_, rfl, h, hcs⟩
+  | locFarr h => cases hok.2 _ _ _ hl h
+  | locRec h => cases hok.2 _ _ _ hl h
+  | locVar h _ => cases hok.2 _ _ _ hl h
+
+/-- What the address of a fixed-length array in the store has for a type. -/
+theorem StoreOk.farrAt {S : Ctx} {μ : Store} {l : Nat} {cs : Cells} {T : Ty} (hok : StoreOk S μ)
+    (hl : nth? μ l = some (.farray cs)) (ht : HasType S [] (.loc l) T) :
+    ∃ A, T = .farr A cs.length ∧ lookup S l = some (.farr A cs.length) ∧
+      CellsOk S cs (List.replicate cs.length A) := by
+  cases ht with
+  | locArr h => cases hok.2 _ _ _ hl h
+  | locFarr h =>
+    cases hok.2 _ _ _ hl h with
+    | farray hn hcs => subst hn; exact ⟨_, rfl, h, hcs⟩
   | locRec h => cases hok.2 _ _ _ hl h
   | locVar h _ => cases hok.2 _ _ _ hl h
 
@@ -776,6 +830,7 @@ theorem StoreOk.recAt {S : Ctx} {μ : Store} {l : Nat} {ls : List String} {cs : 
       CellsOk S cs R.tys := by
   cases ht with
   | locArr h => cases hok.2 _ _ _ hl h
+  | locFarr h => cases hok.2 _ _ _ hl h
   | locRec h =>
     cases hok.2 _ _ _ hl h with
     | record hls hcs => exact ⟨_, rfl, h, hls, hcs⟩
@@ -789,6 +844,7 @@ theorem StoreOk.varAt {S : Ctx} {μ : Store} {p : Nat} {l : String} {v : Term} {
       R.field? l = some A ∧ Value v ∧ HasType S [] v A := by
   cases ht with
   | locArr h => cases hok.2 _ _ _ hp h
+  | locFarr h => cases hok.2 _ _ _ hp h
   | locRec h => cases hok.2 _ _ _ hp h
   | locVar h hf =>
     cases hok.2 _ _ _ hp h with
@@ -860,6 +916,45 @@ theorem CopyAll.typed {μ μ' : Store} {ds ss rs : Cells} (h : CopyAll μ ds ss 
       · rw [← List.append_assoc]
         exact .written .loc
           (.locRec (lookup_append_left X2 (lookup_append_left X1 hlc))) hrs
+  | @farrNew μ μ1 μ' s cs cs1 ds ss rs hs _ _ ih1 ih2 =>
+    intro S Ts hok hds hss
+    cases hss with
+    | written hv ht hss =>
+      obtain ⟨_, _, hd, _, hds'⟩ := hds.cons_inv
+      cases hd
+      obtain ⟨A, rfl, _, hcs⟩ := hok.farrAt hs ht
+      obtain ⟨X1, hok1, hcs1⟩ := ih1 hok hcs.blank hcs
+      have hok1' := hok1.alloc (.farray (by simpa using hcs1.length) hcs1)
+      obtain ⟨X2, hok2, hrs⟩ :=
+        ih2 hok1' ((hds'.weaken X1).weaken [_]) ((hss.weaken X1).weaken [_])
+      refine ⟨X1 ++ ([.farr A cs.length] ++ X2), ?_, ?_⟩
+      · rw [← List.append_assoc, ← List.append_assoc]
+        exact hok2
+      · rw [← List.append_assoc, ← List.append_assoc]
+        refine .written .loc (.locFarr (lookup_append_left X2 ?_)) hrs
+        rw [hok1.1]
+        exact lookup_append_length _ _
+  | @farrInto μ μ1 μ' s c cs cs0 cs1 ds ss rs hs hc _ _ ih1 ih2 =>
+    intro S Ts hok hds hss
+    cases hss with
+    | written hv ht hss =>
+      obtain ⟨_, _, hd, hd1, hds'⟩ := hds.cons_inv
+      cases hd
+      obtain ⟨A, rfl, _, hcs⟩ := hok.farrAt hs ht
+      obtain ⟨A0, hA0, hlc, hcs0⟩ := hok.farrAt hc hd1.one.2
+      injection hA0 with hA hn
+      subst hA
+      rw [← hn] at hcs0 hlc
+      obtain ⟨X1, hok1, hcs1⟩ := ih1 hok hcs0 hcs
+      have hok1' := hok1.set (lookup_append_left X1 hlc)
+        (.farray (by simpa using hcs1.length) hcs1)
+      obtain ⟨X2, hok2, hrs⟩ := ih2 hok1' (hds'.weaken X1) (hss.weaken X1)
+      refine ⟨X1 ++ X2, ?_, ?_⟩
+      · rw [← List.append_assoc]
+        exact hok2
+      · rw [← List.append_assoc]
+        exact .written .loc
+          (.locFarr (lookup_append_left X2 (lookup_append_left X1 hlc))) hrs
   | @varNew μ μ1 μ' s l v v1 ds ss rs hs _ _ ih1 ih2 =>
     intro S Ts hok hds hss
     cases hss with
@@ -926,6 +1021,8 @@ theorem CopyAll.cons {μ μ1 μ' : Store} {d s r : Option Term} {ds ss rs : Cell
   | shared hsh h => cases h; exact .shared hsh h2
   | recNew hs hc h => cases h; exact .recNew hs hc h2
   | recInto hs hc hcp h => cases h; exact .recInto hs hc hcp h2
+  | farrNew hs hc h => cases h; exact .farrNew hs hc h2
+  | farrInto hs hc hcp h => cases h; exact .farrInto hs hc hcp h2
   | varNew hs hc h => cases h; exact .varNew hs hc h2
   | varInto hs hc hcp h => cases h; exact .varInto hs hc hcp h2
   | varOver hs hc hne hcp h => cases h; exact .varOver hs hc hne hcp h2
@@ -937,6 +1034,8 @@ theorem CopyAll.some_out {μ μ' : Store} {d : Option Term} {v : Term} {rs : Cel
   | shared _ h => cases h; exact ⟨_, rfl⟩
   | recNew _ _ h => cases h; exact ⟨_, rfl⟩
   | recInto _ _ _ h => cases h; exact ⟨_, rfl⟩
+  | farrNew _ _ h => cases h; exact ⟨_, rfl⟩
+  | farrInto _ _ _ h => cases h; exact ⟨_, rfl⟩
   | varNew _ _ h => cases h; exact ⟨_, rfl⟩
   | varInto _ _ _ h => cases h; exact ⟨_, rfl⟩
   | varOver _ _ _ _ h => cases h; exact ⟨_, rfl⟩
@@ -960,6 +1059,25 @@ theorem copyOne_total (n : Nat)
       obtain ⟨o, ho, hobj⟩ := hok.obj hl
       cases hobj with
       | array _ => exact ⟨_, _, .shared (.arr ho) .nil⟩
+    | @locFarr _ _ _ A m hl =>
+      obtain ⟨o, ho, hobj⟩ := hok.obj hl
+      cases hobj with
+      | @farray cs _ _ hm hcs =>
+        have hsz : sizes (List.replicate m A) ≤ n := by
+          rw [sizes_replicate]
+          simp [Ty.size] at hn
+          omega
+        cases hd with
+        | unwritten _ =>
+          obtain ⟨μ1, cs1, h1⟩ := ih hsz hok hcs.blank hcs
+          exact ⟨_, _, .farrNew ho h1 .nil⟩
+        | written hdv hdt _ =>
+          obtain ⟨c, rfl, hlc⟩ := canon_farr hdv hdt
+          obtain ⟨o0, ho0, hobj0⟩ := hok.obj hlc
+          cases hobj0 with
+          | farray _ hcs0 =>
+            obtain ⟨μ1, cs1, h1⟩ := ih hsz hok hcs0 hcs
+            exact ⟨_, _, .farrInto ho ho0 h1 .nil⟩
     | @locRec _ _ _ R hl =>
       obtain ⟨o, ho, hobj⟩ := hok.obj hl
       cases hobj with
@@ -1082,6 +1200,15 @@ theorem StoreOk.arr {S : Ctx} {μ : Store} {l : Nat} {A : Ty} (hok : StoreOk S �
   obtain ⟨o, ho, hobj⟩ := hok.obj hl
   cases hobj with
   | array h => exact ⟨_, ho, h⟩
+
+/-- An address of fixed-length array type has one, of that length. -/
+theorem StoreOk.farr {S : Ctx} {μ : Store} {l : Nat} {A : Ty} {n : Nat} (hok : StoreOk S μ)
+    (hl : lookup S l = some (.farr A n)) :
+    ∃ cs, nth? μ l = some (.farray cs) ∧ cs.length = n ∧
+      CellsOk S cs (List.replicate cs.length A) := by
+  obtain ⟨o, ho, hobj⟩ := hok.obj hl
+  cases hobj with
+  | farray hn h => subst hn; exact ⟨_, ho, rfl, h⟩
 
 /-- An address of record type has a record. -/
 theorem StoreOk.rcd {S : Ctx} {μ : Store} {l : Nat} {R : Ty} (hok : StoreOk S μ)
@@ -1276,6 +1403,57 @@ theorem progress_aux {S Γ : Ctx} {e : Term} {T : Ty} (ht : HasType S Γ e T) :
     · exact .inl (.roll hv)
     · exact .inr (.inl ⟨_, _, .roll hs⟩)
     · exact .inr (.inr ⟨_, .roll hb⟩)
+  | fidx ha hi iha ihi =>
+    intro μ hΓ hok
+    rcases iha μ hΓ hok with hva | ⟨_, _, hs⟩ | ⟨_, hb⟩
+    · rcases ihi μ hΓ hok with hvi | ⟨_, _, hs⟩ | ⟨_, hb⟩
+      · obtain ⟨l, rfl, hl⟩ := canon_farr hva ha
+        obtain ⟨n, rfl⟩ := canon_long hvi hi
+        obtain ⟨cs, hcs, _, hcok⟩ := hok.farr hl
+        by_cases hneg : n.toInt < 0
+        · exact .inr (.inr ⟨_, .freadIndex hcs (.inl hneg)⟩)
+        · by_cases hlt : n.toInt.toNat < cs.length
+          · obtain ⟨c, hc⟩ := nth?_of_lt cs _ hlt
+            cases c with
+            | none => exact .inr (.inr ⟨_, .freadUnwritten hcs (by omega) hc⟩)
+            | some v => exact .inr (.inl ⟨_, _, .fread hcs (by omega) hc⟩)
+          · exact .inr (.inr ⟨_, .freadIndex hcs (.inr (by omega))⟩)
+      · exact .inr (.inl ⟨_, _, .fidxR hva hs⟩)
+      · exact .inr (.inr ⟨_, .fidxR hva hb⟩)
+    · exact .inr (.inl ⟨_, _, .fidxL hs⟩)
+    · exact .inr (.inr ⟨_, .fidxL hb⟩)
+  | fnew => intro μ _ _; exact .inr (.inl ⟨_, _, .newFarray⟩)
+  | flen ha ih =>
+    intro μ hΓ hok
+    rcases ih μ hΓ hok with hv | ⟨_, _, hs⟩ | ⟨_, hb⟩
+    · obtain ⟨l, rfl, hl⟩ := canon_farr hv ha
+      obtain ⟨cs, hcs, _, hcok⟩ := hok.farr hl
+      exact .inr (.inl ⟨_, _, .flength hcs⟩)
+    · exact .inr (.inl ⟨_, _, .flen hs⟩)
+    · exact .inr (.inr ⟨_, .flen hb⟩)
+  | fset ha hi hvt iha ihi ihv =>
+    intro μ hΓ hok
+    subst hΓ
+    rcases iha μ rfl hok with hva | ⟨_, _, hs⟩ | ⟨_, hb⟩
+    · rcases ihi μ rfl hok with hvi | ⟨_, _, hs⟩ | ⟨_, hb⟩
+      · rcases ihv μ rfl hok with hvv | ⟨_, _, hs⟩ | ⟨_, hb⟩
+        · obtain ⟨l, rfl, hl⟩ := canon_farr hva ha
+          obtain ⟨n, rfl⟩ := canon_long hvi hi
+          obtain ⟨cs, hcs, _, hcok⟩ := hok.farr hl
+          by_cases hneg : n.toInt < 0
+          · exact .inr (.inr ⟨_, .fwriteIndex hvv hcs (.inl hneg)⟩)
+          · by_cases hlt : n.toInt.toNat < cs.length
+            · obtain ⟨d, hd⟩ := nth?_of_lt cs _ hlt
+              obtain ⟨_, _, hc⟩ := copy_total hok (hcok.cell_replicate hd) hvv hvt
+              exact .inr (.inl ⟨_, _, .fwrite hvv hcs (by omega) hd hc⟩)
+            · exact .inr (.inr ⟨_, .fwriteIndex hvv hcs (.inr (by omega))⟩)
+        · exact .inr (.inl ⟨_, _, .fsetV hva hvi hs⟩)
+        · exact .inr (.inr ⟨_, .fsetV hva hvi hb⟩)
+      · exact .inr (.inl ⟨_, _, .fsetI hva hs⟩)
+      · exact .inr (.inr ⟨_, .fsetI hva hb⟩)
+    · exact .inr (.inl ⟨_, _, .fsetA hs⟩)
+    · exact .inr (.inr ⟨_, .fsetA hb⟩)
+  | locFarr _ => intro μ _ _; exact .inl .loc
   | alen ha ih =>
     intro μ hΓ hok
     rcases ih μ hΓ hok with hv | ⟨_, _, hs⟩ | ⟨_, hb⟩
@@ -1563,6 +1741,78 @@ theorem preservation {μ μ' : Store} {e e' : Term} (hs : Step μ e μ' e') :
         intro T' hT'
         rw [nth?_replicate _ _ _ _ hT']
         exact hcok'
+  | newFarray =>
+    intro S T hok ht
+    cases ht with
+    | fnew =>
+      rename_i n A
+      refine ⟨[.farr A n], hok.alloc (.farray List.length_replicate ?_), ?_⟩
+      · exact CellsOk.replicate_none S A n
+      · rw [hok.1]
+        exact .locFarr (lookup_append_length S _)
+  | fread hcs _ hk =>
+    intro S T hok ht
+    cases ht with
+    | fidx ha _ =>
+      obtain ⟨A', hA', _, hcok⟩ := hok.farrAt hcs ha
+      cases hA'
+      exact pres_same hok (hcok.nth_replicate hk).2
+  | flength _ =>
+    intro S T hok ht
+    cases ht with
+    | flen _ => exact pres_same hok .lit
+  | fwrite hv hl _ hd hc =>
+    intro S T hok ht
+    cases ht with
+    | fset ha _ hvt =>
+      obtain ⟨A', hA', hlk, hcok⟩ := hok.farrAt hl ha
+      cases hA'
+      obtain ⟨X, hok', hcok'⟩ :=
+        hc.typed hok (hcok.cell_replicate hd) (.written hv hvt .nil)
+      refine ⟨X, hok'.setCell (lookup_append_left X hlk) ?_, .lit⟩
+      intro o ho
+      cases ho with
+      | farray hn hcs' =>
+        refine .farray (by rw [length_setNth]; exact hn) (hcs'.set ?_)
+        intro T' hT'
+        rw [nth?_replicate _ _ _ _ hT']
+        exact hcok'
+  | fidxL _ ih =>
+    intro S T hok ht
+    cases ht with
+    | fidx ha hi =>
+      obtain ⟨X, hok', h'⟩ := ih hok ha
+      exact ⟨X, hok', .fidx h' (hi.weakenStore X)⟩
+  | fidxR _ _ ih =>
+    intro S T hok ht
+    cases ht with
+    | fidx ha hi =>
+      obtain ⟨X, hok', h'⟩ := ih hok hi
+      exact ⟨X, hok', .fidx (ha.weakenStore X) h'⟩
+  | flen _ ih =>
+    intro S T hok ht
+    cases ht with
+    | flen ha =>
+      obtain ⟨X, hok', h'⟩ := ih hok ha
+      exact ⟨X, hok', .flen h'⟩
+  | fsetA _ ih =>
+    intro S T hok ht
+    cases ht with
+    | fset ha hi hv =>
+      obtain ⟨X, hok', h'⟩ := ih hok ha
+      exact ⟨X, hok', .fset h' (hi.weakenStore X) (hv.weakenStore X)⟩
+  | fsetI _ _ ih =>
+    intro S T hok ht
+    cases ht with
+    | fset ha hi hv =>
+      obtain ⟨X, hok', h'⟩ := ih hok hi
+      exact ⟨X, hok', .fset (ha.weakenStore X) h' (hv.weakenStore X)⟩
+  | fsetV _ _ _ ih =>
+    intro S T hok ht
+    cases ht with
+    | fset ha hi hv =>
+      obtain ⟨X, hok', h'⟩ := ih hok hv
+      exact ⟨X, hok', .fset (ha.weakenStore X) (hi.weakenStore X) h'⟩
   | unrollRoll _ =>
     intro S T hok ht
     cases ht with
