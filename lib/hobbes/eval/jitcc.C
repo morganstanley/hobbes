@@ -1981,4 +1981,33 @@ void jitcc::checkIndex(const LexicalAnnotation& la, llvm::Value* i, llvm::Value*
   });
 }
 
+// (a count that is refused raises an error too: funcdefs.C, failArrayCount)
+void jitcc::checkCount(const LexicalAnnotation& la, llvm::Value* n, llvm::Value* len) {
+  if (!this->checkArrayBounds()) {
+    return;
+  }
+
+  llvm::Function* f = lookupFunction(".failArrayCount");
+  if (f == nullptr) { throw std::runtime_error("Internal compiler error -- no array count failure handler defined."); }
+
+  withContext([&](llvm::LLVMContext& ctx) {
+    llvm::Function* thisFn = builder()->GetInsertBlock()->getParent();
+
+    llvm::BasicBlock* failBlock = llvm::BasicBlock::Create(ctx, "badcount", thisFn);
+    llvm::BasicBlock* okBlock   = llvm::BasicBlock::Create(ctx, "count", thisFn);
+    builder()->CreateCondBr(builder()->CreateICmpULE(n, len), okBlock, failBlock);
+
+    builder()->SetInsertPoint(failBlock);
+    fncall(builder(), f, f->getFunctionType(), list<llvm::Value*>(
+      internConstString(la.filename()),
+      cvalue(static_cast<long>(la.p0.first)),
+      n,
+      len
+    ));
+    builder()->CreateUnreachable();
+
+    builder()->SetInsertPoint(okBlock);
+  });
+}
+
 } // namespace hobbes

@@ -646,6 +646,19 @@ long checkedArrayConcatByteSize(long c0, long c1, long esz) {
   throw std::runtime_error(ss.str());
 }
 
+// saacopy(dst, src, n) compares n with the lengths of dst and of src in the
+// code compiled for it (jitcc::checkCount), and comes here when either has
+// fewer than n elements, so that the copy does not happen
+[[noreturn]] void failArrayCount(const array<char>* file, long line, long n, long len) {
+  std::ostringstream ss;
+  ss << "Array length out of range: " << n << " elements of an array of length " << len;
+  const std::string f = makeStdString(file);
+  if (!f.empty()) {
+    ss << " at " << f << ":" << line;
+  }
+  throw std::runtime_error(ss.str());
+}
+
 void dbglog(const std::string&);
 [[noreturn]] void failvarmatch(const array<char>* file, size_t line, const array<char>* txt, char* addr) {
   std::ostringstream ss;
@@ -1281,6 +1294,7 @@ void initStdFuncDefs(cc& ctx) {
 
   // where an array index that is outside its array goes
   ctx.bind(".failArrayIndex", &failArrayIndex);
+  ctx.bind(".failArrayCount", &failArrayCount);
 
   // bounds the length newArray was handed before it becomes an allocation
   ctx.bind(".checkedArrayByteSize", &checkedArrayByteSize);

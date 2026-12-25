@@ -268,9 +268,9 @@ leaves it out of what the compiler compiles from then on, for a program that
 has measured the cost and knows its indexes are in range; an index outside
 the array is then undefined behaviour. The check covers `[a]` and the
 fixed-length array `[:a|n:]`, whose `saelem(xs, i)` and `saelem(xs, i) <- v`
-compare `i` with the length in the type of `xs`. An index into a
-`<std.string>`, a C string or a pointer is not checked, and neither is the
-length `saacopy` is given.
+compare `i` with the length in the type of `xs`. `saacopy(dst, src, n)` compares `n` with the
+length of each array. An index into a `<std.string>`, a C string or a pointer
+is not checked.
 
 An array written with only constants in it, as `[1, 2, 3]` and `"foobar"`
 are (and `["ab", "cd"]` and `[(1, 2), (3, 4)]`, whose members are), is made once, when the code is compiled, and each evaluation of the

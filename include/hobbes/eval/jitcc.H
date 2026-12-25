@@ -120,6 +120,10 @@ public:
   // written when indexes are not checked). 'la' is where the index is written.
   void checkIndex(const LexicalAnnotation& la, llvm::Value* i, llvm::Value* len);
 
+  // the same for 'n', a number of elements to take from or put in something
+  // of length 'len': it may be the whole length, where an index may not
+  void checkCount(const LexicalAnnotation& la, llvm::Value* n, llvm::Value* len);
+
   bool   boundInScope(const std::string& vn) const; // in the innermost scope only
   void   unbindScope(const std::string& vn);        // from the innermost scope only
 
