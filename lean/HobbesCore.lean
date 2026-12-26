@@ -6,6 +6,7 @@ import HobbesCore.Semantics
 import HobbesCore.Soundness
 import HobbesCore.BoundsChecked
 import HobbesCore.Determinism
+import HobbesCore.Copy
 import HobbesCore.Fill
 import HobbesCore.RunAttr
 import HobbesCore.Run

@@ -7,6 +7,10 @@ Each function is defined here as the term the compiler's exporter writes for
 it, with the functions it calls named. A `_call` theorem is the step that
 calls one, with the body written out, and the `_subst` and `_rename` ones say
 that it has no free variables. `Run.lean` finds the steps of the runs.
+
+An element is copied into its cell when it is a record, a variant or a
+fixed-length array, and the copy can be made because the element has the
+cell's type. So each run here carries its typing (`Reaches`, in `Copy.lean`).
 -/
 import HobbesCore.Run
 
@@ -100,48 +104,54 @@ theorem unzipFn_call {μ : Store} {a : Nat} : Step μ (.app unzipFn (.loc a)) μ
           (.recCons ".f0" (.var 2) (.recCons ".f1" (.var 1) .recNil)))))) :=
   Step.betaFix .loc
 
-/-- Every cell is written, with a pair of values that are stored as they are. -/
+/-- Every cell is written, with a pair. -/
 def Pairs (μ : Store) (ps : Cells) : Prop :=
   ∀ m, m < ps.length → ∃ p u w, nth? ps m = some (some (.loc p)) ∧
-    nth? μ p = some (.record [".f0", ".f1"] [some u, some w]) ∧
-    Value u ∧ Value w ∧ Shared μ u ∧ Shared μ w
+    nth? μ p = some (.record [".f0", ".f1"] [some u, some w])
 
 theorem Pairs.ext {μ μ' : Store} {ps : Cells} (h : Pairs μ ps) (he : Ext μ μ') : Pairs μ' ps := by
   intro m hm
-  obtain ⟨p, u, w, h1, h2, h3, h4, h5, h6⟩ := h m hm
-  exact ⟨p, u, w, h1, he.nth h2, h3, h4, h5.ext he, h6.ext he⟩
+  obtain ⟨p, u, w, h1, h2⟩ := h m hm
+  exact ⟨p, u, w, h1, he.nth h2⟩
 
 theorem Pairs.setCell {μ : Store} {ps cs : Cells} {l k : Nat} {c : Option Term}
     (h : Pairs μ ps) (hl : nth? μ l = some (.array cs)) : Pairs (setCell μ l k c) ps := by
   intro m hm
-  obtain ⟨p, u, w, h1, h2, h3, h4, h5, h6⟩ := h m hm
+  obtain ⟨p, u, w, h1, h2⟩ := h m hm
   have hp : p ≠ l := ne_of_obj h2 hl (fun e => by cases e)
-  exact ⟨p, u, w, h1, by rw [nth?_setCell_ne hp]; exact h2, h3, h4, h5.setCell hl, h6.setCell hl⟩
+  exact ⟨p, u, w, h1, by rw [nth?_setCell_ne hp]; exact h2⟩
 
 /-- All the cells are written. -/
 def Written (cs : Cells) : Prop := ∀ m, m < cs.length → ∃ v, nth? cs m = some (some v)
 
-/-- All the cells are written, with values that are stored as they are. -/
-def Elems (μ : Store) (cs : Cells) : Prop :=
-  ∀ m, m < cs.length → ∃ v, nth? cs m = some (some v) ∧ Value v ∧ Shared μ v
+/-- The cells below `j` are written, and nothing has been written to the rest. -/
+def FilledTo (j : Nat) (cs : Cells) : Prop :=
+  (∀ m, m < j → ∃ v, nth? cs m = some (some v)) ∧
+  (∀ m, j ≤ m → m < cs.length → nth? cs m = some none)
 
-theorem Elems.ext {μ μ' : Store} {cs : Cells} (h : Elems μ cs) (he : Ext μ μ') : Elems μ' cs := by
-  intro m hm
-  obtain ⟨v, h1, h2, h3⟩ := h m hm
-  exact ⟨v, h1, h2, h3.ext he⟩
+theorem FilledTo.new (n : Nat) : FilledTo 0 (List.replicate n none) :=
+  ⟨fun m hm => absurd hm (Nat.not_lt_zero m),
+   fun m _ hm => nth?_replicate_blank _ m (by rw [List.length_replicate] at hm; exact hm)⟩
 
-theorem Elems.setCell {μ : Store} {cs ds : Cells} {l k : Nat} {c : Option Term}
-    (h : Elems μ cs) (hl : nth? μ l = some (.array ds)) : Elems (setCell μ l k c) cs := by
-  intro m hm
-  obtain ⟨v, h1, h2, h3⟩ := h m hm
-  exact ⟨v, h1, h2, h3.setCell hl⟩
+theorem FilledTo.set {j : Nat} {cs : Cells} (h : FilledTo j cs) (hj : j < cs.length) (v : Term) :
+    FilledTo (j + 1) (setNth cs j (some v)) := by
+  refine ⟨fun m hm => ?_, fun m hm hlen => ?_⟩
+  · by_cases hmj : m = j
+    · subst hmj; exact ⟨v, nth?_setNth_eq cs m _ hj⟩
+    · rw [nth?_setNth_ne cs j m _ hmj]; exact h.1 m (by omega)
+  · rw [length_setNth] at hlen
+    rw [nth?_setNth_ne cs j m _ (by omega)]
+    exact h.2 m (by omega) hlen
 
-def unzipArgs (ps xs ys j n : Nat) : Obj :=
-  .record [".f0", ".f1", ".f2", ".f3", ".f4"]
-    [some (.loc ps), some (.loc xs), some (.loc ys), some (.lit (.long (Int64.ofNat j))),
-      some (.lit (.long (Int64.ofNat n)))]
+theorem FilledTo.written {cs : Cells} (h : FilledTo cs.length cs) : Written cs :=
+  fun m hm => h.1 m hm
 
 set_option maxHeartbeats 1000000 in
+/--
+`unzipStep(ps, xs, ys, j, n)` runs to the end with every cell of `xs` and of
+`ys` written, when the cells below `j` are written already and nothing has
+been written to the rest.
+-/
 theorem unzipStep_fills {ps xs ys : Nat} {pcs : Cells} (hpx : ps ≠ xs) (hpy : ps ≠ ys)
     (hxy : ys ≠ xs) (hlt : pcs.length < 2 ^ 63) :
     ∀ (k j : Nat) (μ : Store) (a : Nat) (c1 c2 : Cells),
@@ -151,19 +161,17 @@ theorem unzipStep_fills {ps xs ys : Nat} {pcs : Cells} (hpx : ps ≠ xs) (hpy : 
       nth? μ ps = some (.array pcs) → Pairs μ pcs →
       nth? μ xs = some (.array c1) → nth? μ ys = some (.array c2) →
       c1.length = pcs.length → c2.length = pcs.length → j + k = pcs.length →
-      (∀ m, m < j → ∃ v, nth? c1 m = some (some v)) →
-      (∀ m, m < j → ∃ v, nth? c2 m = some (some v)) →
-      ∃ μ' c1' c2', Steps μ (.app unzipStep (.loc a)) μ' (.lit .unit) ∧
-        nth? μ' xs = some (.array c1') ∧ nth? μ' ys = some (.array c2') ∧
-        c1'.length = pcs.length ∧ c2'.length = pcs.length ∧ Written c1' ∧ Written c2'
-  | 0, j, μ, a, c1, c2, ha, hps, hP, hx, hy, hl1, hl2, hjk, hw1, hw2 => by
+      FilledTo j c1 → FilledTo j c2 →
+      Reaches μ (.app unzipStep (.loc a)) (fun μ' e' => e' = .lit .unit ∧
+        ∃ c1' c2', nth? μ' xs = some (.array c1') ∧ nth? μ' ys = some (.array c2') ∧
+          c1'.length = pcs.length ∧ c2'.length = pcs.length ∧ Written c1' ∧ Written c2')
+  | 0, j, μ, a, c1, c2, ha, hps, hP, hx, hy, hl1, hl2, hjk, hf1, hf2 => by
     have hj : j = pcs.length := by omega
     subst hj
-    refine ⟨μ, c1, c2, ?_, hx, hy, hl1, hl2, fun m hm => hw1 m (hl1 ▸ hm), fun m hm => hw2 m (hl2 ▸ hm)⟩
-    apply Steps.step unzipStep_call
-    stps
-    exact .refl
-  | k + 1, j, μ, a, c1, c2, ha, hps, hP, hx, hy, hl1, hl2, hjk, hw1, hw2 => by
+    apply Reaches.step unzipStep_call
+    adv
+    exact Reaches.done ⟨rfl, c1, c2, hx, hy, hl1, hl2, (hl1 ▸ hf1).written, (hl2 ▸ hf2).written⟩
+  | k + 1, j, μ, a, c1, c2, ha, hps, hP, hx, hy, hl1, hl2, hjk, hf1, hf2 => by
     have hjlt : j < pcs.length := by omega
     have hj63 : j < 2 ^ 63 := by omega
     obtain ⟨hj0, hjn⟩ := int64_ofNat_toInt hj63
@@ -171,110 +179,96 @@ theorem unzipStep_fills {ps xs ys : Nat} {pcs : Cells} (hpx : ps ≠ xs) (hpy : 
       intro h
       have := int64_ofNat_inj hj63 hlt h
       omega
-    obtain ⟨p, u, w, hcell, hp, hu, hw, hsu, hsw⟩ := hP j hjlt
-    obtain ⟨d1, hd1⟩ := nth?_of_lt c1 j (by omega)
-    obtain ⟨d2, hd2⟩ := nth?_of_lt c2 j (by omega)
+    obtain ⟨p, u, w, hcell, hp⟩ := hP j hjlt
+    have hd1 : nth? c1 j = some none := hf1.2 j (Nat.le_refl _) (by omega)
+    have hd2 : nth? c2 j = some none := hf2.2 j (Nat.le_refl _) (by omega)
     rw [← hjn] at hcell hd1 hd2
     have hax : a ≠ xs := ne_of_obj ha hx (fun e => by cases e)
     have hay : a ≠ ys := ne_of_obj ha hy (fun e => by cases e)
     have hpx' : p ≠ xs := ne_of_obj hp hx (fun e => by cases e)
     have hpy' : p ≠ ys := ne_of_obj hp hy (fun e => by cases e)
     have hyx : xs ≠ ys := hxy.symm
-    have hy1 : nth? (setCell μ xs (Int64.ofNat j).toInt.toNat (some u)) ys = some (.array c2) := by
-      rw [nth?_setCell_ne hxy]; exact hy
-    have hrun : ∃ μ3 a', Steps μ (.app unzipStep (.loc a)) μ3 (.app unzipStep (.loc a')) ∧
-        nth? μ3 a' = some (.record [".f0", ".f1", ".f2", ".f3", ".f4"]
-          [some (.loc ps), some (.loc xs), some (.loc ys),
-            some (.lit (.long (Int64.ofNat j + Int32.toInt64 1))),
-            some (.lit (.long (Int64.ofNat pcs.length)))]) ∧
-        nth? μ3 ps = some (.array pcs) ∧
-        nth? μ3 xs = some (.array (setNth c1 (Int64.ofNat j).toInt.toNat (some u))) ∧
-        nth? μ3 ys = some (.array (setNth c2 (Int64.ofNat j).toInt.toNat (some w))) ∧
-        Pairs μ3 pcs := by
-      refine ⟨?s, ?a', ?run, ?h1, ?h2, ?h3, ?h4, ?h5⟩
-      case run =>
-        apply Steps.step unzipStep_call
-        stps
-        apply Steps.step (by stepb)
-        stps
-        exact .refl
-      case h1 => sto
-      case h2 => sto
-      case h3 => sto
-      case h4 => sto
-      case h5 =>
-        exact ((hP.setCell hx).setCell hy1).ext (by grows)
-    obtain ⟨μ3, a', hsteps, ha', hps', hx', hy', hP'⟩ := hrun
-    rw [hjn] at hx' hy'
-    rw [← int64_ofNat_succ] at ha'
-    obtain ⟨μ', c1', c2', hrest, r1, r2, r3, r4, r5, r6⟩ :=
-      unzipStep_fills hpx hpy hxy hlt k (j + 1) μ3 a' _ _ ha' hps' hP' hx' hy'
-        (by rw [length_setNth]; exact hl1) (by rw [length_setNth]; exact hl2) (by omega)
-        (fun m hm => by
-          by_cases hmj : m = j
-          · subst hmj; exact ⟨u, nth?_setNth_eq c1 m _ (by omega)⟩
-          · rw [nth?_setNth_ne c1 j m _ hmj]; exact hw1 m (by omega))
-        (fun m hm => by
-          by_cases hmj : m = j
-          · subst hmj; exact ⟨w, nth?_setNth_eq c2 m _ (by omega)⟩
-          · rw [nth?_setNth_ne c2 j m _ hmj]; exact hw2 m (by omega))
-    exact ⟨μ', c1', c2', hsteps.trans hrest, r1, r2, r3, r4, r5, r6⟩
-
+    apply Reaches.step unzipStep_call
+    adv
+    -- `xs[j] <- ps[j].0`
+    apply Reaches.typed; intro S1 hok1
+    obtain ⟨hu, A, huA⟩ := hok1.recCell hp (k := 0) rfl
+    obtain ⟨μ1, u', hcopy1, hext1⟩ := copy_blank hok1 hu huA
+    apply Reaches.step (.let_ (.write hu hx hj0 hd1 hcopy1))
+    have hy1 : nth? (setCell μ1 xs (Int64.ofNat j).toInt.toNat (some u')) ys =
+        some (.array c2) := by sto
+    have hp1 : nth? (setCell μ1 xs (Int64.ofNat j).toInt.toNat (some u')) p =
+        some (.record [".f0", ".f1"] [some u, some w]) := by sto
+    adv
+    -- `ys[j] <- ps[j].1`
+    apply Reaches.typed; intro S2 hok2
+    obtain ⟨hw, B, hwB⟩ := hok2.recCell hp1 (k := 1) rfl
+    obtain ⟨μ2, w', hcopy2, hext2⟩ := copy_blank hok2 hw hwB
+    apply Reaches.step (.let_ (.write hw hy1 hj0 hd2 hcopy2))
+    adv
+    advcall
+    adv
+    have hP2 : Pairs (setCell μ2 ys (Int64.ofNat j).toInt.toNat (some w')) pcs :=
+      (((hP.ext hext1).setCell (hext1.nth hx)).ext hext2).setCell (hext2.nth hy1)
+    refine unzipStep_fills hpx hpy hxy hlt k (j + 1) _ _
+      (setNth c1 (Int64.ofNat j).toInt.toNat (some u'))
+      (setNth c2 (Int64.ofNat j).toInt.toNat (some w')) ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_
+    · rw [int64_ofNat_succ]; sto
+    · sto
+    · exact hP2.ext (by grows)
+    · sto
+    · sto
+    · rw [length_setNth]; exact hl1
+    · rw [length_setNth]; exact hl2
+    · omega
+    · rw [hjn]; exact hf1.set (by omega) u'
+    · rw [hjn]; exact hf2.set (by omega) w'
 
 /--
-`unzip(ps)`, for `ps` an array of pairs of values that are stored as they
-are, runs to a pair of new arrays as long as `ps`, with every cell of both
-written.
+`unzip(ps)`, where it is well typed and `ps` is an array of pairs, runs to a
+pair of new arrays as long as `ps`, with every cell of both written.
 -/
 theorem unzip_fills {μ : Store} {b ps : Nat} {pcs : Cells}
     (hb : nth? μ b = some (.record [".f0"] [some (.loc ps)]))
     (hps : nth? μ ps = some (.array pcs)) (hP : Pairs μ pcs) (hlt : pcs.length < 2 ^ 63) :
-    ∃ μ' q xs ys c1 c2, Steps μ (.app unzipFn (.loc b)) μ' (.loc q) ∧
+    Reaches μ (.app unzipFn (.loc b)) (fun μ' e' => ∃ q xs ys c1 c2, e' = .loc q ∧
       nth? μ' q = some (.record [".f0", ".f1"] [some (.loc xs), some (.loc ys)]) ∧
       nth? μ' xs = some (.array c1) ∧ nth? μ' ys = some (.array c2) ∧
-      c1.length = pcs.length ∧ c2.length = pcs.length ∧ Written c1 ∧ Written c2 := by
+      c1.length = pcs.length ∧ c2.length = pcs.length ∧ Written c1 ∧ Written c2) := by
   obtain ⟨hn0, hnn⟩ := int64_ofNat_toInt hlt
-  have hrun : ∃ μ3 a xs ys, Steps μ (.app unzipFn (.loc b)) μ3
-        (.let_ (.app unzipStep (.loc a))
-          (.recCons ".f0" (.loc xs) (.recCons ".f1" (.loc ys) .recNil))) ∧
-      nth? μ3 a = some (.record [".f0", ".f1", ".f2", ".f3", ".f4"]
-        [some (.loc ps), some (.loc xs), some (.loc ys),
-          some (.lit (.long 0)), some (.lit (.long (Int64.ofNat pcs.length)))]) ∧
-      nth? μ3 xs = some (.array (List.replicate (Int64.ofNat pcs.length).toInt.toNat none)) ∧
-      nth? μ3 ys = some (.array (List.replicate (Int64.ofNat pcs.length).toInt.toNat none)) ∧
-      Ext μ μ3 ∧ xs = μ.length ∧ ys = μ.length + 1 := by
-    refine ⟨?s, ?a', ?xs, ?ys, ?run, ?h1, ?h2, ?h3, ?h4, ?h5, ?h6⟩
-    case run =>
-      apply Steps.step unzipFn_call
-      stps
-      exact .refl
-    case h1 => sto
-    case h2 => sto
-    case h3 => sto
-    case h4 => grows
-    case h5 => rfl
-    case h6 => simp
-  obtain ⟨μ3, a, xs, ys, hsteps, ha, hx, hy, hext, hxs, hys⟩ := hrun
-  rw [hnn] at hx hy
   have hlen := nth?_lt _ _ _ hps
-  obtain ⟨μ4, c1, c2, hloop, hx4, hy4, hl1, hl2, hw1, hw2⟩ :=
-    unzipStep_fills (xs := xs) (ys := ys) (by omega) (by omega) (by omega) hlt
-      pcs.length 0 μ3 a _ _ ha (hext.nth hps) (hP.ext hext) hx hy (by simp) (by simp) (by simp)
-      (fun m hm => absurd hm (Nat.not_lt_zero m)) (fun m hm => absurd hm (Nat.not_lt_zero m))
-  refine ⟨?t, ?q, xs, ys, c1, c2, ?end_, ?k1, ?k2, ?k3, hl1, hl2, hw1, hw2⟩
-  case end_ =>
-    refine hsteps.trans (hloop.let_.trans ?_)
-    stps
-    exact .refl
-  case k1 => sto
-  case k2 => sto
-  case k3 => sto
+  apply Reaches.step unzipFn_call
+  adv
+  apply Reaches.let_
+  · refine unzipStep_fills (ps := ps) (pcs := pcs) (xs := μ.length)
+      (ys := (μ ++ [Obj.array (List.replicate (Int64.ofNat pcs.length).toInt.toNat none)]).length)
+      ?_ ?_ ?_ hlt pcs.length 0 _ _
+      (List.replicate (Int64.ofNat pcs.length).toInt.toNat none)
+      (List.replicate (Int64.ofNat pcs.length).toInt.toNat none) ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_
+    · exact Nat.ne_of_lt hlen
+    · rw [List.length_append]; simp; omega
+    · simp
+    · sto
+    · sto
+    · exact hP.ext (by grows)
+    · sto
+    · sto
+    · rw [List.length_replicate, hnn]
+    · rw [List.length_replicate, hnn]
+    · simp
+    · exact FilledTo.new _
+    · exact FilledTo.new _
+  · intro μ' e' hq
+    obtain ⟨rfl, c1, c2, hx, hy, hl1, hl2, hw1, hw2⟩ := hq
+    adv
+    exact Reaches.done ⟨_, _, _, c1, c2, rfl, by sto, by sto, by sto, hl1, hl2, hw1, hw2⟩
 
-theorem unzip_never_fails {μ μ' : Store} {b ps : Nat} {pcs : Cells} {e : Term} {q : FaultKind}
+theorem unzip_never_fails {S : Ctx} {T : Ty} {μ μ' : Store} {b ps : Nat} {pcs : Cells} {e : Term}
+    {q : FaultKind} (hok : StoreOk S μ) (ht : HasType S [] (.app unzipFn (.loc b)) T)
     (hb : nth? μ b = some (.record [".f0"] [some (.loc ps)]))
     (hps : nth? μ ps = some (.array pcs)) (hP : Pairs μ pcs) (hlt : pcs.length < 2 ^ 63)
     (h : Steps μ (.app unzipFn (.loc b)) μ' e) : ¬ Fault q μ' e := by
-  obtain ⟨_, _, _, _, _, _, hrun, _⟩ := unzip_fills hb hps hP hlt
+  obtain ⟨_, _, hrun, _, _, _, _, _, rfl, _⟩ := unzip_fills hb hps hP hlt S T hok ht
   exact hrun.never_fails .loc h
 
 /-!
@@ -442,28 +436,29 @@ theorem maxL_run {μ : Store} {r : Nat} {x y : Int64}
 
 set_option maxHeartbeats 1000000 in
 /--
-`selectRStep(src, dst, i, s, e)` runs to the end with the cells of `dst` from
-`i` written, when it has as many cells from `i` as `src` has from `s` to `e`.
+`selectRStep(src, dst, d, s, e)` runs to the end with every cell of `dst`
+written, when it has as many cells from `d` as `src` has from `s` to `e`, the
+ones below `d` are written and nothing has been written to the rest.
 -/
 theorem selectRStep_fills {src dst en : Nat} {scs : Cells} (hsd : src ≠ dst)
-    (hen : en ≤ scs.length) (hlt : scs.length < 2 ^ 63) :
+    (hen : en ≤ scs.length) (hlt : scs.length < 2 ^ 63) (hsw : Written scs) :
     ∀ (k s d : Nat) (μ : Store) (a : Nat) (dcs : Cells),
       nth? μ a = some (.record [".f0", ".f1", ".f2", ".f3", ".f4"]
         [some (.loc src), some (.loc dst), some (.lit (.long (Int64.ofNat d))),
           some (.lit (.long (Int64.ofNat s))), some (.lit (.long (Int64.ofNat en)))]) →
-      nth? μ src = some (.array scs) → Elems μ scs → nth? μ dst = some (.array dcs) →
-      s + k = en → d + k = dcs.length → dcs.length < 2 ^ 63 →
-      (∀ m, m < d → ∃ v, nth? dcs m = some (some v)) →
-      ∃ μ' dcs', Steps μ (.app selectRStep (.loc a)) μ' (.lit .unit) ∧
-        nth? μ' dst = some (.array dcs') ∧ dcs'.length = dcs.length ∧ Written dcs'
-  | 0, s, d, μ, a, dcs, ha, hsrc, hE, hdst, hsk, hdk, hdl, hw => by
+      nth? μ src = some (.array scs) → nth? μ dst = some (.array dcs) →
+      s + k = en → d + k = dcs.length → dcs.length < 2 ^ 63 → FilledTo d dcs →
+      Reaches μ (.app selectRStep (.loc a)) (fun μ' e' => e' = .lit .unit ∧
+        ∃ dcs', nth? μ' dst = some (.array dcs') ∧ Written dcs')
+  | 0, s, d, μ, a, dcs, ha, hsrc, hdst, hsk, hdk, hdl, hf => by
     have hs : s = en := by omega
     subst hs
-    refine ⟨μ, dcs, ?_, hdst, rfl, fun m hm => hw m (by omega)⟩
-    apply Steps.step selectRStep_call
-    stps
-    exact .refl
-  | k + 1, s, d, μ, a, dcs, ha, hsrc, hE, hdst, hsk, hdk, hdl, hw => by
+    have hd : d = dcs.length := by omega
+    subst hd
+    apply Reaches.step selectRStep_call
+    adv
+    exact Reaches.done ⟨rfl, dcs, hdst, hf.written⟩
+  | k + 1, s, d, μ, a, dcs, ha, hsrc, hdst, hsk, hdk, hdl, hf => by
     have hs63 : s < 2 ^ 63 := by omega
     have hd63 : d < 2 ^ 63 := by omega
     obtain ⟨hs0, hsn⟩ := int64_ofNat_toInt hs63
@@ -472,46 +467,37 @@ theorem selectRStep_fills {src dst en : Nat} {scs : Cells} (hsd : src ≠ dst)
       intro h
       have := int64_ofNat_inj hs63 (by omega) h
       omega
-    obtain ⟨v, hcell, hv, hsv⟩ := hE s (by omega)
-    obtain ⟨d0, hd0'⟩ := nth?_of_lt dcs d (by omega)
+    obtain ⟨v, hcell⟩ := hsw s (by omega)
+    have hblank : nth? dcs d = some none := hf.2 d (Nat.le_refl _) (by omega)
     rw [← hsn] at hcell
-    rw [← hdn] at hd0'
+    rw [← hdn] at hblank
     have had : a ≠ dst := ne_of_obj ha hdst (fun e => by cases e)
-    have hrun : ∃ μ3 a', Steps μ (.app selectRStep (.loc a)) μ3
-          (.let_ (.app selectRStep (.loc a')) (.lit .unit)) ∧
-        nth? μ3 a' = some (.record [".f0", ".f1", ".f2", ".f3", ".f4"]
-          [some (.loc src), some (.loc dst),
-            some (.lit (.long (Int64.ofNat d + Int32.toInt64 1))),
-            some (.lit (.long (Int64.ofNat s + Int32.toInt64 1))),
-            some (.lit (.long (Int64.ofNat en)))]) ∧
-        nth? μ3 src = some (.array scs) ∧
-        nth? μ3 dst = some (.array (setNth dcs (Int64.ofNat d).toInt.toNat (some v))) ∧
-        Elems μ3 scs := by
-      refine ⟨?s, ?a', ?run, ?h1, ?h2, ?h3, ?h4⟩
-      case run =>
-        apply Steps.step selectRStep_call
-        stps
-        apply Steps.step (by stepb)
-        stps
-        apply Steps.step (by stepb)
-        stps
-        exact .refl
-      case h1 => sto
-      case h2 => sto
-      case h3 => sto
-      case h4 => exact (hE.setCell hdst).ext (by grows)
-    obtain ⟨μ3, a', hsteps, ha', hsrc', hdst', hE'⟩ := hrun
-    rw [hdn] at hdst'
-    rw [← int64_ofNat_succ, ← int64_ofNat_succ] at ha'
-    obtain ⟨μ', dcs', hrest, r1, r2, r3⟩ :=
-      selectRStep_fills hsd hen hlt k (s + 1) (d + 1) μ3 a' _ ha' hsrc' hE' hdst' (by omega)
-        (by rw [length_setNth]; omega) (by rw [length_setNth]; exact hdl)
-        (fun m hm => by
-          by_cases hmd : m = d
-          · subst hmd; exact ⟨v, nth?_setNth_eq dcs m _ (by omega)⟩
-          · rw [nth?_setNth_ne dcs d m _ hmd]; exact hw m (by omega))
-    refine ⟨μ', dcs', hsteps.trans (hrest.let_.trans (.step (.letV .lit) .refl)), r1, ?_, r3⟩
-    rw [r2, length_setNth]
+    apply Reaches.step selectRStep_call
+    adv
+    -- `dst[d] <- src[s]`
+    apply Reaches.typed; intro S1 hok1
+    obtain ⟨hv, A, hvA⟩ := hok1.arrCell hsrc hcell
+    obtain ⟨μ1, v', hcopy, hext⟩ := copy_blank hok1 hv hvA
+    apply Reaches.step (.let_ (.write hv hdst hd0 hblank hcopy))
+    adv
+    advcall
+    adv
+    advcall
+    adv
+    apply Reaches.let_
+    · refine selectRStep_fills hsd hen hlt hsw k (s + 1) (d + 1) _ _
+        (setNth dcs (Int64.ofNat d).toInt.toNat (some v')) ?_ ?_ ?_ ?_ ?_ ?_ ?_
+      · rw [int64_ofNat_succ, int64_ofNat_succ]; sto
+      · sto
+      · sto
+      · omega
+      · rw [length_setNth]; omega
+      · rw [length_setNth]; exact hdl
+      · rw [hdn]; exact hf.set (by omega) v'
+    · intro μ' e' hq
+      obtain ⟨rfl, dcs', hdst', hw'⟩ := hq
+      adv
+      exact Reaches.done ⟨rfl, dcs', hdst', hw'⟩
 
 /-- What `selectRange` makes of its bounds. -/
 theorem selectRange_bounds (L iv ev : Int64) :
@@ -551,15 +537,15 @@ theorem selectRange_bounds (L iv ev : Int64) :
 
 set_option maxHeartbeats 1000000 in
 /--
-`selectRange(xs, i, e)`, for `xs` an array of values that are stored as they
-are and any `i` and `e`, runs to a new array with every cell written.
+`selectRange(xs, i, e)`, where it is well typed, for `xs` an array with every
+cell written and any `i` and `e`, runs to a new array with every cell written.
 -/
 theorem selectRange_fills {μ : Store} {b xs : Nat} {scs : Cells} {iv ev : Int64}
     (hb : nth? μ b = some (.record [".f0", ".f1", ".f2"]
       [some (.loc xs), some (.lit (.long iv)), some (.lit (.long ev))]))
-    (hxs : nth? μ xs = some (.array scs)) (hE : Elems μ scs) (hlt : scs.length < 2 ^ 63) :
-    ∃ μ' r cs, Steps μ (.app selectRangeFn (.loc b)) μ' (.loc r) ∧
-      nth? μ' r = some (.array cs) ∧ Written cs := by
+    (hxs : nth? μ xs = some (.array scs)) (hsw : Written scs) (hlt : scs.length < 2 ^ 63) :
+    Reaches μ (.app selectRangeFn (.loc b)) (fun μ' e' => ∃ r cs, e' = .loc r ∧
+      nth? μ' r = some (.array cs) ∧ Written cs) := by
   obtain ⟨hL0, hLn⟩ := int64_ofNat_toInt hlt
   obtain ⟨hd0, hpos⟩ := selectRange_bounds (Int64.ofNat scs.length) iv ev
   have hpre : ∃ μ1 r, Steps μ (.app selectRangeFn (.loc b)) μ1
@@ -628,30 +614,35 @@ theorem selectRange_fills {μ : Store} {b xs : Nat} {scs : Cells} {iv ev : Int64
           some (.lit (.long (Int64.ofNat N.toInt.toNat)))]) := by
       rw [int64_eq_ofNat I hi0, int64_eq_ofNat N hn0]; exact ha
     have hD63 := Int64.toInt_lt D
-    obtain ⟨μ3, cs, hloop, hr3, _, hw⟩ :=
-      selectRStep_fills (src := xs) (dst := r) (en := N.toInt.toNat) (scs := scs) (by omega)
-        (by omega) hlt D.toInt.toNat I.toInt.toNat 0 μ2 a _ ha' (hext2.nth hxs1)
-        ((hE.ext hext).ext hext2) (hext2.nth hr) (by omega) (by simp)
-        (by rw [List.length_replicate]; omega)
-        (fun m hm => absurd hm (Nat.not_lt_zero m))
-    exact ⟨μ3, r, cs, hsteps.trans (hsteps2.trans (hloop.let_.trans (.step (.letV .lit) .refl))),
-      hr3, hw⟩
+    apply Reaches.steps hsteps
+    apply Reaches.steps hsteps2
+    apply Reaches.let_ (Q1 := fun μ' e' => e' = .lit .unit ∧
+      ∃ dcs', nth? μ' r = some (.array dcs') ∧ Written dcs')
+    · exact selectRStep_fills (src := xs) (dst := r) (en := N.toInt.toNat) (scs := scs) (by omega)
+        (by omega) hlt hsw D.toInt.toNat I.toInt.toNat 0 μ2 a _ ha' (hext2.nth hxs1)
+        (hext2.nth hr) (by omega) (by rw [List.length_replicate]; omega)
+        (by rw [List.length_replicate]; omega) (FilledTo.new _)
+    · intro μ' e' hq
+      obtain ⟨rfl, cs, hr3, hw⟩ := hq
+      exact Reaches.step (.letV .lit) (Reaches.done ⟨r, cs, rfl, hr3, hw⟩)
   · have hngt : ¬ (0 : Int64) < D := by
       rw [Int64.lt_iff_toInt_lt, Int64.toInt_zero]; exact hz
-    refine ⟨μ1, r, _, hsteps.trans ?_, hr, ?_⟩
+    apply Reaches.steps hsteps
+    refine Reaches.steps (μ1 := μ1) (e1 := .loc r) ?_ (Reaches.done ⟨r, _, rfl, hr, ?_⟩)
     · stps
       exact .refl
     · intro m hm
       rw [List.length_replicate] at hm
       omega
 
-theorem selectRange_never_fails {μ μ' : Store} {b xs : Nat} {scs : Cells} {iv ev : Int64}
-    {e : Term} {q : FaultKind}
+theorem selectRange_never_fails {S : Ctx} {T : Ty} {μ μ' : Store} {b xs : Nat} {scs : Cells}
+    {iv ev : Int64} {e : Term} {q : FaultKind} (hok : StoreOk S μ)
+    (ht : HasType S [] (.app selectRangeFn (.loc b)) T)
     (hb : nth? μ b = some (.record [".f0", ".f1", ".f2"]
       [some (.loc xs), some (.lit (.long iv)), some (.lit (.long ev))]))
-    (hxs : nth? μ xs = some (.array scs)) (hE : Elems μ scs) (hlt : scs.length < 2 ^ 63)
+    (hxs : nth? μ xs = some (.array scs)) (hsw : Written scs) (hlt : scs.length < 2 ^ 63)
     (h : Steps μ (.app selectRangeFn (.loc b)) μ' e) : ¬ Fault q μ' e := by
-  obtain ⟨_, _, _, hrun, _⟩ := selectRange_fills hb hxs hE hlt
+  obtain ⟨_, _, hrun, _, _, rfl, _⟩ := selectRange_fills hb hxs hsw hlt S T hok ht
   exact hrun.never_fails .loc h
 
 /-!
@@ -744,118 +735,100 @@ theorem reverseFn_call {μ : Store} {a : Nat} : Step μ (.app reverseFn (.loc a)
 set_option maxHeartbeats 1000000 in
 /--
 `selectElementsInto(xs, element, i, n, r, n-1-i, -1)` runs to `r` with every
-cell written, when the cells from `n-i` are written already.
+cell written, when the cells from `n-i` are written already and nothing has
+been written to the rest.
 -/
-theorem reverseInto_fills {xs r : Nat} {scs : Cells} (hxr : xs ≠ r) (hlt : scs.length < 2 ^ 63) :
+theorem reverseInto_fills {xs r : Nat} {scs : Cells} (hxr : xs ≠ r) (hlt : scs.length < 2 ^ 63)
+    (hsw : Written scs) :
     ∀ (k i : Nat) (μ : Store) (a : Nat) (jv : Int64) (cs : Cells),
       nth? μ a = some (.record [".f0", ".f1", ".f2", ".f3", ".f4", ".f5", ".f6"]
         [some (.loc xs), some elementFn, some (.lit (.long (Int64.ofNat i))),
           some (.lit (.long (Int64.ofNat scs.length))), some (.loc r), some (.lit (.long jv)),
           some (.lit (.long (-1)))]) →
-      nth? μ xs = some (.array scs) → Elems μ scs → nth? μ r = some (.array cs) →
+      nth? μ xs = some (.array scs) → nth? μ r = some (.array cs) →
       cs.length = scs.length → i + k = scs.length → jv.toInt + 1 + i = scs.length →
       (∀ m, m < cs.length → scs.length ≤ m + i → ∃ v, nth? cs m = some (some v)) →
-      ∃ μ' cs', Steps μ (.app selectElementsInto (.loc a)) μ' (.loc r) ∧
-        nth? μ' r = some (.array cs') ∧ Written cs'
-  | 0, i, μ, a, jv, cs, ha, hsrc, hE, hr, hlen, hik, hj, hw => by
+      (∀ m, m + i < scs.length → nth? cs m = some none) →
+      Reaches μ (.app selectElementsInto (.loc a)) (fun μ' e' => e' = .loc r ∧
+        ∃ cs', nth? μ' r = some (.array cs') ∧ Written cs')
+  | 0, i, μ, a, jv, cs, ha, hsrc, hr, hlen, hik, hj, hw, _ => by
     have hi : i = scs.length := by omega
     subst hi
-    refine ⟨μ, cs, ?_, hr, fun m hm => hw m hm (by omega)⟩
-    apply Steps.step selectElementsInto_call
-    stps
-    exact .refl
-  | k + 1, i, μ, a, jv, cs, ha, hsrc, hE, hr, hlen, hik, hj, hw => by
+    apply Reaches.step selectElementsInto_call
+    adv
+    exact Reaches.done ⟨rfl, cs, hr, fun m hm => hw m hm (by omega)⟩
+  | k + 1, i, μ, a, jv, cs, ha, hsrc, hr, hlen, hik, hj, hw, hbl => by
     have hi63 : i < 2 ^ 63 := by omega
     obtain ⟨hi0, hin⟩ := int64_ofNat_toInt hi63
     have hne : ¬ Int64.ofNat i = Int64.ofNat scs.length := by
       intro h
       have := int64_ofNat_inj hi63 hlt h
       omega
-    obtain ⟨v, hcell, hv, hsv⟩ := hE i (by omega)
+    obtain ⟨v, hcell⟩ := hsw i (by omega)
     have hj0 : 0 ≤ jv.toInt := by omega
-    obtain ⟨d0, hd0⟩ := nth?_of_lt cs jv.toInt.toNat (by omega)
+    have hblank : nth? cs jv.toInt.toNat = some none := hbl _ (by omega)
     rw [← hin] at hcell
     have har : a ≠ r := ne_of_obj ha hr (fun e => by cases e)
-    have hrun : ∃ μ3 a', Steps μ (.app selectElementsInto (.loc a)) μ3
-          (.app selectElementsInto (.loc a')) ∧
-        nth? μ3 a' = some (.record [".f0", ".f1", ".f2", ".f3", ".f4", ".f5", ".f6"]
-          [some (.loc xs), some elementFn, some (.lit (.long (Int64.ofNat i + 1))),
-            some (.lit (.long (Int64.ofNat scs.length))), some (.loc r),
-            some (.lit (.long (jv + -1))), some (.lit (.long (-1)))]) ∧
-        nth? μ3 xs = some (.array scs) ∧
-        nth? μ3 r = some (.array (setNth cs jv.toInt.toNat (some v))) ∧
-        Elems μ3 scs := by
-      refine ⟨?s, ?a', ?run, ?h1, ?h2, ?h3, ?h4⟩
-      case run =>
-        apply Steps.step selectElementsInto_call
-        stps
-        call
-        stps
-        exact .refl
-      case h1 => sto
-      case h2 => sto
-      case h3 => sto
-      case h4 =>
-        apply Elems.ext
-        case he =>
-          exact (((((((Ext.refl.append _).append _).append _).append _).append _).append _).append _).append _
-        apply Elems.setCell
-        · exact hE.ext (by grows)
-        · sto
-    obtain ⟨μ3, a', hsteps, ha', hsrc', hr', hE'⟩ := hrun
-    rw [← int64_ofNat_succ'] at ha'
-    obtain ⟨μ', cs', hrest, r1, r2⟩ :=
-      reverseInto_fills hxr hlt k (i + 1) μ3 a' (jv + -1) _ ha' hsrc' hE' hr'
-        (by rw [length_setNth]; exact hlen) (by omega) (by rw [int64_pred jv hj0]; omega)
-        (fun m hm hge => by
-          rw [length_setNth] at hm
-          by_cases hmj : m = jv.toInt.toNat
-          · subst hmj; exact ⟨v, nth?_setNth_eq cs _ _ (by omega)⟩
-          · rw [nth?_setNth_ne cs _ m _ hmj]; exact hw m hm (by omega))
-    exact ⟨μ', cs', hsteps.trans hrest, r1, r2⟩
+    apply Reaches.step selectElementsInto_call
+    adv
+    advcall
+    adv
+    -- `r[j] <- xs[i]`
+    apply Reaches.typed; intro S1 hok1
+    obtain ⟨hv, A, hvA⟩ := hok1.arrCell (l := xs) (cs := scs) (by sto) hcell
+    obtain ⟨μ1, v', hcopy, hext⟩ := copy_blank hok1 hv hvA
+    refine Reaches.step (.let_ (.write hv (cs := cs) ?_ hj0 hblank hcopy)) ?_
+    · sto
+    adv
+    refine reverseInto_fills hxr hlt hsw k (i + 1) _ _ (jv + -1)
+      (setNth cs jv.toInt.toNat (some v')) ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_
+    · rw [int64_ofNat_succ']; sto
+    · sto
+    · sto
+    · rw [length_setNth]; exact hlen
+    · omega
+    · rw [int64_pred jv hj0]; omega
+    · intro m hm hge
+      rw [length_setNth] at hm
+      by_cases hmj : m = jv.toInt.toNat
+      · subst hmj; exact ⟨v', nth?_setNth_eq cs _ _ (by omega)⟩
+      · rw [nth?_setNth_ne cs _ m _ hmj]; exact hw m hm (by omega)
+    · intro m hm
+      rw [nth?_setNth_ne cs _ m _ (by omega)]
+      exact hbl m (by omega)
 
 /--
-`reverse(xs)`, for `xs` an array of values that are stored as they are, runs
-to a new array with every cell written.
+`reverse(xs)`, where it is well typed, for `xs` an array with every cell
+written, runs to a new array with every cell written.
 -/
 theorem reverse_fills {μ : Store} {b xs : Nat} {scs : Cells}
     (hb : nth? μ b = some (.record [".f0"] [some (.loc xs)]))
-    (hxs : nth? μ xs = some (.array scs)) (hE : Elems μ scs) (hlt : scs.length < 2 ^ 63) :
-    ∃ μ' r cs, Steps μ (.app reverseFn (.loc b)) μ' (.loc r) ∧
-      nth? μ' r = some (.array cs) ∧ Written cs := by
+    (hxs : nth? μ xs = some (.array scs)) (hsw : Written scs) (hlt : scs.length < 2 ^ 63) :
+    Reaches μ (.app reverseFn (.loc b)) (fun μ' e' => ∃ r cs, e' = .loc r ∧
+      nth? μ' r = some (.array cs) ∧ Written cs) := by
   obtain ⟨hL0, hLn⟩ := int64_ofNat_toInt hlt
-  have hrun : ∃ μ1 a r, Steps μ (.app reverseFn (.loc b)) μ1 (.app selectElementsInto (.loc a)) ∧
-      nth? μ1 a = some (.record [".f0", ".f1", ".f2", ".f3", ".f4", ".f5", ".f6"]
-        [some (.loc xs), some elementFn, some (.lit (.long 0)),
-          some (.lit (.long (Int64.ofNat scs.length))), some (.loc r),
-          some (.lit (.long (Int64.ofNat scs.length - 1))), some (.lit (.long (-1)))]) ∧
-      nth? μ1 r = some (.array (List.replicate (Int64.ofNat scs.length).toInt.toNat none)) ∧
-      Ext μ μ1 ∧ r = μ.length := by
-    refine ⟨?s, ?args, ?r, ?run, ?h1, ?h2, ?h3, ?h4⟩
-    case run =>
-      apply Steps.step reverseFn_call
-      stps
-      exact .refl
-    case h1 => sto
-    case h2 => sto
-    case h3 => grows
-    case h4 => rfl
-  obtain ⟨μ1, a, r, hsteps, ha, hr, hext, hrl⟩ := hrun
-  rw [hLn] at hr
-  rw [Int64.sub_eq_add_neg] at ha
   have hxlt := nth?_lt _ _ _ hxs
-  obtain ⟨μ', cs, hloop, r1, r2⟩ :=
-    reverseInto_fills (xs := xs) (r := r) (by omega) hlt scs.length 0 μ1 a _ _ ha
-      (hext.nth hxs) (hE.ext hext) hr (by simp) (by simp)
-      (by rw [int64_pred _ hL0, Int64.toInt_ofNat_of_lt hlt]; omega)
-      (fun m hm hge => by rw [List.length_replicate] at hm; omega)
-  exact ⟨μ', r, cs, hsteps.trans hloop, r1, r2⟩
+  apply Reaches.step reverseFn_call
+  adv
+  refine Reaches.steps .refl ?_
+  have key := reverseInto_fills (xs := xs) (r := μ.length) (Nat.ne_of_lt hxlt) hlt hsw
+    scs.length 0
+  rw [Int64.sub_eq_add_neg]
+  intro S T hok ht
+  obtain ⟨μ', e', hs, rfl, cs', hr', hw'⟩ := key _ _ _
+    (List.replicate (Int64.ofNat scs.length).toInt.toNat none) (by sto) (by sto) (by sto)
+    (by rw [List.length_replicate, hLn]) (by simp)
+    (by rw [int64_pred _ hL0, Int64.toInt_ofNat_of_lt hlt]; omega)
+    (fun m hm hge => by rw [List.length_replicate, hLn] at hm; omega)
+    (fun m hm => nth?_replicate_blank _ m (by rw [hLn]; omega)) S T hok ht
+  exact ⟨μ', _, hs, _, cs', rfl, hr', hw'⟩
 
-theorem reverse_never_fails {μ μ' : Store} {b xs : Nat} {scs : Cells} {e : Term} {q : FaultKind}
+theorem reverse_never_fails {S : Ctx} {T : Ty} {μ μ' : Store} {b xs : Nat} {scs : Cells}
+    {e : Term} {q : FaultKind} (hok : StoreOk S μ) (ht : HasType S [] (.app reverseFn (.loc b)) T)
     (hb : nth? μ b = some (.record [".f0"] [some (.loc xs)]))
-    (hxs : nth? μ xs = some (.array scs)) (hE : Elems μ scs) (hlt : scs.length < 2 ^ 63)
+    (hxs : nth? μ xs = some (.array scs)) (hsw : Written scs) (hlt : scs.length < 2 ^ 63)
     (h : Steps μ (.app reverseFn (.loc b)) μ' e) : ¬ Fault q μ' e := by
-  obtain ⟨_, _, _, hrun, _⟩ := reverse_fills hb hxs hE hlt
+  obtain ⟨_, _, hrun, _, _, rfl, _⟩ := reverse_fills hb hxs hsw hlt S T hok ht
   exact hrun.never_fails .loc h
 
 end HobbesCore

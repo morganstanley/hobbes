@@ -747,3 +747,14 @@ TEST(Arrays, CopyingLoopsWriteEveryElement) {
   EXPECT_EQ(c().compileFn<long()>("size(unzip([(1L, 'a'), (2L, 'b')]).0)")(), 2L);
   EXPECT_TRUE(c().compileFn<bool()>("unzip([(1L, 'a'), (2L, 'b')]) == ([1L, 2L], \"ab\")")());
 }
+
+// an array of records holds the records themselves, so these loops copy each
+// one into its cell; the proofs are of any element that has a type
+// (lean/HobbesCore/Copy.lean)
+TEST(Arrays, FillLoopsCopyRecords) {
+  EXPECT_TRUE(c().compileFn<bool()>("repeat((1L, 'a'), 3L) == [(1L, 'a'), (1L, 'a'), (1L, 'a')]")());
+  EXPECT_TRUE(c().compileFn<bool()>("reverse([(1L, 'a'), (2L, 'b')]) == [(2L, 'b'), (1L, 'a')]")());
+  EXPECT_TRUE(c().compileFn<bool()>(
+    "selectRange([(1L, 'a'), (2L, 'b'), (3L, 'c')], 1L, 3L) == [(2L, 'b'), (3L, 'c')]")());
+  EXPECT_TRUE(c().compileFn<bool()>("unzip([((1L, 2L), 'a'), ((3L, 4L), 'b')]) == ([(1L, 2L), (3L, 4L)], \"ab\")")());
+}

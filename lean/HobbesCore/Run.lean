@@ -14,34 +14,6 @@ call of a function, and `call` takes that one.
 attribute [unfolds] Term.subst0 Term.subst Term.rename instTm instTm2 upTm upRen
   Nat.succ_eq_add_one Nat.reduceAdd
 
-/-- The store has only had objects added to it. -/
-def Ext (μ μ' : Store) : Prop := ∃ ys, μ' = μ ++ ys
-
-theorem Ext.refl {μ : Store} : Ext μ μ := ⟨[], (List.append_nil μ).symm⟩
-
-theorem Ext.append {μ μ' : Store} (h : Ext μ μ') (o : Obj) : Ext μ (μ' ++ [o]) := by
-  obtain ⟨ys, rfl⟩ := h
-  exact ⟨ys ++ [o], List.append_assoc μ ys [o]⟩
-
-theorem Ext.trans {μ μ' μ'' : Store} (h : Ext μ μ') (h' : Ext μ' μ'') : Ext μ μ'' := by
-  obtain ⟨ys, rfl⟩ := h
-  obtain ⟨zs, rfl⟩ := h'
-  exact ⟨ys ++ zs, List.append_assoc μ ys zs⟩
-
-theorem Ext.nth {μ μ' : Store} (h : Ext μ μ') {p : Nat} {o : Obj} (hp : nth? μ p = some o) :
-    nth? μ' p = some o := by
-  obtain ⟨ys, rfl⟩ := h
-  exact nth?_append_left _ _ _ _ hp
-
-theorem Shared.ext {μ μ' : Store} {x : Term} (h : Shared μ x) (he : Ext μ μ') : Shared μ' x := by
-  cases h with
-  | lit => exact .lit
-  | lam => exact .lam
-  | fixfn => exact .fixfn
-  | roll => exact .roll
-  | pack => exact .pack
-  | arr hs => exact .arr (he.nth hs)
-
 theorem ne_of_obj {μ : Store} {a b : Nat} {o1 o2 : Obj} (h1 : nth? μ a = some o1)
     (h2 : nth? μ b = some o2) (h : o1 ≠ o2) : a ≠ b := by
   intro e; subst e; rw [h1] at h2; exact h (Option.some.inj h2)
@@ -60,7 +32,8 @@ macro_rules | `(tactic| sto) => `(tactic| first
   | (apply nth?_setCell_array; sto)
   | (apply Eq.trans (nth?_setCell_ne ?_); sto; assumption)
   | (apply nth?_append_left; sto)
-  | assumption)
+  | assumption
+  | (apply Ext.nth; assumption; sto))
 
 /-- The store is an earlier one with objects added. -/
 syntax "grows" : tactic
@@ -158,6 +131,14 @@ theorem Steps.argConsR {μ μ' : Store} {l : String} {e r r' : Term} (he : Value
 theorem Steps.asetV {μ μ' : Store} {k : Bounds} {a i v v' : Term} (ha : Value a) (hi : Value i)
     (h : Steps μ v μ' v') : Steps μ (.aset k a i v) μ' (.aset k a i v') :=
   Steps.lift (C := fun t => .aset k a i t) (.asetV ha hi) h
+
+/-- As `stps`, for a run that carries its typing (`Reaches`). It stops at a write of a
+value that is not known to be stored as it is: that one takes `copy_blank`. -/
+macro "adv" : tactic => `(tactic| repeat (first
+  | apply Reaches.step (by step1)
+  | (apply Reaches.step (by stepl); simp only [unfolds])))
+/-- As `call`, for a run that carries its typing. -/
+macro "advcall" : tactic => `(tactic| (apply Reaches.step (by stepb); simp only [unfolds]))
 
 /-- A run of the part of the term that evaluates next, as a run of the term. What the run
 asks of the store is looked up in it. -/
