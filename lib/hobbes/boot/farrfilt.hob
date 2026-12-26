@@ -150,7 +150,7 @@ selectRange :: ([a], long, long) -> [a]
 selectRange xs lo hi = do {
   nhi = min(length(xs), hi);
   nlo = min(max(0L, lo), nhi);
-  r   = newArrayZ(max(nhi - nlo, 0L));
+  r   = newArray(max(nhi - nlo, 0L));
   if (length(r) > 0L) then selectRStep(xs, r, 0L, nlo, nhi) else ();
   return r
 }

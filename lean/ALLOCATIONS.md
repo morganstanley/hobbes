@@ -14,9 +14,12 @@ what is proved is in the next section.
 
 ## Proved, and allocating without zeros again
 
-| Function | Theorem (`HobbesCore/Fill.lean`) | What it leaves out |
+| Function | Theorems (`HobbesCore/Fill.lean`, `FillLoops.lean`) | What they leave out |
 |---|---|---|
 | `repeat` (`farray.hob`) | `repeat_fills`, `repeat_never_fails` | An `x` that is stored by copying it: a record, a variant or a fixed-length array. |
+| `unzip` (`farray.hob`) | `unzip_fills`, `unzip_never_fails` | Pairs with a member that is stored by copying it. |
+| `selectRange` (`farrfilt.hob`) | `selectRange_fills`, `selectRange_never_fails` | Elements that are stored by copying them. The bounds can be any two numbers. |
+| `reverse` (`amapping.hob`) | `reverse_fills`, `reverse_never_fails` | Elements that are stored by copying them, and an `Array` that is not `[a]`: the loop reads through the class's `element`, and the proof is of the one for `[a]`. |
 
 A proof is of the term the exporter writes for the function, and
 `lake exe difftest ... --pinned` checks that the term is still that one. The
@@ -44,11 +47,11 @@ cannot reach the new array, and that is not proved yet.
 | `rangeInto` (`farray.hob`) | `range` | Filled | The loop is bounded by a value, not the index: `hi - lo` and `lo + 1` must not wrap. |
 | `arepeat` (`farray.hob`) | `repeat` | Filled | Proved (above). |
 | `amapRange` (`farray.hob`) | `mapRange` | Filled | The bounds are clamped to the source. |
-| `concatInto`, `copyRange` (`farray.hob`) | `concat`; `alflatten` (`list.hob`) | Filled | The inner lengths are read twice, to size and to copy. |
-| `eachRangeC` closures, `unzipStep` (`farray.hob`) | `zip`, `zipWith`, `unzip` | Filled | |
-| `selectElementsInto` (`amapping.hob`) | slices, `reverse` | Filled | `verifybound`; a step of 1 or -1. |
+| `concatInto`, `copyRange` (`farray.hob`) | `concat`; `alflatten` (`list.hob`) | Filled | The inner lengths are read twice, to size and to copy. The exporter skips `concat` ("the global length"), so there is no term to prove it of yet. |
+| `eachRangeC` closures, `unzipStep` (`farray.hob`) | `zip`, `zipWith`, `unzip` | Filled | `unzip` is proved (above). |
+| `selectElementsInto` (`amapping.hob`) | slices, `reverse` | Filled | `reverse` is proved (above). The slices: `verifybound`; a step of 1 or -1. |
 | `bvInit` (`farrfilt.hob`) | `newBitvec` | Filled | |
-| `selectStep`, `selectRStep` (`farrfilt.hob`) | `select`, `selectRange` | Filled | |
+| `selectStep`, `selectRStep` (`farrfilt.hob`) | `select`, `selectRange` | Filled | `selectRange` is proved (above). `select` stops with an error at an index outside the array, so its proof has to allow that. |
 | `filterMapStep`, `ffilterMMapStep`, then `selectJust` (`farrfilt.hob`) | `filterMap`, `ffilterMMap` (also in `storage.hob`) | Filled | The second array is sized by the number of values the first pass counted. |
 | `fmapArrStep` (`farrfilt.hob`) | `fmap` on arrays (also in `storage.hob`) | Filled | Stops at the new array's own length. |
 | `toArrayStep` (`list.hob`) | `toArray` | Filled | |

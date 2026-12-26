@@ -95,8 +95,8 @@ the string's length, or with the length a pointer was paired with
 array at all (`test/Safe.C`).
 
 `HobbesCore/Determinism.lean` shows that evaluation is a function, and
-`HobbesCore/Fill.lean` uses it for the loops of the boot scripts that fill a
-new array:
+`HobbesCore/Fill.lean` and `HobbesCore/FillLoops.lean` use it for the loops
+of the boot scripts that fill a new array:
 
 | Theorem | Statement |
 |---|---|
@@ -105,16 +105,24 @@ new array:
 | `Steps.never_fails` | A term that has a run to a value is never about to fail, wherever a run of it has got to. |
 | `repeat_fills` | `repeat(x, n)`, for `n` that is not negative, runs to a new array of `n` cells with every cell written. |
 | `repeat_never_fails` | So no run of `repeat(x, n)` is ever about to read a cell that has not been written, or to fail in any other way. |
+| `unzip_fills`, `unzip_never_fails` | The same of `unzip(ps)`: it runs to a pair of new arrays as long as `ps`, with every cell of both written. |
+| `selectRange_fills`, `selectRange_never_fails` | The same of `selectRange(xs, i, e)`, for any `i` and `e`. |
+| `reverse_fills`, `reverse_never_fails` | The same of `reverse(xs)`. |
 
-`repeat` is the first of the boot scripts' functions that this is proved of,
-and so the first to allocate with `newArray` again, which does not fill the
-memory with zeros ([ALLOCATIONS.md](ALLOCATIONS.md) has the rest). The two
-theorems about it are of `x` that is stored as it is: a constant, a function
-or an array. A record, a variant or a fixed-length array is stored in an
-array by copying it, and that the copy can be made is not shown here. The
-term they are about is the one the compiler's exporter writes for `repeat`,
-and the differential test fails if it stops being (`pinned`, in
-`DiffTest.lean`).
+These four are the boot scripts' functions that this is proved of, and so
+the ones that allocate with `newArray` again, which does not fill the memory
+with zeros ([ALLOCATIONS.md](ALLOCATIONS.md) has the rest). The theorems are
+of values that are stored as they are: a constant, a function or an array. A
+record, a variant or a fixed-length array is stored in an array by copying
+it, and that the copy can be made is not shown here. `reverse` is proved for
+an array `[a]`, not for the other types that are an `Array`. None of the four
+calls a function it was handed; `map` and the like do, and are not proved.
+
+The terms the theorems are about are the ones the compiler's exporter writes
+for the functions, and the differential test fails if one stops being
+(`pinned`, in `DiffTest.lean`). `HobbesCore/Run.lean` has the tactics that
+find the steps of a run from the term: a loop's run is a few dozen steps for
+each time round, and which rule each is by follows from the term.
 
 About type classes (`HobbesCore/Classes.lean`):
 

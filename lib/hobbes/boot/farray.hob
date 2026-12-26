@@ -476,8 +476,8 @@ unzipStep ps xs ys i e =
 unzip :: [a*b] -> ([a]*[b])
 unzip ps = do {
   n = length(ps);
-  xs = newArrayZ(n);
-  ys = newArrayZ(n);
+  xs = newArray(n);
+  ys = newArray(n);
   unzipStep(ps, xs, ys, 0L, n);
   return (xs, ys)
 }

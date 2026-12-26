@@ -731,3 +731,19 @@ TEST(Arrays, RepeatWritesEveryElement) {
   EXPECT_EQ(c().compileFn<long()>("size(repeat(7L, 0L))")(), 0L);
   EXPECT_TRUE(c().compileFn<bool()>("repeat('x', 3L) == \"xxx\"")());
 }
+
+// These allocate with newArray too: each loop writes every element before the
+// array is returned (lean/HobbesCore/Fill.lean). The first expression of each
+// is the one its proof's term is pinned to (lean/DiffTest.lean).
+TEST(Arrays, CopyingLoopsWriteEveryElement) {
+  EXPECT_EQ(c().compileFn<long()>("size(selectRange([1L, 2L, 3L, 4L, 5L], 1L, 4L))")(), 3L);
+  EXPECT_TRUE(c().compileFn<bool()>("selectRange([1L, 2L, 3L, 4L, 5L], 1L, 4L) == [2L, 3L, 4L]")());
+  EXPECT_TRUE(c().compileFn<bool()>("selectRange([1L, 2L, 3L], -5L, 50L) == [1L, 2L, 3L]")());
+  EXPECT_EQ(c().compileFn<long()>("size(selectRange([1L, 2L, 3L], 2L, 1L))")(), 0L);
+
+  EXPECT_EQ(c().compileFn<long()>("size(reverse([1L, 2L, 3L]))")(), 3L);
+  EXPECT_TRUE(c().compileFn<bool()>("reverse([1L, 2L, 3L]) == [3L, 2L, 1L]")());
+
+  EXPECT_EQ(c().compileFn<long()>("size(unzip([(1L, 'a'), (2L, 'b')]).0)")(), 2L);
+  EXPECT_TRUE(c().compileFn<bool()>("unzip([(1L, 'a'), (2L, 'b')]) == ([1L, 2L], \"ab\")")());
+}

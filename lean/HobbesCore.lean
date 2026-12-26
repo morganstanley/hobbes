@@ -7,6 +7,9 @@ import HobbesCore.Soundness
 import HobbesCore.BoundsChecked
 import HobbesCore.Determinism
 import HobbesCore.Fill
+import HobbesCore.RunAttr
+import HobbesCore.Run
+import HobbesCore.FillLoops
 import HobbesCore.Check
 import HobbesCore.Eval
 import HobbesCore.Checked
