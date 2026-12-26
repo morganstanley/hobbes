@@ -11,6 +11,9 @@ import HobbesCore.Fill
 import HobbesCore.RunAttr
 import HobbesCore.Run
 import HobbesCore.FillLoops
+import HobbesCore.Frame
+import HobbesCore.FillCalls
+import HobbesCore.FillStops
 import HobbesCore.Check
 import HobbesCore.Eval
 import HobbesCore.Checked

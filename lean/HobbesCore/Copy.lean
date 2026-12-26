@@ -153,6 +153,13 @@ theorem Reaches.step {μ μ1 : Store} {e e1 : Term} {Q : Store → Term → Prop
     (h : Step μ e μ1 e1) (r : Reaches μ1 e1 Q) : Reaches μ e Q :=
   Reaches.steps (.step h .refl) r
 
+/-- A run to where one thing holds is a run to where what follows from it holds. -/
+theorem Reaches.imp {μ : Store} {e : Term} {Q Q' : Store → Term → Prop} (h : Reaches μ e Q)
+    (hq : ∀ μ' e', Q μ' e' → Q' μ' e') : Reaches μ e Q' := by
+  intro S T hok ht
+  obtain ⟨μ', e', hs, hQ⟩ := h S T hok ht
+  exact ⟨μ', e', hs, hq μ' e' hQ⟩
+
 /-- The typing of the store, where the run has got to. -/
 theorem Reaches.typed {μ : Store} {e : Term} {Q : Store → Term → Prop}
     (h : ∀ S, StoreOk S μ → Reaches μ e Q) : Reaches μ e Q :=
