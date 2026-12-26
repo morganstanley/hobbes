@@ -274,24 +274,29 @@ sum :: (HasZero a, Add a a a) => [a] -> a
 sum xs = foldl((+), zero, xs)
 
 // generate a range of values in an enumerable type
-rangeInto :: (Ord a a, Add a int a) => (a, a, [a], long) -> [a]
-rangeInto lo hi r i =
-  if (lo > hi) then
+// (the loop stops at the array's length, so it writes every element whatever lo+1 does)
+rangeInto :: (Add a int a) => (a, [a], long) -> [a]
+rangeInto lo r i =
+  if (i == length(r)) then
     r
   else
     do {
       r[i] <- lo;
-      return rangeInto(lo+1, hi, r, i+1)
+      return rangeInto(lo+1, r, i+1)
     }
 {-# UNSAFE rangeInto  #-}
 
+// (hi - lo can wrap to a positive number where lo > hi, so that is asked first)
 range :: (Subtract a a a, Convert a long, Ord a a, Add a int a) => (a, a) -> [a]
 range lo hi =
-  let n = (convert(hi - lo) :: long) + 1 in
-    if (n > 0L) then
-      rangeInto(lo, hi, newArrayZ(n), 0L)
-    else
-      []
+  if (lo > hi) then
+    []
+  else
+    let n = (convert(hi - lo) :: long) + 1 in
+      if (n > 0L) then
+        rangeInto(lo, newArray(n), 0L)
+      else
+        []
 {-# SAFE range #-}
 
 // generate an array of a given length initialized with a given value

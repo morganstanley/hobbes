@@ -110,7 +110,7 @@ selectStep xs idxs r i =
 select :: ([a], [long]) -> [a]
 select xs idxs =
   let
-    r  = newArrayZ(length(idxs));
+    r  = newArray(length(idxs));
     _  = selectStep(xs, idxs, r, 0L)
   in
     r
