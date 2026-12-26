@@ -392,6 +392,10 @@ partial def sameTerm : Term → Term → Bool
   | .recCons l e r, .recCons l' e' r' => l == l' && sameTerm e e' && sameTerm r r'
   | .unpack e b, .unpack e' b' => sameTerm e e' && sameTerm b b'
   | .pack e, .pack e' => sameTerm e e'
+  | .vcase e l b r, .vcase e' l' b' r' => l == l' && sameTerm e e' && sameTerm b b' && sameTerm r r'
+  | .absurd e, .absurd e' => sameTerm e e'
+  | .inj l e, .inj l' e' => l == l' && sameTerm e e'
+  | .unroll e, .unroll e' => sameTerm e e'
   -- (the terms that are pinned are made of the above)
   | _, _ => false
 
@@ -452,6 +456,36 @@ def pinned : List (String × (Term → Bool)) :=
     fun t =>
       match t with
       | .alen (.app f _) => sameTerm f (zipWithG elementFn elementFn)
+      | _ => false),
+   ("size(filterMap(\\(.arg0).(let .t.rv0 = .arg0 in if(>(.t.rv0, 1L), |.f1 = +(.t.rv0, 1L)|, |.f0 = ()|)), [1L, 2L, 3L]))",
+    fun t =>
+      match t with
+      | .alen (.app f _) => sameTerm f filterMapFn
+      | _ => false),
+   ("size(ffilterMMap(\\(.arg0).(let .t.rv0 = .arg0 in if(>(.t.rv0, 1L), |.f1 = +(.t.rv0, 1L)|, |.f0 = ()|)), [1L, 2L, 3L]))",
+    fun t =>
+      match t with
+      | .alen (.app f _) => sameTerm f (ffilterMMapG applyFn elementFn)
+      | _ => false),
+   ("size((\\(.arg0).(let .t.rv0 = .arg0 in ffilterMMap(\\(.arg0).(let .t.rv0 = .arg0 in if(>(.t.rv0, .t.rv0), |.f1 = +(.t.rv0, 1L)|, |.f0 = ()|)), [1L, 2L, 3L])))(1L))",
+    fun t =>
+      match t with
+      | .alen (.app (.lam (.let_ _ (.app f _))) _) => sameTerm f (ffilterMMapG applyCFn elementFn)
+      | _ => false),
+   ("size(elements([1L, 2L, 3L, 4L], 1L, 3L))",
+    fun t =>
+      match t with
+      | .alen (.app (.fixfn (.app f _)) _) => sameTerm f defElementsWithFn
+      | _ => false),
+   ("size(takeS(3, iterateS(0L, \\(.arg0).(let .t.rv0 = .arg0 in +(.t.rv0, 1L)))))",
+    fun t =>
+      match t with
+      | .alen (.app f _) => sameTerm f takeSFn
+      | _ => false),
+   ("size(toArray(cons(1L, cons(2L, cons(3L, nil(()))))))",
+    fun t =>
+      match t with
+      | .alen (.app f _) => sameTerm f toArrayFn
       | _ => false)]
 
 /--

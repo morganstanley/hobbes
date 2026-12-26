@@ -79,7 +79,7 @@ verifybound xs l i e = if(llt(i, 0L) or llt(l, e))
 defElementsWith :: (xs, long, (xs, long) -> x, long, long) -> [x]
 defElementsWith xs l lkup i e = 
     match verifybound(xs, l, i, e) with 
-        | |1=(_, xb, xe)| -> selectElementsInto(xs, lkup, xb, xe, newArrayZ(lsub(xe, xb)), 0L, 1L)
+        | |1=(_, xb, xe)| -> selectElementsInto(xs, lkup, xb, xe, newArray(lsub(xe, xb)), 0L, 1L)
         | _ -> []
 {-# SAFE defElementsWith #-}
 

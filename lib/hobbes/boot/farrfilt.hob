@@ -213,10 +213,10 @@ selectJust xs i ys j =
 filterMap :: (a -> (()+b), [a]) -> [b]
 filterMap f xs =
   let
-    mys = newArrayZ(length(xs));
+    mys = newArray(length(xs));
     n   = filterMapStep(f, xs, 0L, mys, 0L)
   in
-    selectJust(mys, 0L, newArrayZ(n), 0L)
+    selectJust(mys, 0L, newArray(n), 0L)
 {-# SAFE filterMap #-}
 
 /*****
@@ -269,7 +269,7 @@ ffilterMMapStep f xs i mys j =
   }
 
 instance FilterMMap f c a r "array" [a] "array" [r] where
-  ffilterMMap f xs = let mys = newArrayZ(length(xs)); n = ffilterMMapStep(f, xs, 0L, mys, 0L) in selectJust(mys, 0L, newArrayZ(n), 0L)
+  ffilterMMap f xs = let mys = newArray(length(xs)); n = ffilterMMapStep(f, xs, 0L, mys, 0L) in selectJust(mys, 0L, newArray(n), 0L)
 
 // take with predicates
 takeUntilStep :: (a -> bool, [a], long) -> ([a]*[a])

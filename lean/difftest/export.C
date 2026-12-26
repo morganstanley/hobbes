@@ -1577,6 +1577,11 @@ struct Back {
       ExprPtr member(new Proj(term(t.items[1]), t.items[2].text, la));
       return ExprPtr(new Assign(member, term(t.items[3]), la));
     }
+    // (a stream's type, ^x.exists E.T: where an annotation gives it, the compiler solves E
+    // for the type the value has, and the expression no longer has the type it was written at)
+    if ((t.isList("roll", 3) || t.isList("unroll", 3)) && t.items[1].isList("mu", 2) && t.items[1].items[1].isList("ex", 2)) {
+      throw NoWayBack("a value of a recursive type that hides a type");
+    }
     if (t.isList("roll", 3)) {
       return assume(call(".cast", list(term(t.items[2]))), type(t.items[1]), la);
     }

@@ -819,6 +819,57 @@ TEST(Arrays, MoreMappingLoopsWriteEveryElement) {
   EXPECT_TRUE(c().compileFn<bool()>("zip([1L, 2L], \"abc\") == [(1L, 'a'), (2L, 'b')]")());
 }
 
+// a slice of an array is filled by a loop that reads through a function it is
+// handed (lean/HobbesCore/FillSlice.lean); bounds outside the array give []
+TEST(Arrays, SlicesWriteEveryElement) {
+  EXPECT_EQ(c().compileFn<long()>("size(elements([1L, 2L, 3L, 4L], 1L, 3L))")(), 2L);
+  EXPECT_TRUE(c().compileFn<bool()>("elements([1L, 2L, 3L, 4L], 1L, 3L) == [2L, 3L]")());
+  EXPECT_TRUE(c().compileFn<bool()>("elements([1L, 2L, 3L, 4L], 0L, 4L) == [1L, 2L, 3L, 4L]")());
+  EXPECT_EQ(c().compileFn<long()>("size(elements([1L, 2L, 3L, 4L], 2L, 2L))")(), 0L);
+  EXPECT_EQ(c().compileFn<long()>("size(elements([1L, 2L, 3L, 4L], 3L, 1L))")(), 0L);
+  EXPECT_EQ(c().compileFn<long()>("size(elements([1L, 2L, 3L, 4L], 0L, 5L))")(), 0L);
+  EXPECT_EQ(c().compileFn<long()>("size(elements([1L, 2L, 3L, 4L], -1L, 2L))")(), 0L);
+  EXPECT_TRUE(c().compileFn<bool()>("[1L, 2L, 3L, 4L][1:3] == [2L, 3L]")());
+  EXPECT_TRUE(c().compileFn<bool()>("[1L, 2L, 3L, 4L][3:1] == [3L, 2L]")());
+}
+
+// a prefix of a stream is written to a new array one element at a time, each
+// from the stream's own code (lean/HobbesCore/FillStream.lean)
+TEST(Arrays, TakeSWritesEveryElement) {
+  EXPECT_EQ(c().compileFn<long()>("size(takeS(3, iterateS(0L, \\x.x+1L)))")(), 3L);
+  EXPECT_TRUE(c().compileFn<bool()>("takeS(3, iterateS(0L, \\x.x+1L)) == [0L, 1L, 2L]")());
+  EXPECT_EQ(c().compileFn<long()>("size(takeS(0, iterateS(0L, \\x.x+1L)))")(), 0L);
+  EXPECT_TRUE(c().compileFn<bool()>("takeS(2, iterateS((1L, 'a'), \\p.(p.0+1L, p.1))) == [(1L, 'a'), (2L, 'a')]")());
+#if !defined(__APPLE__)
+  // (not on macOS, see newArrayRefusesALengthItCannotAllocate)
+  EXPECT_EXCEPTION(c().compileFn<long()>("size(takeS(-1, iterateS(0L, \\x.x+1L)))")());
+#endif
+}
+
+// a list is counted, and then copied to a new array of that many elements
+// (lean/HobbesCore/FillList.lean)
+TEST(Arrays, ToArrayWritesEveryElement) {
+  EXPECT_EQ(c().compileFn<long()>("size(toArray(cons(1L, cons(2L, cons(3L, nil())))))")(), 3L);
+  EXPECT_TRUE(c().compileFn<bool()>("toArray(cons(1L, cons(2L, cons(3L, nil())))) == [1L, 2L, 3L]")());
+  EXPECT_EQ(c().compileFn<long()>("size(toArray(nil()::(^x.(()+(long*x)))))")(), 0L);
+  EXPECT_TRUE(c().compileFn<bool()>("toArray(cons((1L, 'a'), cons((2L, 'b'), nil()))) == [(1L, 'a'), (2L, 'b')]")());
+}
+
+// filterMap fills one array with what f answers and a second with the values
+// among them, sized by the count the first pass made
+TEST(Arrays, FilterMapWritesEveryElement) {
+  EXPECT_EQ(c().compileFn<long()>("size(filterMap(\\x.if (x > 1L) then |1=x+1L| else |0=()|, [1L, 2L, 3L]))")(), 2L);
+  EXPECT_TRUE(c().compileFn<bool()>("filterMap(\\x.if (x > 1L) then |1=x+1L| else |0=()|, [1L, 2L, 3L]) == [3L, 4L]")());
+  EXPECT_EQ(c().compileFn<long()>("size(filterMap(\\x.(|0=()|::(()+long)), [1L, 2L, 3L]))")(), 0L);
+  EXPECT_TRUE(c().compileFn<bool()>("filterMap(\\x.(|1=x|::(()+long)), []::[long]) == ([]::[long])")());
+  EXPECT_TRUE(c().compileFn<bool()>("filterMap(\\x.(|1=(x, 'a')|::(()+(long*char))), [1L, 2L]) == [(1L, 'a'), (2L, 'a')]")());
+  // the same through the classes a comprehension uses, with a plain function and a closure
+  EXPECT_EQ(c().compileFn<long()>("size(ffilterMMap(\\x.if (x > 1L) then |1=x+1L| else |0=()|, [1L, 2L, 3L]))")(), 2L);
+  EXPECT_TRUE(c().compileFn<bool()>("ffilterMMap(\\x.if (x > 1L) then |1=x+1L| else |0=()|, [1L, 2L, 3L]) == [3L, 4L]")());
+  EXPECT_EQ(c().compileFn<long()>("size((\\y.ffilterMMap(\\x.if (x > y) then |1=x+1L| else |0=()|, [1L, 2L, 3L]))(1L))")(), 2L);
+  EXPECT_TRUE(c().compileFn<bool()>("(\\y.ffilterMMap(\\x.if (x > y) then |1=x+1L| else |0=()|, [1L, 2L, 3L]))(1L) == [3L, 4L]")());
+}
+
 // an array of records holds the records themselves, so these loops copy each
 // one into its cell; the proofs are of any element that has a type
 // (lean/HobbesCore/Copy.lean)

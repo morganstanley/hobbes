@@ -109,6 +109,7 @@ use it for the loops of the boot scripts that fill a new array:
 | `selectRange_fills`, `selectRange_never_fails` | The same of `selectRange(xs, i, e)`, for any `i` and `e`. |
 | `reverse_fills`, `reverse_never_fails` | The same of `reverse(xs)`. |
 | `range_fills`, `range_never_fails` | The same of `range(lo, hi)` at `long`, for any `lo` and `hi`. |
+| `toArray_fills`, `toArray_never_fails` | The same of `toArray(xs)`, for `xs` a list: a chain of cells, each with its element and the rest of the list written, that ends at the empty list. `llength` counts the cells and the loop walks them again; nothing between the two changes the list. |
 | `Fault.kind_unique`, `Steps.fails_only` | A term that is about to fail is about to fail in one way; and one that has a run to where it is about to fail in one way is never about to fail in another. |
 | `select_fills_or_stops` | `select(xs, idxs)` runs to a new array with every cell written, or to where it stops with an error: at an element of `idxs` that is not an index of `xs`. |
 | `select_stops_only_with_an_error` | So the only way a run of `select` is ever about to fail is with an error that Hobbes reports: never by reading a cell that has not been written. |
@@ -118,12 +119,18 @@ use it for the loops of the boot scripts that fill a new array:
 | `foreign_call` | A run that is at a call of code handed to it, where the call names no marked address, either stops in the call, about to fail, or goes on from the value the call came back with, in a store where every marked object is as it was. |
 | `fmapG_stops` | Every run of `fmap(f, xs)`, for `xs` an array, that has stopped is at a new array with every cell written, or is about to fail in `apply`, `element` or `f`, which cannot reach that array. For any instance of `apply` and `element`: `f` can be a plain function or a closure. |
 | `mapCFn_stops`, `mapIdxFn_stops`, `scanlFn_stops` | The same of `mapC(f, xs)`, `mapIdx(f, xs)` and `scanl(f, s, xs)`. |
+| `filterMapFn_stops` | Every run of `filterMap(f, xs)` that has stopped is at a new array with every cell written, or is about to fail in a call of `f`. It allocates two arrays: one for what `f` answers, which a first pass fills while it counts the values among the answers, and one sized by that count, which a second pass fills with the values (`selectJust_fills`). That the count is the number of values the second pass finds is part of the proof: the answers are copies that `f` cannot reach. |
+| `ffilterMMapG_stops` | The same of `ffilterMMap(f, xs)` for `xs` an array, with any instance of `apply` and `element`: this is what a comprehension with a pattern that can fail compiles to. |
+| `defElementsWith_stops` | Every run of `elements(xs, i, e)`, the slice of `xs` from `i` to `e`, that has stopped is at a new array with every cell written, or is about to fail in the function it reads `xs` with. For any `i` and `e`: where they are not a range within `xs`, the new array is empty. |
+| `takeSFn_stops` | Every run of `takeS(n, s)`, the first `n` elements of the stream `s`, that has stopped is at a new array with every cell written, or is about to fail in the stream's code or in reading the pair it answered, neither of which can reach that array; or, for a negative `n`, with the error of a new array of a negative length. |
 | `zipWithG_stops` | The same of `zipWith(f, xs, ys)`, for arrays `xs` and `ys` and any `element`: its loop is `eachRangeC` run on a closure that `zipWith` makes, which holds the new array. |
 
-These twelve are the boot scripts' functions that this is proved of
+These seventeen are the boot scripts' functions that this is proved of
 (`select` in `HobbesCore/FillStops.lean`, `map` in
 `HobbesCore/FillCalls.lean`, `fmap`, `mapC`, `mapIdx` and `scanl` in
-`HobbesCore/FillForeign.lean`, `zipWith` in `HobbesCore/FillZip.lean`), and so the ones that allocate with `newArray`
+`HobbesCore/FillForeign.lean`, `zipWith` in `HobbesCore/FillZip.lean`, `filterMap` and `ffilterMMap` in
+`HobbesCore/FillFilter.lean`, `elements` in `HobbesCore/FillSlice.lean`, `takeS` in
+`HobbesCore/FillStream.lean`, `toArray` in `HobbesCore/FillList.lean`), and so the ones that allocate with `newArray`
 again, which does not fill the memory
 with zeros ([ALLOCATIONS.md](ALLOCATIONS.md) has the rest). Each theorem is
 of a call that has a type, in a store that is what a typing says, and of any
@@ -135,7 +142,7 @@ run carries its typing with it (`Reaches`), which type preservation keeps.
 `Array`, and `range` for `long`, not for the other types of number: its loop
 stops at the array's length, whatever the type's arithmetic does.
 
-`map`, `fmap`, `mapC`, `mapIdx`, `scanl` and `zipWith` call a function they were handed,
+`map`, `fmap`, `mapC`, `mapIdx`, `scanl`, `zipWith`, `filterMap` and `ffilterMMap` call a function they were handed,
 and the function can do anything: run for ever, stop with an error, write to
 whatever it can reach. So their theorems do not say that a run ends. They say
 that the function cannot reach the new array, because nothing it is given
