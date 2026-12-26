@@ -110,7 +110,7 @@ selectStep xs idxs r i =
 select :: ([a], [long]) -> [a]
 select xs idxs =
   let
-    r  = newArrayZ(length(idxs));
+    r  = newArray(length(idxs));
     _  = selectStep(xs, idxs, r, 0L)
   in
     r
@@ -240,7 +240,7 @@ fmapArrStep f xs i rs =
 instance SeqDesc [a] "array" a
 
 instance Map f c a b "array" [a] "array" [b] where
-  fmap f xs = fmapArrStep(f, xs, 0L, newArrayZ(length(xs)))
+  fmap f xs = fmapArrStep(f, xs, 0L, newArray(length(xs)))
 
 class (Function pf pc a bool, Function f c a r, SeqDesc i d a, SeqDesc o p r) => FilterMap pf pc f c a r d i p o | pf -> pc a, pc a -> pf, f -> c a r, c a r -> f, i -> d a, d a -> i, o -> p r, p r -> o, f i -> o, d -> p where
   ffilterMap :: (pf, f, i) -> o

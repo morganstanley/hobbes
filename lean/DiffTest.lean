@@ -381,6 +381,7 @@ partial def sameTerm : Term → Term → Bool
   | .app f a, .app f' a' => sameTerm f f' && sameTerm a a'
   | .let_ e b, .let_ e' b' => sameTerm e e' && sameTerm b b'
   | .recNil, .recNil => true
+  | .arrNil, .arrNil => true
   | .argCons l e r, .argCons l' e' r' => l == l' && sameTerm e e' && sameTerm r r'
   | .proj e l, .proj e' l' => l == l' && sameTerm e e'
   | .aidx k a i, .aidx k' a' i' => k == k' && sameTerm a a' && sameTerm i i'
@@ -408,6 +409,22 @@ def pinned : List (String × (Term → Bool)) :=
    ("size(reverse([1L, 2L, 3L]))", fun t =>
       match t with
       | .alen (.app f _) => sameTerm f reverseFn
+      | _ => false),
+   ("size(select([10L, 20L, 30L], [2L, 0L]))", fun t =>
+      match t with
+      | .alen (.app f _) => sameTerm f selectFn
+      | _ => false),
+   ("size(range(1L, 3L))", fun t =>
+      match t with
+      | .alen (.app f _) => sameTerm f rangeFn
+      | _ => false),
+   ("size(map(lneg, [1L, 2L, 3L]))", fun t =>
+      match t with
+      | .alen (.app f _) => sameTerm f mapFn
+      | _ => false),
+   ("size(fmap(lneg, [1L, 2L, 3L]))", fun t =>
+      match t with
+      | .alen (.app f _) => sameTerm f fmapFn
       | _ => false)]
 
 /-- Whether each pinned expression is among the lines, as the term it is pinned to. -/
@@ -417,7 +434,11 @@ def checkPinned (lines : Array String) : IO Bool := do
     let mut found := false
     for line in lines do
       let .ok (s, _) := parseSexp line.toList | continue
-      let .list [.atom "case", .str src', term, _, _] := s | continue
+      -- an expression that names a global (`lneg`) is exported as `open`
+      let some (src', term) := (match s with
+        | .list [.atom "case", .str src', term, _, _] => some (src', term)
+        | .list [.atom "open", .str src', _, term, _] => some (src', term)
+        | _ => none) | continue
       if src' != src then continue
       found := true
       match toTerm term with

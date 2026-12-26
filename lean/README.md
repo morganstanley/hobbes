@@ -95,8 +95,8 @@ the string's length, or with the length a pointer was paired with
 array at all (`test/Safe.C`).
 
 `HobbesCore/Determinism.lean` shows that evaluation is a function, and
-`HobbesCore/Fill.lean` and `HobbesCore/FillLoops.lean` use it for the loops
-of the boot scripts that fill a new array:
+`HobbesCore/Fill.lean`, `HobbesCore/FillLoops.lean` and the files after them
+use it for the loops of the boot scripts that fill a new array:
 
 | Theorem | Statement |
 |---|---|
@@ -108,9 +108,19 @@ of the boot scripts that fill a new array:
 | `unzip_fills`, `unzip_never_fails` | The same of `unzip(ps)`: it runs to a pair of new arrays as long as `ps`, with every cell of both written. |
 | `selectRange_fills`, `selectRange_never_fails` | The same of `selectRange(xs, i, e)`, for any `i` and `e`. |
 | `reverse_fills`, `reverse_never_fails` | The same of `reverse(xs)`. |
+| `range_fills`, `range_never_fails` | The same of `range(lo, hi)` at `long`, for any `lo` and `hi`. |
+| `Fault.kind_unique`, `Steps.fails_only` | A term that is about to fail is about to fail in one way; and one that has a run to where it is about to fail in one way is never about to fail in another. |
+| `select_fills_or_stops` | `select(xs, idxs)` runs to a new array with every cell written, or to where it stops with an error: at an element of `idxs` that is not an index of `xs`. |
+| `select_stops_only_with_an_error` | So the only way a run of `select` is ever about to fail is with an error that Hobbes reports: never by reading a cell that has not been written. |
+| `Steps.framed` | A run of a term that names none of a set of marked addresses, in a store where nothing outside the set names one, leaves every marked object as it was. |
+| `map_stops` | Every run of `map(f, xs)` that has stopped is at a new array with every cell written, or is about to fail in a call of `f` that cannot reach that array. |
+| `map_fails_only_in_the_function` | So `map` never fails itself: a failure a run of it comes to is one of a call of `f`. |
+| `fmap_stops`, `fmap_fails_only_in_the_function` | The same of `fmap(f, xs)` for `xs` an array. |
 
-These four are the boot scripts' functions that this is proved of, and so
-the ones that allocate with `newArray` again, which does not fill the memory
+These eight are the boot scripts' functions that this is proved of
+(`select` in `HobbesCore/FillStops.lean`, `map` and `fmap` in
+`HobbesCore/FillCalls.lean`), and so the ones that allocate with `newArray`
+again, which does not fill the memory
 with zeros ([ALLOCATIONS.md](ALLOCATIONS.md) has the rest). Each theorem is
 of a call that has a type, in a store that is what a typing says, and of any
 element: a record, a variant or a fixed-length array is stored in an array by
@@ -118,8 +128,18 @@ copying it, and `copy_blank` (`HobbesCore/Copy.lean`) says that a value of a
 type can always be copied to a cell that nothing has been written to. So a
 run carries its typing with it (`Reaches`), which type preservation keeps.
 `reverse` is proved for an array `[a]`, not for the other types that are an
-`Array`. None of the four calls a function it was handed; `map` and the like
-do, and are not proved.
+`Array`, and `range` for `long`, not for the other types of number: its loop
+stops at the array's length, whatever the type's arithmetic does.
+
+`map` and `fmap` call a function they were handed, and the function can do
+anything: run for ever, stop with an error, write to whatever it can reach.
+So their theorems do not say that a run ends. They say that the function
+cannot reach the new array, because nothing it is given names it
+(`HobbesCore/Frame.lean`): the array and the loop's own argument records are
+marked, a store that has a typing names no address past its end, and so each
+step's new objects can be marked as they are made. The function may write to
+the array it is mapped over; an array keeps its length and the cells that
+have been written, which is all the loop needs of it.
 
 The terms the theorems are about are the ones the compiler's exporter writes
 for the functions, and the differential test fails if one stops being
