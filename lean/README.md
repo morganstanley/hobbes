@@ -731,7 +731,11 @@ reference to the element, whose members are what has not been written.
 - **Assignment to anything but an array element or a record member.**
 - **`newPrim`**, which makes a value with nothing written to it. The
   differential test writes `newPrimZ` at a record type as the record of
-  zeros.
+  zeros, and `newArrayZ` as `newArray`: a cell of a new array is unwritten
+  in the model, where reading it is a failure, and is zero in the code
+  compiled for `newArrayZ`. [ALLOCATIONS.md](ALLOCATIONS.md) lists where the
+  boot scripts allocate and what would show that each writes before it
+  reads.
 - **Type inference.** The rules say which typings are valid, not how
   `typeinf.C` finds one. Unification and principal types are not modelled.
 - **Qualified types in the calculus.** The calculus describes a program

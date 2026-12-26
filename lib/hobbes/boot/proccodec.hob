@@ -89,7 +89,7 @@ instance BlockCodecPrim float
 instance BlockCodecPrim double
 
 instance (BlockCodecPrim a, SizeOf a n, BlockCodec a) => BlockCodec [a] where
-  readFrom fd = let r = newArray(fdReadBlockLenOf(fd, sizeOf::(SizeOf a _)=>_)); _ = readFromIntoArr(fd, r, 0L) in r
+  readFrom fd = let r = newArrayZ(fdReadBlockLenOf(fd, sizeOf::(SizeOf a _)=>_)); _ = readFromIntoArr(fd, r, 0L) in r
   writeTo fd xs = let _ = writeTo(fd, length(xs)) in writeToArr(fd, xs, 0L)
 
 // Any other array is bounded by the in-memory size of its elements too (a
@@ -103,7 +103,7 @@ instance (BlockCodecPrim a, SizeOf a n, BlockCodec a) => BlockCodec [a] where
 // input to pay for it. The array is its length alone. (A user-defined
 // instance for a type of no size is not called for array elements either.)
 instance (SizeOf a n, BlockCodec a) => BlockCodec [a] where
-  readFrom fd = let esz = sizeOf::(SizeOf a _)=>_; r = newArray(fdReadBlockLen(fd, esz)); _ = (if (esz == 0L) then () else readFromIntoArr(fd, r, 0L)) in r
+  readFrom fd = let esz = sizeOf::(SizeOf a _)=>_; r = newArrayZ(fdReadBlockLen(fd, esz)); _ = (if (esz == 0L) then () else readFromIntoArr(fd, r, 0L)) in r
   writeTo fd xs = let _ = writeTo(fd, length(xs)) in writeToArr(fd, xs, 0L)
 
 // static arrays
@@ -124,7 +124,7 @@ writeToSA fd xs i end =
 {-# UNSAFE writeToSA #-}
 
 instance (BlockCodec a) => BlockCodec [:a|n:] where
-  readFrom fd = let r = newPrim(); _ = readFromIntoSA(fd, r, 0L, salength(r)) in r
+  readFrom fd = let r = newPrimZ(); _ = readFromIntoSA(fd, r, 0L, salength(r)) in r
   writeTo fd xs = writeToSA(fd, xs, 0L, salength(xs))
 
 // tuples, records
@@ -147,11 +147,11 @@ instance (r={h*t}, BlockCodec h, BlockDecInto t) => BlockDecInto r where
   readFromInto fd z = do{recordHeadValue(z) <- (readFrom(fd) :: h); readFromInto(fd, recordTail(z));}
 
 instance (p=(h*t), BlockCodec h, BlockCodec t) => BlockCodec p where
-  readFrom fd = do{r = (newPrim() :: p); readFromInto(fd, r); return r}
+  readFrom fd = do{r = (newPrimZ() :: p); readFromInto(fd, r); return r}
   writeTo fd p = do{writeTo(fd, p.0); writeTo(fd, tupleTail(p));}
 
 instance (r={h*t}, BlockCodec h, BlockCodec t) => BlockCodec r where
-  readFrom fd = do{z = (newPrim() :: r); readFromInto(fd, z); return z}
+  readFrom fd = do{z = (newPrimZ() :: r); readFromInto(fd, z); return z}
   writeTo fd z = do{writeTo(fd, recordHeadValue(z)); writeTo(fd, recordTail(z));}
 
 // enum-like variants

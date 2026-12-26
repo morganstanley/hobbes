@@ -19,7 +19,7 @@ takeSInto n s o i =
 {-# UNSAFE takeSInto #-}
 
 takeS :: (int, (stream a)) -> [a]
-takeS n s = takeSInto(n, s, newArray(convert(n)), 0L)
+takeS n s = takeSInto(n, s, newArrayZ(convert(n)), 0L)
 
 // repeat a function forever
 iterateS :: (a, a -> a) -> (stream a)

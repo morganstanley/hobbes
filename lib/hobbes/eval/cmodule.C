@@ -635,6 +635,7 @@ private:
     // read bytes that belong to a different connection.
     thread_local SafeExpr ms{Map{{"element", {"element", "elementM"}},
                                  {"newArray", {"newArray", {}}},
+                                 {"newArrayZ", {"newArrayZ", {}}},
                                  {"newPrim", {"newPrim", {}}},
                                  {"newPrimZ", {"newPrimZ", {}}},
                                  {"unsafeCast", {"unsafeCast", {}}},

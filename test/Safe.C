@@ -343,6 +343,7 @@ TEST(Safe, safeModeHasNoArrayOfAPointerAndALength) {
   EXPECT_EQ(mc.compileFn<PF>("s", "size((s, 3L))")(buf), 3L);
 
   // the functions the pair's instances read through are not to be named either
+  expectSafeRejects("newArrayZ", "newArrayZ(8L) :: [long]");
   expectSafeRejects("cptrrefby", "cptrrefby(s, 100000L)");
   expectSafeRejects("cptrelem",  "cptrelem(s, 100000L, 50000L)");
 }

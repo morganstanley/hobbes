@@ -79,7 +79,7 @@ verifybound xs l i e = if(llt(i, 0L) or llt(l, e))
 defElementsWith :: (xs, long, (xs, long) -> x, long, long) -> [x]
 defElementsWith xs l lkup i e = 
     match verifybound(xs, l, i, e) with 
-        | |1=(_, xb, xe)| -> selectElementsInto(xs, lkup, xb, xe, newArray(lsub(xe, xb)), 0L, 1L)
+        | |1=(_, xb, xe)| -> selectElementsInto(xs, lkup, xb, xe, newArrayZ(lsub(xe, xb)), 0L, 1L)
         | _ -> []
 {-# SAFE defElementsWith #-}
 
@@ -146,13 +146,13 @@ instance (Array a e) => Array a@f e where
 
 data vector t s n = [:byte|n:]
 instance Array (vector t s n) t where
-  size     v     = vectorSize(unsafeCast(v), salength(newPrim()::[:char|s:]))
+  size     v     = vectorSize(unsafeCast(v), salength(newPrimZ()::[:char|s:]))
   element  v i   = element(unsafeCast(vectorData(unsafeCast(v)))::[:t|1:], i)
   elementM v i  = elementM(unsafeCast(vectorData(unsafeCast(v)))::[:t|n:], i)
   elements v i e = elements(unsafeCast(vectorData(unsafeCast(v)))::[:t|n:], i, e)
 
 reverse :: [a] -> [a]
-reverse xs = let n = size(xs) in selectElementsInto(xs, element, 0L, n, newArray(n), lsub(n,1L), lneg(1L))
+reverse xs = let n = size(xs) in selectElementsInto(xs, element, 0L, n, newArrayZ(n), lsub(n,1L), lneg(1L))
 {-# SAFE reverse #-}
 
 // sometimes it's a trivial/obvious single-step to array-ness

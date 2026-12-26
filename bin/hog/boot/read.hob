@@ -26,7 +26,7 @@ instance FixedWidth float where
 instance FixedWidth double where
   fixedWidth = 8L
 instance (FixedWidth a) => FixedWidth [:a|n:] where
-  fixedWidth = salength(newPrim()::[:a|n:]) * (fixedWidth :: (FixedWidth a) => long)
+  fixedWidth = salength(newPrimZ()::[:a|n:]) * (fixedWidth :: (FixedWidth a) => long)
 instance (r={h*()}, FixedWidth h) => FixedWidth r where
   fixedWidth = (fixedWidth :: (FixedWidth h) => long)
 instance (p=(h*()), FixedWidth h) => FixedWidth p where
@@ -166,7 +166,7 @@ instance (HStoreRead t, SizeOf t m) => HStoreRead [t] where
   // in place, at the size of its largest constructor, however little was sent
   // for it. So hstoreCanMake is asked, which limits the memory that one
   // statement's values are read into as well.
-  hstoreRead txn = match (hstoreRead(txn)::(()+long)) with | |1=n| -> if (not(hstoreCanRead(txn, n)) or not(hstoreCanMake(txn, n, sizeOf::(SizeOf t _)=>_))) then nothing else do { r = newArray(n); return (if hstoreReadArr(txn, r, 0L) then just(r) else nothing) } | _ -> nothing
+  hstoreRead txn = match (hstoreRead(txn)::(()+long)) with | |1=n| -> if (not(hstoreCanRead(txn, n)) or not(hstoreCanMake(txn, n, sizeOf::(SizeOf t _)=>_))) then nothing else do { r = newArrayZ(n); return (if hstoreReadArr(txn, r, 0L) then just(r) else nothing) } | _ -> nothing
 
 // not the most efficient way to read fixed-length arrays, but a usable last resort
 hstoreReadFixedArr :: (HStoreRead t) => (<hobbes.storage.Transaction>, [:t|n:], long) -> (()+[:t|n:])
@@ -181,7 +181,7 @@ hstoreReadFixedArr txn r i =
     | _     -> nothing)
 
 instance (HStoreRead t, SizeOf [:t|n:] m) => HStoreRead [:t|n:] where
-  hstoreRead txn = if (not(hstoreCanMake(txn, 1L, sizeOf::(SizeOf [:t|n:] _)=>_))) then nothing else hstoreReadFixedArr(txn, newPrim(), 0L)
+  hstoreRead txn = if (not(hstoreCanMake(txn, 1L, sizeOf::(SizeOf [:t|n:] _)=>_))) then nothing else hstoreReadFixedArr(txn, newPrimZ(), 0L)
 
 // rudely peer into opaque type aliases to read them
 instance (Data d t, HStoreRead t) => HStoreRead d where

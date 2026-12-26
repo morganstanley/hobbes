@@ -6,7 +6,7 @@ class Show a where
 
 // control output precision of floats and doubles
 floatFormatConfig = do {
-  c = (newPrim() :: {floatPrecision:int,doublePrecision:int});
+  c = (newPrimZ() :: {floatPrecision:int,doublePrecision:int});
   c.floatPrecision  <- -1;
   c.doublePrecision <- -1;
   return c
@@ -150,7 +150,7 @@ fixedCAToStr cs i e r =
 {-# UNSAFE fixedCAToStr #-}
 
 instance ShowFixedArrOf char n where
-  showFA cs i e = "\"" ++ fixedCAToStr(cs, i, e, newArray(e)) ++ "\""
+  showFA cs i e = "\"" ++ fixedCAToStr(cs, i, e, newArrayZ(e)) ++ "\""
 
 showSARange :: (a -> [char], [:a|n:], long, long, [[char]]) -> [[char]]
 showSARange showf xs i e r =
@@ -163,10 +163,10 @@ showSARange showf xs i e r =
 {-# UNSAFE showSARange #-}
 
 instance ShowFixedArrOf byte n where
-  showFA bs i e = "0x" ++ concat(showSARange(showByteV, bs, i, e, newArray(e)))
+  showFA bs i e = "0x" ++ concat(showSARange(showByteV, bs, i, e, newArrayZ(e)))
 
 instance (Show a) => ShowFixedArrOf a n where
-  showFA cs i e = concat(["[:", cdelim(showSARange(show, cs, i, e, newArray(e)), ", "), ":]"])
+  showFA cs i e = concat(["[:", cdelim(showSARange(show, cs, i, e, newArrayZ(e)), ", "), ":]"])
 
 instance (ShowFixedArrOf a n) => Show [:a|n:] where
   show xs = showFA(xs, 0L, salength(xs))
