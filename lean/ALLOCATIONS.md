@@ -16,10 +16,15 @@ what is proved is in the next section.
 
 | Function | Theorems (`HobbesCore/Fill.lean`, `FillLoops.lean`) | What they leave out |
 |---|---|---|
-| `repeat` (`farray.hob`) | `repeat_fills`, `repeat_never_fails` | An `x` that is stored by copying it: a record, a variant or a fixed-length array. |
-| `unzip` (`farray.hob`) | `unzip_fills`, `unzip_never_fails` | Pairs with a member that is stored by copying it. |
-| `selectRange` (`farrfilt.hob`) | `selectRange_fills`, `selectRange_never_fails` | Elements that are stored by copying them. The bounds can be any two numbers. |
-| `reverse` (`amapping.hob`) | `reverse_fills`, `reverse_never_fails` | Elements that are stored by copying them, and an `Array` that is not `[a]`: the loop reads through the class's `element`, and the proof is of the one for `[a]`. |
+| `repeat` (`farray.hob`) | `repeat_fills`, `repeat_never_fails` | Nothing: `x` is any value of a type. |
+| `unzip` (`farray.hob`) | `unzip_fills`, `unzip_never_fails` | Nothing. |
+| `selectRange` (`farrfilt.hob`) | `selectRange_fills`, `selectRange_never_fails` | Nothing. The bounds can be any two numbers. |
+| `reverse` (`amapping.hob`) | `reverse_fills`, `reverse_never_fails` | An `Array` that is not `[a]`: the loop reads through the class's `element`, and the proof is of the one for `[a]`. |
+
+Each is of a call that has a type, in a store that is what a typing says. An
+element that is a record, a variant or a fixed-length array is copied into
+its cell, and that the copy can be made is `copy_blank` in
+`HobbesCore/Copy.lean`.
 
 A proof is of the term the exporter writes for the function, and
 `lake exe difftest ... --pinned` checks that the term is still that one. The
