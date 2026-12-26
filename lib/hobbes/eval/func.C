@@ -1235,7 +1235,17 @@ class stdstrelemF : public op {
 };
 */
 size_t stdstrsize(const std::string& x)           { return x.size(); }
-char   stdstrelem(const std::string& x, size_t i) { return x[i]; }
+
+// The index is compared with the string's length, as the index of an array
+// is. This is a function that compiled code calls, not code compiled where
+// the index is written, so the comparison is made whatever cc::checkArrayBounds
+// says. (One unsigned comparison refuses a negative index too.)
+char stdstrelem(const std::string& x, size_t i) {
+  if (i >= x.size()) {
+    throw std::runtime_error("Array index out of range: " + std::to_string(static_cast<long>(i)) + " in a string of length " + std::to_string(x.size()));
+  }
+  return x[i];
+}
 
 class packLongF : public op {
   llvm::Value* apply(jitcc* c, const MonoTypes&, const MonoTypePtr&, const Exprs& es) override {

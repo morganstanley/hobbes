@@ -26,8 +26,11 @@ on an index into an array: ``xs[i]`` and ``xs[i] <- v`` compare ``i`` with
 the length of ``xs``, and ``saelem(xs, i)`` and ``saelem(xs, i) <- v`` with
 the length a fixed-length array's type gives, and raise an error for an
 index the array does not have, unless the compiler was told to leave that
-out (``cc::checkArrayBounds(false)``). An index into a ``<std.string>``, a C
-string or a pointer is not checked, and neither is
+out (``cc::checkArrayBounds(false)``). ``element(x, i)`` compares ``i`` with
+the length of a ``<std.string>``, with where a C string ends, and with the
+length a pointer was paired with. That length is taken on trust: a program
+that pairs a pointer with a length the memory does not have reads past it.
+A pointer by itself is read without a check, and nothing checks
 anything done through ``unsafeCast`` or a bound C++ function. Evaluating an expression means running native code with the
 full privileges of the host process.
 
