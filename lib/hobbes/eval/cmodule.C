@@ -690,12 +690,17 @@ private:
                                  // elementM x i = getElementByIndex(x,
                                  // cstrelem, i, cstrlen(x))). C strings are an
                                  // ordinary Safe-visible type, so its raw
-                                 // accessor is denied too. (cptrrefby, the raw
-                                 // accessor for the (<char>*long)/(long*<char>)
-                                 // pointer-pair instances, is the same shape
-                                 // but the finding scopes it out as an accepted
-                                 // follow-up, so it is left for that ticket.)
+                                 // accessor is denied too.
                                  {"cstrelem", {"cstrelem", {}}},
+                                 // and so are the two for a pointer and a
+                                 // length, the (<char>*long)/(long*<char>)
+                                 // Array instances: cptrrefby compares its
+                                 // index with nothing, and cptrelem with a
+                                 // length that its caller chooses. (Those
+                                 // instances are themselves not there under
+                                 // Safe: see cc::trustPointerLengthPairs.)
+                                 {"cptrrefby", {"cptrrefby", {}}},
+                                 {"cptrelem", {"cptrelem", {}}},
                                  // and 'unsafeSetLength' writes a
                                  // caller-chosen long into a variable-length
                                  // array's length field (func.C, asetlen),
@@ -1065,8 +1070,32 @@ static bool safeInEffect(const ModulePtr& m) {
   return std::find(os.begin(), os.end(), std::string("Safe")) != os.end();
 }
 
+// a module under Safe is compiled without the arrays that a pointer and a
+// length make (see cc::trustPointerLengthPairs)
+namespace {
+struct ScopedPointerLengthPairs {
+  cc*  e;
+  bool was;
+
+  ScopedPointerLengthPairs(cc* e, bool safe) : e(e), was(e->trustPointerLengthPairs()) {
+    if (safe && this->was) {
+      this->e->trustPointerLengthPairs(false);
+    }
+  }
+  ~ScopedPointerLengthPairs() {
+    if (this->e->trustPointerLengthPairs() != this->was) {
+      this->e->trustPointerLengthPairs(this->was);
+    }
+  }
+
+  ScopedPointerLengthPairs(const ScopedPointerLengthPairs&) = delete;
+  ScopedPointerLengthPairs& operator=(const ScopedPointerLengthPairs&) = delete;
+};
+}
+
 void compile(cc *e, const ModulePtr &m, std::function<bool()> stopFn) {
   ScopedModuleOptions _opts(e, m);
+  ScopedPointerLengthPairs _pairs(e, safeInEffect(m));
   NestingDepthScope depthsKnown;
 
   for (const auto& tmd : m->definitions()) {

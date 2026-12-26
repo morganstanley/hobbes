@@ -114,6 +114,11 @@ instance Array <std.string> char where
   elementM x i = getElementByIndex(x, stdstrelem, i, stdstrsize(x))  
   elements xs i e = defElementsWith(xs, stdstrsize(xs), stdstrelem, i, e)
 
+instance Array <std.string_view> char where
+  size = strviewsize
+  element = strviewelem
+  elementM x i = getElementByIndex(x, strviewelem, i, strviewsize(x))
+  elements xs i e = defElementsWith(xs, strviewsize(xs), strviewelem, i, e)
 
 instance Array <char> char where
   size = cstrlen

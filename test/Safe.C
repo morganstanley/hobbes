@@ -297,3 +297,52 @@ TEST(Safe, safeModeDeniesAssigningOverAVariantOfReferences) {
   // with Safe off it is allowed, as it was
   EXPECT_EQ(c().compileFn<int(int)>("n", w + "do { w.a <- (|n=4096L| :: " + vty + "); return w.b }")(1), 1);
 }
+
+// A pair of a pointer and a length is an array of that many characters, and
+// the length is whatever the pair says. A program under Safe can write such a
+// pair around a pointer it has been given, so under Safe the pair is not an
+// array: a std::string_view, which a program cannot make, is the pointer and
+// length to hand over there.
+TEST(Safe, safeModeHasNoArrayOfAPointerAndALength) {
+  char buf[8] = "abc";
+  std::string_view sv(buf, 3);
+
+  hobbes::cc lc;
+  using PF = long (*)(const char*);
+  using VF = long (*)(const std::string_view*);
+
+  // without Safe, as before
+  EXPECT_TRUE(lc.trustPointerLengthPairs());
+  EXPECT_EQ(lc.compileFn<PF>("s", "size((s, 3L))")(buf), 3L);
+
+  lc.setModuleOptions(std::vector<std::string>{"Safe"});
+  EXPECT_TRUE(!lc.trustPointerLengthPairs());
+  EXPECT_EXCEPTION(lc.compileFn<PF>("s", "size((s, 3L))"));
+  EXPECT_EXCEPTION(lc.compileFn<PF>("s", "size((3L, s))"));
+  EXPECT_EXCEPTION(lc.compileFn<char (*)(const char*)>("s", "elementM((s, 3L), 0L)"));
+  // nor through a function that takes any array
+  EXPECT_EXCEPTION(lc.compileFn<PF>("s", "size(map(id, (s, 3L)))"));
+  EXPECT_EXCEPTION(lc.compileFn<PF>("s", "size((s, 3L)[0:])"));
+
+  // the other arrays are still arrays
+  EXPECT_EQ(lc.compileFn<PF>("s", "size(s)")(buf), 3L);
+  EXPECT_EQ(lc.compileFn<VF>("v", "size(v)")(&sv), 3L);
+  EXPECT_TRUE(lc.compileFn<bool (*)(const std::string_view*)>("v", "v[0:] == \"abc\"")(&sv));
+
+  // a module that asks for Safe itself is compiled the same way, and the
+  // compiler is as it was afterwards
+  hobbes::cc mc;
+  bool threw = false;
+  try {
+    hobbes::compile(&mc, mc.readModule("option Safe\nmodule m where\nlen :: <char> -> long\nlen s = size((s, 3L))\n"));
+  } catch (std::exception&) {
+    threw = true;
+  }
+  EXPECT_TRUE(threw);
+  EXPECT_TRUE(mc.trustPointerLengthPairs());
+  EXPECT_EQ(mc.compileFn<PF>("s", "size((s, 3L))")(buf), 3L);
+
+  // the functions the pair's instances read through are not to be named either
+  expectSafeRejects("cptrrefby", "cptrrefby(s, 100000L)");
+  expectSafeRejects("cptrelem",  "cptrelem(s, 100000L, 50000L)");
+}

@@ -574,6 +574,16 @@ TCInstances TClass::matches(const TEnvPtr& tenv, const MonoTypes& mts, MonoTypeU
   TCInstances r;
   this->tcinstdb.matches(tenv, mts, &r);
 
+  // an instance that is withheld is not there to be found, and no generator
+  // stands in for it (see withholdInstancesAt)
+  if (this->withheldTypes) {
+    for (const auto& inst : r) {
+      if (this->withheldTypes(inst->types())) {
+        return TCInstances();
+      }
+    }
+  }
+
   // if no ground instances match, can we generate a ground instance to match?
   //  (this can only work when we can feed back derived type information)
   if (r.empty()) {
@@ -912,6 +922,13 @@ size_t TClass::forgetInstancesUsing(const std::set<std::string>& names) {
     forgetResolutions();
   }
   return forgotten;
+}
+
+void TClass::withholdInstancesAt(const WithheldTypes& f) {
+  this->withheldTypes = f;
+
+  // (what was resolved through them is no longer so, or is again)
+  forgetResolutions();
 }
 
 size_t forgetInstancesUsing(const TEnvPtr& tenv, const std::set<std::string>& names) {

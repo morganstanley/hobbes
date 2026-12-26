@@ -102,6 +102,13 @@ public:
   // withdraw the instances whose members refer to any of these names (see
   // forgetInstancesUsing, below); returns how many there were
   size_t forgetInstancesUsing(const std::set<std::string>&);
+
+  // answer as if the instances at the types that this accepts were not
+  // defined, until this is called again with another function (or none, to
+  // have them all back). Nothing is withdrawn: the instances answer again as
+  // soon as their types are no longer withheld. See cc::trustPointerLengthPairs.
+  using WithheldTypes = std::function<bool(const MonoTypes&)>;
+  void withholdInstancesAt(const WithheldTypes&);
 private:
   friend class TCInstanceFn;
 
@@ -117,6 +124,8 @@ private:
   TCMonoInstDB  tcinstdb;
   TCInstanceFns tcinstancefns;
   TCInstFnDB    tcinstfndb;
+
+  WithheldTypes withheldTypes; // see withholdInstancesAt
 
   void candidateTCInstFns(const TEnvPtr&, const MonoTypes&, TCInstanceFns*) const;
 

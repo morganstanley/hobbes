@@ -9,6 +9,7 @@
 #include <hobbes/util/str.H>
 #include <hobbes/util/preprocessor.H>
 #include <string>
+#include <string_view>
 #include <vector>
 #include <array>
 #include <set>
@@ -121,6 +122,13 @@ template <>
   struct lift<std::string, true> { static MonoTypePtr type(typedb&) { return OpaquePtr::make("std::string", sizeof(std::string), true); } };
 template <bool InStruct>
   struct lift<std::string*, InStruct> { static MonoTypePtr type(typedb&) { return OpaquePtr::make("std::string", InStruct ? sizeof(std::string) : 0, InStruct); } };
+
+// a std::string_view is a pointer and a length that C++ vouches for: it is
+// opaque here, so that a program can read through one but cannot make one
+template <>
+  struct lift<std::string_view, true> { static MonoTypePtr type(typedb&) { return OpaquePtr::make("std::string_view", sizeof(std::string_view), true); } };
+template <bool InStruct>
+  struct lift<std::string_view*, InStruct> { static MonoTypePtr type(typedb&) { return OpaquePtr::make("std::string_view", InStruct ? sizeof(std::string_view) : 0, InStruct); } };
 
 // lift std::vector to a parametric type
 template <typename T>

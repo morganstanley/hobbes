@@ -505,6 +505,18 @@ public:
   // may set it meanwhile
   std::vector<std::string> moduleOptions() const;
 
+  // Whether a pair of a pointer and a length, (<char> * long) or
+  // (long * <char>), is an array of that many characters. It is unless this
+  // is set to false, and setModuleOptions sets it to false when the options
+  // include Safe (and to true when they do not), as compiling a module does
+  // for as long as that module is under Safe. The length of such a pair is
+  // whatever the pair says: the pair that C++ hands over says the truth, but
+  // a program can write a pair of its own, with any length, around a pointer
+  // it has. A std::string_view is the same pointer and length in a type that
+  // a program cannot make, and is an array whatever this says.
+  void trustPointerLengthPairs(bool f);
+  bool trustPointerLengthPairs() const;
+
   // Whether xs[i] and xs[i] <- v, for an array xs of type [a], and
   // saelem(xs, i) and saelem(xs, i) <- v, for one of type [:a|n:], compare i
   // with the length of xs before they read or write the element (and
@@ -590,6 +602,7 @@ private:
   // optimization options
   bool genInterpretedMatch;
   std::vector<std::string> modOpts; // see setModuleOptions
+  bool trustPtrLenPairs = true;     // see trustPointerLengthPairs
   bool checkMatchReachability;
   bool ignoreUnreachablePatternMatchRows = false;
   bool lowerPrimMatchTables;
