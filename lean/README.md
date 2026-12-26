@@ -103,7 +103,7 @@ of the boot scripts that fill a new array:
 | `Step.det` | A term and a store take at most one step, to one term and one store. |
 | `Fault.no_step` | A term that is about to fail takes no step. |
 | `Steps.never_fails` | A term that has a run to a value is never about to fail, wherever a run of it has got to. |
-| `repeat_fills` | `repeat(x, n)`, for `n` that is not negative, runs to a new array of `n` cells with every cell written. |
+| `repeat_fills` | `repeat(x, n)`, where it has a type and `n` is not negative, runs to a new array of `n` cells with every cell written. |
 | `repeat_never_fails` | So no run of `repeat(x, n)` is ever about to read a cell that has not been written, or to fail in any other way. |
 | `unzip_fills`, `unzip_never_fails` | The same of `unzip(ps)`: it runs to a pair of new arrays as long as `ps`, with every cell of both written. |
 | `selectRange_fills`, `selectRange_never_fails` | The same of `selectRange(xs, i, e)`, for any `i` and `e`. |
@@ -111,12 +111,15 @@ of the boot scripts that fill a new array:
 
 These four are the boot scripts' functions that this is proved of, and so
 the ones that allocate with `newArray` again, which does not fill the memory
-with zeros ([ALLOCATIONS.md](ALLOCATIONS.md) has the rest). The theorems are
-of values that are stored as they are: a constant, a function or an array. A
-record, a variant or a fixed-length array is stored in an array by copying
-it, and that the copy can be made is not shown here. `reverse` is proved for
-an array `[a]`, not for the other types that are an `Array`. None of the four
-calls a function it was handed; `map` and the like do, and are not proved.
+with zeros ([ALLOCATIONS.md](ALLOCATIONS.md) has the rest). Each theorem is
+of a call that has a type, in a store that is what a typing says, and of any
+element: a record, a variant or a fixed-length array is stored in an array by
+copying it, and `copy_blank` (`HobbesCore/Copy.lean`) says that a value of a
+type can always be copied to a cell that nothing has been written to. So a
+run carries its typing with it (`Reaches`), which type preservation keeps.
+`reverse` is proved for an array `[a]`, not for the other types that are an
+`Array`. None of the four calls a function it was handed; `map` and the like
+do, and are not proved.
 
 The terms the theorems are about are the ones the compiler's exporter writes
 for the functions, and the differential test fails if one stops being

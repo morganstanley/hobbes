@@ -8,23 +8,9 @@ The terms here are the ones the compiler's exporter writes for the boot
 script's functions (`lean/difftest/export.C`); the differential test checks
 that they still are (`DiffTest.lean`, `pinned`).
 -/
-import HobbesCore.Determinism
+import HobbesCore.Copy
 
 namespace HobbesCore
-
-theorem Steps.trans {μ μ' μ'' : Store} {e e' e'' : Term} (h1 : Steps μ e μ' e')
-    (h2 : Steps μ' e' μ'' e'') : Steps μ e μ'' e'' := by
-  induction h1 with
-  | refl => exact h2
-  | step hs _ ih => exact .step hs (ih h2)
-
-/-- A run inside a term, where each step inside is a step of the whole. -/
-theorem Steps.lift {C : Term → Term}
-    (hC : ∀ {μ μ' : Store} {a a' : Term}, Step μ a μ' a' → Step μ (C a) μ' (C a'))
-    {μ μ' : Store} {a a' : Term} (h : Steps μ a μ' a') : Steps μ (C a) μ' (C a') := by
-  induction h with
-  | refl => exact .refl
-  | step hs _ ih => exact .step (hC hs) ih
 
 theorem nth?_setNth_eq {α : Type} :
     ∀ (xs : List α) (n : Nat) (a : α), n < xs.length → nth? (setNth xs n a) n = some a
@@ -176,17 +162,20 @@ theorem arepeatNext_steps {μ : Store} {a l j : Nat} {x : Term} (hx : Value x)
 
 /--
 `arepeat(x, j, r)` runs to `r`, with every cell of `r` written, when the cells
-below `j` are written already and `x` is a value that is stored as it is (a
-constant, a function or an array).
+below `j` are written already and nothing has been written to the rest. `x`
+is any value of a type: one that is stored by copying it is copied to a new
+object each time, which `copy_blank` says can be done.
 -/
 theorem arepeat_fills {x : Term} (hx : Value x) :
-    ∀ (k j : Nat) (μ : Store) (a l : Nat) (cs : Cells),
+    ∀ (k j : Nat) (μ : Store) (a l : Nat) (cs : Cells) (S : Ctx) (T : Ty),
+      StoreOk S μ → HasType S [] (.app arepeat (.loc a)) T →
       nth? μ a = some (arepeatArgs x j l) → nth? μ l = some (.array cs) →
-      j + k = cs.length → cs.length < 2 ^ 63 → Shared μ x →
+      j + k = cs.length → cs.length < 2 ^ 63 →
       (∀ m, m < j → ∃ v, nth? cs m = some (some v)) →
+      (∀ m, j ≤ m → m < cs.length → nth? cs m = some none) →
       ∃ μ' cs', Steps μ (.app arepeat (.loc a)) μ' (.loc l) ∧ nth? μ' l = some (.array cs') ∧
         cs'.length = cs.length ∧ ∀ m, m < cs'.length → ∃ v, nth? cs' m = some (some v)
-  | 0, j, μ, a, l, cs, ha, hl, hjk, _, _, hw => by
+  | 0, j, μ, a, l, cs, _, _, _, _, ha, hl, hjk, _, hw, _ => by
     have hj : j = cs.length := by omega
     subst hj
     refine ⟨μ, cs, ?_, hl, rfl, fun m hm => hw m hm⟩
@@ -198,11 +187,11 @@ theorem arepeat_fills {x : Term} (hx : Value x) :
     apply Steps.step (.ite (.op2Eval (c' := .bool true) (by simp [Op2.eval, Cmp.app])))
     apply Steps.step .iteTrue
     exact .step (.projRead ha idx_f2 rfl) .refl
-  | k + 1, j, μ, a, l, cs, ha, hl, hjk, hlt, hsh, hw => by
+  | k + 1, j, μ, a, l, cs, S, T, hok, ht, ha, hl, hjk, hlt, hw, hb => by
     have hjlt : j < cs.length := by omega
     have hj63 : j < 2 ^ 63 := by omega
     obtain ⟨hj0, hjn⟩ := int64_ofNat_toInt hj63
-    obtain ⟨d, hd⟩ := nth?_of_lt cs j hjlt
+    have hd : nth? cs j = some none := hb j (Nat.le_refl _) hjlt
     have hal : a ≠ l := by
       intro h; subst h; rw [ha] at hl; cases hl
     have hne : (Int64.ofNat j == Int64.ofNat cs.length) = false := by
@@ -210,37 +199,57 @@ theorem arepeat_fills {x : Term} (hx : Value x) :
       intro h
       have := int64_ofNat_inj hj63 hlt h
       omega
+    -- up to `r[j] <- x`
+    have hpre : Steps μ (.app arepeat (.loc a)) μ
+        (.let_ (.aset .checked (.loc l) (.lit (.long (Int64.ofNat j))) x)
+          ((arepeatNext a).rename Nat.succ)) := by
+      apply Steps.step (.betaFix .loc)
+      rw [arepeat_unfold]
+      apply Steps.step (.ite (.op2L (.projRead ha idx_f1 rfl)))
+      apply Steps.step (.ite (.op2R .lit (.alen (.projRead ha idx_f2 rfl))))
+      apply Steps.step (.ite (.op2R .lit (.length hl)))
+      apply Steps.step (.ite (.op2Eval (c' := .bool false) (by simp [Op2.eval, Cmp.app, hne])))
+      apply Steps.step .iteFalse
+      apply Steps.step (.let_ (.asetA (.projRead ha idx_f2 rfl)))
+      apply Steps.step (.let_ (.asetI .loc (.projRead ha idx_f1 rfl)))
+      exact .step (.let_ (.asetV .loc .lit (.projRead ha idx_f0 rfl))) .refl
+    -- `x` has the array's element type there, so it can be stored
+    obtain ⟨S1, hok1, ht1⟩ := hpre.preserves hok ht
+    obtain ⟨A, hxA⟩ : ∃ A, HasType S1 [] x A := by
+      cases ht1 with
+      | let_ he _ =>
+        cases he with
+        | aset _ _ hv => exact ⟨_, hv⟩
+    obtain ⟨μ1, x', hcopy, hext⟩ := copy_blank hok1 hx hxA
     -- the store once `r[j] <- x` is done
-    have ha1 : nth? (setCell μ l j (some x)) a = some (arepeatArgs x j l) := by
-      rw [nth?_setCell_ne hal]; exact ha
-    have hl1 : nth? (setCell μ l j (some x)) l = some (.array (setNth cs j (some x))) :=
-      nth?_setCell_array hl
-    obtain ⟨μ2, a2, hnext, ha2, hkeep, hshare⟩ := arepeatNext_steps hx ha1
-    have hw' : ∀ m, m < j + 1 → ∃ v, nth? (setNth cs j (some x)) m = some (some v) := by
+    have ha1 : nth? (setCell μ1 l j (some x')) a = some (arepeatArgs x j l) := by
+      rw [nth?_setCell_ne hal]; exact hext.nth ha
+    have hl1 : nth? (setCell μ1 l j (some x')) l = some (.array (setNth cs j (some x'))) :=
+      nth?_setCell_array (hext.nth hl)
+    obtain ⟨μ2, a2, hnext, ha2, hkeep, _⟩ := arepeatNext_steps hx ha1
+    have hstep : Steps μ (.app arepeat (.loc a)) μ2 (.app arepeat (.loc a2)) := by
+      refine hpre.trans ?_
+      apply Steps.step (.let_ (.write hx hl hj0 (by rw [hjn]; exact hd) hcopy))
+      rw [hjn]
+      apply Steps.step (.letV .lit)
+      rw [arepeatNext_subst0]
+      exact hnext
+    obtain ⟨S2, hok2, ht2⟩ := hstep.preserves hok ht
+    have hw' : ∀ m, m < j + 1 → ∃ v, nth? (setNth cs j (some x')) m = some (some v) := by
       intro m hm
       by_cases hmj : m = j
-      · subst hmj; exact ⟨x, nth?_setNth_eq cs m _ hjlt⟩
+      · subst hmj; exact ⟨x', nth?_setNth_eq cs m _ hjlt⟩
       · rw [nth?_setNth_ne cs j m _ hmj]; exact hw m (by omega)
+    have hb' : ∀ m, j + 1 ≤ m → m < (setNth cs j (some x')).length →
+        nth? (setNth cs j (some x')) m = some none := by
+      intro m hm hlen
+      rw [length_setNth] at hlen
+      rw [nth?_setNth_ne cs j m _ (by omega)]
+      exact hb m (by omega) hlen
     obtain ⟨μ', cs', hrest, hl', hlen, hall⟩ :=
-      arepeat_fills hx k (j + 1) μ2 a2 l (setNth cs j (some x)) ha2 (hkeep _ _ hl1)
-        (by rw [length_setNth]; omega) (by rw [length_setNth]; exact hlt)
-        (hshare _ (hsh.setCell hl)) hw'
-    refine ⟨μ', cs', ?_, hl', by rw [hlen, length_setNth], hall⟩
-    apply Steps.step (.betaFix .loc)
-    rw [arepeat_unfold]
-    apply Steps.step (.ite (.op2L (.projRead ha idx_f1 rfl)))
-    apply Steps.step (.ite (.op2R .lit (.alen (.projRead ha idx_f2 rfl))))
-    apply Steps.step (.ite (.op2R .lit (.length hl)))
-    apply Steps.step (.ite (.op2Eval (c' := .bool false) (by simp [Op2.eval, Cmp.app, hne])))
-    apply Steps.step .iteFalse
-    apply Steps.step (.let_ (.asetA (.projRead ha idx_f2 rfl)))
-    apply Steps.step (.let_ (.asetI .loc (.projRead ha idx_f1 rfl)))
-    apply Steps.step (.let_ (.asetV .loc .lit (.projRead ha idx_f0 rfl)))
-    apply Steps.step (.let_ (.write hx hl hj0 (by rw [hjn]; exact hd) (.shared hsh .nil)))
-    rw [hjn]
-    apply Steps.step (.letV .lit)
-    rw [arepeatNext_subst0]
-    exact hnext.trans hrest
+      arepeat_fills hx k (j + 1) μ2 a2 l (setNth cs j (some x')) S2 T hok2 ht2 ha2
+        (hkeep _ _ hl1) (by rw [length_setNth]; omega) (by rw [length_setNth]; exact hlt) hw' hb'
+    exact ⟨μ', cs', hstep.trans hrest, hl', by rw [hlen, length_setNth], hall⟩
 
 theorem repeat_unfold (b : Nat) :
     (Term.app arepeat
@@ -253,13 +262,19 @@ theorem repeat_unfold (b : Nat) :
           (.argCons ".f1" (.lit (.long 0))
             (.argCons ".f2" (.anew (.proj (.loc b) ".f1")) .recNil))) := rfl
 
+theorem nth?_replicate_blank (n m : Nat) (hm : m < n) :
+    nth? (List.replicate n (none : Option Term)) m = some none := by
+  obtain ⟨d, hd⟩ := nth?_of_lt (List.replicate n (none : Option Term)) m (by rw [List.length_replicate]; exact hm)
+  rw [hd, nth?_replicate _ _ _ _ hd]
+
 /--
-`repeat(x, n)`, for `n` that is not negative and `x` a value that is stored
-as it is, runs to a new array of `n` cells with every one of them written.
+`repeat(x, n)`, where it is well typed and `n` is not negative, runs to a new
+array of `n` cells with every one of them written.
 -/
-theorem repeat_fills {x : Term} (hx : Value x) {μ : Store} {b : Nat} {n : Int64}
+theorem repeat_fills {x : Term} (hx : Value x) {S : Ctx} {T : Ty} {μ : Store} {b : Nat}
+    {n : Int64} (hok : StoreOk S μ) (ht : HasType S [] (.app repeatFn (.loc b)) T)
     (hb : nth? μ b = some (.record [".f0", ".f1"] [some x, some (.lit (.long n))]))
-    (hn : 0 ≤ n.toInt) (hsh : Shared μ x) :
+    (hn : 0 ≤ n.toInt) :
     ∃ μ' l cs, Steps μ (.app repeatFn (.loc b)) μ' (.loc l) ∧ nth? μ' l = some (.array cs) ∧
       cs.length = n.toInt.toNat ∧ ∀ m, m < cs.length → ∃ v, nth? cs m = some (some v) := by
   have i0 : idx? [".f0", ".f1"] ".f0" = some 0 := by simp [idx?]
@@ -277,36 +292,39 @@ theorem repeat_fills {x : Term} (hx : Value x) {μ : Store} {b : Nat} {n : Int64
       some (Obj.array (List.replicate n.toInt.toNat none)) :=
     nth?_append_left _ _ _ _ (nth?_append_left _ _ _ _ (nth?_append_left _ _ _ _
       (nth?_append_left _ _ _ _ (nth?_append_length μ _))))
+  have hpre : Steps μ (.app repeatFn (.loc b)) (μ3 ++ [arepeatArgs x 0 μ.length])
+      (.app arepeat (.loc μ3.length)) := by
+    apply Steps.step (.betaFix .loc)
+    show Steps μ ((Term.app arepeat _).subst (instTm2 (.loc b) repeatFn)) _ _
+    rw [repeat_unfold]
+    apply Steps.step (.appR .fixfn (.argConsL (.projRead hb i0 rfl)))
+    apply Steps.step (.appR .fixfn (.argConsR hx (.argConsR .lit
+      (.argConsL (.anew (.projRead hb i1 rfl))))))
+    apply Steps.step (.appR .fixfn (.argConsR hx (.argConsR .lit (.argConsL (.newArray hn)))))
+    apply Steps.step (.appR .fixfn (.argConsR hx (.argConsR .lit (.argConsR .loc .mkRecNil))))
+    apply Steps.step (.appR .fixfn (.argConsR hx (.argConsR .lit
+      (.mkArgCons .loc (nth?_append_length _ _)))))
+    apply Steps.step (.appR .fixfn (.argConsR hx (.mkArgCons .lit (nth?_append_length _ _))))
+    exact .step (.appR .fixfn (.mkArgCons hx (nth?_append_length _ _))) .refl
+  obtain ⟨S1, hok1, ht1⟩ := hpre.preserves hok ht
   obtain ⟨μ', cs', hrun, hl', hlen, hall⟩ :=
-    arepeat_fills hx n.toInt.toNat 0 _ _ μ.length (List.replicate n.toInt.toNat none) hargs harr
-      (by simp) (by simpa using hN)
-      (((((hsh.append _).append _).append _).append _).append _)
+    arepeat_fills hx n.toInt.toNat 0 _ _ μ.length (List.replicate n.toInt.toNat none) S1 T
+      hok1 ht1 hargs harr (by simp) (by simpa using hN)
       (fun m hm => absurd hm (Nat.not_lt_zero m))
-  refine ⟨μ', μ.length, cs', ?_, hl', by simpa using hlen, hall⟩
-  apply Steps.step (.betaFix .loc)
-  show Steps μ ((Term.app arepeat _).subst (instTm2 (.loc b) repeatFn)) _ _
-  rw [repeat_unfold]
-  apply Steps.step (.appR .fixfn (.argConsL (.projRead hb i0 rfl)))
-  apply Steps.step (.appR .fixfn (.argConsR hx (.argConsR .lit
-    (.argConsL (.anew (.projRead hb i1 rfl))))))
-  apply Steps.step (.appR .fixfn (.argConsR hx (.argConsR .lit (.argConsL (.newArray hn)))))
-  apply Steps.step (.appR .fixfn (.argConsR hx (.argConsR .lit (.argConsR .loc .mkRecNil))))
-  apply Steps.step (.appR .fixfn (.argConsR hx (.argConsR .lit
-    (.mkArgCons .loc (nth?_append_length _ _)))))
-  apply Steps.step (.appR .fixfn (.argConsR hx (.mkArgCons .lit (nth?_append_length _ _))))
-  apply Steps.step (.appR .fixfn (.mkArgCons hx (nth?_append_length _ _)))
-  exact hrun
+      (fun m _ hm => nth?_replicate_blank _ m (by rw [List.length_replicate] at hm; exact hm))
+  exact ⟨μ', μ.length, cs', hpre.trans hrun, hl', by simpa using hlen, hall⟩
 
 /--
 So no run of `repeat(x, n)` reads a cell that has not been written, or fails
 in any other way: wherever a run of it has got to, it is not about to fail.
 -/
-theorem repeat_never_fails {x : Term} (hx : Value x) {μ μ' : Store} {b : Nat} {n : Int64}
-    {e : Term} {q : FaultKind}
+theorem repeat_never_fails {x : Term} (hx : Value x) {S : Ctx} {T : Ty} {μ μ' : Store} {b : Nat}
+    {n : Int64} {e : Term} {q : FaultKind} (hok : StoreOk S μ)
+    (ht : HasType S [] (.app repeatFn (.loc b)) T)
     (hb : nth? μ b = some (.record [".f0", ".f1"] [some x, some (.lit (.long n))]))
-    (hn : 0 ≤ n.toInt) (hsh : Shared μ x) (h : Steps μ (.app repeatFn (.loc b)) μ' e) :
+    (hn : 0 ≤ n.toInt) (h : Steps μ (.app repeatFn (.loc b)) μ' e) :
     ¬ Fault q μ' e := by
-  obtain ⟨_, _, _, hrun, _⟩ := repeat_fills hx hb hn hsh
+  obtain ⟨_, _, _, hrun, _⟩ := repeat_fills hx hok ht hb hn
   exact hrun.never_fails .loc h
 
 end HobbesCore
