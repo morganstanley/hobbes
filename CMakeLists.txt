@@ -316,6 +316,13 @@ if(BUILD_TESTING)
             -DGROUPS=${test_groups_arg}
             -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckTestGroups.cmake)
   add_test(NAME rosetta-examples COMMAND bash ${CMAKE_SOURCE_DIR}/examples/rosetta/run_tests.sh $<TARGET_FILE:hi>)
+  # 'hi --check' on one script: it exits with 0 and reports the syntax as OK
+  add_test(
+    NAME hi-check
+    COMMAND ${CMAKE_COMMAND}
+            -DHI=$<TARGET_FILE:hi>
+            -DSCRIPT=${CMAKE_SOURCE_DIR}/examples/rosetta/100-doors.hob
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/CheckHiCheck.cmake)
   find_package(Python COMPONENTS Interpreter)
   message("Python_EXECUTABLE " ${Python_EXECUTABLE})
   set_property(TARGET hobbes-test PROPERTY COMPILE_FLAGS "-DPYTHON_EXECUTABLE=\"${Python_EXECUTABLE}\" -DSCRIPT_DIR=\"${CMAKE_SOURCE_DIR}/scripts/\"")
