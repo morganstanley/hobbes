@@ -94,6 +94,28 @@ the string's length, or with the length a pointer was paired with
 (`test/Arrays.C`); under `Safe` a pointer paired with a length is not an
 array at all (`test/Safe.C`).
 
+`HobbesCore/Determinism.lean` shows that evaluation is a function, and
+`HobbesCore/Fill.lean` uses it for the loops of the boot scripts that fill a
+new array:
+
+| Theorem | Statement |
+|---|---|
+| `Step.det` | A term and a store take at most one step, to one term and one store. |
+| `Fault.no_step` | A term that is about to fail takes no step. |
+| `Steps.never_fails` | A term that has a run to a value is never about to fail, wherever a run of it has got to. |
+| `repeat_fills` | `repeat(x, n)`, for `n` that is not negative, runs to a new array of `n` cells with every cell written. |
+| `repeat_never_fails` | So no run of `repeat(x, n)` is ever about to read a cell that has not been written, or to fail in any other way. |
+
+`repeat` is the first of the boot scripts' functions that this is proved of,
+and so the first to allocate with `newArray` again, which does not fill the
+memory with zeros ([ALLOCATIONS.md](ALLOCATIONS.md) has the rest). The two
+theorems about it are of `x` that is stored as it is: a constant, a function
+or an array. A record, a variant or a fixed-length array is stored in an
+array by copying it, and that the copy can be made is not shown here. The
+term they are about is the one the compiler's exporter writes for `repeat`,
+and the differential test fails if it stops being (`pinned`, in
+`DiffTest.lean`).
+
 About type classes (`HobbesCore/Classes.lean`):
 
 | Theorem | Statement |

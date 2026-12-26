@@ -309,7 +309,7 @@ arepeat x i r =
 // [doc] repeat(n, x) is an array of length n with every element being x
 //  [eg] repeat(42, 5) == [42,42,42,42,42]
 repeat :: (a, long) -> [a]
-repeat x n = arepeat(x, 0L, newArrayZ(n))
+repeat x n = arepeat(x, 0L, newArray(n))
 {-# SAFE repeat #-}
 
 // [doc] max(x, y) returns the largest of x and y

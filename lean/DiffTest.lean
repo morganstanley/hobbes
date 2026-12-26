@@ -364,6 +364,62 @@ def checkOpen (globals : List Sexp) (term type : Sexp) : Outcome :=
       if t' ≠ t then .differ s!"the compiler's type is {repr t}, the model's is {repr t'}"
       else .agreeOpen
 
+/--
+The expressions whose terms `HobbesCore/Fill.lean` proves something about,
+with what the term has to be for the proof to be about what the compiler
+compiles. A boot script's function that a proof covers allocates without
+filling the memory with zeros, so if the function changes, this has to fail
+until the proof is of the new one.
+-/
+partial def sameTerm : Term → Term → Bool
+  | .var x, .var y => x == y
+  | .lit c, .lit d => sameConst c d
+  | .op2 o a b, .op2 o' a' b' => o == o' && sameTerm a a' && sameTerm b b'
+  | .ite c t e, .ite c' t' e' => sameTerm c c' && sameTerm t t' && sameTerm e e'
+  | .lam b, .lam b' => sameTerm b b'
+  | .fixfn b, .fixfn b' => sameTerm b b'
+  | .app f a, .app f' a' => sameTerm f f' && sameTerm a a'
+  | .let_ e b, .let_ e' b' => sameTerm e e' && sameTerm b b'
+  | .recNil, .recNil => true
+  | .argCons l e r, .argCons l' e' r' => l == l' && sameTerm e e' && sameTerm r r'
+  | .proj e l, .proj e' l' => l == l' && sameTerm e e'
+  | .aidx k a i, .aidx k' a' i' => k == k' && sameTerm a a' && sameTerm i i'
+  | .alen a, .alen a' => sameTerm a a'
+  | .anew n, .anew n' => sameTerm n n'
+  | .aset k a i v, .aset k' a' i' v' => k == k' && sameTerm a a' && sameTerm i i' && sameTerm v v'
+  -- (the terms that are pinned are made of the above)
+  | _, _ => false
+
+def pinned : List (String × (Term → Bool)) :=
+  [("size(repeat(7L, 5L))", fun t =>
+      match t with
+      | .alen (.app f _) => sameTerm f repeatFn
+      | _ => false)]
+
+/-- Whether each pinned expression is among the lines, as the term it is pinned to. -/
+def checkPinned (lines : Array String) : IO Bool := do
+  let mut ok := true
+  for (src, isIt) in pinned do
+    let mut found := false
+    for line in lines do
+      let .ok (s, _) := parseSexp line.toList | continue
+      let .list [.atom "case", .str src', term, _, _] := s | continue
+      if src' != src then continue
+      found := true
+      match toTerm term with
+      | .ok a =>
+        if !isIt a.erase then
+          IO.println s!"PINNED      {src}\n              its term is not the one the proof is about"
+          ok := false
+      | .error why =>
+        IO.println s!"PINNED      {src}\n              {why}"
+        ok := false
+    if !found then
+      IO.println s!"PINNED      {src}\n              no test compiles it"
+      ok := false
+  if ok then IO.println s!"{pinned.length} pinned terms are the ones the proofs are about"
+  return ok
+
 def checkLine (line : String) : Except String (String × Outcome) := do
   let (s, _) ← parseSexp line.toList
   match s with
@@ -1875,4 +1931,6 @@ def main (args : List String) : IO UInt32 := do
   if agree + agreeType + agreeOpen < minAgree then
     IO.println s!"expected at least {minAgree} expressions inside the model to agree"
     return 1
+  if args.contains "--pinned" then
+    if !(← checkPinned lines) then return 1
   return if differ == 0 then 0 else 1
