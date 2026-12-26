@@ -535,6 +535,28 @@ TEST(Arrays, ACopyLongerThanEitherArrayIsRefused) {
 
 // element(x, i) compares i with the length of x where x is a <std.string>, a
 // C string, or a pointer that came with a length, as it does for an array
+TEST(Arrays, AStringViewIsAnArrayOfItsLength) {
+  // (the view is of part of the buffer: what follows it is not in it)
+  char buf[24] = "abcdef-PAST-THE-VIEW";
+  std::string_view sv(buf, 6);
+  std::string_view none(buf, 0);
+
+  EXPECT_EQ(c().compileFn<long(const std::string_view*)>("v", "size(v)")(&sv), 6L);
+  EXPECT_EQ(c().compileFn<long(const std::string_view&)>("v", "size(v)")(none), 0L);
+  EXPECT_TRUE(c().compileFn<bool(const std::string_view*)>("v", "v[0:] == \"abcdef\"")(&sv));
+  EXPECT_TRUE(c().compileFn<bool(const std::string_view*)>("v", "v[2:4] == \"cd\"")(&sv));
+
+  auto ve = c().compileFn<char(const std::string_view*, long)>("v", "i", "element(v, i)");
+  EXPECT_EQ(ve(&sv, 0), 'a'); EXPECT_EQ(ve(&sv, 5), 'f');
+
+#if !defined(__APPLE__)
+  // (not on macOS: see AnIndexOutsideAnArrayIsRefused)
+  EXPECT_EXCEPTION_MSG(ve(&sv, 6), std::runtime_error, "Array index out of range: 6 in a string view of length 6");
+  EXPECT_EXCEPTION_MSG(ve(&sv, -1), std::runtime_error, "Array index out of range: -1");
+  EXPECT_EXCEPTION(ve(&none, 0));
+#endif
+}
+
 TEST(Arrays, AnIndexOutsideAStringIsRefused) {
   std::string str = "abc";
   // (a longer buffer than the C string in it, so that reading past the

@@ -270,11 +270,20 @@ the array is then undefined behaviour. The check covers `[a]` and the
 fixed-length array `[:a|n:]`, whose `saelem(xs, i)` and `saelem(xs, i) <- v`
 compare `i` with the length in the type of `xs`. `saacopy(dst, src, n)` compares `n` with the
 length of each array. `element(x, i)` compares `i` with the length of a
-`<std.string>`, with where a C string ends (which takes time in `i`), and
-with the length a pointer was paired with, whatever the compiler was told:
-those are functions that are called and not code compiled where the index
-is. The length a pointer is paired with is taken on trust, and a pointer by
-itself is read without a check.
+`<std.string>` or a `<std.string_view>`, with where a C string ends (which
+takes time in `i`), and with the length a pointer was paired with, whatever
+the compiler was told: those are functions that are called and not code
+compiled where the index is. A pointer by itself is read without a check.
+
+A `std::string_view` that C++ hands over (by pointer or reference) is an
+array of `char` of the view's length: `size(v)`, `v[i]` and `v[i:j]` work on
+it as they do on a `[char]`, and a program cannot make one or change its
+length. A pair of a pointer and a length, `(<char> * long)` or
+`(long * <char>)`, is an array too, but its length is whatever the pair says,
+and a program can write such a pair itself. So under `Safe` the pair is not
+an array (`cc::trustPointerLengthPairs`, which `cc::setModuleOptions` sets
+from whether the options include `Safe`): hand a `std::string_view` to code
+compiled under `Safe`.
 
 An array written with only constants in it, as `[1, 2, 3]` and `"foobar"`
 are (and `["ab", "cd"]` and `[(1, 2), (3, 4)]`, whose members are), is made once, when the code is compiled, and each evaluation of the

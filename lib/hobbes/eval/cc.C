@@ -1033,6 +1033,37 @@ void cc::enableFilesystemGlobs() {
 void cc::setModuleOptions(const std::vector<std::string>& opts) {
   hlock _;
   this->modOpts = opts;
+  trustPointerLengthPairs(std::find(opts.begin(), opts.end(), std::string("Safe")) == opts.end());
+}
+
+// (<char> * long) or (long * <char>), as the first type of an Array constraint
+static bool isPointerLengthPair(const MonoTypes& tys) {
+  if (tys.empty()) {
+    return false;
+  }
+  const auto* r = is<Record>(tys[0]);
+  if (r == nullptr || !r->isTuple() || r->members().size() != 2) {
+    return false;
+  }
+  auto isPtr = [](const MonoTypePtr& t) { const auto* p = is<OpaquePtr>(t); return p != nullptr && p->name() == "char"; };
+  auto isLen = [](const MonoTypePtr& t) { const auto* p = is<Prim>(t); return p != nullptr && p->name() == "long"; };
+  const MonoTypePtr& a = r->members()[0].type;
+  const MonoTypePtr& b = r->members()[1].type;
+  return (isPtr(a) && isLen(b)) || (isLen(a) && isPtr(b));
+}
+
+void cc::trustPointerLengthPairs(bool f) {
+  hlock _;
+  this->trustPtrLenPairs = f;
+
+  if (auto ac = std::dynamic_pointer_cast<TClass>(this->tenv->lookupUnqualifier("Array"))) {
+    ac->withholdInstancesAt(f ? TClass::WithheldTypes() : TClass::WithheldTypes(&isPointerLengthPair));
+  }
+}
+
+bool cc::trustPointerLengthPairs() const {
+  hlock _;
+  return this->trustPtrLenPairs;
 }
 
 std::vector<std::string> cc::moduleOptions() const {

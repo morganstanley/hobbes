@@ -1247,6 +1247,17 @@ char stdstrelem(const std::string& x, size_t i) {
   return x[i];
 }
 
+// a std::string_view, read the same way: its length is the one that the C++
+// code that made the view gave it, and no program can change it
+size_t strviewsize(const std::string_view& x) { return x.size(); }
+
+char strviewelem(const std::string_view& x, size_t i) {
+  if (i >= x.size()) {
+    throw std::runtime_error("Array index out of range: " + std::to_string(static_cast<long>(i)) + " in a string view of length " + std::to_string(x.size()));
+  }
+  return x[i];
+}
+
 class packLongF : public op {
   llvm::Value* apply(jitcc* c, const MonoTypes&, const MonoTypePtr&, const Exprs& es) override {
     return withContext([&](auto&) {
@@ -1420,6 +1431,8 @@ void initDefOperators(cc* c) {
   // access std::string fields
   c->bind("stdstrsize", &stdstrsize);
   c->bind("stdstrelem", &stdstrelem);
+  c->bind("strviewsize", &strviewsize);
+  c->bind("strviewelem", &strviewelem);
 
   // pack primitive types (a bit of a hack to make pattern matching on strings faster)
   BINDF("packLong",  new packLongF());
