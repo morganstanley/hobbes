@@ -720,3 +720,14 @@ TEST(Arrays, ZeroedMemoryIsZeroUntilItIsWritten) {
   EXPECT_EXCEPTION(c().compileFn<long()>("size(newArrayZ(-1L)::[long])")());
 #endif
 }
+
+// repeat allocates with newArray, which does not fill the memory with zeros:
+// its loop writes every element before the array is returned
+// (repeat_fills, in lean/HobbesCore/Fill.lean). The first expression here is
+// the one the proof's term is pinned to (lean/DiffTest.lean)
+TEST(Arrays, RepeatWritesEveryElement) {
+  EXPECT_EQ(c().compileFn<long()>("size(repeat(7L, 5L))")(), 5L);
+  EXPECT_EQ(c().compileFn<long()>("repeat(7L, 5L)[0] + repeat(7L, 5L)[4]")(), 14L);
+  EXPECT_EQ(c().compileFn<long()>("size(repeat(7L, 0L))")(), 0L);
+  EXPECT_TRUE(c().compileFn<bool()>("repeat('x', 3L) == \"xxx\"")());
+}

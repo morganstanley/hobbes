@@ -5,6 +5,8 @@ import HobbesCore.Typing
 import HobbesCore.Semantics
 import HobbesCore.Soundness
 import HobbesCore.BoundsChecked
+import HobbesCore.Determinism
+import HobbesCore.Fill
 import HobbesCore.Check
 import HobbesCore.Eval
 import HobbesCore.Checked

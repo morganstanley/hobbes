@@ -74,7 +74,7 @@ lake exe difftest --generate "$generate" --seed "$seed" > "$out/generated.sexp"
 
 echo "== test expressions"
 # the floor is below the number that agree today; raise it as the model grows
-lake exe difftest "$out/tests.sexp" --min-agree 900
+lake exe difftest "$out/tests.sexp" --min-agree 900 --pinned
 
 echo "== changed terms"
 # how many one-place changes to the exported terms the check notices, which is

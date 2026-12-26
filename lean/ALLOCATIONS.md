@@ -9,8 +9,22 @@ regex (`lang/pat/regex.C`) uses the zeroing form.
 A site goes back to the form that does not zero when it is proved that
 everything in the memory is written before any of it can be read: that is
 step 4 of goal 1 in [ROADMAP.md](ROADMAP.md). This is the list of sites and
-what a proof of each has to show. The classes are from reading the code, and
-nothing here is proved yet.
+what a proof of each has to show. The classes are from reading the code;
+what is proved is in the next section.
+
+## Proved, and allocating without zeros again
+
+| Function | Theorem (`HobbesCore/Fill.lean`) | What it leaves out |
+|---|---|---|
+| `repeat` (`farray.hob`) | `repeat_fills`, `repeat_never_fails` | An `x` that is stored by copying it: a record, a variant or a fixed-length array. |
+
+A proof is of the term the exporter writes for the function, and
+`lake exe difftest ... --pinned` checks that the term is still that one. The
+method, for a loop that calls no function it was handed: build the loop's run
+in the model, by induction on the cells left to write, and conclude from
+`Step.det` that it is the only run. A loop that calls a function it was
+handed (`map`, `filter`, the merges) needs one thing more, that the function
+cannot reach the new array, and that is not proved yet.
 
 - **Filled**: a loop writes every element before the array is returned.
 - **Cut**: a prefix is written and the length is then set to what was written.
@@ -28,7 +42,7 @@ nothing here is proved yet.
 | `amap`, `mapiC`, `mapIdxStep` (`farray.hob`) | `map`, `mapC`, `mapIdx` | Filled | The loop stops at `length(xs)`, read again each step; the array was sized by it once. |
 | `scanlStep` (`farray.hob`) | `scanl` | Filled | Writes before it tests, `length(xs) + 1` times. |
 | `rangeInto` (`farray.hob`) | `range` | Filled | The loop is bounded by a value, not the index: `hi - lo` and `lo + 1` must not wrap. |
-| `arepeat` (`farray.hob`) | `repeat` | Filled | Stops at the new array's own length. |
+| `arepeat` (`farray.hob`) | `repeat` | Filled | Proved (above). |
 | `amapRange` (`farray.hob`) | `mapRange` | Filled | The bounds are clamped to the source. |
 | `concatInto`, `copyRange` (`farray.hob`) | `concat`; `alflatten` (`list.hob`) | Filled | The inner lengths are read twice, to size and to copy. |
 | `eachRangeC` closures, `unzipStep` (`farray.hob`) | `zip`, `zipWith`, `unzip` | Filled | |
