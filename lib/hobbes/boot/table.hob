@@ -46,7 +46,7 @@ instance (TableFormat a) => TableView a a where
   openTableView = id
 
 printTableConfig = do {
-  c = (newPrim() :: {maxRows:long});
+  c = (newPrimZ() :: {maxRows:long});
   c.maxRows <- 20L;
   return c
 }
@@ -93,7 +93,7 @@ instance (p=(h*t), RecordFormat h, RecordFormat t) => RecordFormat p where
   recordColumns rs = lappend(recordColumns(map(.0, rs)), recordColumns(unsafeCast(rs)::[t]))
 
 instance (r={h*t}, Format h, RecordFormat t) => RecordFormat r where
-  recordHeader  ty = cons(recordHeadLabel(newPrim()::r), (recordHeader :: (RecordFormat t) => [char]->(^x.(()+([char]*x))))(ty))
+  recordHeader  ty = cons(recordHeadLabel(newPrimZ()::r), (recordHeader :: (RecordFormat t) => [char]->(^x.(()+([char]*x))))(ty))
   recordColumns rs = cons(map(\r.format(recordHeadValue(r)), rs), recordColumns(unsafeCast(rs)::[t]))
 
 instance (Array as a, RecordFormat a) => TableFormat as where

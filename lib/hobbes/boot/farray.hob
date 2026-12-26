@@ -86,7 +86,7 @@ amap f i ys xs =
 // [doc] map(f, xs) is the list obtained by applying f to each element of xs
 //  [eg] map(f,[x1, x2, ..., xn] == [f(x1), f(x2), ..., f(xn)]
 map :: (a -> b, [a]) -> [b]
-map f xs = amap(f, 0L, newArray(length(xs)), xs)
+map f xs = amap(f, 0L, newArrayZ(length(xs)), xs)
 {-# SAFE map #-}
 
 mapiC :: (exists E.(((E,a)->b)*E), long, [b], [a]) -> [b]
@@ -101,7 +101,7 @@ mapiC f i ys xs =
 {-# UNSAFE  mapiC #-}
 
 mapC :: (exists E.(((E,a)->b)*E), [a]) -> [b]
-mapC f xs = mapiC(f, 0L, newArray(length(xs)), xs)
+mapC f xs = mapiC(f, 0L, newArrayZ(length(xs)), xs)
 {-# SAFE mapC #-}
 
 mapIdxStep :: (([a],long)->b, [a], long, [b]) -> [b]
@@ -116,7 +116,7 @@ mapIdxStep f xs i ys =
 {-# UNSAFE mapIdxStep  #-}
 
 mapIdx :: (([a],long)->b, [a]) -> [b]
-mapIdx f xs = mapIdxStep(f, xs, 0L, newArray(length(xs)))
+mapIdx f xs = mapIdxStep(f, xs, 0L, newArrayZ(length(xs)))
 {-# SAFE mapIdx #-}
 
 eachStep :: (Function f c a r, Array as a) => (f, as, long, long) -> ()
@@ -195,7 +195,7 @@ scanlStep f s xs i rs =
 
 // [doc] left-associative fold with history
 scanl :: ((b,a)->b,b,[a]) -> [b]
-scanl f s xs = scanlStep(f, s, xs, 0L, newArray(length(xs)+1L))
+scanl f s xs = scanlStep(f, s, xs, 0L, newArrayZ(length(xs)+1L))
 {-# SAFE scanl #-}
 
 // folds over tuples, with closures ...
@@ -289,7 +289,7 @@ range :: (Subtract a a a, Convert a long, Ord a a, Add a int a) => (a, a) -> [a]
 range lo hi =
   let n = (convert(hi - lo) :: long) + 1 in
     if (n > 0L) then
-      rangeInto(lo, hi, newArray(n), 0L)
+      rangeInto(lo, hi, newArrayZ(n), 0L)
     else
       []
 {-# SAFE range #-}
@@ -309,7 +309,7 @@ arepeat x i r =
 // [doc] repeat(n, x) is an array of length n with every element being x
 //  [eg] repeat(42, 5) == [42,42,42,42,42]
 repeat :: (a, long) -> [a]
-repeat x n = arepeat(x, 0L, newArray(n))
+repeat x n = arepeat(x, 0L, newArrayZ(n))
 {-# SAFE repeat #-}
 
 // [doc] max(x, y) returns the largest of x and y
@@ -344,7 +344,7 @@ mapRange f i e xs =
     ni = min(i, length(xs));
     ne = min(e, length(xs))
   in
-    amapRange(f, xs, ni, ne, newArray(ne - ni), 0L)
+    amapRange(f, xs, ni, ne, newArrayZ(ne - ni), 0L)
 {-# UNSAFE mapRange #-}
 
 foldliRange :: ((b,a)->b,b,long,long,[a])->b
@@ -400,7 +400,7 @@ concatInto xss i xs j =
 // [doc] the concatenation of all the elements of an array of arrays
 //  [eg] concat([[1,2], [3,4], [5,6]]) == [1,2,3,4,5,6]
 concat :: [[a]] -> [a]
-concat xs = concatInto(xs, 0L, newArray(sum(map(length, xs))), 0L)
+concat xs = concatInto(xs, 0L, newArrayZ(sum(map(length, xs))), 0L)
 {-# SAFE concat #-}
 
 // convert arrays of convertible values
@@ -442,7 +442,7 @@ cdelim ss d =
 zip :: (Array xs x, Array ys y) => (xs, ys) -> [x*y]
 zip xs ys = do {
   n = min(size(xs), size(ys));
-  r = newArray(n);
+  r = newArrayZ(n);
   eachRangeC(\i.do{r[i].0 <- element(xs, i); r[i].1 <- element(ys, i);}, 0L, n);
   return r
 }
@@ -452,7 +452,7 @@ zip xs ys = do {
 zipWith :: (Array xs x, Array ys y) => ((x, y) -> z, xs, ys) -> [z]
 zipWith f xs ys = do {
   n = min(size(xs), size(ys));
-  r = newArray(n);
+  r = newArrayZ(n);
   eachRangeC(\i.r[i] <- f(element(xs, i), element(ys, i)), 0L, n);
   return r
 }
@@ -476,8 +476,8 @@ unzipStep ps xs ys i e =
 unzip :: [a*b] -> ([a]*[b])
 unzip ps = do {
   n = length(ps);
-  xs = newArray(n);
-  ys = newArray(n);
+  xs = newArrayZ(n);
+  ys = newArrayZ(n);
   unzipStep(ps, xs, ys, 0L, n);
   return (xs, ys)
 }

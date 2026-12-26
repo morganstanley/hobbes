@@ -127,7 +127,7 @@ instance (s=(sh*st), r=(rh*rt), Convert sh rh, ConvertInto st rt) => ConvertInto
   convertInto s r = do{r.0 <- convert(s.0); convertInto(tupleTail(s),tupleTail(r));}
 
 instance (ConvertInto a b, b != ()) => Convert a b where
-  convert s = do{r = newPrim(); convertInto(s, r); return r}
+  convert s = do{r = newPrimZ(); convertInto(s, r); return r}
 
 // write a variable-length array into a fixed-length array (maybe we should convert while writing?)
 copyToSA :: ([:a|n:], [a], long) -> ()

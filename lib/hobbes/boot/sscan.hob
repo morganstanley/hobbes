@@ -34,7 +34,7 @@ foldGroupsInt gby f xs i z gs ge =
 {-# UNSAFE foldGroupsInt #-}
 
 foldGroups :: (Ord k k) => (a -> k, (a,b) -> b, [a], b) -> [k*b]
-foldGroups gby f xs z = foldGroupsInt(gby, f, xs, 0L, z, newArray(length(xs)), 0L)
+foldGroups gby f xs z = foldGroupsInt(gby, f, xs, 0L, z, newArrayZ(length(xs)), 0L)
 {-# SAFE foldGroups #-}
 
 foldGroupsCInt :: (Ord k k) => (exists E.(((E,a)->k)*E), (a,b) -> b, [a], long, b, [k*b], long) -> [k*b]
@@ -57,7 +57,7 @@ foldGroupsCInt gby f xs i z gs ge =
 {-# UNSAFE foldGroupsCInt #-}
 
 foldGroupsC :: (Ord k k) => (exists E.(((E,a)->k)*E), (a,b) -> b, [a], b) -> [k*b]
-foldGroupsC gby f xs z = foldGroupsCInt(gby, f, xs, 0L, z, newArray(length(xs)), 0L)
+foldGroupsC gby f xs z = foldGroupsCInt(gby, f, xs, 0L, z, newArrayZ(length(xs)), 0L)
 {-# SAFE foldGroupsC #-}
 
 // group a sequence according to some group projection
@@ -136,7 +136,7 @@ preJoinBy xp xs yp ys =
     gxs = groupBy(xp, xs);
     gys = groupBy(yp, ys)
   in
-    mergeGroupsStep(gxs, 0L, gys, 0L, newArray(length(gxs)+length(gys)), 0L)
+    mergeGroupsStep(gxs, 0L, gys, 0L, newArrayZ(length(gxs)+length(gys)), 0L)
 {-# SAFE preJoinBy #-}
 
 joinBy :: (Ord k k) => (a -> k, [a], b -> k, [b]) -> [a*b]
@@ -185,7 +185,7 @@ mergeWithStep p xs xi ys yi r ri =
 
 // [doc] merge two sorted sequences with an ordering projection
 mergeWith :: (Ord k k) => (a -> k, [a], [a]) -> [a]
-mergeWith p xs ys = mergeWithStep(p, xs, 0L, ys, 0L, newArray(length(xs)+length(ys)), 0L)
+mergeWith p xs ys = mergeWithStep(p, xs, 0L, ys, 0L, newArrayZ(length(xs)+length(ys)), 0L)
 {-# SAFE mergeWith #-}
 
 // merge two sorted sequences with a continuous key (the recursive step)
@@ -226,7 +226,7 @@ cmergeWithStep ak as ai la bk bs bi lb rs ri =
 
 // [doc] merge two sorted sequences with a continuous key (having one supercede the other as necessary)
 cmergeWith :: (Ord k0 k1) => (a -> k0, [a], b -> k1, [b]) -> [(()+a)*(()+b)]
-cmergeWith ak as bk bs = cmergeWithStep(ak, as, 0L, nothing, bk, bs, 0L, nothing, newArray(length(as)+length(bs)), 0L)
+cmergeWith ak as bk bs = cmergeWithStep(ak, as, 0L, nothing, bk, bs, 0L, nothing, newArrayZ(length(as)+length(bs)), 0L)
 {-# SAFE cmergeWith #-}
 
 // [doc] split an ordered association list on a key (left values are < key, right are >= key)

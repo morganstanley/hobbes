@@ -1,0 +1,67 @@
+# Memory the boot scripts allocate
+
+`newArray(n)` and `newPrim()` hand back memory with nothing written to it,
+and a region hands out memory it has handed out before. `newArrayZ(n)` and
+`newPrimZ()` fill it with zeros first. Every allocation in the boot scripts
+(`lib/hobbes/boot`, `bin/hog/boot`) and the two the compiler writes for a
+regex (`lang/pat/regex.C`) uses the zeroing form.
+
+A site goes back to the form that does not zero when it is proved that
+everything in the memory is written before any of it can be read: that is
+step 4 of goal 1 in [ROADMAP.md](ROADMAP.md). This is the list of sites and
+what a proof of each has to show. The classes are from reading the code, and
+nothing here is proved yet.
+
+- **Filled**: a loop writes every element before the array is returned.
+- **Cut**: a prefix is written and the length is then set to what was written.
+- **By type**: a class's instances write each member of a record or tuple, by
+  induction on its type.
+- **Type only**: the value is an argument that is never evaluated, there to
+  carry a type.
+- **Not filled**: some of the memory can be read without having been written.
+  These stay zeroed unless the code changes.
+
+## One proof for each loop
+
+| Loop | Sites | Class | What the proof needs |
+|---|---|---|---|
+| `amap`, `mapiC`, `mapIdxStep` (`farray.hob`) | `map`, `mapC`, `mapIdx` | Filled | The loop stops at `length(xs)`, read again each step; the array was sized by it once. |
+| `scanlStep` (`farray.hob`) | `scanl` | Filled | Writes before it tests, `length(xs) + 1` times. |
+| `rangeInto` (`farray.hob`) | `range` | Filled | The loop is bounded by a value, not the index: `hi - lo` and `lo + 1` must not wrap. |
+| `arepeat` (`farray.hob`) | `repeat` | Filled | Stops at the new array's own length. |
+| `amapRange` (`farray.hob`) | `mapRange` | Filled | The bounds are clamped to the source. |
+| `concatInto`, `copyRange` (`farray.hob`) | `concat`; `alflatten` (`list.hob`) | Filled | The inner lengths are read twice, to size and to copy. |
+| `eachRangeC` closures, `unzipStep` (`farray.hob`) | `zip`, `zipWith`, `unzip` | Filled | |
+| `selectElementsInto` (`amapping.hob`) | slices, `reverse` | Filled | `verifybound`; a step of 1 or -1. |
+| `bvInit` (`farrfilt.hob`) | `newBitvec` | Filled | |
+| `selectStep`, `selectRStep` (`farrfilt.hob`) | `select`, `selectRange` | Filled | |
+| `filterMapStep`, `ffilterMMapStep`, then `selectJust` (`farrfilt.hob`) | `filterMap`, `ffilterMMap` (also in `storage.hob`) | Filled | The second array is sized by the number of values the first pass counted. |
+| `fmapArrStep` (`farrfilt.hob`) | `fmap` on arrays (also in `storage.hob`) | Filled | Stops at the new array's own length. |
+| `toArrayStep` (`list.hob`) | `toArray` | Filled | |
+| `takeSInto` (`streams.hob`) | `takeS` | Filled | |
+| `readFromIntoArr`, `readFromIntoSA` (`proccodec.hob`) | `readFrom` at `[a]` and `[:a|n:]` | Filled | |
+| `fixedArrMap`, `initFixedRange` (`zstorage.hob`) | `fmap` on `[:a|n:]`, `fixedRange` | Filled | Source and result have the same length by type. |
+| `hstoreReadArr`, `hstoreReadFixedArr` (`bin/hog/boot/read.hob`) | `hstoreRead` at arrays | Filled | A failed read drops the array. The fixed-length loop stops at `size(r)`, which has to be the length in the type. |
+| `selectKeyStep` (`farrfilt.hob`) | `selectKeys`, `selectKeysFrom` | Cut | |
+| `foldGroupsInt`, `foldGroupsCInt`, `pushDownFromTo` (`sscan.hob`) | `foldGroups`, `foldGroupsC` | Cut | Reads stay below the count of groups written. |
+| `mergeGroupsStep`, `mergeWithStep`, `cmergeWithStep` (`sscan.hob`) | `preJoinBy`, `mergeWith`, `cmergeWith` | Cut | |
+| `ucTakeNStep`, `ucRootTakeNStep`, `ucGrowArray` (`zstorage.hob`) | `ucTakeN`, `ucRootTakeN` | Cut | A grown array has the written prefix copied to it. |
+| `convertInto` (`convert.hob`), `flipInto` (`flip.hob`), `readFromInto` (`proccodec.hob`), `ucTupAllocModel`, `ucTupRead` (`zstorage.hob`) | `convert`, `flip`, `readFrom` at records and tuples, the models and readers of compressed tuples | By type | Each instance writes the head and recurses on the tail; an instance defined elsewhere has to as well. |
+| straight-line | `floatFormatConfig` (`show.hob`), `printTableConfig` (`table.hob`) | Filled | Each member is assigned in the next statement. |
+| none | `salength(newPrimZ() :: [:a|n:])` in `amapping.hob`, `zstorage.hob`, `read.hob`; `recordHeadLabel(newPrimZ() :: r)` in `table.hob` | Type only | The argument is never compiled. |
+
+## Not filled
+
+| Site | What is not written |
+|---|---|
+| `whereB`, `selectB` (`farrfilt.hob`) | The array is sized by the bits set in every byte of the bit vector, and written for the bits below its length. The two agree only for a bit vector whose spare bits are zero. |
+| `showFA(cs, i, e)` (`show.hob`) | Elements below `i`. The boot scripts call it with `i = 0`. |
+| `element` of a rope (`list.hob`) and of the stored sequences (`storage.hob`) | The value returned for an index that is not found. |
+| `ucFTakeN` (`zstorage.hob`) | Elements past the count that was stored, when that is less than the length in the type. |
+| `ucAllocModel` at `pdmodel n` (`zstorage.hob`) | It maps over a new `[:int|n:]` for its length, reading each element and using none. |
+| the variant with no constructors left (`storage.hob`, `storeVariantAs`) | The whole value; the branch is not reached for a value of the type. |
+| the regex compiler's two buffers (`lang/pat/regex.C`) | Not examined yet. |
+
+Already zeroed before this list was made, and left so: `storeAs`
+(`storage.hob`), the readers and writers of compressed variants
+(`zstorage.hob`), and `hstoreRead` at a record (`read.hob`).

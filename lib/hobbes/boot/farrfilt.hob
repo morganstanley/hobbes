@@ -17,7 +17,7 @@ bvInit bs i x =
 newBitvec :: long -> bitvec
 newBitvec n = do {
   t  = n % 8;
-  r  = newArray(if (n < 0L) then n else (1 + ((n / 8) + (if (t > 0L) then 1 else 0))));
+  r  = newArrayZ(if (n < 0L) then n else (1 + ((n / 8) + (if (t > 0L) then 1 else 0))));
   r[0] <- tl2b(t);
   bvInit(r, 1L, 0X00);
   return (convert(r) :: bitvec)
@@ -95,7 +95,7 @@ whereBs bv i e ns j =
 {-# UNSAFE whereBs #-}
 
 whereB :: bitvec -> [long]
-whereB bv = whereBs(bv, 0L, bvLength(bv), newArray(counts(bvCount8, 0L, convert(bv) :: [byte], 1L)), 0L)
+whereB bv = whereBs(bv, 0L, bvLength(bv), newArrayZ(counts(bvCount8, 0L, convert(bv) :: [byte], 1L)), 0L)
 {-# SAFE whereB #-}
 
 // select from an array according to an index sequence
@@ -110,7 +110,7 @@ selectStep xs idxs r i =
 select :: ([a], [long]) -> [a]
 select xs idxs =
   let
-    r  = newArray(length(idxs));
+    r  = newArrayZ(length(idxs));
     _  = selectStep(xs, idxs, r, 0L)
   in
     r
@@ -133,7 +133,7 @@ selectB xs idxs =
     idxs,
     0L,
     bvLength(idxs),
-    newArray(counts(bvCount8, 0L, convert(idxs) :: [byte], 1L)),
+    newArrayZ(counts(bvCount8, 0L, convert(idxs) :: [byte], 1L)),
     0L
   )
 {-# SAFE selectB #-}
@@ -150,7 +150,7 @@ selectRange :: ([a], long, long) -> [a]
 selectRange xs lo hi = do {
   nhi = min(length(xs), hi);
   nlo = min(max(0L, lo), nhi);
-  r   = newArray(max(nhi - nlo, 0L));
+  r   = newArrayZ(max(nhi - nlo, 0L));
   if (length(r) > 0L) then selectRStep(xs, r, 0L, nlo, nhi) else ();
   return r
 }
@@ -170,7 +170,7 @@ selectKeyStep kvs i ks j r w =
 // [doc] select key:value pairs out of a sorted array of pairs for a sorted array of keys
 selectKeys :: (Ord k k) => ([k*v], [k]) -> [k*v]
 selectKeys kvs ks = do {
-  r = newArray(length(ks));
+  r = newArrayZ(length(ks));
   selectKeyStep(kvs, 0L, ks, 0L, r, 0L);
   return r
 }
@@ -179,7 +179,7 @@ selectKeys kvs ks = do {
 // [doc] select key:value pairs out of a sorted array of pairs for a sorted array of keys from a key-set offset returning the last 'unconsumed' key
 selectKeysFrom :: (Ord k k) => ([k*v], [k], long) -> (long*[k*v])
 selectKeysFrom kvs ks i = do {
-  r = newArray(length(ks));
+  r = newArrayZ(length(ks));
   n = selectKeyStep(kvs, 0L, ks, i, r, 0L);
   return (n,r)
 }
@@ -213,10 +213,10 @@ selectJust xs i ys j =
 filterMap :: (a -> (()+b), [a]) -> [b]
 filterMap f xs =
   let
-    mys = newArray(length(xs));
+    mys = newArrayZ(length(xs));
     n   = filterMapStep(f, xs, 0L, mys, 0L)
   in
-    selectJust(mys, 0L, newArray(n), 0L)
+    selectJust(mys, 0L, newArrayZ(n), 0L)
 {-# SAFE filterMap #-}
 
 /*****
@@ -240,7 +240,7 @@ fmapArrStep f xs i rs =
 instance SeqDesc [a] "array" a
 
 instance Map f c a b "array" [a] "array" [b] where
-  fmap f xs = fmapArrStep(f, xs, 0L, newArray(length(xs)))
+  fmap f xs = fmapArrStep(f, xs, 0L, newArrayZ(length(xs)))
 
 class (Function pf pc a bool, Function f c a r, SeqDesc i d a, SeqDesc o p r) => FilterMap pf pc f c a r d i p o | pf -> pc a, pc a -> pf, f -> c a r, c a r -> f, i -> d a, d a -> i, o -> p r, p r -> o, f i -> o, d -> p where
   ffilterMap :: (pf, f, i) -> o
@@ -269,7 +269,7 @@ ffilterMMapStep f xs i mys j =
   }
 
 instance FilterMMap f c a r "array" [a] "array" [r] where
-  ffilterMMap f xs = let mys = newArray(length(xs)); n = ffilterMMapStep(f, xs, 0L, mys, 0L) in selectJust(mys, 0L, newArray(n), 0L)
+  ffilterMMap f xs = let mys = newArrayZ(length(xs)); n = ffilterMMapStep(f, xs, 0L, mys, 0L) in selectJust(mys, 0L, newArrayZ(n), 0L)
 
 // take with predicates
 takeUntilStep :: (a -> bool, [a], long) -> ([a]*[a])

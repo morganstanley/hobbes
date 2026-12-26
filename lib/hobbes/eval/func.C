@@ -712,6 +712,9 @@ private:
 
 class newArrayfn : public op {
 public:
+  newArrayfn(bool zeroMem = false) : zeroMem(zeroMem) {
+  }
+
   llvm::Value* apply(jitcc* c, const MonoTypes&, const MonoTypePtr& rty, const Exprs& es) override {
     const Array* aty = is<Array>(rty);
     if (aty == nullptr) {
@@ -733,7 +736,7 @@ public:
       return fncall(c->builder(), szf, szf->getFunctionType(),
                     list<llvm::Value*>(aclen, cvalue(static_cast<long>(sizeOf(aty->type())))));
     });
-    llvm::Value* cmdata = c->compileAllocStmt(mlen, cvalue(std::max<long>(sizeof(long), alignment(aty->type()))), toLLVM(rty));
+    llvm::Value* cmdata = c->compileAllocStmt(mlen, cvalue(std::max<long>(sizeof(long), alignment(aty->type()))), toLLVM(rty), this->zeroMem);
 #if LLVM_VERSION_MAJOR >= 18
     withContext([&](auto&) { c->builder()->CreateStore(aclen, structOffset(c->builder(), varArrayType(boolType()), cmdata, 0)); });
 #else
@@ -749,6 +752,8 @@ public:
     static PolyTypePtr npty(new PolyType(1, qualtype(Func::make(tuplety(list(tlng)), arrayty(tg0)))));
     return npty;
   }
+private:
+  bool zeroMem;
 };
 
 // adjust a pointer, through a vtbl or not (this should only wind up being used for witnessing subclass relations)
@@ -1397,7 +1402,12 @@ void initDefOperators(cc* c) {
   // allocate space for some type
   BINDF("newPrim",  new newPrimfn(false));  // <-- don't 0-fill memory
   BINDF("newPrimZ", new newPrimfn(true));   // <-- _do_ 0-fill memory
-  BINDF("newArray", new newArrayfn());
+  // newArray and newPrim hand back memory with nothing written to it, which is
+  // memory a region has handed out before; newArrayZ and newPrimZ fill it with
+  // zeros. The boot scripts use the first two only where everything in the
+  // memory is written before any of it can be read.
+  BINDF("newArray",  new newArrayfn(false));
+  BINDF("newArrayZ", new newArrayfn(true));
 
   // polymorphic dynamic-size array functions
   BINDF("length",          new alenexp());

@@ -44,7 +44,7 @@ toArrayStep axs i xs = case unroll(xs) of |0:_=axs, 1:p=do{axs[i] <- p.0; return
 {-# UNSAFE toArrayStep #-}
 
 toArray :: (^x.(()+(a*x))) -> [a]
-toArray xs = toArrayStep(newArray(llength(xs)), 0L, xs)
+toArray xs = toArrayStep(newArrayZ(llength(xs)), 0L, xs)
 {-# SAFE toArray #-}
 
 unfold :: (a -> bool, a -> b, a -> a, a) -> (^x.(()+(b*x)))
@@ -58,7 +58,7 @@ alflatten :: (^x.(()+([a]*x))) -> [a]
 alflatten xss =
   let
     n  = lfoldl(\s xs.s+length(xs), 0L, xss);
-    xs = newArray(n);
+    xs = newArrayZ(n);
     _  = lfoldlC(\i nxs.let _ = copy(xs, i, nxs) in (i+length(nxs)), 0L, xss)
   in
     xs
@@ -122,6 +122,6 @@ lfindSliceSpan n k i e =
 
 instance Array (^x.(()+([a]*x))) a where
   size     xs     = lfoldl(\s vs.s + length(vs), 0L, xs)
-  element  xs i   = match lfindS(i, \j vs.j-length(vs), \j vs.j < length(vs), xs) with | |1=(j, vs)| -> vs[length(vs) - (j+1)] | _ -> newPrim()
+  element  xs i   = match lfindS(i, \j vs.j-length(vs), \j vs.j < length(vs), xs) with | |1=(j, vs)| -> vs[length(vs) - (j+1)] | _ -> newPrimZ()
   elementM xs i  = match lfindS(i, \j vs.j-length(vs), \j vs.j < length(vs), xs) with | |1=(j, vs)| -> elementM(vs, length(vs) - (j+1)) | _ -> nothing
   elements xs i e = concat(toArray(lfindSliceSpan(xs, 0L, i, e)))

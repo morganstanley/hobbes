@@ -2143,7 +2143,7 @@ CVarDefs unpackCaptureVars(const std::string& strVar, const std::string& arrayVa
               var(arrayVar, rootLA),
               constant(static_cast<long>(0), rootLA),
               len,
-              assume(fncall(var("newArray", rootLA), list(len), rootLA), arrayty(primty("char")), rootLA)
+              assume(fncall(var("newArrayZ", rootLA), list(len), rootLA), arrayty(primty("char")), rootLA)
             ),
             rootLA
           )
@@ -2166,7 +2166,7 @@ CVarDefs unpackCaptureVars(const std::string& strVar, const std::string& arrayVa
             constant(static_cast<int>(0), rootLA),
             tbl,
             assume(
-              fncall(var("newArray", rootLA), list(fncall(var("ladd", rootLA), list(len, constant(static_cast<long>(1), rootLA)), rootLA)), rootLA),
+              fncall(var("newArrayZ", rootLA), list(fncall(var("ladd", rootLA), list(len, constant(static_cast<long>(1), rootLA)), rootLA)), rootLA),
               arrayty(primty("int")),
               rootLA
             )

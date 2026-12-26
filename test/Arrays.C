@@ -698,3 +698,25 @@ TEST(Arrays, AnArrayOfConstantsCanBeWrittenTo) {
   EXPECT_EQ(c().compileFn<int()>("do { arraysConstArr865[0] <- 5; return arraysConstArr865[0] }")(), 5);
   EXPECT_EQ(c().compileFn<int()>("arraysConstArr865[0] + arraysConstArr865[1]")(), 7);
 }
+
+// The memory a region hands out is memory it has handed out before, and
+// newArray and newPrim hand it on as it is. newArrayZ and newPrimZ fill it
+// with zeros, so that what has not been written reads as zero and not as what
+// was in that memory last.
+TEST(Arrays, ZeroedMemoryIsZeroUntilItIsWritten) {
+  for (size_t k = 0; k < 3; ++k) {
+    // (leave something other than zeros behind in the region)
+    EXPECT_EQ(c().compileFn<long()>("sum(map(\\x.x+1L, [0L..9999L]))")(), 50005000L);
+    hobbes::resetMemoryPool();
+
+    EXPECT_EQ(c().compileFn<long()>("sum(newArrayZ(10000L)::[long])")(), 0L);
+    EXPECT_EQ(c().compileFn<long()>("size(newArrayZ(10000L)::[long])")(), 10000L);
+    hobbes::resetMemoryPool();
+    EXPECT_EQ(c().compileFn<long()>("do { r = newPrimZ()::{x:long, y:[:long|64:]}; return r.x + saelem(r.y, 63L) }")(), 0L);
+    hobbes::resetMemoryPool();
+  }
+#if !defined(__APPLE__)
+  // (not on macOS: see AnIndexOutsideAnArrayIsRefused)
+  EXPECT_EXCEPTION(c().compileFn<long()>("size(newArrayZ(-1L)::[long])")());
+#endif
+}

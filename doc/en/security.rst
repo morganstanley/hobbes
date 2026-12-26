@@ -33,6 +33,9 @@ string ends, and with the length a pointer was paired with. The length of a
 ``(<char> * long)`` pair is whatever the pair says, and a program can write
 such a pair itself, so the pair is not an array under ``Safe``
 (``cc::trustPointerLengthPairs``).
+``newArray`` and ``newPrim`` hand back memory as a region last held it;
+the functions that come with Hobbes allocate with ``newArrayZ`` and
+``newPrimZ``, which fill it with zeros.
 A pointer by itself is read without a check, and nothing checks
 anything done through ``unsafeCast`` or a bound C++ function. Evaluating an expression means running native code with the
 full privileges of the host process.

@@ -275,6 +275,13 @@ takes time in `i`), and with the length a pointer was paired with, whatever
 the compiler was told: those are functions that are called and not code
 compiled where the index is. A pointer by itself is read without a check.
 
+`newArray(n)` and `newPrim()` hand back memory with nothing written to it,
+which is whatever that memory held before. `newArrayZ(n)` and `newPrimZ()`
+fill it with zeros, and are what the functions that come with Hobbes use
+(`lean/ALLOCATIONS.md` lists them): an element that has not been written
+reads as zero, `false`, the first constructor of a variant, or an array that
+is not there. All four are refused under `Safe`.
+
 A `std::string_view` that C++ hands over (by pointer or reference) is an
 array of `char` of the view's length: `size(v)`, `v[i]` and `v[i:j]` work on
 it as they do on a `[char]`, and a program cannot make one or change its

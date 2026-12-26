@@ -17,7 +17,7 @@ fixedArrMap f i xs rs =
 instance SeqDesc [:t|n:] ("farr"*n) t
 
 instance Map f c a r ("farr"*n) [:t|n:] ("farr"*n) [:r|n:] where
-  fmap f xs = fixedArrMap(f, 0L, xs, newPrim()::[:r|n:])
+  fmap f xs = fixedArrMap(f, 0L, xs, newPrimZ()::[:r|n:])
 instance FilterMap p pc f c a r ("farr"*n) [:t|n:] "array" [r] where
   ffilterMap p f xs = ffilterMap(p, f, xs[0:])
 instance FilterMMap f c a r ("farr"*n) [:t|n:] "array" [r] where
@@ -36,12 +36,12 @@ initFixedRange ns i =
 class LowerLong n where
   lowerLong :: long
 instance LowerLong n where
-  lowerLong = salength(newPrim()::[:int|n:]) // temporary awkward way to move 'n' binding down to the value level
+  lowerLong = salength(newPrimZ()::[:int|n:]) // temporary awkward way to move 'n' binding down to the value level
 
 class FixedRange n where
   fixedRange :: [:long|n:]
 instance FixedRange n where
-  fixedRange = initFixedRange(newPrim(), 0L)
+  fixedRange = initFixedRange(newPrimZ(), 0L)
 
 instance (ArrayView t a, Array a e, Print e) => Print t where
   print x = print(openArrayView(x))
@@ -129,7 +129,7 @@ ucDeallocModelSA dm i e =
 {-# UNSAFE ucDeallocModelSA #-}
 
 instance (UCMSized t n) => UCModel t (pcsmodel n) (pdmodel n) where
-  ucAllocModel   f input = [ddmMake(unsafeCast(f), input, 0Xff) | _ <- newPrim()::[:int|n:]]
+  ucAllocModel   f input = [ddmMake(unsafeCast(f), input, 0Xff) | _ <- newPrimZ()::[:int|n:]]
   ucPrepModel    sm dm   = ucPrepModelSA(sm, dm, 0L, lowerLong::(LowerLong n)=>long)
   ucDeallocModel dm      = ucDeallocModelSA(dm, 0L, lowerLong::(LowerLong n)=>long)
 
@@ -159,7 +159,7 @@ instance (t=(l*r), tsm=(lsm*rsm), tdm=(ldm*rdm), UCModel l lsm ldm, UCMTupModel 
   ucTupDeallocModel       dm = do { (ucDeallocModel::(UCModel l lsm ldm)=>ldm->())(dm.0); (ucTupDeallocModel::(UCMTupModel r _ _)=>_->())(tupleTail(dm)); }
 
 instance (UCMTuple t tsm tdm, UCMTupModel t tsm tdm) => UCModel t tsm tdm where
-  ucAllocModel   f input = do { r = newPrim(); (ucTupAllocModel::(UCMTupModel t tsm tdm)=>_)(f,input,r); return r }
+  ucAllocModel   f input = do { r = newPrimZ(); (ucTupAllocModel::(UCMTupModel t tsm tdm)=>_)(f,input,r); return r }
   ucPrepModel    sm dm   = (ucTupPrepModel::(UCMTupModel t tsm tdm)=>(tsm,tdm)->())(sm,dm)
   ucDeallocModel dm      = (ucTupDeallocModel::(UCMTupModel t tsm tdm)=>tdm->())(dm)
 
@@ -170,7 +170,7 @@ instance UCTupRead () () () where
 instance (t=(l*r), tsm=(lsm*rsm), tdm=(ldm*rdm), UCRead l lsm ldm, UCTupRead r rsm rdm) => UCTupRead t tsm tdm where
   ucTupRead r dm t = do { t.0 <- (ucRead::(UCRead l lsm ldm)=>(_,ldm)->l)(r,dm.0); ucTupRead(r,tupleTail(dm),tupleTail(t)); }
 instance (UCMTuple t tsm tdm, UCTupRead t tsm tdm) => UCRead t tsm tdm where
-  ucRead r dm = do { x=newPrim(); (ucTupRead::(UCTupRead t tsm tdm)=>(_,tdm,t)->())(r,dm,x); return x }
+  ucRead r dm = do { x=newPrimZ(); (ucTupRead::(UCTupRead t tsm tdm)=>(_,tdm,t)->())(r,dm,x); return x }
 
 class (UCMTupModel t tsm tdm) => UCTupWrite t tsm tdm where
   ucTupWrite :: (<hobbes.UCWriter>, tdm, t) -> ()
@@ -210,7 +210,7 @@ instance (UCModel t tsm tdm) => UCModel [:t|n:] ((pcsmodel 8) * tsm) ((pdmodel 8
 // make more room in an array being decoded (up to the 'n' elements it will hold at most)
 // once its first 'i' elements have filled it
 ucGrowArray :: ([t], long, long) -> [t]
-ucGrowArray x i n = do { y = newArray(if (2L*i+16L < n) then 2L*i+16L else n); copyRange(y, 0L, x, 0L, i); return y }
+ucGrowArray x i n = do { y = newArrayZ(if (2L*i+16L < n) then 2L*i+16L else n); copyRange(y, 0L, x, 0L, i); return y }
 
 // decode up to 'n' elements into 'x', growing it as they're decoded
 // (it starts with no more room than there are bits left to decode it from, see ucArrayCapacity)
@@ -229,7 +229,7 @@ ucTakeNStep r dm n x i =
 
 // the decoded length is checked against the bits left in the batch, which every element is decoded from
 ucTakeN :: (UCRead t sm dm) => (<hobbes.UCReader>, dm, long) -> [t]
-ucTakeN r dm n = let count = ucArrayLength(r, n) in ucTakeNStep(r, dm, count, newArray(ucArrayCapacity(r, count)), 0L)
+ucTakeN r dm n = let count = ucArrayLength(r, n) in ucTakeNStep(r, dm, count, newArrayZ(ucArrayCapacity(r, count)), 0L)
 
 instance (UCModel t tsm tdm) => UCRead [t] ((pcsmodel 8) * tsm) ((pdmodel 8) * tdm) where
   ucRead r dm = ucTakeN(r, dm.1, (ucRead::(UCRead long _ _)=>(_,_)->_)(r, dm.0))
@@ -245,7 +245,7 @@ ucFTakeNStep r dm n x i =
     }
 
 ucFTakeN :: (UCRead t sm dm) => (<hobbes.UCReader>, dm, long) -> [:t|n:]
-ucFTakeN r dm n = let x = newPrim()::[:t|n:]; count = ucFixedArrayLength(n, salength(x)) in ucFTakeNStep(r, dm, count, x, 0L)
+ucFTakeN r dm n = let x = newPrimZ()::[:t|n:]; count = ucFixedArrayLength(n, salength(x)) in ucFTakeNStep(r, dm, count, x, 0L)
 
 instance (UCModel t tsm tdm) => UCRead [:t|n:] ((pcsmodel 8) * tsm) ((pdmodel 8) * tdm) where
   ucRead r dm = ucFTakeN(r, dm.1, (ucRead::(UCRead long _ _)=>(_,_)->_)(r, dm.0))
@@ -383,7 +383,7 @@ ucRootTakeNStep r dm n x i =
 {-# UNSAFE ucRootTakeN #-}
 
 ucRootTakeN :: (UCRead t sm dm) => (<hobbes.UCReader>, dm, long) -> [t]
-ucRootTakeN r dm n = if (n<=0) then [] else ucRootTakeNStep(r, dm, n, newArray(ucArrayCapacity(r, n)), 0L)
+ucRootTakeN r dm n = if (n<=0) then [] else ucRootTakeNStep(r, dm, n, newArrayZ(ucArrayCapacity(r, n)), 0L)
 
 ucRootDropN :: (UCRead t sm dm) => (<hobbes.UCReader>, dm, long) -> [t]
 ucRootDropN r dm n =

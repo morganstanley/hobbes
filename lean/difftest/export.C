@@ -59,7 +59,8 @@
  *     the order of the variant type's constructors, with the default branch,
  *     if there is one, at each constructor the case does not name;
  *   - a switch becomes its value bound once and a chain of equality tests;
- *   - newArray(n) becomes a new array at its element type, and an assignment
+ *   - newArray(n) and newArrayZ(n) become a new array at its element type
+ *     (whose cells are unwritten in the model, for both), and an assignment
  *     to an array element or to a record member a write; any other assignment
  *     is outside the model;
  *   - newPrim() at a fixed-length array type becomes a new array of that
@@ -552,7 +553,7 @@ std::string apply(const App* a, Scope& s) {
       if (name == "saelem" && args.size() == 2) {
         return std::string(indexIsChecked() ? "(fidx " : "(fidxU ") + term(args[0], s) + " " + term(args[1], s) + ")";
       }
-      if (name == "newArray" && args.size() == 1) {
+      if ((name == "newArray" || name == "newArrayZ") && args.size() == 1) {
         const Func*  ft = is<Func>(typeOf(fn));
         const Array* at = (ft == nullptr) ? nullptr : is<Array>(ft->result());
         if (at == nullptr) {
