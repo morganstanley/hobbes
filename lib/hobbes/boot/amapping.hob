@@ -123,13 +123,13 @@ instance Array <char> char where
 
 instance Array (<char> * long) char where
   size    p   = p.1
-  element p i = cptrrefby(p.0, i)
+  element p i = cptrelem(p.0, p.1, i)
   elementM p i = getElementByIndex(p,\x i.cptrrefby(x.0,i), i, p.1)
   elements xs i e = defElementsWith(xs, xs.1, \(p,_) i.cptrrefby(p,i), i, e)
 
 instance Array (long * <char>) char where
   size    p   = p.0
-  element p i = cptrrefby(p.1, i)
+  element p i = cptrelem(p.1, p.0, i)
   elementM p i = getElementByIndex(p,\x i.cptrrefby(x.1,i), i, p.0)  
   elements xs i e = defElementsWith(xs, xs.0, \(_,p) i.cptrrefby(p,i), i, e)
 

@@ -567,7 +567,30 @@ size_t cstrlen(char* x) {
   return strlen(x);
 }
 
+// A C string has no length but where its terminator is, so the index is
+// compared with that: the bytes before it are looked through for a
+// terminator, and an index at or past one is refused in place of reading
+// whatever follows the string. That makes one read take time in the index.
+// (As for stdstrelem in func.C, this is a function that is called, and the
+// comparison is made whatever cc::checkArrayBounds says.)
 char cstrelem(char* x, size_t i) {
+  if (static_cast<long>(i) < 0) {
+    throw std::runtime_error("Array index out of range: " + std::to_string(static_cast<long>(i)) + " in a C string");
+  }
+  const size_t len = strnlen(x, i + 1);
+  if (len <= i) {
+    throw std::runtime_error("Array index out of range: " + std::to_string(i) + " in a C string of length " + std::to_string(len));
+  }
+  return x[i];
+}
+
+// An element of what a pointer and a length describe: the index is compared
+// with the length that came with the pointer. Whether that length is true of
+// what the pointer points at is for whoever paired them to have got right.
+char cptrelem(char* x, long len, long i) {
+  if (static_cast<unsigned long>(i) >= static_cast<unsigned long>(len < 0 ? 0 : len)) {
+    throw std::runtime_error("Array index out of range: " + std::to_string(i) + " in an array of length " + std::to_string(len));
+  }
   return x[i];
 }
 
@@ -1304,6 +1327,7 @@ void initStdFuncDefs(cc& ctx) {
   // string comparisons
   ctx.bind("cstrlen", &cstrlen);
   ctx.bind("cstrelem", &cstrelem);
+  ctx.bind("cptrelem", &cptrelem);
 
   // dump some bytes
   ctx.bind(".dumpBytes", &dumpBytes);

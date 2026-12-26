@@ -533,6 +533,49 @@ TEST(Arrays, ACopyLongerThanEitherArrayIsRefused) {
   EXPECT_EQ(u.compileFn<int()>(r + "saacopy(r.a, [5, 6, 99], 3L); return r.b }")(), 99);
 }
 
+// element(x, i) compares i with the length of x where x is a <std.string>, a
+// C string, or a pointer that came with a length, as it does for an array
+TEST(Arrays, AnIndexOutsideAStringIsRefused) {
+  std::string str = "abc";
+  // (a longer buffer than the C string in it, so that reading past the
+  // terminator would stay in the test's own memory)
+  char buf[24] = "abc\0PAST-THE-END";
+
+  auto se = c().compileFn<char(std::string*, long)>("x", "i", "element(x, i)");
+  auto ce = c().compileFn<char(const char*, long)>("x", "i", "element(x, i)");
+  auto pe = c().compileFn<char(const char*, long)>("x", "i", "element((x, 3L), i)");
+  auto ep = c().compileFn<char(const char*, long)>("x", "i", "element((3L, x), i)");
+
+  // an index the string has is read as before
+  EXPECT_EQ(se(&str, 0), 'a'); EXPECT_EQ(se(&str, 2), 'c');
+  EXPECT_EQ(ce(buf, 0),  'a'); EXPECT_EQ(ce(buf, 2),  'c');
+  EXPECT_EQ(pe(buf, 0),  'a'); EXPECT_EQ(pe(buf, 2),  'c');
+  EXPECT_EQ(ep(buf, 2),  'c');
+  // and so is the whole of one, and a part
+  EXPECT_TRUE(c().compileFn<bool(std::string*)>("x", "x[0:] == \"abc\"")(&str));
+  EXPECT_TRUE(c().compileFn<bool(const char*)>("x", "x[0:] == \"abc\"")(buf));
+  EXPECT_TRUE(c().compileFn<bool(const char*)>("x", "(x, 3L)[1:] == \"bc\"")(buf));
+
+#if !defined(__APPLE__)
+  // (not on macOS: see AnIndexOutsideAnArrayIsRefused)
+  EXPECT_EXCEPTION_MSG(se(&str, 3), std::runtime_error, "Array index out of range: 3 in a string of length 3");
+  EXPECT_EXCEPTION_MSG(se(&str, -1), std::runtime_error, "Array index out of range: -1");
+  EXPECT_EXCEPTION(se(&str, std::numeric_limits<long>::max()));
+
+  // the terminator of a C string is not an element of it, and nor is what follows
+  EXPECT_EXCEPTION_MSG(ce(buf, 3), std::runtime_error, "Array index out of range: 3 in a C string of length 3");
+  EXPECT_EXCEPTION(ce(buf, 5));
+  EXPECT_EXCEPTION_MSG(ce(buf, -1), std::runtime_error, "Array index out of range: -1");
+  EXPECT_EXCEPTION(ce(buf, std::numeric_limits<long>::min()));
+
+  // the length that came with a pointer bounds the index, whatever is past it
+  EXPECT_EXCEPTION_MSG(pe(buf, 3), std::runtime_error, "Array index out of range: 3 in an array of length 3");
+  EXPECT_EXCEPTION(pe(buf, -1));
+  EXPECT_EXCEPTION(ep(buf, 3));
+  EXPECT_EXCEPTION(c().compileFn<char(const char*)>("x", "element((x, -1L), 0L)")(buf));
+#endif
+}
+
 // an array of no size is a unit, and has no address to index from or copy to.
 // Code for arrays of any length is compiled for this one too, and the LLVM code
 // made for it was invalid (LLVM crashed on some of it).

@@ -269,8 +269,12 @@ has measured the cost and knows its indexes are in range; an index outside
 the array is then undefined behaviour. The check covers `[a]` and the
 fixed-length array `[:a|n:]`, whose `saelem(xs, i)` and `saelem(xs, i) <- v`
 compare `i` with the length in the type of `xs`. `saacopy(dst, src, n)` compares `n` with the
-length of each array. An index into a `<std.string>`, a C string or a pointer
-is not checked.
+length of each array. `element(x, i)` compares `i` with the length of a
+`<std.string>`, with where a C string ends (which takes time in `i`), and
+with the length a pointer was paired with, whatever the compiler was told:
+those are functions that are called and not code compiled where the index
+is. The length a pointer is paired with is taken on trust, and a pointer by
+itself is read without a check.
 
 An array written with only constants in it, as `[1, 2, 3]` and `"foobar"`
 are (and `["ab", "cd"]` and `[(1, 2), (3, 4)]`, whose members are), is made once, when the code is compiled, and each evaluation of the

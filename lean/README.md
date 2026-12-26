@@ -89,7 +89,8 @@ prove it. It is about `a[i]` and `a[i] <- v` for an array of type `[a]`, and
 `saelem(a, i)` and `saelem(a, i) <- v` for a fixed-length array, whose index
 the compiler compares with the length in the array's type.
 `<std.string>`, C strings and pointers are read through other functions,
-which the model does not have and which are not checked.
+which the model does not have. Those compare an index with the string's
+length, or with the length a pointer was paired with (`test/Arrays.C`).
 
 About type classes (`HobbesCore/Classes.lean`):
 
