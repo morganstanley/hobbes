@@ -748,6 +748,40 @@ TEST(Arrays, CopyingLoopsWriteEveryElement) {
   EXPECT_TRUE(c().compileFn<bool()>("unzip([(1L, 'a'), (2L, 'b')]) == ([1L, 2L], \"ab\")")());
 }
 
+// range writes every element of its array: the loop stops at the array's
+// length (lean/HobbesCore/FillLoops.lean); the first expression is the one
+// the proof's term is pinned to
+TEST(Arrays, RangeWritesEveryElement) {
+  EXPECT_EQ(c().compileFn<long()>("size(range(1L, 3L))")(), 3L);
+  EXPECT_TRUE(c().compileFn<bool()>("range(1L, 3L) == [1L, 2L, 3L]")());
+  EXPECT_TRUE(c().compileFn<bool()>("range(-1, 1) == [-1, 0, 1]")());
+  EXPECT_TRUE(c().compileFn<bool()>("range(5L, 5L) == [5L]")());
+  EXPECT_EQ(c().compileFn<long()>("size(range(3L, 1L))")(), 0L);
+
+  // hi - lo wraps to 2 here, and there is nothing from lo up to hi
+  EXPECT_EQ(c().compileFn<long()>("size(range(9223372036854775807L, -9223372036854775807L))")(), 0L);
+  EXPECT_EQ(c().compileFn<long()>("size(range(2147483647, -2147483647))")(), 0L);
+
+  // lo + 1 wraps after the last element, which is not written anywhere
+  EXPECT_TRUE(c().compileFn<bool()>(
+    "range(9223372036854775806L, 9223372036854775807L) == [9223372036854775806L, 9223372036854775807L]")());
+}
+
+// select writes every element of its array or stops with an error at an index
+// that xs does not have (lean/HobbesCore/FillStops.lean); the first
+// expression is the one the proof's term is pinned to
+TEST(Arrays, SelectWritesEveryElementOrStops) {
+  EXPECT_EQ(c().compileFn<long()>("size(select([10L, 20L, 30L], [2L, 0L]))")(), 2L);
+  EXPECT_TRUE(c().compileFn<bool()>("select([10L, 20L, 30L], [2L, 0L, 2L]) == [30L, 10L, 30L]")());
+  EXPECT_EQ(c().compileFn<long()>("size(select([10L, 20L, 30L], []))")(), 0L);
+  EXPECT_TRUE(c().compileFn<bool()>("select([(1L, 'a'), (2L, 'b')], [1L]) == [(2L, 'b')]")());
+#if !defined(__APPLE__)
+  // (on macOS an exception thrown under compiled code ends the process)
+  EXPECT_EXCEPTION(c().compileFn<long()>("size(select([10L, 20L, 30L], [0L, 3L]))")());
+  EXPECT_EXCEPTION(c().compileFn<long()>("size(select([10L, 20L, 30L], [-1L]))")());
+#endif
+}
+
 // an array of records holds the records themselves, so these loops copy each
 // one into its cell; the proofs are of any element that has a type
 // (lean/HobbesCore/Copy.lean)
