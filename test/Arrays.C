@@ -748,6 +748,21 @@ TEST(Arrays, CopyingLoopsWriteEveryElement) {
   EXPECT_TRUE(c().compileFn<bool()>("unzip([(1L, 'a'), (2L, 'b')]) == ([1L, 2L], \"ab\")")());
 }
 
+// select writes every element of its array or stops with an error at an index
+// that xs does not have (lean/HobbesCore/FillStops.lean); the first
+// expression is the one the proof's term is pinned to
+TEST(Arrays, SelectWritesEveryElementOrStops) {
+  EXPECT_EQ(c().compileFn<long()>("size(select([10L, 20L, 30L], [2L, 0L]))")(), 2L);
+  EXPECT_TRUE(c().compileFn<bool()>("select([10L, 20L, 30L], [2L, 0L, 2L]) == [30L, 10L, 30L]")());
+  EXPECT_EQ(c().compileFn<long()>("size(select([10L, 20L, 30L], []))")(), 0L);
+  EXPECT_TRUE(c().compileFn<bool()>("select([(1L, 'a'), (2L, 'b')], [1L]) == [(2L, 'b')]")());
+#if !defined(__APPLE__)
+  // (on macOS an exception thrown under compiled code ends the process)
+  EXPECT_EXCEPTION(c().compileFn<long()>("size(select([10L, 20L, 30L], [0L, 3L]))")());
+  EXPECT_EXCEPTION(c().compileFn<long()>("size(select([10L, 20L, 30L], [-1L]))")());
+#endif
+}
+
 // an array of records holds the records themselves, so these loops copy each
 // one into its cell; the proofs are of any element that has a type
 // (lean/HobbesCore/Copy.lean)

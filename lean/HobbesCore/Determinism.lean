@@ -638,4 +638,60 @@ theorem Steps.never_fails {μ μv μ' : Store} {e v e' : Term} (hv : Value v) (h
   | refl => exact hv.no_fault hf
   | step hs _ => exact hf.no_step hs
 
+theorem Fault.of_value {q : FaultKind} {μ : Store} {v : Term} (hv : Value v)
+    (hf : Fault q μ v) : False := hv.no_fault hf
+
+theorem Fault.index_or_cell {μ : Store} {l : Nat} {cs cs' : Cells} {n : Int64}
+    (hn : n.toInt < 0 ∨ cs.length ≤ n.toInt.toNat) (hc : nth? cs' n.toInt.toNat = some none)
+    (h0 : 0 ≤ n.toInt) (hl : nth? μ l = some (.array cs))
+    (hl' : nth? μ l = some (.array cs')) : False := by
+  rw [hl] at hl'; cases hl'
+  cases hn with
+  | inl h => omega
+  | inr h => exact nth?_ge hc h
+
+theorem Fault.findex_or_cell {μ : Store} {l : Nat} {cs cs' : Cells} {n : Int64}
+    (hn : n.toInt < 0 ∨ cs.length ≤ n.toInt.toNat) (hc : nth? cs' n.toInt.toNat = some none)
+    (h0 : 0 ≤ n.toInt) (hl : nth? μ l = some (.farray cs))
+    (hl' : nth? μ l = some (.farray cs')) : False := by
+  rw [hl] at hl'; cases hl'
+  cases hn with
+  | inl h => omega
+  | inr h => exact nth?_ge hc h
+
+/-- A term that is about to fail is about to fail in one way. -/
+theorem Fault.kind_unique {q : FaultKind} {μ : Store} {e : Term} (h1 : Fault q μ e) :
+    ∀ {q' : FaultKind}, Fault q' μ e → q = q' := by
+  induction h1 <;> intro _ h2 <;> cases h2 <;>
+    first
+    | rfl
+    | (apply_assumption; assumption)
+    | exact (Fault.index_or_cell ‹_ ∨ _› ‹nth? _ _ = some none› ‹(0 : Int) ≤ _› ‹_› ‹_›).elim
+    | exact (Fault.findex_or_cell ‹_ ∨ _› ‹nth? _ _ = some none› ‹(0 : Int) ≤ _› ‹_› ‹_›).elim
+    | value_fails
+    | (exfalso; solve_by_elim [Fault.of_value, Value.lit, Value.loc])
+
+/-- Every run of a term that has a run to where it takes no step is the start of that run. -/
+theorem Steps.toward_stuck {μ μf : Store} {e ef : Term}
+    (hstuck : ∀ μ'' e'', ¬ Step μf ef μ'' e'') (h : Steps μ e μf ef) :
+    ∀ {μ' : Store} {e' : Term}, Steps μ e μ' e' → Steps μ' e' μf ef := by
+  induction h with
+  | refl => intro _ _ h'; cases h' with
+    | refl => exact .refl
+    | step hs _ => exact (hstuck _ _ hs).elim
+  | step hs _ ih => intro _ _ h'; cases h' with
+    | refl => exact .step hs ‹_›
+    | step hs' rest => obtain ⟨rfl, rfl⟩ := hs.det hs'; exact ih hstuck rest
+
+/--
+A term that has a run to where it is about to fail in one way is never about
+to fail in another, wherever a run of it has got to.
+-/
+theorem Steps.fails_only {μ μf μ' : Store} {e ef e' : Term} {q q' : FaultKind}
+    (h : Steps μ e μf ef) (hf : Fault q μf ef) (h' : Steps μ e μ' e') (hf' : Fault q' μ' e') :
+    q' = q := by
+  cases h.toward_stuck (fun _ _ => hf.no_step) h' with
+  | refl => exact hf'.kind_unique hf
+  | step hs _ => exact (hf'.no_step hs).elim
+
 end HobbesCore

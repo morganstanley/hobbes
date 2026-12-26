@@ -408,6 +408,10 @@ def pinned : List (String × (Term → Bool)) :=
    ("size(reverse([1L, 2L, 3L]))", fun t =>
       match t with
       | .alen (.app f _) => sameTerm f reverseFn
+      | _ => false),
+   ("size(select([10L, 20L, 30L], [2L, 0L]))", fun t =>
+      match t with
+      | .alen (.app f _) => sameTerm f selectFn
       | _ => false)]
 
 /-- Whether each pinned expression is among the lines, as the term it is pinned to. -/
