@@ -723,6 +723,8 @@ reference to the element, whose members are what has not been written.
 
 ## What is left out
 
+(What is to be proved next, and in what order, is in [ROADMAP.md](ROADMAP.md).)
+
 - **Assignment to anything but an array element or a record member.**
 - **`newPrim`**, which makes a value with nothing written to it. The
   differential test writes `newPrimZ` at a record type as the record of
