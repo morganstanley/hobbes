@@ -381,6 +381,7 @@ partial def sameTerm : Term → Term → Bool
   | .app f a, .app f' a' => sameTerm f f' && sameTerm a a'
   | .let_ e b, .let_ e' b' => sameTerm e e' && sameTerm b b'
   | .recNil, .recNil => true
+  | .arrNil, .arrNil => true
   | .argCons l e r, .argCons l' e' r' => l == l' && sameTerm e e' && sameTerm r r'
   | .proj e l, .proj e' l' => l == l' && sameTerm e e'
   | .aidx k a i, .aidx k' a' i' => k == k' && sameTerm a a' && sameTerm i i'
@@ -412,6 +413,10 @@ def pinned : List (String × (Term → Bool)) :=
    ("size(select([10L, 20L, 30L], [2L, 0L]))", fun t =>
       match t with
       | .alen (.app f _) => sameTerm f selectFn
+      | _ => false),
+   ("size(range(1L, 3L))", fun t =>
+      match t with
+      | .alen (.app f _) => sameTerm f rangeFn
       | _ => false)]
 
 /-- Whether each pinned expression is among the lines, as the term it is pinned to. -/

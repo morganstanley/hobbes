@@ -108,11 +108,12 @@ of the boot scripts that fill a new array:
 | `unzip_fills`, `unzip_never_fails` | The same of `unzip(ps)`: it runs to a pair of new arrays as long as `ps`, with every cell of both written. |
 | `selectRange_fills`, `selectRange_never_fails` | The same of `selectRange(xs, i, e)`, for any `i` and `e`. |
 | `reverse_fills`, `reverse_never_fails` | The same of `reverse(xs)`. |
+| `range_fills`, `range_never_fails` | The same of `range(lo, hi)` at `long`, for any `lo` and `hi`. |
 | `Fault.kind_unique`, `Steps.fails_only` | A term that is about to fail is about to fail in one way; and one that has a run to where it is about to fail in one way is never about to fail in another. |
 | `select_fills_or_stops` | `select(xs, idxs)` runs to a new array with every cell written, or to where it stops with an error: at an element of `idxs` that is not an index of `xs`. |
 | `select_stops_only_with_an_error` | So the only way a run of `select` is ever about to fail is with an error that Hobbes reports: never by reading a cell that has not been written. |
 
-These five are the boot scripts' functions that this is proved of
+These six are the boot scripts' functions that this is proved of
 (`select` in `HobbesCore/FillStops.lean`), and so the ones that allocate with `newArray` again, which does not fill the memory
 with zeros ([ALLOCATIONS.md](ALLOCATIONS.md) has the rest). Each theorem is
 of a call that has a type, in a store that is what a typing says, and of any
@@ -121,7 +122,8 @@ copying it, and `copy_blank` (`HobbesCore/Copy.lean`) says that a value of a
 type can always be copied to a cell that nothing has been written to. So a
 run carries its typing with it (`Reaches`), which type preservation keeps.
 `reverse` is proved for an array `[a]`, not for the other types that are an
-`Array`. None of the five calls a function it was handed; `map` and the like
+`Array`, and `range` for `long`, not for the other types of number: its loop
+stops at the array's length, whatever the type's arithmetic does. None of the six calls a function it was handed; `map` and the like
 do, and are not proved.
 
 The terms the theorems are about are the ones the compiler's exporter writes

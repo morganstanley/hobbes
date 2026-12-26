@@ -20,6 +20,7 @@ what is proved is in the next section.
 | `unzip` (`farray.hob`) | `unzip_fills`, `unzip_never_fails` | Nothing. |
 | `selectRange` (`farrfilt.hob`) | `selectRange_fills`, `selectRange_never_fails` | Nothing. The bounds can be any two numbers. |
 | `reverse` (`amapping.hob`) | `reverse_fills`, `reverse_never_fails` | An `Array` that is not `[a]`: the loop reads through the class's `element`, and the proof is of the one for `[a]`. |
+| `range` (`farray.hob`) | `range_fills`, `range_never_fails` | A type of number that is not `long`: the proof is of the term for `long`. The loop stops at the array's length and not at `hi`, so it does not depend on what `lo + 1` or `hi - lo` come to. |
 | `select` (`farrfilt.hob`) | `select_fills_or_stops`, `select_stops_only_with_an_error` | Nothing. It stops with an error at an index that `xs` does not have, and the theorems say that this is the only way it stops. |
 
 Each is of a call that has a type, in a store that is what a typing says. An
@@ -50,7 +51,7 @@ cannot reach the new array, and that is not proved yet.
 |---|---|---|---|
 | `amap`, `mapiC`, `mapIdxStep` (`farray.hob`) | `map`, `mapC`, `mapIdx` | Filled | The loop stops at `length(xs)`, read again each step; the array was sized by it once. |
 | `scanlStep` (`farray.hob`) | `scanl` | Filled | Writes before it tests, `length(xs) + 1` times. |
-| `rangeInto` (`farray.hob`) | `range` | Filled | The loop is bounded by a value, not the index. Where `lo + 1` wraps it goes on to an index the array does not have and stops with an error, so the proof is of the kind `select` has, for each type of number. |
+| `rangeInto` (`farray.hob`) | `range` | Filled | Proved (above). |
 | `arepeat` (`farray.hob`) | `repeat` | Filled | Proved (above). |
 | `amapRange` (`farray.hob`) | `mapRange` | Filled | The bounds are clamped to the source. |
 | `concatInto`, `copyRange` (`farray.hob`) | `concat`; `alflatten` (`list.hob`) | Filled | The inner lengths are read twice, to size and to copy. The exporter skips `concat` ("the global length"), so there is no term to prove it of yet. |
