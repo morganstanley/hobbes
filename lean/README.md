@@ -115,11 +115,15 @@ use it for the loops of the boot scripts that fill a new array:
 | `Steps.framed` | A run of a term that names none of a set of marked addresses, in a store where nothing outside the set names one, leaves every marked object as it was. |
 | `map_stops` | Every run of `map(f, xs)` that has stopped is at a new array with every cell written, or is about to fail in a call of `f` that cannot reach that array. |
 | `map_fails_only_in_the_function` | So `map` never fails itself: a failure a run of it comes to is one of a call of `f`. |
-| `fmap_stops`, `fmap_fails_only_in_the_function` | The same of `fmap(f, xs)` for `xs` an array. |
+| `foreign_call` | A run that is at a call of code handed to it, where the call names no marked address, either stops in the call, about to fail, or goes on from the value the call came back with, in a store where every marked object is as it was. |
+| `fmapG_stops` | Every run of `fmap(f, xs)`, for `xs` an array, that has stopped is at a new array with every cell written, or is about to fail in `apply`, `element` or `f`, which cannot reach that array. For any instance of `apply` and `element`: `f` can be a plain function or a closure. |
+| `mapCFn_stops`, `mapIdxFn_stops`, `scanlFn_stops` | The same of `mapC(f, xs)`, `mapIdx(f, xs)` and `scanl(f, s, xs)`. |
+| `zipWithG_stops` | The same of `zipWith(f, xs, ys)`, for arrays `xs` and `ys` and any `element`: its loop is `eachRangeC` run on a closure that `zipWith` makes, which holds the new array. |
 
-These eight are the boot scripts' functions that this is proved of
-(`select` in `HobbesCore/FillStops.lean`, `map` and `fmap` in
-`HobbesCore/FillCalls.lean`), and so the ones that allocate with `newArray`
+These twelve are the boot scripts' functions that this is proved of
+(`select` in `HobbesCore/FillStops.lean`, `map` in
+`HobbesCore/FillCalls.lean`, `fmap`, `mapC`, `mapIdx` and `scanl` in
+`HobbesCore/FillForeign.lean`, `zipWith` in `HobbesCore/FillZip.lean`), and so the ones that allocate with `newArray`
 again, which does not fill the memory
 with zeros ([ALLOCATIONS.md](ALLOCATIONS.md) has the rest). Each theorem is
 of a call that has a type, in a store that is what a typing says, and of any
@@ -131,15 +135,22 @@ run carries its typing with it (`Reaches`), which type preservation keeps.
 `Array`, and `range` for `long`, not for the other types of number: its loop
 stops at the array's length, whatever the type's arithmetic does.
 
-`map` and `fmap` call a function they were handed, and the function can do
-anything: run for ever, stop with an error, write to whatever it can reach.
-So their theorems do not say that a run ends. They say that the function
-cannot reach the new array, because nothing it is given names it
-(`HobbesCore/Frame.lean`): the array and the loop's own argument records are
-marked, a store that has a typing names no address past its end, and so each
-step's new objects can be marked as they are made. The function may write to
-the array it is mapped over; an array keeps its length and the cells that
-have been written, which is all the loop needs of it.
+`map`, `fmap`, `mapC`, `mapIdx`, `scanl` and `zipWith` call a function they were handed,
+and the function can do anything: run for ever, stop with an error, write to
+whatever it can reach. So their theorems do not say that a run ends. They say
+that the function cannot reach the new array, because nothing it is given
+names it (`HobbesCore/Frame.lean`): the array and the loop's own argument
+records are marked, a store that has a typing names no address past its end,
+and so each step's new objects can be marked as they are made. The function
+may write to the array it is mapped over; an array keeps its length and the
+cells that have been written, which is all a loop needs of it.
+
+`HobbesCore/Foreign.lean` has what those proofs share. The same holds of a
+class's method that a loop calls at whatever instance it is used with, so
+`fmap` is proved once for every `apply` and `element`: the proof takes each
+as any code (`Code`), and a failure in one is not the loop's
+(`ForeignFault`). What is around a call in a term is an `EvalCtx`, and
+`foreign_call` is the one step every such proof takes at a call.
 
 The terms the theorems are about are the ones the compiler's exporter writes
 for the functions, and the differential test fails if one stops being

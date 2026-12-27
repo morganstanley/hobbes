@@ -390,6 +390,8 @@ partial def sameTerm : Term → Term → Bool
   | .aset k a i v, .aset k' a' i' v' => k == k' && sameTerm a a' && sameTerm i i' && sameTerm v v'
   | .op1 o a, .op1 o' a' => o == o' && sameTerm a a'
   | .recCons l e r, .recCons l' e' r' => l == l' && sameTerm e e' && sameTerm r r'
+  | .unpack e b, .unpack e' b' => sameTerm e e' && sameTerm b b'
+  | .pack e, .pack e' => sameTerm e e'
   -- (the terms that are pinned are made of the above)
   | _, _ => false
 
@@ -424,8 +426,45 @@ def pinned : List (String × (Term → Bool)) :=
       | _ => false),
    ("size(fmap(lneg, [1L, 2L, 3L]))", fun t =>
       match t with
-      | .alen (.app f _) => sameTerm f fmapFn
+      | .alen (.app f _) => sameTerm f (fmapG applyFn elementFn)
+      | _ => false),
+   -- the same loop with `apply` at a closure
+   ("size((\\(.arg0).(let .t.rv0 = .arg0 in fmap(\\(.arg0).(let .t.rv0 = .arg0 in +(.t.rv0, .t.rv0)), [1L, 2L, 3L])))(2L))",
+    fun t =>
+      match t with
+      | .alen (.app (.lam (.let_ _ (.app f _))) _) => sameTerm f (fmapG applyCFn elementFn)
+      | _ => false),
+   ("size(mapC(toClosure(\\(.arg0).(let .t.rv0 = .arg0 in +(.t.rv0, 1L))), [1L, 2L, 3L]))", fun t =>
+      match t with
+      | .alen (.app f _) => sameTerm f mapCFn
+      | _ => false),
+   ("size(mapIdx(\\(.arg0, .arg1).(let .t.rv0 = .arg0 in let .t.rv1 = .arg1 in +((.t.rv0)[arrayIndexFrom(.t.rv1)], .t.rv1)), [1L, 2L, 3L]))",
+    fun t =>
+      match t with
+      | .alen (.app f _) => sameTerm f mapIdxFn
+      | _ => false),
+   ("size(scanl(\\(.arg0, .arg1).(let .t.rv0 = .arg0 in let .t.rv1 = .arg1 in +(.t.rv0, .t.rv1)), 0L, [1L, 2L, 3L]))",
+    fun t =>
+      match t with
+      | .alen (.app f _) => sameTerm f scanlFn
+      | _ => false),
+   ("size(zipWith(\\(.arg0, .arg1).(let .t.rv0 = .arg0 in let .t.rv1 = .arg1 in +(.t.rv0, .t.rv1)), [1L, 2L], [3L, 4L, 5L]))",
+    fun t =>
+      match t with
+      | .alen (.app f _) => sameTerm f (zipWithG elementFn elementFn)
       | _ => false)]
+
+/--
+An exported expression with the numbers taken out of the names the compiler
+makes up for a lambda's arguments (`.t115359.rv0`), which change whenever a
+test is added before it.
+-/
+partial def stableName (s : String) : String :=
+  let rec go : List Char → List Char
+    | '.' :: 't' :: rest => '.' :: 't' :: go (rest.dropWhile Char.isDigit)
+    | c :: rest => c :: go rest
+    | [] => []
+  String.mk (go s.toList)
 
 /-- Whether each pinned expression is among the lines, as the term it is pinned to. -/
 def checkPinned (lines : Array String) : IO Bool := do
@@ -439,7 +478,7 @@ def checkPinned (lines : Array String) : IO Bool := do
         | .list [.atom "case", .str src', term, _, _] => some (src', term)
         | .list [.atom "open", .str src', _, term, _] => some (src', term)
         | _ => none) | continue
-      if src' != src then continue
+      if stableName src' != stableName src then continue
       found := true
       match toTerm term with
       | .ok a =>

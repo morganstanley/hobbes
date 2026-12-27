@@ -13,6 +13,9 @@ import HobbesCore.Run
 import HobbesCore.FillLoops
 import HobbesCore.Frame
 import HobbesCore.FillCalls
+import HobbesCore.Foreign
+import HobbesCore.FillForeign
+import HobbesCore.FillZip
 import HobbesCore.FillStops
 import HobbesCore.Check
 import HobbesCore.Eval

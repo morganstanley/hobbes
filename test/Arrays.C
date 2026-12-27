@@ -800,6 +800,25 @@ TEST(Arrays, MappingLoopsWriteEveryElement) {
   EXPECT_TRUE(c().compileFn<bool()>("fmap(\\x.x+1L, [1L, 2L, 3L]) == [2L, 3L, 4L]")());
 }
 
+// each of these calls code it was handed (a function, a closure, a class's
+// `apply` and `element`) and is proved to write every element whatever that
+// code does (lean/HobbesCore/FillForeign.lean, FillZip.lean); `zip` is not
+// one of them, and still zeroes its array
+TEST(Arrays, MoreMappingLoopsWriteEveryElement) {
+  EXPECT_EQ(c().compileFn<long()>("size(mapIdx(\\xs i.xs[i]+i, [1L, 2L, 3L]))")(), 3L);
+  EXPECT_TRUE(c().compileFn<bool()>("mapIdx(\\xs i.xs[i]+i, [1L, 2L, 3L]) == [1L, 3L, 5L]")());
+  EXPECT_EQ(c().compileFn<long()>("size(scanl(\\s x.s+x, 0L, [1L, 2L, 3L]))")(), 4L);
+  EXPECT_TRUE(c().compileFn<bool()>("scanl(\\s x.s+x, 0L, [1L, 2L, 3L]) == [0L, 1L, 3L, 6L]")());
+  EXPECT_TRUE(c().compileFn<bool()>("scanl(\\s x.s+x, 7L, []::[long]) == [7L]")());
+  EXPECT_EQ(c().compileFn<long()>("size(mapC(toClosure(\\x.x+1L), [1L, 2L, 3L]))")(), 3L);
+  EXPECT_TRUE(c().compileFn<bool()>("(\\y.mapC(\\x.x+y, [1L, 2L, 3L]))(2L) == [3L, 4L, 5L]")());
+  EXPECT_EQ(c().compileFn<long()>("size((\\y.fmap(\\x.x+y, [1L, 2L, 3L]))(2L))")(), 3L);
+  EXPECT_TRUE(c().compileFn<bool()>("(\\y.fmap(\\x.x+y, [1L, 2L, 3L]))(2L) == [3L, 4L, 5L]")());
+  EXPECT_EQ(c().compileFn<long()>("size(zipWith(\\x y.x+y, [1L, 2L], [3L, 4L, 5L]))")(), 2L);
+  EXPECT_TRUE(c().compileFn<bool()>("zipWith(\\x y.x+y, [1L, 2L], [3L, 4L, 5L]) == [4L, 6L]")());
+  EXPECT_TRUE(c().compileFn<bool()>("zip([1L, 2L], \"abc\") == [(1L, 'a'), (2L, 'b')]")());
+}
+
 // an array of records holds the records themselves, so these loops copy each
 // one into its cell; the proofs are of any element that has a type
 // (lean/HobbesCore/Copy.lean)

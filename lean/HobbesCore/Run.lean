@@ -23,7 +23,8 @@ theorem Steps.let_ {μ μ' : Store} {e e' b : Term} (h : Steps μ e μ' e') :
 
 syntax "val" : tactic
 macro_rules | `(tactic| val) => `(tactic| first
-  | exact Value.lit | exact Value.loc | exact Value.fixfn | exact Value.lam | assumption)
+  | exact Value.lit | exact Value.loc | exact Value.fixfn | exact Value.lam | assumption
+  | (apply Value.pack; val))
 
 /-- What is at an address of the store, through the writes and additions made to it. -/
 syntax "sto" : tactic
@@ -45,6 +46,8 @@ macro_rules | `(tactic| shr) => `(tactic| first
   | assumption
   | exact Shared.lit
   | exact Shared.fixfn
+  | exact Shared.lam
+  | exact Shared.pack
   | (apply Shared.arr; sto)
   | (apply Shared.setCell; shr; sto)
   | (apply Shared.append; shr))
@@ -52,7 +55,8 @@ macro_rules | `(tactic| shr) => `(tactic| first
 syntax "cpy" : tactic
 macro_rules | `(tactic| cpy) => `(tactic| first
   | exact CopyAll.nil
-  | (apply CopyAll.shared; shr; cpy))
+  | (apply CopyAll.shared; shr; cpy)
+  | (apply CopyAll.recNew; sto; cpy; cpy))
 
 /-- One step that is not a call of a function. -/
 syntax "step1" : tactic
@@ -78,7 +82,8 @@ macro_rules | `(tactic| step1) => `(tactic| first
   | (apply Step.recConsL; step1) | (apply Step.recConsR; val; step1)
   | (apply Step.asetA; step1) | (apply Step.asetI; val; step1)
   | (apply Step.asetV; val; val; step1)
-  | (apply Step.aidxL; step1) | (apply Step.aidxR; val; step1))
+  | (apply Step.aidxL; step1) | (apply Step.aidxR; val; step1)
+  | (apply Step.unpack; step1) | (apply Step.pack; step1))
 
 /-- The step that calls a function, wherever in the term it is the next one. -/
 syntax "stepb" : tactic
@@ -92,12 +97,15 @@ macro_rules | `(tactic| stepb) => `(tactic| first
   | (apply Step.recConsL; stepb) | (apply Step.recConsR; val; stepb)
   | (apply Step.asetA; stepb) | (apply Step.asetI; val; stepb)
   | (apply Step.asetV; val; val; stepb)
-  | (apply Step.aidxL; stepb) | (apply Step.aidxR; val; stepb))
+  | (apply Step.aidxL; stepb) | (apply Step.aidxR; val; stepb)
+  | (apply Step.unpack; stepb) | (apply Step.pack; stepb))
 
 /-- The step that puts the value of a `let` in its body. -/
 syntax "stepl" : tactic
 macro_rules | `(tactic| stepl) => `(tactic| first
   | (apply Step.letV; val)
+  | (apply Step.unpackPack; val)
+  | (apply Step.beta; val)
   | (apply Step.ite; stepl) | (apply Step.let_; stepl) | (apply Step.proj; stepl)
   | (apply Step.alen; stepl) | (apply Step.anew; stepl) | (apply Step.op1; stepl)
   | (apply Step.op2L; stepl) | (apply Step.op2R; val; stepl)
@@ -106,7 +114,8 @@ macro_rules | `(tactic| stepl) => `(tactic| first
   | (apply Step.recConsL; stepl) | (apply Step.recConsR; val; stepl)
   | (apply Step.asetA; stepl) | (apply Step.asetI; val; stepl)
   | (apply Step.asetV; val; val; stepl)
-  | (apply Step.aidxL; stepl) | (apply Step.aidxR; val; stepl))
+  | (apply Step.aidxL; stepl) | (apply Step.aidxR; val; stepl)
+  | (apply Step.unpack; stepl) | (apply Step.pack; stepl))
 
 /-- Every step up to the next call of a function. -/
 macro "stps" : tactic => `(tactic| repeat (first

@@ -101,7 +101,7 @@ mapiC f i ys xs =
 {-# UNSAFE  mapiC #-}
 
 mapC :: (exists E.(((E,a)->b)*E), [a]) -> [b]
-mapC f xs = mapiC(f, 0L, newArrayZ(length(xs)), xs)
+mapC f xs = mapiC(f, 0L, newArray(length(xs)), xs)
 {-# SAFE mapC #-}
 
 mapIdxStep :: (([a],long)->b, [a], long, [b]) -> [b]
@@ -116,7 +116,7 @@ mapIdxStep f xs i ys =
 {-# UNSAFE mapIdxStep  #-}
 
 mapIdx :: (([a],long)->b, [a]) -> [b]
-mapIdx f xs = mapIdxStep(f, xs, 0L, newArrayZ(length(xs)))
+mapIdx f xs = mapIdxStep(f, xs, 0L, newArray(length(xs)))
 {-# SAFE mapIdx #-}
 
 eachStep :: (Function f c a r, Array as a) => (f, as, long, long) -> ()
@@ -195,7 +195,7 @@ scanlStep f s xs i rs =
 
 // [doc] left-associative fold with history
 scanl :: ((b,a)->b,b,[a]) -> [b]
-scanl f s xs = scanlStep(f, s, xs, 0L, newArrayZ(length(xs)+1L))
+scanl f s xs = scanlStep(f, s, xs, 0L, newArray(length(xs)+1L))
 {-# SAFE scanl #-}
 
 // folds over tuples, with closures ...
@@ -457,7 +457,7 @@ zip xs ys = do {
 zipWith :: (Array xs x, Array ys y) => ((x, y) -> z, xs, ys) -> [z]
 zipWith f xs ys = do {
   n = min(size(xs), size(ys));
-  r = newArrayZ(n);
+  r = newArray(n);
   eachRangeC(\i.r[i] <- f(element(xs, i), element(ys, i)), 0L, n);
   return r
 }
