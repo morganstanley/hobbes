@@ -494,6 +494,8 @@ And change the initialization code in `loadRecords` to refer to these fields by 
 // [...]
 ```
 
+The record made for such a struct has each field where the C++ compiler put it. If hobbes would lay the struct out another way (a field at another offset, or the whole at another size, which can happen for a struct that holds a variant with an `int128` in it), binding the struct raises an error that names it.
+
 Then we can access those fields by name from hobbes and e.g. tables of such records will be printed with a header showing these field names:
 
 ```

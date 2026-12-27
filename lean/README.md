@@ -211,6 +211,8 @@ rules accept, and the evaluator may stop where the calculus could go on.
 | `HobbesCore/TypeCodec.lean` | The bytes a type is written as, and the reading of them; apart from the calculus (see [Type descriptions](#type-descriptions)) |
 | `HobbesCore/ReflectCodec.lean` | The reader of those bytes that `reflect.H` has, and that the two readers agree (see [Type descriptions](#type-descriptions)) |
 | `HobbesCore/FRegion.lean` | The reading of a storage file's page table and bindings; apart from the calculus (see [Storage files](#storage-files)) |
+| `HobbesCore/NetFrame.lean` | The finding of a request in what a network client sent; apart from the calculus (see [Requests to a network server](#requests-to-a-network-server)) |
+| `HobbesCore/Layout.lean` | The size and alignment of a type and the offsets of a record's members; apart from the calculus (see [Where a value's parts are](#where-a-values-parts-are)) |
 | `docgen/Rules.lean`, `gen-doc.sh` | Generate `doc/en/language/typerules.rst` from the rules |
 | `DiffTest.lean`, `difftest/`, `difftest.sh` | Check the compiler against the model |
 
@@ -882,10 +884,30 @@ The two places the C++ indexes the page table, `f->pages[tpage]` and
 `f->pages[p]`, are `pages[tpage]'h` and `pages[p]'h` in the model, which
 cannot be written without the proof `h` that the table has that page.
 
-What a binding's type describes, and whether its value is where the binding
-says, is not in this file: the first is `decode`, above, and the second is
-checked where a value is mapped (`ensureDataInFile`), which the model does
-not have yet. Nor does it have the writing of a file.
+What a binding's type describes is not in this file: that is `decode`,
+above. Nor is the writing of a file.
+
+A binding says where its value is, and a value says where the values it
+refers to are and how many there are: each an offset or a count read from
+the file, which goes through one of three checks before it is used.
+
+| Lean | C++ |
+|---|---|
+| `dataInFile` | `ensureDataInFile` |
+| `countInFile` | `ensureCountInFile` |
+| `linksEndInFile` | `ensureLinksEndInFile` |
+
+| Theorem | Statement |
+|---|---|
+| `dataInFile_iff` | Bytes at an offset pass exactly when they are all inside the file. |
+| `dataInFile_maps` | For bytes that pass, the sum `mapFileData` goes on to compute does not wrap, and the pages it maps are in order and no later than the file's last. |
+| `countInFile_data` | A count of values that passes has every value inside the file, and its product with the size of a value does not wrap: a count near 2^64, whose product would wrap to something small, does not pass. |
+| `countInFile_empty` | A count of values of no size, in a file open to be read, is no more than the file has bytes. |
+| `linksEndInFile_of_nodes` | A walk along a chain of nodes that are inside the file and do not overlap is never refused. |
+| `linksEndInFile_bound` | A walk that is not refused has taken no more steps than the file has bytes, and one. |
+
+That each reader of a value makes the check it should before it reads is
+not proved: the model has the checks and not the readers.
 
 The stage `storage files` of `difftest.sh` ties the model to the C++. The
 group `LeanFRegion` (`lean/difftest/fregion.C`) makes four files: three put
@@ -897,6 +919,126 @@ of each: the page size, the page table, the pages the table was read from
 and the bindings, or why it was refused. `difftest --fregion` has the model
 read every file. Of 3,692 files, the model reads 2,671 to the same page
 table and bindings, refuses 1,021 for the same reason, and differs on none.
+The group also gives each of the three checks 6,000 sets of numbers, near
+nothing, near the file's size and near the largest there is, and the model
+passes and refuses the same 18,000.
+
+## Requests to a network server
+
+`HobbesCore/NetFrame.lean` is about the first thing a server does with what
+a client sends (`lib/hobbes/ipc/net.C`). The bytes received go into a
+buffer, and `scanRequestFrame` says whether the buffer starts with a whole
+request and how long it is, or how many more bytes to read, or that it
+starts with no request at all. A request is a command byte, four bytes that
+number an expression, and up to three fields that each start with eight
+bytes of length. `processNetREPLRequest` then takes the request apart with
+a cursor of its own.
+
+| Lean | C++ |
+|---|---|
+| `scan`, with `scanField` | `scanRequestFrame`, with its `fixed` and `sized` |
+| `parse`, with `parseField` | the cursor of `processNetREPLRequest`: `readPrim`, `readStr` and `readBlob`, with `need` |
+| `claimedLengthStep`, `recvSizes` | `claimedLengthStep` and the loop of `recvSized` (`include/hobbes/net.H`) |
+
+| Theorem | Statement |
+|---|---|
+| `scan_complete_le` | A request the scan calls whole ends inside the buffer. |
+| `scan_complete_append` | A whole request is the same request whatever arrives after it: the next request's bytes do not move where this one ends. |
+| `scan_needMore_pos` | The number of bytes the scan asks for is never zero. |
+| `scan_needMore_within` | Reading the bytes the scan asks for never reads past the request: when the request is whole at last, it is at least as long as the buffer was and the bytes asked for. The argument of an invocation, which the compiled code reads from the socket itself, is left there. |
+| `scan_needMore_append` | Fewer bytes than were asked for leave the request short by that many fewer. |
+| `scan_invalid_append` | A buffer that starts with no request never comes to start with one. |
+| `parse_of_scan` | The two readers cannot drift: a request the scan calls whole, of `n` bytes, the cursor reads from those `n` bytes without its check `need` failing, takes a value for every field, and stops at byte `n`. |
+| `claimedLengthStep_pos`, `claimedLengthStep_le` | Reading a string or an array whose length the peer gave first, room is made for at least one value more while any are to come, and never past the length given. |
+| `claimedLengthStep_bytes` | Room is made for at most 64K at a time (or one value, if one is larger): a peer that gives a length and sends nothing has no more than that held for it. |
+| `recvSizes_ends` | The loop that makes the room ends at the length given, in no more turns than there are values. |
+
+A length is eight bytes and the model's numbers have no upper end, where
+the C++ has `size_t`. The scan adds a length to an offset only after it has
+found that many bytes in the buffer, so the sum is no more than the
+buffer's size and does not wrap; the model's check is the same comparison.
+
+What is done with a request (the expression compiled, the types decoded,
+which is `decode` above) is not in this file, nor are the handshake that
+comes before the first request or the records of a protected session.
+
+The stage `network requests` of `difftest.sh` ties the model to the C++.
+The group `LeanNetFrame` (`lean/difftest/netframe.C`) makes requests of
+each command with fields of various lengths, and gives `scanRequestFrame`
+each request, each prefix of it, the request with more after it, and copies
+with a byte changed or a length set to a little more, a little less, or as
+much as eight bytes can say. `difftest --netframe` has the model scan every
+buffer, and has the model's cursor read every request called whole. Of
+25,886 buffers the two agree on all: 4,678 whole requests of the same
+length, 20,323 short by the same number of bytes, and 885 that start with
+no request. It also takes 8,000 steps of `claimedLengthStep`, for values of
+1, 3, 8 and 100,000 bytes, and gets the same number each time.
+
+## Where a value's parts are
+
+`HobbesCore/Layout.lean` is about `sizeOf` and `alignment` in
+`lib/hobbes/lang/type.C`, and the loop in `withResolvedMemoryLayout` that
+gives each member of a record its offset. The compiler reads and writes a
+member of a record at that offset and a variant's value at
+`Variant::payloadOffset`, and a storage file holds values in the same
+layout, so every read and write of a part of a value depends on these
+numbers.
+
+A type here is only what its layout depends on (`LTy`): nothing, a primitive
+type of 1, 2, 4, 8 or 16 bytes, a pointer, a C++ object stored in place, a
+fixed-length array, a record or a variant.
+
+| Lean | C++ |
+|---|---|
+| `alignTo` | `align` |
+| `align` | `alignment` |
+| `size` | `sizeOf`, with `Record::size` and `Variant::size` |
+| `placed` | the loop of `withResolvedMemoryLayout` |
+| `payloadOffset` | `Variant::payloadOffset` |
+
+| Theorem | Statement |
+|---|---|
+| `placed_aligned` | Each member of a record is at an offset its alignment divides. |
+| `placed_disjoint` | No two members of a record overlap: each ends at or before the offset of every member after it. |
+| `record_covers` | Each member of a record ends at or before the record's size. |
+| `member_align_dvd`, `record_align_dvd_size` | A record's alignment is a multiple of each member's, and its size is a multiple of its alignment. |
+| `variant_tag_fits` | A variant's value starts at least four bytes in, after the four bytes of its tag. |
+| `variant_payload_aligned` | The offset of a variant's value is a multiple of the alignment of every constructor's type. |
+| `variant_covers` | Whichever constructor a variant was made with, its value ends at or before the variant's size. |
+| `regular_align_dvd_size` | The size of a `Regular` type is a multiple of its alignment, so each element of an array of them is aligned if the first is. |
+| `aligned_of_dvd` | A value of a `Regular` type at an address its alignment divides has every primitive value and pointer in it, however deep, at an address the size of that value divides. |
+
+`Regular` leaves out two kinds of type. One is a C++ object stored in place
+whose size eight does not divide. The other is a variant with an `int128` in
+a constructor: `alignment` gives a variant four or eight, never sixteen, and
+the value of such a variant is sixteen bytes in, so inside a record the
+`int128` can be at an address sixteen does not divide
+(`variant_int128_not_aligned`). The compiler's code reads and writes it
+there all the same. Giving such a variant an alignment of sixteen would
+change where the members of records already stored in files are, so the
+model records what the compiler does and the compiler is left as it is.
+
+The stage `layouts` of `difftest.sh` ties the model to the C++. The group
+`LeanLayout` (`lean/difftest/layout.C`) makes 4,000 types at random out of
+the primitive types, arrays, fixed-length arrays, records and variants, and
+writes for each its size, its alignment, and the offset of each member of a
+record or of a variant's value, as `sizeOf` and `alignment` have them. It
+also declares twelve structs with `DEFINE_STRUCT`, and writes for each what
+the C++ compiler says: `sizeof`, `alignof`, and `offsetof` each member.
+`difftest --layout` has the model lay out every one from the types of the
+members alone, and it agrees on all 4,012. (A C++ object stored in place is
+not among them.)
+
+A struct that `DEFINE_STRUCT` reflects becomes a record with each member
+where C++ put it, and making that record already fails if a member is
+somewhere the compiler would not have put it. It now also fails if the
+record's size is not the struct's `sizeof`
+(`Structs/AStructOfAnotherSizeThanItsRecordIsRefused`): the two differ for
+a struct that holds a variant with an `int128` and then something smaller,
+which C++ rounds up to a multiple of sixteen bytes, and an array of such
+structs would be stepped through at the wrong stride. So every struct that
+a test binds, or a program, is checked against the C++ compiler's layout
+when it is bound.
 
 ## How the model differs from Hobbes
 

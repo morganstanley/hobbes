@@ -53,7 +53,7 @@ follows the C++ line by line, and theorems about it.
 - [ ] The decoder of a type's description (`decodeFrom` in `lang/type.C`), which
       reads every storage file and every network session: it stays inside
       its buffer, it ends, and `decode (encode t) = t`.
-- [ ] The messages of the network protocol (`ipc/`).
+- [ ] The messages of the network protocol (`ipc/`). (The finding of a request in a buffer is done: `NetFrame.lean`.)
 - [ ] The page table and the bindings of a storage file (`fregion.H`).
 
 ## 3. Layout agrees with C++
@@ -63,9 +63,9 @@ every type the tests size, but they are definitions and not theorems. A
 layout that disagrees with a C++ struct a program binds is memory read as
 the wrong thing, with no error.
 
-- [ ] Size and alignment as total functions of the model, with the theorems
+- [x] Size and alignment as total functions of the model, with the theorems
       above.
-- [ ] The layout the compiler gives a struct that `DEFINE_STRUCT` reflects
+- [x] The layout the compiler gives a struct that `DEFINE_STRUCT` reflects
       is the one the C++ compiler gave it, checked for each struct a test
       binds.
 

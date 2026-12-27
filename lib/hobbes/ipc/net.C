@@ -2267,6 +2267,17 @@ bool setNetREPLDirectInvocations(bool on) {
   return directWithoutStack.exchange(on);
 }
 
+// Likewise, for the comparison with the model in lean/HobbesCore/NetFrame.lean:
+// what scanRequestFrame makes of some bytes (0 for more needed, 1 for a whole
+// request, 2 for bytes that start no request).
+int scanNetREPLRequestFrame(const char* b, size_t n, size_t* frameLen, size_t* want) {
+  switch (scanRequestFrame(b, n, frameLen, want)) {
+  case FrameScan::NeedMore: return 0;
+  case FrameScan::Complete: return 1;
+  default:                  return 2;
+  }
+}
+
 // A ceiling on how long one blocking response write can hold the shared event
 // loop, for the connections that still make them.
 //

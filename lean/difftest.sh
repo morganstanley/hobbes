@@ -148,4 +148,22 @@ echo "== storage files"
 (cd "$out" && HOBBES_LEAN_FREGION="$out/fregion.txt" \
   "$build/hobbes-lean-export" --tests LeanFRegion > "$out/fregion.log" 2>&1) ||
   { tail -5 "$out/fregion.log"; exit 1; }
-lake exe difftest --fregion "$out/fregion.txt" --min-agree 3000
+lake exe difftest --fregion "$out/fregion.txt" --min-agree 21000
+
+echo "== layouts"
+# the size, the alignment and the offsets of the members of types made at
+# random, and of some structs as C++ laid them out, which the model has to
+# lay out the same way
+(cd "$out" && HOBBES_LEAN_LAYOUT="$out/layout.txt" \
+  "$build/hobbes-lean-export" --tests LeanLayout > "$out/layout.log" 2>&1) ||
+  { tail -5 "$out/layout.log"; exit 1; }
+lake exe difftest --layout "$out/layout.txt" --min-agree 4012
+
+echo "== network requests"
+# what scanRequestFrame makes of requests, of parts of them and of requests
+# with a byte or a length changed, and the room recvSized makes for a length
+# it was told; the model has to say the same of each
+(cd "$out" && HOBBES_LEAN_NETFRAME="$out/netframe.txt" \
+  "$build/hobbes-lean-export" --tests LeanNetFrame > "$out/netframe.log" 2>&1) ||
+  { tail -5 "$out/netframe.log"; exit 1; }
+lake exe difftest --netframe "$out/netframe.txt" --min-agree 33000

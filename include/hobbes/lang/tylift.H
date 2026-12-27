@@ -505,7 +505,16 @@ template <typename T>
       Record::Members ms;
       inferFieldTypeF f(&ms, &tenv);
       T::meta(f);
-      return Record::make(ms);
+      MonoTypePtr r = Record::make(ms);
+      // the members are where C++ has them; if the whole is not also the size C++
+      // gave it, an array of these would be stepped through at the wrong stride
+      if (sizeOf(r) != sizeof(T)) {
+        throw std::runtime_error(
+          "The struct '" + T::_hmeta_struct_type_name() + "' is " + str::from(sizeof(T)) +
+          " bytes in C++ but " + str::from(sizeOf(r)) + " bytes as " + show(r)
+        );
+      }
+      return r;
     }
   };
 
