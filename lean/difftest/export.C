@@ -60,7 +60,9 @@
  *     if there is one, at each constructor the case does not name;
  *   - a switch becomes its value bound once and a chain of equality tests;
  *   - newArray(n) and newArrayZ(n) become a new array at its element type
- *     (whose cells are unwritten in the model, for both), and an assignment
+ *     (whose cells are unwritten in the model, for both: the second is
+ *     written 'anewz', so that an expression that reads a zero it did not
+ *     write can be told from one that reads what was never set), and an assignment
  *     to an array element or to a record member a write; any other assignment
  *     is outside the model;
  *   - newPrim() at a fixed-length array type becomes a new array of that
@@ -559,7 +561,7 @@ std::string apply(const App* a, Scope& s) {
         if (at == nullptr) {
           throw Outside("a new array at a type that is not an array type");
         }
-        return "(anew " + modelType(at->type(), s.tenv) + " " + term(args[0], s) + ")";
+        return std::string(name == "newArrayZ" ? "(anewz " : "(anew ") + modelType(at->type(), s.tenv) + " " + term(args[0], s) + ")";
       }
       if ((name == "newPrim" || name == "newPrimZ") && args.size() == 1) {
         // a new value of the type with one value is that value
@@ -717,6 +719,22 @@ std::string term(const ExprPtr& ae, Scope& s) {
     }
     if (v->value().compare(0, 5, ".rfn.") == 0) {
       throw Outside("a function a type class instance stands for");
+    }
+    // an operator passed as a value is the function of its arguments that applies it
+    if (const Func* ft = is<Func>(typeOf(e))) {
+      const MonoTypes& ps = ft->parameters();
+      const std::string& name = v->value();
+      std::string x = "(proj (v 0) \".f0\")";
+      std::string y = "(proj (v 0) \".f1\")";
+      if (name == "length" && ps.size() == 1 && is<Array>(ps[0]) != nullptr) {
+        return "(lam (rec (\".f0\" " + modelType(ps[0], s.tenv) + ")) (alen " + x + "))";
+      }
+      if (ps.size() == 1 && modelOperators1().count(name) != 0) {
+        return "(lam (rec (\".f0\" " + modelType(ps[0], s.tenv) + ")) (op1 " + quote(name) + " " + x + "))";
+      }
+      if (ps.size() == 2 && modelOperators2().count(name) != 0) {
+        return "(lam (rec (\".f0\" " + modelType(ps[0], s.tenv) + ") (\".f1\" " + modelType(ps[1], s.tenv) + ")) (op2 " + quote(name) + " " + x + " " + y + "))";
+      }
     }
     return global(v->value(), typeOf(e), s);
   }
@@ -1553,6 +1571,9 @@ struct Back {
     }
     if (t.isList("anew", 3)) {
       return assume(call("newArray", list(term(t.items[2]))), arrayty(type(t.items[1])), la);
+    }
+    if (t.isList("anewz", 3)) {
+      return assume(call("newArrayZ", list(term(t.items[2]))), arrayty(type(t.items[1])), la);
     }
     if (t.isList("aset", 4) || t.isList("asetU", 4)) {
       ExprPtr cell(new AIndex(term(t.items[1]), term(t.items[2]), la));

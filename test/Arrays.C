@@ -855,6 +855,20 @@ TEST(Arrays, ToArrayWritesEveryElement) {
   EXPECT_TRUE(c().compileFn<bool()>("toArray(cons((1L, 'a'), cons((2L, 'b'), nil()))) == [(1L, 'a'), (2L, 'b')]")());
 }
 
+// the arrays of an array are measured, and then copied one after another to
+// a new array of the sum of their lengths (lean/HobbesCore/FillConcat.lean)
+TEST(Arrays, ConcatWritesEveryElement) {
+  EXPECT_EQ(c().compileFn<long()>("size(concat([[1L, 2L], [3L], [4L, 5L, 6L]]))")(), 6L);
+  EXPECT_TRUE(c().compileFn<bool()>("concat([[1L, 2L], [3L], [4L, 5L, 6L]]) == [1L, 2L, 3L, 4L, 5L, 6L]")());
+  EXPECT_TRUE(c().compileFn<bool()>("concat([[1L, 2L], [], [3L]]) == [1L, 2L, 3L]")());
+  EXPECT_EQ(c().compileFn<long()>("size(concat([]::[[long]]))")(), 0L);
+  EXPECT_TRUE(c().compileFn<bool()>("concat([\"ab\", \"\", \"cde\"]) == \"abcde\"")());
+  // the same of a list of arrays
+  EXPECT_EQ(c().compileFn<long()>("size(alflatten(cons([1L, 2L], cons([3L], cons([4L, 5L, 6L], nil())))))")(), 6L);
+  EXPECT_TRUE(c().compileFn<bool()>("alflatten(cons([1L, 2L], cons([]::[long], cons([3L], nil())))) == [1L, 2L, 3L]")());
+  EXPECT_EQ(c().compileFn<long()>("size(alflatten(nil()::(^x.(()+([long]*x)))))")(), 0L);
+}
+
 // filterMap fills one array with what f answers and a second with the values
 // among them, sized by the count the first pass made
 TEST(Arrays, FilterMapWritesEveryElement) {

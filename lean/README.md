@@ -110,6 +110,8 @@ use it for the loops of the boot scripts that fill a new array:
 | `reverse_fills`, `reverse_never_fails` | The same of `reverse(xs)`. |
 | `range_fills`, `range_never_fails` | The same of `range(lo, hi)` at `long`, for any `lo` and `hi`. |
 | `toArray_fills`, `toArray_never_fails` | The same of `toArray(xs)`, for `xs` a list: a chain of cells, each with its element and the rest of the list written, that ends at the empty list. `llength` counts the cells and the loop walks them again; nothing between the two changes the list. |
+| `concat_fills`, `concat_never_fails` | The same of `concat(xss)`, for `xss` an array of arrays that each have every cell written, where the sum of their lengths is a `long`. The new array is sized by `sum(map(length, xss))` and filled by a loop that reads each length again; nothing between the two changes a length. |
+| `alflatten_fills`, `alflatten_never_fails` | The same of `alflatten(xss)`, for `xss` a list of arrays that each have every cell written, where the sum of their lengths is a `long`. One fold over the list sizes the new array and a second, which calls a closure for each array, copies them; nothing between the two changes a length or the list. |
 | `Fault.kind_unique`, `Steps.fails_only` | A term that is about to fail is about to fail in one way; and one that has a run to where it is about to fail in one way is never about to fail in another. |
 | `select_fills_or_stops` | `select(xs, idxs)` runs to a new array with every cell written, or to where it stops with an error: at an element of `idxs` that is not an index of `xs`. |
 | `select_stops_only_with_an_error` | So the only way a run of `select` is ever about to fail is with an error that Hobbes reports: never by reading a cell that has not been written. |
@@ -125,12 +127,14 @@ use it for the loops of the boot scripts that fill a new array:
 | `takeSFn_stops` | Every run of `takeS(n, s)`, the first `n` elements of the stream `s`, that has stopped is at a new array with every cell written, or is about to fail in the stream's code or in reading the pair it answered, neither of which can reach that array; or, for a negative `n`, with the error of a new array of a negative length. |
 | `zipWithG_stops` | The same of `zipWith(f, xs, ys)`, for arrays `xs` and `ys` and any `element`: its loop is `eachRangeC` run on a closure that `zipWith` makes, which holds the new array. |
 
-These seventeen are the boot scripts' functions that this is proved of
+These nineteen are the boot scripts' functions that this is proved of
 (`select` in `HobbesCore/FillStops.lean`, `map` in
 `HobbesCore/FillCalls.lean`, `fmap`, `mapC`, `mapIdx` and `scanl` in
 `HobbesCore/FillForeign.lean`, `zipWith` in `HobbesCore/FillZip.lean`, `filterMap` and `ffilterMMap` in
 `HobbesCore/FillFilter.lean`, `elements` in `HobbesCore/FillSlice.lean`, `takeS` in
-`HobbesCore/FillStream.lean`, `toArray` in `HobbesCore/FillList.lean`), and so the ones that allocate with `newArray`
+`HobbesCore/FillStream.lean`, `toArray` in `HobbesCore/FillList.lean`,
+`concat` in `HobbesCore/FillConcat.lean`, `alflatten` in
+`HobbesCore/FillFlatten.lean`), and so the ones that allocate with `newArray`
 again, which does not fill the memory
 with zeros ([ALLOCATIONS.md](ALLOCATIONS.md) has the rest). Each theorem is
 of a call that has a type, in a store that is what a typing says, and of any
@@ -290,27 +294,32 @@ same expressions:
 Because the tree is taken after constraint resolution, an overloaded name
 has already become a built-in operator (`1 + 2` is `iadd(1, 2)`), and a
 nested function has already become a packed pair of code and environment.
+An operator that is passed as a value (`foldl((+), 0L, xs)`, `map(length,
+xss)`) is written as the function of its arguments that applies it.
 This checks the core rules on real compiler output. It does not check
 constraint resolution itself.
 
-Today the tests compile 3,176 distinct expressions:
+Today the tests compile 3,294 distinct expressions:
 
 | | Expressions |
 |---|---|
-| Agree on type and value | 326 |
-| Agree on type; the result is not a primitive value to compare | 596 |
-| Agree on type; uses names its test binds, so there is nothing to run | 853 |
+| Agree on type and value | 419 |
+| Agree on type; the result is not a primitive value to compare | 597 |
+| Agree on type; uses names its test binds, so there is nothing to run | 865 |
 | Differ | 0 |
-| Outside the model | 1,401 |
+| Outside the model | 1,413 |
 
-Of the 1,401 outside the model, 973 use a global the model has nothing for
-and 293 a type it does not have. Most of the 973 are `newPrim` (558) at a
-type other than a fixed-length array, which makes a value with nothing
-written to it; nearly all of those are the code that reads a value from a
+Of the 1,413 outside the model, 640 use a global the model has nothing for,
+335 a zeroed value (`newPrimZ`) at a type other than a record or a
+fixed-length array of primitive values, and 292 a type the model does not
+have. Most of the zeroed values are in the code that reads a value from a
 network connection. The types are mostly a storage file's. Forty pass a C++
-object as one of its base classes (see below), thirteen are at a fixed-length
+object as one of its base classes (see below), fifteen are at a fixed-length
 array of no elements or of elements of no size, four assign to a variable,
-and ten stop with an error when they are run, as they are meant to.
+and fifteen stop with an error when they are run, as they are meant to.
+Three allocate more than 10,000 objects in the model, whose store is a list
+that every step walks: the comparison does not run a term that far. One
+reads a zero that `newArrayZ` put there (see "What is left out").
 
 A type a test binds from C++ (`<std.string>`, `<char>`) is in the model as a
 name (`Ty.ptr`). The model has no value of such a type and no operator on
@@ -804,7 +813,10 @@ reference to the element, whose members are what has not been written.
   differential test writes `newPrimZ` at a record type as the record of
   zeros, and `newArrayZ` as `newArray`: a cell of a new array is unwritten
   in the model, where reading it is a failure, and is zero in the code
-  compiled for `newArrayZ`. [ALLOCATIONS.md](ALLOCATIONS.md) lists where the
+  compiled for `newArrayZ`. An expression whose run in the model stops at
+  such a read, of a cell of an array that `newArrayZ` made, is counted as
+  outside the model; one that stops at a cell `newArray` made is a
+  difference. [ALLOCATIONS.md](ALLOCATIONS.md) lists where the
   boot scripts allocate and what would show that each writes before it
   reads.
 - **Type inference.** The rules say which typings are valid, not how

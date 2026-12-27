@@ -405,7 +405,7 @@ concatInto xss i xs j =
 // [doc] the concatenation of all the elements of an array of arrays
 //  [eg] concat([[1,2], [3,4], [5,6]]) == [1,2,3,4,5,6]
 concat :: [[a]] -> [a]
-concat xs = concatInto(xs, 0L, newArrayZ(sum(map(length, xs))), 0L)
+concat xs = concatInto(xs, 0L, newArray(sum(map(length, xs))), 0L)
 {-# SAFE concat #-}
 
 // convert arrays of convertible values
