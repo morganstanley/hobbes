@@ -36,3 +36,5 @@ import HobbesCore.Classes
 import HobbesCore.TypeCodec
 import HobbesCore.ReflectCodec
 import HobbesCore.FRegion
+import HobbesCore.Layout
+import HobbesCore.NetFrame

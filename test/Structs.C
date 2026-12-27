@@ -442,3 +442,31 @@ TEST(Structs, ARecordOfConstantsCanBeWrittenTo) {
   EXPECT_EQ(c().compileFn<int()>("structsConstRec865.f + structsConstRec865.g")(), 7);
   EXPECT_EQ(c().compileFn<int()>("let r = {a=structsConstRec865, b=1} in do { r.a.f <- 9; return structsConstRec865.f + r.a.f }")(), 14);
 }
+
+// C++ aligns a variant that can hold an int128 to 16 bytes, and so rounds the
+// size of a struct that holds one up to a multiple of 16; the compiler aligns
+// a variant to 8 at most
+using Int128OrInt = variant<int128_t, int>;
+DEFINE_STRUCT(StructsSizedOtherwise,
+  (Int128OrInt, v),
+  (long,        a)
+);
+DEFINE_STRUCT(StructsPlacedOtherwise,
+  (long,        a),
+  (Int128OrInt, v)
+);
+
+TEST(Structs, AStructOfAnotherSizeThanItsRecordIsRefused) {
+  // an array of these would be stepped through 40 bytes at a time where C++ steps 48
+  EXPECT_EQ(sizeof(StructsSizedOtherwise), size_t(48));
+  bool refused = false;
+  try {
+    lift<StructsSizedOtherwise, true>::type(c());
+  } catch (std::exception& ex) {
+    refused = std::string(ex.what()).find("'StructsSizedOtherwise' is 48 bytes in C++ but 40 bytes as") != std::string::npos;
+  }
+  EXPECT_TRUE(refused);
+
+  // with the members the other way round, it is where C++ put the variant that is refused
+  EXPECT_EXCEPTION((lift<StructsPlacedOtherwise, true>::type(c())));
+}

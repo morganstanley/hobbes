@@ -539,4 +539,108 @@ theorem readFile_tocpages (fb : Bytes) (minVersion maxVersion : Nat) (img : Imag
                 exact ⟨this.1, fun x hx => by have := this.2 x hx; simp; omega⟩
   · cases h
 
+/-! ## Where a value is
+
+A binding says where in the file its value is, and a value says where the
+values it refers to are: every one an offset or a count read from the file.
+Before any is used it goes through one of three checks. The numbers of the
+C++ are `size_t`, which wrap at `word`; these are the checks, and what
+passing one gives the code after it. -/
+
+/-- One more than the largest `size_t`. -/
+def word : Nat := 2 ^ 64
+
+/-- `ensureDataInFile`, against the size the file has: `sz` bytes at
+`fpos`. -/
+def dataInFile (fileSize fpos sz : Nat) : Bool :=
+  fpos ≤ fileSize && sz ≤ fileSize - fpos
+
+/-- `ensureCountInFile`: `n` values of `esz` bytes at `dataPos`. Values of
+no size are held to one for each byte of the file, in a file open to be
+read. -/
+def countInFile (readonly : Bool) (fileSize dataPos esz n : Nat) : Bool :=
+  if esz = 0 ∧ readonly = false then true
+  else
+    let start := if esz = 0 then 0 else dataPos
+    let each := if esz = 0 then 1 else esz
+    start ≤ fileSize && n ≤ (fileSize - start) / each
+
+/-- `ensureLinksEndInFile`: `steps` along a chain of nodes of `nodeSize`
+bytes. -/
+def linksEndInFile (fileSize steps nodeSize : Nat) : Bool :=
+  steps ≤ 1 + fileSize / nodeSize
+
+/-- **Data that passes is inside the file.** The check subtracts where a
+sum could wrap, so it is this and nothing weaker. -/
+theorem dataInFile_iff (fileSize fpos sz : Nat) :
+    dataInFile fileSize fpos sz = true ↔ fpos + sz ≤ fileSize := by
+  simp only [dataInFile, Bool.and_eq_true, decide_eq_true_eq]
+  omega
+
+/-- For data that passes, the sum `fpos + sz` that `mapFileData` goes on to
+compute does not wrap, and the pages it maps are in order and no later than
+the file's last. -/
+theorem dataInFile_maps (fileSize fpos sz pageSize : Nat)
+    (h : dataInFile fileSize fpos sz = true) (hf : fileSize < word) :
+    (fpos + sz) % word = fpos + sz ∧
+    fpos / pageSize ≤ (fpos + sz) / pageSize ∧
+    (fpos + sz) / pageSize ≤ fileSize / pageSize := by
+  have h := (dataInFile_iff _ _ _).mp h
+  exact ⟨Nat.mod_eq_of_lt (by omega), Nat.div_le_div_right (by omega), Nat.div_le_div_right h⟩
+
+/-- **A count that passes has all its values inside the file**, and the
+product `n * esz` that the code after it computes does not wrap: a count
+near `word`, whose product would wrap to something small, does not pass. -/
+theorem countInFile_data (readonly : Bool) (fileSize dataPos esz n : Nat)
+    (h : countInFile readonly fileSize dataPos esz n = true) (he : 0 < esz)
+    (hf : fileSize < word) :
+    dataInFile fileSize dataPos (n * esz) = true ∧ (n * esz) % word = n * esz := by
+  have he' : esz ≠ 0 := by omega
+  simp only [countInFile, he', false_and, if_false, Bool.and_eq_true, decide_eq_true_eq] at h
+  have h2 : n * esz ≤ fileSize - dataPos :=
+    Nat.le_trans (Nat.mul_le_mul_right _ h.2) (Nat.div_mul_le_self _ _)
+  refine ⟨(dataInFile_iff _ _ _).mpr (by omega), Nat.mod_eq_of_lt (by omega)⟩
+
+/-- A count of values of no size, in a file open to be read, is no more
+than the file has bytes: a loop over them ends in that many turns. -/
+theorem countInFile_empty (fileSize dataPos n : Nat)
+    (h : countInFile true fileSize dataPos 0 n = true) : n ≤ fileSize := by
+  simpa [countInFile] using h
+
+/-- Nodes of `k` bytes that are inside a file and do not overlap, in the
+order they lie in it, are no more than the file has room for. -/
+theorem nodes_bound (fileSize k : Nat) : ∀ (os : List Nat) (lo : Nat),
+    os.Pairwise (fun a b => a + k ≤ b) → (∀ o ∈ os, lo ≤ o ∧ o + k ≤ fileSize) →
+    lo + os.length * k ≤ max lo fileSize
+  | [], lo, _, _ => by simp; omega
+  | o :: os, lo, hp, hin => by
+    rw [List.pairwise_cons] at hp
+    have ho := hin o (by simp)
+    have := nodes_bound fileSize k os (o + k) hp.2
+      (fun x hx => ⟨hp.1 x hx, (hin x (by simp [hx])).2⟩)
+    simp only [List.length_cons, Nat.add_mul, Nat.one_mul]
+    omega
+
+/-- **A walk that visits each node once is never refused.** A chain of
+nodes that are inside the file and do not overlap has no more nodes than
+`ensureLinksEndInFile` allows steps, so the only walks it stops are those
+that come back to a node or leave the file. -/
+theorem linksEndInFile_of_nodes (fileSize k : Nat) (os : List Nat) (hk : 0 < k)
+    (hp : os.Pairwise (fun a b => a + k ≤ b)) (hin : ∀ o ∈ os, o + k ≤ fileSize) :
+    linksEndInFile fileSize os.length k = true := by
+  have := nodes_bound fileSize k os 0 hp (fun o ho => ⟨Nat.zero_le _, hin o ho⟩)
+  simp only [linksEndInFile, decide_eq_true_eq]
+  have h2 : os.length ≤ fileSize / k := by
+    rw [Nat.le_div_iff_mul_le hk]
+    omega
+  omega
+
+/-- A walk that is not refused has taken no more steps than the file has
+bytes, and one. -/
+theorem linksEndInFile_bound (fileSize steps nodeSize : Nat)
+    (h : linksEndInFile fileSize steps nodeSize = true) : steps ≤ 1 + fileSize := by
+  simp only [linksEndInFile, decide_eq_true_eq] at h
+  have := Nat.div_le_self fileSize nodeSize
+  omega
+
 end HobbesCore.FRegion

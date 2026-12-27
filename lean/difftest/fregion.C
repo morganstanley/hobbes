@@ -24,7 +24,16 @@
  * (names and types in hex), or 'error' and which: eof, magic, version,
  * pagesize, link, pageindex, or other.
  *
- * 'difftest --fregion' has the model read each file and compares.
+ * It also writes what the checks on an offset or a count read from a file
+ * say for some numbers (ensureDataInFile, ensureCountInFile and
+ * ensureLinksEndInFile), each 'ok' or 'refused':
+ *
+ *   check data FILESIZE OFFSET SIZE SAYS
+ *   check count READONLY FILESIZE OFFSET ELEMENTSIZE COUNT SAYS
+ *   check links FILESIZE STEPS NODESIZE SAYS
+ *
+ * 'difftest --fregion' has the model read each file and make each check,
+ * and compares.
  */
 #include <hobbes/fregion.H>
 #include "test.H"
@@ -32,6 +41,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -266,6 +276,48 @@ TEST(LeanFRegion, Written) {
     where.push_back(p * sysps);
   }
   w.image(rb, where, 100);
+
+
+  // the checks an offset or a count read from a file goes through before it
+  // is used, on a file of some size (with no descriptor to ask for another)
+  {
+    unsigned int rnd = 13579;
+    auto next = [&rnd]() { rnd = rnd * 1103515245u + 12345u; return static_cast<size_t>((rnd >> 16) & 0x7fff); };
+    // a number near nothing, near 'around', or near as large as there is
+    auto pick = [&next](size_t around) {
+      switch (next() % 6) {
+      case 0:  return next() % 4;
+      case 1:  return around - std::min(around, next() % 4);
+      case 2:  return around + next() % 4;
+      case 3:  return next() % (around + 1);
+      case 4:  return static_cast<size_t>(-1) - next() % 4;
+      default: return (static_cast<size_t>(1) << (next() % 64)) + next() % 3;
+      }
+    };
+    auto says = [](const std::function<void()>& check) {
+      try { check(); return "ok"; } catch (std::exception&) { return "refused"; }
+    };
+    for (unsigned int i = 0; i < 6000; ++i) {
+      fregion::imagefile f;
+      f.readonly  = next() % 2 == 0;
+      f.file_size = next() % 5 == 0 ? next() % 3 : next() * (1 + next() % 7);
+
+      const size_t fpos = pick(f.file_size);
+      const size_t sz   = pick(f.file_size - std::min(f.file_size, fpos));
+      w.out << "check data " << f.file_size << " " << fpos << " " << sz << " "
+            << says([&]() { fregion::ensureDataInFile(&f, fpos, sz, "data"); }) << "\n";
+
+      const size_t esz = next() % 4 == 0 ? 0 : (next() % 3 == 0 ? 1 + next() % 4096 : 1 + next() % 16);
+      const size_t n   = pick((f.file_size - std::min(f.file_size, fpos)) / (esz == 0 ? 1 : esz));
+      w.out << "check count " << (f.readonly ? 1 : 0) << " " << f.file_size << " " << fpos << " " << esz << " " << n << " "
+            << says([&]() { fregion::ensureCountInFile(&f, fpos, esz, n, "count"); }) << "\n";
+
+      const size_t node  = 1 + next() % 64;
+      const size_t steps = pick(1 + f.file_size / node);
+      w.out << "check links " << f.file_size << " " << steps << " " << node << " "
+            << says([&]() { fregion::ensureLinksEndInFile(&f, steps, node, "links"); }) << "\n";
+    }
+  }
 
   unlink(real.c_str());
   unlink(w.scratch.c_str());

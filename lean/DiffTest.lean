@@ -2183,6 +2183,7 @@ def fregionCheck (path : String) (verbose : Bool) (minAgree : Nat) : IO UInt32 :
   let mut read := 0
   let mut refusedAlike := 0
   let mut other := 0
+  let mut checks := 0
   let mut differ := 0
   for l in lines do
     match l.splitOn " " with
@@ -2208,11 +2209,141 @@ def fregionCheck (path : String) (verbose : Bool) (minAgree : Nat) : IO UInt32 :
       else
         differ := differ + 1
         IO.println s!"DIFFER case {id} {kind} {a} {b}\n  readFile: {theirs.take 300}\n  the model: {mine.take 300}"
+    | "check" :: kind :: rest =>
+      let ns := (rest.dropLast).map (·.toNat?.getD 0)
+      let mine := match kind, ns with
+        | "data", [fs, fpos, sz] => some (FRegion.dataInFile fs fpos sz)
+        | "count", [ro, fs, pos, esz, n] => some (FRegion.countInFile (ro == 1) fs pos esz n)
+        | "links", [fs, steps, node] => some (FRegion.linksEndInFile fs steps node)
+        | _, _ => none
+      if mine.map (fun ok => if ok then "ok" else "refused") == rest.getLast? then checks := checks + 1
+      else differ := differ + 1; IO.println s!"DIFFER {l}\n  the model: {mine}"
     | _ => IO.println s!"DIFFER unreadable: {l.take 100}"; differ := differ + 1
+  IO.println s!"{checks} checks of an offset or a count the same"
   IO.println s!"{read + refusedAlike + other + differ} files: {read} read to the same page table and bindings, {refusedAlike} refused for the same reason, {differ} differ, {other} refused for another reason"
   if differ != 0 then return 1
-  if read + refusedAlike < minAgree then
-    IO.eprintln s!"only {read + refusedAlike} agree, fewer than the {minAgree} expected"
+  if read + refusedAlike + checks < minAgree then
+    IO.eprintln s!"only {read + refusedAlike + checks} agree, fewer than the {minAgree} expected"
+    return 1
+  return 0
+
+/-- The parts of a shape `lean/difftest/layout.C` wrote: `(`, `)` and what is between commas. -/
+def shapeTokens (s : String) : List String :=
+  let (toks, cur) := s.toList.foldl (fun (acc : List String × String) c =>
+    let flush := if acc.2.isEmpty then acc.1 else acc.2 :: acc.1
+    if c == '(' then ("(" :: flush, "")
+    else if c == ')' then (")" :: flush, "")
+    else if c == ',' then (flush, "")
+    else (acc.1, acc.2.push c)) ([], "")
+  (if cur.isEmpty then toks else cur :: toks).reverse
+
+mutual
+/-- A shape read back as the model's type. -/
+partial def parseShape : List String → Option (Layout.LTy × List String)
+  | "u" :: rest => some (.unit, rest)
+  | "ptr" :: rest => some (.ptr, rest)
+  | "(" :: "f" :: n :: rest => do
+    let (e, rest) ← parseShape rest
+    match rest with
+    | ")" :: rest => some (.fixedArr e (← n.toNat?), rest)
+    | _ => none
+  | "(" :: "r" :: rest => do
+    let (ms, rest) ← parseShapes rest
+    some (.record ms, rest)
+  | "(" :: "v" :: rest => do
+    let (ms, rest) ← parseShapes rest
+    some (.variant ms, rest)
+  | p :: rest =>
+    if p.startsWith "p" then (p.drop 1).toNat?.map fun k => (.prim k, rest) else none
+  | [] => none
+/-- Shapes up to the `)` that ends them. -/
+partial def parseShapes : List String → Option (Layout.LTys × List String)
+  | ")" :: rest => some (.nil, rest)
+  | toks => do
+    let (t, rest) ← parseShape toks
+    let (ts, rest) ← parseShapes rest
+    some (.cons t ts, rest)
+end
+
+/--
+Has the model lay out each type the group `LeanLayout` wrote
+(`lean/difftest/layout.C`), and compares its size, its alignment, the offset
+of each member of a record and the offset of a variant's payload with the
+compiler's.
+-/
+def layoutCheck (path : String) (minAgree : Nat) : IO UInt32 := do
+  let lines := (← IO.FS.lines path).filter (fun l => !l.trim.isEmpty)
+  let mut agree := 0
+  let mut differ := 0
+  for l in lines do
+    match l.splitOn " " with
+    | [shape, sz, al, offs] =>
+      match parseShape (shapeTokens shape) with
+      | some (t, []) =>
+        let mineOffs := match t with
+          | .record ms =>
+            let os := (Layout.placed ms 0).map (fun (p : Nat × Layout.LTy) => toString p.1)
+            if os.isEmpty then "-" else ",".intercalate os
+          | .variant ms => toString (Layout.payloadOffset ms)
+          | _ => "-"
+        let mine := s!"{Layout.size t} {Layout.align t} {mineOffs}"
+        if mine == s!"{sz} {al} {offs}" then agree := agree + 1
+        else
+          differ := differ + 1
+          IO.println s!"DIFFER {shape}\n  the compiler: {sz} {al} {offs}\n  the model: {mine}"
+      | _ => differ := differ + 1; IO.println s!"DIFFER unreadable shape: {shape}"
+    | _ => differ := differ + 1; IO.println s!"DIFFER unreadable: {l.take 100}"
+  IO.println s!"{lines.size} types: {agree} laid out as the compiler lays them out, {differ} differ"
+  if differ != 0 then return 1
+  if agree < minAgree then
+    IO.eprintln s!"only {agree} agree, fewer than the {minAgree} expected"
+    return 1
+  return 0
+
+/--
+Has the model scan each buffer the group `LeanNetFrame` wrote
+(`lean/difftest/netframe.C`), and compares what it says (a whole request and
+its length, how many more bytes to read, or no request) with what
+`scanRequestFrame` said; and takes each step of `claimedLengthStep` it wrote.
+-/
+def netframeCheck (path : String) (minAgree : Nat) : IO UInt32 := do
+  let lines := (← IO.FS.lines path).filter (fun l => !l.trim.isEmpty)
+  let mut whole := 0
+  let mut need := 0
+  let mut invalid := 0
+  let mut steps := 0
+  let mut differ := 0
+  for l in lines do
+    let ws := l.splitOn " "
+    if let ["step", elem, got, n, theirs] := ws then
+      let mine := NetFrame.claimedLengthStep elem.toNat! got.toNat! n.toNat!
+      if toString mine == theirs then steps := steps + 1
+      else differ := differ + 1; IO.println s!"DIFFER {l}\n  the model: {mine}"
+      continue
+    match unhex (ws.headD "") with
+    | none => differ := differ + 1; IO.println s!"DIFFER unreadable: {l.take 100}"
+    | some bs =>
+      let theirs := " ".intercalate (ws.drop 1)
+      let mine := match NetFrame.scan bs with
+        | .needMore w => s!"need {w}"
+        | .complete n => s!"whole {n}"
+        | .invalid => "invalid"
+      if mine != theirs then
+        differ := differ + 1
+        IO.println s!"DIFFER {ws.headD ""}\n  scanRequestFrame: {theirs}\n  the model: {mine}"
+      else if mine.startsWith "whole" then
+        -- the cursor of processNetREPLRequest, in the model, has to read it to its end
+        match NetFrame.scan bs, NetFrame.parse (bs.take (mine.drop 6).toNat!) with
+        | .complete n, some (_, _, off) =>
+          if off == n then whole := whole + 1
+          else differ := differ + 1; IO.println s!"DIFFER the cursor stops at {off}: {l.take 100}"
+        | _, _ => differ := differ + 1; IO.println s!"DIFFER the cursor fails: {l.take 100}"
+      else if mine.startsWith "need" then need := need + 1
+      else invalid := invalid + 1
+  IO.println s!"{lines.size - steps} buffers: {whole} whole requests of the same length, {need} short by the same number of bytes, {invalid} no request to either; {steps} steps the same; {differ} differ"
+  if differ != 0 then return 1
+  if whole + need + invalid + steps < minAgree then
+    IO.eprintln s!"only {whole + need + invalid + steps} agree, fewer than the {minAgree} expected"
     return 1
   return 0
 
@@ -2238,6 +2369,16 @@ def main (args : List String) : IO UInt32 := do
       | IO.eprintln "usage: difftest --fregion FILE [--verbose] [--min-agree N]"
         return 2
     return ← fregionCheck path verbose minAgree
+  if args.head? == some "--netframe" then
+    let some path := args[1]?
+      | IO.eprintln "usage: difftest --netframe FILE [--min-agree N]"
+        return 2
+    return ← netframeCheck path minAgree
+  if args.head? == some "--layout" then
+    let some path := args[1]?
+      | IO.eprintln "usage: difftest --layout FILE [--min-agree N]"
+        return 2
+    return ← layoutCheck path minAgree
   if args.head? == some "--generate" then
     return ← generate (flagValue "--generate" args) (flagValue "--seed" args)
   let some path := args.head?
