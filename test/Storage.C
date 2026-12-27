@@ -218,6 +218,13 @@ TEST(Storage, ReflectDecoderRejectsTruncationAndDepth) {
   EXPECT_EXCEPTION(ty::decode(deep));
 }
 
+TEST(Storage, ReflectDecoderReadsAnEmptyNameAtTheEndOfTheBuffer) {
+  // an empty string that is the last thing in a description has no bytes of
+  // its own, and no element of the buffer stands where they would be
+  EXPECT_TRUE(ty::decode(ty::encoding(ty::var(""))) == ty::var(""));
+  EXPECT_TRUE(ty::decode(ty::encoding(ty::var("v"))) == ty::var("v"));
+}
+
 TEST(Storage, ReflectTraversalsShareTheDecodeDepthLimit) {
   // decode refuses a description nested more than maxReflectDecodeDepth deep,
   // and every other function that recurs over one (encode and so ==, show,

@@ -323,6 +323,16 @@ TEST(TypeInf, DecodeRejectsTruncatedInput) {
   EXPECT_TRUE(threw);
 }
 
+TEST(TypeInf, DecodeReadsAnEmptyNameAtTheEndOfTheBuffer) {
+  // an empty string that is the last thing in a description has no bytes of
+  // its own, and no element of the buffer stands where they would be
+  for (const MonoTypePtr& ty : { MonoTypePtr(TString::make("")), MonoTypePtr(TString::make("s")) }) {
+    std::vector<unsigned char> enc;
+    encode(ty, &enc);
+    EXPECT_TRUE(*decode(enc) == *ty);
+  }
+}
+
 TEST(TypeInf, DecodeRejectsRepresentationsOfBuiltinTypes) {
   auto decoded = [](const MonoTypePtr& ty) {
     std::vector<unsigned char> enc;

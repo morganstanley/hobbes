@@ -208,6 +208,7 @@ rules accept, and the evaluator may stop where the calculus could go on.
 | `HobbesCore/Classes.lean` | Type classes: what resolving a constraint is (`Resolves`), a search that does it (`resolve?`), and that the result types |
 | `HobbesCore/Examples.lean` | A few closed terms |
 | `HobbesCore/StringLiteral.lean` | Writing a string as a literal and reading it back; apart from the calculus (see [String literals](#string-literals)) |
+| `HobbesCore/TypeCodec.lean` | The bytes a type is written as, and the reading of them; apart from the calculus (see [Type descriptions](#type-descriptions)) |
 | `docgen/Rules.lean`, `gen-doc.sh` | Generate `doc/en/language/typerules.rst` from the rules |
 | `DiffTest.lean`, `difftest/`, `difftest.sh` | Check the compiler against the model |
 
@@ -746,6 +747,71 @@ is its own longest match, which is the case the test compiles.
 delivers: a literal whose string ends in a backslash ends in `\\"`, and when
 another quote comes later in the same source text the longest match runs on
 past the closing quote. `"a\\" ++ "b"` does not parse today for this reason.
+
+## Type descriptions
+
+`HobbesCore/TypeCodec.lean` is separate from the calculus too. It is about
+`encode` and `decode` in `lib/hobbes/lang/type.C`, which write a type as
+bytes and read it back. A storage file holds its types that way and a
+network session sends them that way, so `decode` reads bytes that came from
+outside.
+
+| Lean | C++ |
+|---|---|
+| `Desc`, `Descs`, `Members` | A type as its description has it: the sixteen kinds of `MonoType`, with each number as the bytes written for it |
+| `encode`, with `writeStr`, `writeBool`, `toLE` | `encodeMonoTypeF` and the `write` functions |
+| `readBytes`, `readNum`, `readBool`, `readStr`, `readStrs` | `ensureAvail` and `readF<T>::read` |
+| `decodeFrom`, with `readDescs`, `readMembers` | `decodeFrom` and the sixteen functions it calls; its first number is how many levels of nesting are left of `maxDecodeNesting` |
+| `decode` | `decode(const std::vector<unsigned char>&)` |
+
+`slice inp n k` is the only thing in the file that looks at what a buffer
+holds, and it cannot be written without a proof that `n + k` is no more than
+the buffer's length. That the file compiles is the proof that no read in it
+is outside the buffer.
+
+| Theorem | Statement |
+|---|---|
+| `decodeFrom_advances` | Whatever the bytes are and wherever in the buffer the reading starts, if `decodeFrom` gives a type, it ends inside the buffer and at least four bytes on from where it started. |
+| `readDescs_count`, `readMembers_count`, `readStrs_count` | Each loop of the reader goes round as many times as a number in the bytes says. If a loop ends with what it read, the buffer had at least four bytes left for each time round (sixteen for a member, eight for a name), so a count the buffer has no room for is refused, and no loop goes round more times than a quarter of the buffer's length. |
+| `decodeFrom_encode` | For every type `t` that nests no deeper than the reader will go, and all bytes `pre` and `rest`, reading `pre ++ encode t ++ rest` from the end of `pre` gives `t`, and ends where `rest` starts. |
+| `decode_encode` | `decode (encode t ++ rest) = t` for every type `t` that nests no more than 2000 levels deep. |
+
+The last two are about types whose numbers fit the bytes they are written
+in (`Desc.Fits`), as a `size_t`, an `int` and a `long` do.
+
+What the C++ does with a description once it has read it is not in the
+model. It refuses some: a built-in type given a representation of its own, a
+tuple whose members are named out of order, two constructors of a variant
+with one number and different payloads, a fixed-length array of negative
+length. It reads `fileref` and `darray` in another form. And it decodes the
+expression a quoted expression holds, which is another reader. None of that
+reads a byte of the buffer. So `decode_encode` is about the bytes: a type
+`decode` in the C++ refuses, or reads in another form, is one the model
+reads back as it was written.
+
+These are proofs about the transcription. What ties it to the C++ is the
+last stage of `difftest.sh`. The group `LeanTypeCodec`
+(`lean/difftest/typecodec.C`) has `encode` write some 790 types: about forty
+made to have every kind of type among them, and the type of everything the
+prelude binds. It writes each one's bytes, the same bytes cut short at up
+to 96 lengths, and up to 48 copies with one byte changed, each with what
+`decode` made of it: a type, or one of its three refusals while reading
+(the bytes run out, a kind of type that does not exist, nested too deep), or
+a refusal for what the description says. `difftest --typecodec` has the
+model read every buffer. For the bytes `encode` wrote, it has to read them
+to the end and write the same bytes for what it read. For the others it has
+to give what `decode` gave, unless that was a refusal for what the
+description says, which the model does not have. Of 75,779 buffers, 786 are
+as written and read back to the same bytes, 70,701 others agree, none
+differ, and 4,292 are refused for what they describe.
+
+That comparison found one thing in the C++. A name of no characters that is
+the last thing in a buffer was read by taking the address of the element
+after the buffer's last, `&in[size]`, which a standard library that checks
+its indexes stops the process for. `readF<std::string>::read`, and
+`readString` in `include/hobbes/reflect.H`, now take the address from
+`data()`. And `decodeFrom` kept its place in the buffer in an `unsigned int`,
+which the model's place, a natural number, is not; it is now a `size_t`.
 
 ## How the model differs from Hobbes
 
