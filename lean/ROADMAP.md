@@ -85,7 +85,10 @@ compiles it.
       `unsafeCast`, and a storage file's type.
 - [ ] The search for an instance finds one whenever there is one
       (`resolve?` is proved to find only instances that hold).
-- [ ] `step?` takes every step `Step` allows, and `Step` allows one.
+- [x] The evaluator takes every step `Step` allows, given calls enough
+      for the copy a step makes (`stepIn_complete`), and `Step` allows one
+      (`progress`). That the number of calls `step?` allows is enough for
+      every store a well-typed program makes is not proved.
 
 ## 5. Compiling a match
 
@@ -96,9 +99,12 @@ comes after the others.
 - [x] A match in the model, with what it means stated row by row.
 - [x] The tests a match is compiled to, proved to choose the first row that
       matches.
-- [ ] The same for a match on an array, and on text by a regular
-      expression; and the sharing of a state between equal tables, which
-      the model does not have and where the first comparison found a bug.
+- [x] The same for a match on an array, element by element.
+- [ ] The same for text, matched some characters at a time or by a regular
+      expression (the comparison with the compiler has text; the model of
+      the compiled tests does not); and the sharing of a state between
+      equal tables, which the model does not have and where the first
+      comparison found a bug.
 
 ## 6. What the prelude does
 

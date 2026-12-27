@@ -14,11 +14,13 @@ namespace HobbesCore.Match
 
 mutual
 /-- A value matched: a number (any primitive value), a variant's
-constructor with its value, or a record's fields (a tuple is a record). -/
+constructor with its value, a record's fields (a tuple is a record), or an
+array's elements. -/
 inductive Val where
   | lit (n : Nat)
   | con (c : Nat) (v : Val)
   | recd (fs : Vals)
+  | arr (xs : Vals)
 inductive Vals where
   | nil
   | cons (v : Val) (vs : Vals)
@@ -26,12 +28,14 @@ end
 
 mutual
 /-- A pattern: `_` or a name (`MatchAny`), a constant (`MatchLiteral`), a
-constructor (`MatchVariant`), or a record (`MatchRecord`). -/
+constructor (`MatchVariant`), a record (`MatchRecord`), or an array of a
+length, with a pattern for each element (`MatchArray`). -/
 inductive Pat where
   | any
   | lit (n : Nat)
   | con (c : Nat) (p : Pat)
   | recd (fs : Pats)
+  | arr (xs : Pats)
 inductive Pats where
   | nil
   | cons (p : Pat) (ps : Pats)
@@ -52,6 +56,7 @@ def Pat.matches : Pat → Val → Bool
   | .lit n, .lit m => n == m
   | .con c p, .con d v => c == d && p.matches v
   | .recd ps, .recd vs => Pats.matches ps vs
+  | .arr ps, .arr vs => Pats.matches ps vs
   | _, _ => false
 def Pats.matches : Pats → Vals → Bool
   | .nil, .nil => true
@@ -131,6 +136,17 @@ def recRow (c k : Nat) (r : Row) : Option Row :=
   | some .any => some (r.sub (List.replicate k .any ++ dropAt c r.pats))
   | _ => none
 
+/-- The row a row becomes where the array in column `c` was found to have
+`k` elements (`makeASplitRow`, `makeASAnyRow`): the column is replaced by
+one for each element. A row that wants an array of another length there is
+not in the table that follows. -/
+def arrRow (c k : Nat) (r : Row) : Option Row :=
+  match r.pats[c]? with
+  | some (.arr fs) =>
+    if fs.toList.length = k then some (r.sub (fs.toList ++ dropAt c r.pats)) else none
+  | some .any => some (r.sub (List.replicate k .any ++ dropAt c r.pats))
+  | _ => none
+
 /-- Whether some row has in column `c` a pattern that `q` holds of: whether
 a switch has a jump for a value. -/
 def tests (c : Nat) (q : Pat → Bool) (rows : List Row) : Bool :=
@@ -147,6 +163,10 @@ def isCon (d : Nat) : Pat → Bool
   | .con e _ => e == d
   | _ => false
 
+def isArr (k : Nat) : Pat → Bool
+  | .arr fs => fs.toList.length == k
+  | _ => false
+
 /-- One state of the compiled match: the test of column `c`, and the table
 and the values that the state it jumps to goes on with. -/
 def step (c : Nat) (rows : List Row) (vs : List Val) : Option (List Row × List Val) :=
@@ -160,6 +180,10 @@ def step (c : Nat) (rows : List Row) (vs : List Val) : Option (List Row × List 
     else some (rows.filterMap (anyRow c), dropAt c vs)
   | some (.recd ws) =>
     some (rows.filterMap (recRow c ws.toList.length), ws.toList ++ dropAt c vs)
+  | some (.arr ws) =>
+    if tests c (isArr ws.toList.length) rows then
+      some (rows.filterMap (arrRow c ws.toList.length), ws.toList ++ dropAt c vs)
+    else some (rows.filterMap (anyRow c), dropAt c vs)
 
 /-- **The compiled match**, run on some values (`makeColPivotDFAState`).
 `choose` picks the column of the first row to test next
@@ -189,6 +213,7 @@ def Pat.size : Pat → Nat
   | .lit _ => 1
   | .con _ p => 1 + p.size
   | .recd fs => 1 + Pats.size fs
+  | .arr fs => 1 + Pats.size fs
 def Pats.size : Pats → Nat
   | .nil => 0
   | .cons p ps => p.size + Pats.size ps
@@ -353,6 +378,7 @@ theorem litRow_keeps (g : Nat → Bool) (c m : Nat) (vs : List Val) (r : Row)
     · simp [hn, fires_eq, hm, Pat.matches]
   | con e q => simp [fires_eq, hm, Pat.matches]
   | recd fs => simp [fires_eq, hm, Pat.matches]
+  | arr fs => simp [fires_eq, hm, Pat.matches]
 
 /-- The default of a switch: right when no pattern in the column but `_`
 matches the value found there. -/
@@ -373,6 +399,7 @@ theorem anyRow_keeps (g : Nat → Bool) (c : Nat) (vs : List Val) (v : Val) (r :
   | lit n => simp [fires_eq, hm, hno (by simp)]
   | con e q => simp [fires_eq, hm, hno (by simp)]
   | recd fs => simp [fires_eq, hm, hno (by simp)]
+  | arr fs => simp [fires_eq, hm, hno (by simp)]
 
 theorem conRow_keeps (g : Nat → Bool) (c d : Nat) (x : Val) (vs : List Val) (r : Row)
     (hv : vs[c]? = some (.con d x)) (hl : r.pats.length = vs.length) :
@@ -392,6 +419,7 @@ theorem conRow_keeps (g : Nat → Bool) (c d : Nat) (x : Val) (vs : List Val) (r
     · simp [he, fires_eq, hm, Pat.matches, Row.sub, matchesAll]
     · simp [he, fires_eq, hm, Pat.matches]
   | recd fs => simp [fires_eq, hm, Pat.matches]
+  | arr fs => simp [fires_eq, hm, Pat.matches]
 
 theorem recRow_keeps (g : Nat → Bool) (c : Nat) (ws : Vals) (vs : List Val) (r : Row)
     (hv : vs[c]? = some (.recd ws)) (hl : r.pats.length = vs.length) :
@@ -418,6 +446,34 @@ theorem recRow_keeps (g : Nat → Bool) (c : Nat) (ws : Vals) (vs : List Val) (r
         | false => rfl
         | true => exact absurd (matchesAll_length _ _ h) hk
       simp [hk, fires_eq, hm, Pat.matches, pats_matches_toList, this]
+  | arr fs => simp [fires_eq, hm, Pat.matches]
+
+theorem arrRow_keeps (g : Nat → Bool) (c : Nat) (ws : Vals) (vs : List Val) (r : Row)
+    (hv : vs[c]? = some (.arr ws)) (hl : r.pats.length = vs.length) :
+    Keeps g (arrRow c ws.toList.length) vs (ws.toList ++ dropAt c vs) r := by
+  have hc : c < r.pats.length := by
+    rw [hl]; exact (List.getElem?_eq_some_iff.mp hv).1
+  have hp : r.pats[c]? = some r.pats[c] := List.getElem?_eq_getElem hc
+  generalize r.pats[c] = p at hp
+  have hm := matchesAll_dropAt r.pats vs c p (.arr ws) hp hv
+  unfold Keeps arrRow
+  rw [hp]
+  cases p with
+  | any =>
+    simp [fires_eq, hm, Pat.matches, Row.sub,
+      matchesAll_append _ _ _ _ (List.length_replicate ..), matchesAll_replicate]
+  | lit n => simp [fires_eq, hm, Pat.matches]
+  | con e q => simp [fires_eq, hm, Pat.matches]
+  | arr fs =>
+    by_cases hk : fs.toList.length = ws.toList.length
+    · simp [hk, fires_eq, hm, Pat.matches, Row.sub,
+        matchesAll_append _ _ _ _ hk, pats_matches_toList]
+    · have : matchesAll fs.toList ws.toList = false := by
+        cases h : matchesAll fs.toList ws.toList with
+        | false => rfl
+        | true => exact absurd (matchesAll_length _ _ h) hk
+      simp [hk, fires_eq, hm, Pat.matches, pats_matches_toList, this]
+  | recd fs => simp [fires_eq, hm, Pat.matches]
 
 /-! ## What a test leaves is smaller -/
 
@@ -464,6 +520,7 @@ theorem dropAt_size (ps : List Pat) (c : Nat) (p : Pat) (hp : ps[c]? = some p) :
   | lit n => simp only [Pat.size] at this; omega
   | con e q => simp only [Pat.size] at this; omega
   | recd fs => simp only [Pat.size] at this; omega
+  | arr fs => simp only [Pat.size] at this; omega
 
 theorem litRow_shrinks (c m : Nat) : Shrinks (litRow c m) c 0 := by
   constructor
@@ -479,6 +536,7 @@ theorem litRow_shrinks (c m : Nat) : Shrinks (litRow c m) c 0 := by
       · cases hf
     | con e q => simp at hf
     | recd fs => simp at hf
+    | arr fs => simp at hf
   · intro r r' p hp hf
     have hc := (List.getElem?_eq_some_iff.mp hp).1
     have hl := dropAt_length c r.pats hc
@@ -493,6 +551,7 @@ theorem litRow_shrinks (c m : Nat) : Shrinks (litRow c m) c 0 := by
       · cases hf
     | con e q => simp at hf
     | recd fs => simp at hf
+    | arr fs => simp at hf
 
 theorem anyRow_shrinks (c : Nat) : Shrinks (anyRow c) c 0 := by
   constructor
@@ -504,6 +563,7 @@ theorem anyRow_shrinks (c : Nat) : Shrinks (anyRow c) c 0 := by
     | lit n => simp at hf
     | con e q => simp at hf
     | recd fs => simp at hf
+    | arr fs => simp at hf
   · intro r r' p hp hf
     have hc := (List.getElem?_eq_some_iff.mp hp).1
     have hl := dropAt_length c r.pats hc
@@ -514,6 +574,7 @@ theorem anyRow_shrinks (c : Nat) : Shrinks (anyRow c) c 0 := by
     | lit n => simp at hf
     | con e q => simp at hf
     | recd fs => simp at hf
+    | arr fs => simp at hf
 
 theorem conRow_shrinks (c d : Nat) : Shrinks (conRow c d) c 1 := by
   constructor
@@ -535,6 +596,7 @@ theorem conRow_shrinks (c d : Nat) : Shrinks (conRow c d) c 1 := by
         exact ⟨by omega, fun _ => by omega⟩
       · cases hf
     | recd fs => simp at hf
+    | arr fs => simp at hf
   · intro r r' p hp hf
     have hc := (List.getElem?_eq_some_iff.mp hp).1
     have hl := dropAt_length c r.pats hc
@@ -549,6 +611,7 @@ theorem conRow_shrinks (c d : Nat) : Shrinks (conRow c d) c 1 := by
       · cases hf; simp only [Row.sub, List.length_cons]; omega
       · cases hf
     | recd fs => simp at hf
+    | arr fs => simp at hf
 
 theorem recRow_shrinks (c k : Nat) : Shrinks (recRow c k) c k := by
   constructor
@@ -570,6 +633,7 @@ theorem recRow_shrinks (c k : Nat) : Shrinks (recRow c k) c k := by
         simp only [Row.sub, sizeL_append, sizeL_toList, Pat.size] at hs ⊢
         exact ⟨by omega, fun _ => by omega⟩
       · cases hf
+    | arr fs => simp at hf
   · intro r r' p hp hf
     have hc := (List.getElem?_eq_some_iff.mp hp).1
     have hl := dropAt_length c r.pats hc
@@ -585,6 +649,45 @@ theorem recRow_shrinks (c k : Nat) : Shrinks (recRow c k) c k := by
       · rename_i hk
         cases hf; simp only [Row.sub, List.length_append, hk]; omega
       · cases hf
+    | arr fs => simp at hf
+
+theorem arrRow_shrinks (c k : Nat) : Shrinks (arrRow c k) c k := by
+  constructor
+  · intro r r' p hp hf
+    have hs := sizeL_dropAt r.pats c p hp
+    unfold arrRow at hf
+    rw [hp] at hf
+    cases p with
+    | any =>
+      cases hf
+      simp only [Row.sub, sizeL_append, sizeL_replicate, Pat.size] at hs ⊢
+      exact ⟨by omega, fun h => absurd rfl h⟩
+    | lit n => simp at hf
+    | con e q => simp at hf
+    | arr fs =>
+      dsimp only at hf
+      split at hf
+      · cases hf
+        simp only [Row.sub, sizeL_append, sizeL_toList, Pat.size] at hs ⊢
+        exact ⟨by omega, fun _ => by omega⟩
+      · cases hf
+    | recd fs => simp at hf
+  · intro r r' p hp hf
+    have hc := (List.getElem?_eq_some_iff.mp hp).1
+    have hl := dropAt_length c r.pats hc
+    unfold arrRow at hf
+    rw [hp] at hf
+    cases p with
+    | any => cases hf; simp only [Row.sub, List.length_append, List.length_replicate]; omega
+    | lit n => simp at hf
+    | con e q => simp at hf
+    | arr fs =>
+      dsimp only at hf
+      split at hf
+      · rename_i hk
+        cases hf; simp only [Row.sub, List.length_append, hk]; omega
+      · cases hf
+    | recd fs => simp at hf
 
 /-- A table whose rows all have a pattern for each of `n` values. -/
 def Rect (n : Nat) (rows : List Row) : Prop := ∀ r ∈ rows, r.pats.length = n
@@ -657,6 +760,7 @@ theorem step_spec (g : Nat → Bool) (c : Nat) (rows : List Row) (vs : List Val)
       | lit n => simpa [isLit, Pat.matches] using this
       | con e q => simp [Pat.matches]
       | recd fs => simp [Pat.matches]
+      | arr fs => simp [Pat.matches]
   | con d x =>
     dsimp only
     split
@@ -675,10 +779,32 @@ theorem step_spec (g : Nat → Bool) (c : Nat) (rows : List Row) (vs : List Val)
         have he : (e == d) = false := by simpa [isCon] using this
         simp [Pat.matches, he]
       | recd fs => simp [Pat.matches]
+      | arr fs => simp [Pat.matches]
   | recd ws =>
     exact ⟨_, _, rfl, split_spec g (recRow c ws.toList.length) c ws.toList.length rows vs _
       hrect hc (fun r hr => recRow_keeps g c ws vs r hv (hrect r hr)) (recRow_shrinks c _)
       (by simp only [List.length_append]; omega)⟩
+  | arr ws =>
+    dsimp only
+    split
+    · exact ⟨_, _, rfl, split_spec g (arrRow c ws.toList.length) c ws.toList.length rows vs _
+        hrect hc (fun r hr => arrRow_keeps g c ws vs r hv (hrect r hr)) (arrRow_shrinks c _)
+        (by simp only [List.length_append]; omega)⟩
+    · rename_i ht
+      refine ⟨_, _, rfl, split_spec g (anyRow c) c 0 rows vs _ hrect hc
+        (fun r hr => anyRow_keeps g c vs _ r hv (hrect r hr) ?_) (anyRow_shrinks c) (by omega)⟩
+      intro p hp hne
+      have := tests_false c (isArr ws.toList.length) rows (by simpa using ht) r hr p hp
+      cases p with
+      | any => exact absurd rfl hne
+      | lit n => simp [Pat.matches]
+      | con e q => simp [Pat.matches]
+      | recd fs => simp [Pat.matches]
+      | arr fs =>
+        have hk : ¬ fs.toList.length = ws.toList.length := by simpa [isArr] using this
+        cases h : matchesAll fs.toList ws.toList with
+        | false => simp [Pat.matches, pats_matches_toList, h]
+        | true => exact absurd (matchesAll_length _ _ h) hk
 
 /-! ## The compiled match chooses the first row that matches -/
 
@@ -748,6 +874,7 @@ theorem firstTest_good : GoodChoice firstTest := by
       | lit n => simp only [firstTest, Option.some.injEq] at h; subst h; simp
       | con e q => simp only [firstTest, Option.some.injEq] at h; subst h; simp
       | recd fs => simp only [firstTest, Option.some.injEq] at h; subst h; simp
+      | arr fs => simp only [firstTest, Option.some.injEq] at h; subst h; simp
   · intro ps
     induction ps with
     | nil => intro _ p hp; simp at hp
@@ -763,6 +890,7 @@ theorem firstTest_good : GoodChoice firstTest := by
       | lit n => simp [firstTest] at h
       | con e q => simp [firstTest] at h
       | recd fs => simp [firstTest] at h
+      | arr fs => simp [firstTest] at h
 
 /-- The compiled match, with all the states it can need. -/
 def compiled (g : Nat → Bool) (rows : List Row) (vs : List Val) : Option Nat :=
