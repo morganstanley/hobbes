@@ -35,7 +35,11 @@ import HobbesCore.ReflectCodec
 import HobbesCore.FRegion
 import HobbesCore.Layout
 import HobbesCore.NetFrame
+import HobbesCore.NetHandshake
+import HobbesCore.NetRecord
 import HobbesCore.Match
+import HobbesCore.MatchShare
 import HobbesCore.TextMatch
+import HobbesCore.Regex
 import HobbesCore.PreludeEq
 import HobbesCore.BlockCodec

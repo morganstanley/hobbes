@@ -50,11 +50,11 @@ Most of what the fuzzers found was in code that reads bytes it was handed.
 `HobbesCore/StringLiteral.lean` is the pattern: a Lean function that
 follows the C++ line by line, and theorems about it.
 
-- [ ] The decoder of a type's description (`decodeFrom` in `lang/type.C`), which
+- [x] The decoder of a type's description (`decodeFrom` in `lang/type.C`), which
       reads every storage file and every network session: it stays inside
       its buffer, it ends, and `decode (encode t) = t`.
-- [ ] The messages of the network protocol (`ipc/`). (The finding of a request in a buffer is done: `NetFrame.lean`.)
-- [ ] The page table and the bindings of a storage file (`fregion.H`).
+- [x] The messages of the network protocol (`ipc/`): the finding of a request in a buffer (`NetFrame.lean`), the handshake before the first request, from both ends (`NetHandshake.lean`), and the records of a protected session (`NetRecord.lean`).
+- [x] The page table and the bindings of a storage file (`fregion.H`).
 
 ## 3. Layout agrees with C++
 
@@ -100,11 +100,17 @@ comes after the others.
 - [x] The tests a match is compiled to, proved to choose the first row that
       matches.
 - [x] The same for a match on an array, element by element.
-- [ ] The same for text, matched some characters at a time or by a regular
-      expression (the comparison with the compiler has text; the model of
-      the compiled tests does not); and the sharing of a state between
-      equal tables, which the model does not have and where the first
-      comparison found a bug.
+- [x] The sharing of a state between equal tables, where the first
+      comparison found a bug: when two tables may share one
+      (`MatchShare.lean`).
+- [x] The same for text, matched by its length and eight characters at a
+      time (`TextMatch.lean`).
+- [x] What a match by a regular expression means: which texts an
+      expression matches, a function that decides it, proved right, and the
+      compiler compared with it (`Regex.lean`).
+- [ ] The automaton the compiler makes of the expressions of a match,
+      proved to accept what they match. The comparison holds the compiler
+      to the meaning; no proof is about its automaton.
 
 ## 6. What the prelude does
 

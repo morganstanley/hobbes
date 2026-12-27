@@ -168,6 +168,28 @@ echo "== network requests"
   { tail -5 "$out/netframe.log"; exit 1; }
 lake exe difftest --netframe "$out/netframe.txt" --min-agree 33000
 
+echo "== network handshakes"
+# connections to listeners with no authenticator, with a shared secret and
+# with an authenticator of the test's, each sent some bytes in some number of
+# packets: the model has to send back the same answers, and serve, drop or
+# keep waiting on the same connections with the same bytes left unread; and
+# sessions opened with them by the client's half, which have to end for the
+# client and for the listener as the model's exchange does
+(cd "$out" && HOBBES_LEAN_NETHANDSHAKE="$out/nethandshake.txt" \
+  "$build/hobbes-lean-export" --tests LeanNetHandshake > "$out/nethandshake.log" 2>&1) ||
+  { tail -5 "$out/nethandshake.log"; exit 1; }
+lake exe difftest --nethandshake "$out/nethandshake.txt" --min-agree 9000
+
+echo "== protected records"
+# streams of records, sealed by a sender's stream or wrong in some way,
+# written into a socket a few bytes at a time and read from its other end
+# between the writes: the model has to give the same bytes at each read, say
+# "again" at the same reads, and fail at the same one
+(cd "$out" && HOBBES_LEAN_NETRECORD="$out/netrecord.txt" \
+  "$build/hobbes-lean-export" --tests LeanNetRecord > "$out/netrecord.log" 2>&1) ||
+  { tail -5 "$out/netrecord.log"; exit 1; }
+lake exe difftest --netrecord "$out/netrecord.txt" --min-agree 3000
+
 echo "== matches"
 # matches made at random, compiled and run: each run has to take the row the
 # model says is the first that matches
@@ -175,6 +197,15 @@ echo "== matches"
   "$build/hobbes-lean-export" --tests LeanMatch > "$out/match.log" 2>&1) ||
   { tail -5 "$out/match.log"; exit 1; }
 lake exe difftest --match "$out/match.txt" --min-agree 6400
+
+echo "== regular expressions"
+# matches whose rows are regular expressions made at random, compiled and run
+# on texts: each run has to take the first row whose expression the model
+# says the whole text matches
+(cd "$out" && HOBBES_LEAN_REGEX="$out/regex.txt" \
+  "$build/hobbes-lean-export" --tests LeanRegex > "$out/regex.log" 2>&1) ||
+  { tail -5 "$out/regex.log"; exit 1; }
+lake exe difftest --regex "$out/regex.txt" --min-agree 12000
 
 echo "== prelude equality"
 # pairs of values of types made at random, compared with ===: the model has
