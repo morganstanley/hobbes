@@ -65,14 +65,16 @@ ones it leaves (`Fault` in `HobbesCore/Semantics.lean`):
 - reading an element of a new array before anything was written to it, which
   Hobbes does not check: `newArray` hands back memory as it finds it;
 - asking for an array of negative length, which Hobbes stops with an error;
-- an operator that is undefined at its arguments, which Hobbes does not
-  check: dividing an integer by zero, or the least integer of a type by -1,
-  and shifting by a distance that is negative or not less than the width of
-  the type.
+- an operator that has no result at its arguments: dividing an integer by
+  zero, or the least integer of a type by -1, and shifting by a distance that
+  is negative or not less than the width of the type. Hobbes compares the
+  arguments first and stops with an error. (A compiler told to leave the
+  comparison out, with `cc::checkArithmetic(false)`, is not what the model
+  describes: its code is undefined there.)
 
 Each failure has a kind (`FaultKind`): Hobbes stops the program with an
-error, or the program reads or writes outside an array, reads what was never
-written, or uses an operator where it is undefined. An index is marked as
+error, or the program reads or writes outside an array, or reads what was
+never written. An index is marked as
 checked or unchecked (`Bounds`), and the two differ only in the kind of
 failure an index outside the array is.
 
@@ -81,7 +83,8 @@ About checked indexes (`HobbesCore/BoundsChecked.lean`):
 | Theorem | Statement |
 |---|---|
 | `checked_never_outOfBounds` | However long a program whose indexes are all checked runs, starting with an empty store, it is never about to read or write an array at an index the array does not have. This holds of every such program, typed or not. |
-| `checked_type_safety` | A closed, well-typed program whose indexes are all checked is a value, or takes another step, or fails in one of the other ways: Hobbes stops it with an error, or it reads what was never written, or it uses an operator where it is undefined. |
+| `checked_type_safety` | A closed, well-typed program whose indexes are all checked is a value, or takes another step, or fails in one of the other ways: Hobbes stops it with an error, or it reads what was never written. |
+| `checked_fails_only_with_an_error_or_unwritten` | So such a program fails in two ways only: Hobbes stops it with an error (an index outside an array, an array of negative length, a division or a shift that has no result), or it reads what was never written. |
 
 What that rests on is that the compiled code makes the comparison the model
 says a checked index makes. `test/Arrays.C` tests that it does; Lean does not
@@ -422,7 +425,7 @@ The test expressions are what people thought to write. `lake exe difftest
 typed by construction, and evaluated in the model first, so that only terms
 the model runs to a value are kept (about a quarter divide by zero, shift
 too far or read past the end of an array, and are dropped: compiled, the
-first two would be undefined, and the third would stop with an error, which
+all three stop with an error, which
 this does not compare yet). `difftest.sh` reads each back as an expression, compiles
 it and runs it. The compiler has to accept every one, at the model's type,
 and the code has to return the model's value. A result that is not a number

@@ -343,7 +343,7 @@ theorem checked_never_outOfBounds {μ' : Store} {e e' : Term} (hs : Steps [] e �
 indexes are all checked, however long it runs, is a value, or takes another
 step, or fails in one of the ways `Fault` lists other than an index outside
 an array: Hobbes stops it with an error, or it reads an element of a new
-array that was never written, or it uses an operator where it is undefined.
+array that was never written.
 -/
 theorem checked_type_safety {μ' : Store} {e e' : Term} {T : Ty} (hs : Steps [] e μ' e')
     (ht : HasType [] [] e T) (hc : e.boundsChecked = true) :
@@ -353,5 +353,21 @@ theorem checked_type_safety {μ' : Store} {e e' : Term} {T : Ty} (hs : Steps [] 
   · exact .inl hv
   · exact .inr (.inl hstep)
   · exact .inr (.inr ⟨q, fun h => checked_never_outOfBounds hs hc (h ▸ hq), hq⟩)
+
+/--
+So such a program fails in one of two ways only: Hobbes stops it with an
+error (an index outside an array, an array of negative length, a division or
+a shift that has no result), or it reads an element that was never written.
+-/
+theorem checked_fails_only_with_an_error_or_unwritten {μ' : Store} {e e' : Term} {T : Ty}
+    (hs : Steps [] e μ' e') (ht : HasType [] [] e T) (hc : e.boundsChecked = true) :
+    Value e' ∨ (∃ μ'' e'', Step μ' e' μ'' e'') ∨ Fault .error μ' e' ∨ Fault .unwritten μ' e' := by
+  rcases checked_type_safety hs ht hc with hv | hstep | ⟨q, hq, hf⟩
+  · exact .inl hv
+  · exact .inr (.inl hstep)
+  · cases q with
+    | error => exact .inr (.inr (.inl hf))
+    | outOfBounds => exact (hq rfl).elim
+    | unwritten => exact .inr (.inr (.inr hf))
 
 end HobbesCore

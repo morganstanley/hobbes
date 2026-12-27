@@ -1,4 +1,5 @@
 
+#include <limits>
 #include <exception>
 #include <hobbes/hobbes.H>
 #include <stdexcept>
@@ -176,6 +177,141 @@ TEST(Prelude, CharOrdersUnsignedAndTakesSignedRemainders) {
 
   // where a byte of the same bits gives the unsigned one: 200 % 9
   EXPECT_EQ(c().compileFn<unsigned char()>("0Xc8 % 0X09")(), 200 % 9);
+}
+
+// an integer division or remainder has no result for a divisor of zero, nor
+// for the least number of a signed type divided by -1: both raise an error
+// where the processor would stop the process with a signal
+TEST(Prelude, ADivisionWithNoResultIsAnError) {
+  auto ldiv = c().compileFn<long(long, long)>("a", "b", "a / b");
+  auto lrem = c().compileFn<long(long, long)>("a", "b", "a % b");
+  auto idiv = c().compileFn<int(int, int)>("a", "b", "a / b");
+  auto irem = c().compileFn<int(int, int)>("a", "b", "a % b");
+  auto sdiv = c().compileFn<short(short, short)>("a", "b", "a / b");
+  auto bdiv = c().compileFn<unsigned char(unsigned char, unsigned char)>("a", "b", "a / b");
+  auto brem = c().compileFn<unsigned char(unsigned char, unsigned char)>("a", "b", "a % b");
+  auto crem = c().compileFn<char(char, char)>("a", "b", "a % b");
+
+  const long lmin = std::numeric_limits<long>::min();
+  const long lmax = std::numeric_limits<long>::max();
+  const int  imin = std::numeric_limits<int>::min();
+  const int  imax = std::numeric_limits<int>::max();
+
+  // every division that has a result gives it, the ones next to those that have none included
+  EXPECT_EQ(ldiv(7, 2), 3L);
+  EXPECT_EQ(ldiv(-7, 2), -3L);
+  EXPECT_EQ(lrem(-7, 2), -1L);
+  EXPECT_EQ(ldiv(0, 5), 0L);
+  EXPECT_EQ(ldiv(lmin, 1), lmin);
+  EXPECT_EQ(ldiv(lmin + 1, -1), lmax);
+  EXPECT_EQ(ldiv(lmin, -2), lmin / -2);
+  EXPECT_EQ(lrem(lmin, 2), 0L);
+  EXPECT_EQ(lrem(lmin + 1, -1), 0L);
+  EXPECT_EQ(idiv(imin, 1), imin);
+  EXPECT_EQ(idiv(imin + 1, -1), imax);
+  EXPECT_EQ(irem(7, -1), 0);
+  EXPECT_EQ(sdiv(-32767, -1), 32767);
+  EXPECT_EQ(bdiv(255, 255), 1);
+  EXPECT_EQ(brem(255, 1), 0);
+  EXPECT_EQ(crem(-127, -1), 0);
+
+#if !defined(__APPLE__)
+  EXPECT_EXCEPTION_MSG(ldiv(1, 0), std::runtime_error, "Division by zero");
+  EXPECT_EXCEPTION_MSG(ldiv(0, 0), std::runtime_error, "Division by zero");
+  EXPECT_EXCEPTION_MSG(lrem(1, 0), std::runtime_error, "Division by zero");
+  EXPECT_EXCEPTION_MSG(idiv(1, 0), std::runtime_error, "Division by zero");
+  EXPECT_EXCEPTION_MSG(irem(1, 0), std::runtime_error, "Division by zero");
+  EXPECT_EXCEPTION_MSG(sdiv(1, 0), std::runtime_error, "Division by zero");
+  EXPECT_EXCEPTION_MSG(bdiv(1, 0), std::runtime_error, "Division by zero");
+  EXPECT_EXCEPTION_MSG(brem(1, 0), std::runtime_error, "Division by zero");
+  EXPECT_EXCEPTION_MSG(crem(1, 0), std::runtime_error, "Division by zero");
+
+  EXPECT_EXCEPTION_MSG(ldiv(lmin, -1), std::runtime_error, "Division overflows");
+  EXPECT_EXCEPTION_MSG(lrem(lmin, -1), std::runtime_error, "Division overflows");
+  EXPECT_EXCEPTION_MSG(idiv(imin, -1), std::runtime_error, "Division overflows");
+  EXPECT_EXCEPTION_MSG(irem(imin, -1), std::runtime_error, "Division overflows");
+  EXPECT_EXCEPTION_MSG(sdiv(-32768, -1), std::runtime_error, "Division overflows");
+  EXPECT_EXCEPTION_MSG(crem(-128, -1), std::runtime_error, "Division overflows");
+
+  // a constant divisor is no different
+  EXPECT_EXCEPTION_MSG(c().compileFn<long()>("1L / 0L")(), std::runtime_error, "Division by zero");
+  EXPECT_EXCEPTION_MSG(c().compileFn<bool()>("(1H / 0H) == 0H")(), std::runtime_error, "Division by zero");
+  EXPECT_EXCEPTION_MSG(c().compileFn<bool()>("(1H % 0H) == 0H")(), std::runtime_error, "Division by zero");
+  EXPECT_EXCEPTION_MSG(c().compileFn<bool()>("(((0H - 170141183460469231731687303715884105727H) - 1H) / (0H - 1H)) == 0H")(), std::runtime_error, "Division overflows");
+  EXPECT_EXCEPTION_MSG(c().compileFn<bool()>("i16shl(1H, 128H) == 0H")(), std::runtime_error, "Shift distance out of range: 128 for a value of 128 bits");
+#endif
+
+  EXPECT_TRUE(c().compileFn<bool()>("(((0H - 170141183460469231731687303715884105727H) - 1H) / 1H) < 0H")());
+  EXPECT_TRUE(c().compileFn<bool()>("i16shl(1H, 127H) < 0H")());
+
+  // a floating point division by zero has a result, and is not checked
+  EXPECT_TRUE(c().compileFn<bool(double, double)>("a", "b", "(a / b) > 1000000.0")(1.0, 0.0));
+}
+
+// a shift has no result for a distance that is negative or is not less than
+// the number of bits of the value shifted
+TEST(Prelude, AShiftWithNoResultIsAnError) {
+  auto lshl  = c().compileFn<long(long, long)>("a", "n", "lshl(a, n)");
+  auto llshr = c().compileFn<long(long, long)>("a", "n", "llshr(a, n)");
+  auto lashr = c().compileFn<long(long, long)>("a", "n", "lashr(a, n)");
+  auto ishl  = c().compileFn<int(int, int)>("a", "n", "ishl(a, n)");
+  auto iashr = c().compileFn<int(int, int)>("a", "n", "iashr(a, n)");
+  auto bshl  = c().compileFn<unsigned char(unsigned char, unsigned char)>("a", "n", "bshl(a, n)");
+  auto blshr = c().compileFn<unsigned char(unsigned char, unsigned char)>("a", "n", "blshr(a, n)");
+
+  EXPECT_EQ(lshl(1, 0), 1L);
+  EXPECT_EQ(lshl(1, 62), 1L << 62);
+  EXPECT_EQ(lshl(1, 63), std::numeric_limits<long>::min());
+  EXPECT_EQ(llshr(-1, 63), 1L);
+  EXPECT_EQ(lashr(-8, 63), -1L);
+  EXPECT_EQ(ishl(1, 31), std::numeric_limits<int>::min());
+  EXPECT_EQ(iashr(-8, 31), -1);
+  EXPECT_EQ(bshl(1, 7), 128);
+  EXPECT_EQ(blshr(128, 7), 1);
+
+#if !defined(__APPLE__)
+  EXPECT_EXCEPTION_MSG(lshl(1, 64), std::runtime_error, "Shift distance out of range: 64 for a value of 64 bits");
+  EXPECT_EXCEPTION_MSG(lshl(1, -1), std::runtime_error, "Shift distance out of range: -1 for a value of 64 bits");
+  EXPECT_EXCEPTION_MSG(llshr(1, 64), std::runtime_error, "Shift distance out of range");
+  EXPECT_EXCEPTION_MSG(lashr(1, 1000), std::runtime_error, "Shift distance out of range");
+  EXPECT_EXCEPTION_MSG(ishl(1, 32), std::runtime_error, "Shift distance out of range: 32 for a value of 32 bits");
+  EXPECT_EXCEPTION_MSG(iashr(1, -5), std::runtime_error, "Shift distance out of range: -5 for a value of 32 bits");
+  EXPECT_EXCEPTION_MSG(bshl(1, 8), std::runtime_error, "Shift distance out of range: 8 for a value of 8 bits");
+  EXPECT_EXCEPTION_MSG(blshr(1, 200), std::runtime_error, "Shift distance out of range: 200 for a value of 8 bits");
+#endif
+}
+
+// the comparisons can be left out of what a compiler compiles, as the ones
+// of array indexes can
+TEST(Prelude, ACompilerCanBeToldNotToCheckArithmetic) {
+  cc u;
+  EXPECT_TRUE(u.checkArithmetic());
+  auto checkedDiv = u.compileFn<long(long, long)>("a", "b", "a / b");
+  auto checkedShl = u.compileFn<long(long, long)>("a", "n", "lshl(a, n)");
+
+  u.checkArithmetic(false);
+  EXPECT_FALSE(u.checkArithmetic());
+  auto div = u.compileFn<long(long, long)>("a", "b", "a / b");
+  auto shl = u.compileFn<long(long, long)>("a", "n", "lshl(a, n)");
+  EXPECT_EQ(div(7, 2), 3L);
+  EXPECT_EQ(shl(1, 4), 16L);
+  // (a division or a shift that has no result is not tried: with the
+  // comparison left out it is undefined)
+
+  // what was compiled before the compiler was told still checks
+  EXPECT_EQ(checkedDiv(7, 2), 3L);
+#if !defined(__APPLE__)
+  EXPECT_EXCEPTION(checkedDiv(7, 0));
+  EXPECT_EXCEPTION(checkedShl(1, 64));
+#endif
+
+  // and it can be told to check again
+  u.checkArithmetic(true);
+  auto again = u.compileFn<long(long, long)>("a", "b", "a / b");
+  EXPECT_EQ(again(9, 3), 3L);
+#if !defined(__APPLE__)
+  EXPECT_EXCEPTION(again(9, 0));
+#endif
 }
 
 TEST(Prelude, ByteDivisionIsUnsigned) {

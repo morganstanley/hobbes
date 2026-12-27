@@ -275,6 +275,32 @@ takes time in `i`), and with the length a pointer was paired with, whatever
 the compiler was told: those are functions that are called and not code
 compiled where the index is. A pointer by itself is read without a check.
 
+An integer division or remainder and a shift are checked as well. `a / b`
+and `a % b` at `byte`, `char`, `short`, `int`, `long` and `int128` compare `b`
+with zero, and at the signed types compare `a` with the least number of the
+type when `b` is -1 (the quotient would be one more than the greatest). A
+shift (`lshl`, `llshr`, `lashr` and the same at `byte`, `int` and `int128`)
+compares its distance with the number of bits of the value shifted. Where the
+operator has no result, an error is raised:
+
+```
+> 1 / 0
+Division by zero at stdin:1
+> lshl(1L, 64L)
+Shift distance out of range: 64 for a value of 64 bits at stdin:1
+```
+
+Without the comparison each of these is undefined behaviour in the compiled
+code; on x86-64 the two divisions stop the process with a signal that a C++
+caller cannot catch. **This is a breaking change** only for a program that
+relied on what the processor happened to do: a shift by 64 that gave back its
+argument, or a division by zero on ARM that gave zero. The check is one
+comparison for each division or shift (two for a signed division).
+`cc::checkArithmetic(false)` leaves it out of what the compiler compiles from
+then on. Floating point division is not checked: dividing by zero there has a
+result. As with an index, on macOS the error ends the process and does not
+reach the caller.
+
 `newArray(n)` and `newPrim()` hand back memory with nothing written to it,
 which is whatever that memory held before. `newArrayZ(n)` and `newPrimZ()`
 fill it with zeros, and are what the functions that come with Hobbes use

@@ -529,6 +529,19 @@ public:
   void checkArrayBounds(bool f);
   bool checkArrayBounds() const;
 
+  // Whether an integer division or remainder compares its divisor with zero
+  // (and, for a signed type, its dividend with the least number of the type
+  // when the divisor is -1), and a shift its distance with the number of bits
+  // of the value it shifts, before the operator is used. They do unless this
+  // is set to false. A division by zero, a division of the least number by
+  // -1, and a shift by a negative distance or by the number of bits or more
+  // then raise an error (a std::runtime_error): none of them has a result,
+  // and without the comparison each is undefined behaviour (on x86-64 the two
+  // divisions stop the process with a signal). Setting this changes the code
+  // compiled from then on, not code that is already compiled.
+  void checkArithmetic(bool f);
+  bool checkArithmetic() const;
+
   // compile/optimization options
   void buildInterpretedMatches(bool f);
   bool buildInterpretedMatches() const;

@@ -1086,6 +1086,9 @@ bool cc::alwaysLowerPrimMatchTables() const { return this->lowerPrimMatchTables;
 void cc::checkArrayBounds(bool f) { this->jit->checkArrayBounds(f); }
 bool cc::checkArrayBounds() const { return this->jit->checkArrayBounds(); }
 
+void cc::checkArithmetic(bool f) { this->jit->checkArithmetic(f); }
+bool cc::checkArithmetic() const { return this->jit->checkArithmetic(); }
+
 void cc::buildColumnwiseMatches(bool f) { this->columnwiseMatches = f; }
 bool cc::buildColumnwiseMatches() const { return this->columnwiseMatches; }
 
