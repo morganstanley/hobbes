@@ -245,9 +245,13 @@ many as it needs.
 | `HobbesCore/ReflectCodec.lean` | The reader of those bytes that `reflect.H` has, and that the two readers agree (see [Type descriptions](#type-descriptions)) |
 | `HobbesCore/FRegion.lean` | The reading of a storage file's page table and bindings; apart from the calculus (see [Storage files](#storage-files)) |
 | `HobbesCore/NetFrame.lean` | The finding of a request in what a network client sent; apart from the calculus (see [Requests to a network server](#requests-to-a-network-server)) |
+| `HobbesCore/NetHandshake.lean` | What a listener does with a connection before it serves a request: the word, the mechanism's name and the tokens, read as they arrive; apart from the calculus (see [The handshake of a network listener](#the-handshake-of-a-network-listener)) |
+| `HobbesCore/NetRecord.lean` | The reading of the records of a protected session, and that what is sent protected is what is read; apart from the calculus (see [The records of a protected session](#the-records-of-a-protected-session)) |
 | `HobbesCore/Layout.lean` | The size and alignment of a type and the offsets of a record's members; apart from the calculus (see [Where a value's parts are](#where-a-values-parts-are)) |
 | `HobbesCore/Match.lean` | What a match means and the tests it is compiled to; apart from the calculus (see [Matches](#matches)) |
+| `HobbesCore/MatchShare.lean` | When a state made for one table of patterns can be used for another |
 | `HobbesCore/TextMatch.lean` | What a match on text compares: its length, and its characters eight at a time |
+| `HobbesCore/Regex.lean` | Which texts a regular expression matches, and a function that decides it; apart from the calculus (see [Regular expressions](#regular-expressions)) |
 | `HobbesCore/PreludeEq.lean` | What the prelude's `===` computes at a record, a variant and an array; apart from the calculus (see [What `===` computes](#what--computes)) |
 | `HobbesCore/BlockCodec.lean` | What the prelude's `writeTo` writes for a value and `readFrom` reads from bytes, and that the second undoes the first; apart from the calculus (see [What is written is read back](#what-is-written-is-read-back)) |
 | `docgen/Rules.lean`, `gen-doc.sh` | Generate `doc/en/language/typerules.rst` from the rules |
@@ -999,8 +1003,9 @@ found that many bytes in the buffer, so the sum is no more than the
 buffer's size and does not wrap; the model's check is the same comparison.
 
 What is done with a request (the expression compiled, the types decoded,
-which is `decode` above) is not in this file, nor are the handshake that
-comes before the first request or the records of a protected session.
+which is `decode` above) is not in this file. The handshake that comes
+before the first request, and the records of a protected session, are the
+next two sections.
 
 The stage `network requests` of `difftest.sh` ties the model to the C++.
 The group `LeanNetFrame` (`lean/difftest/netframe.C`) makes requests of
@@ -1013,6 +1018,122 @@ buffer, and has the model's cursor read every request called whole. Of
 length, 20,323 short by the same number of bytes, and 885 that start with
 no request. It also takes 8,000 steps of `claimedLengthStep`, for values of
 1, 3, 8 and 100,000 bytes, and gets the same number each time.
+
+## The handshake of a network listener
+
+`HobbesCore/NetHandshake.lean` is about what a listener does with a
+connection before it serves a request from it (`netREPLConnection` and what
+it calls in `lib/hobbes/ipc/net.C`). The peer sends four bytes that say how
+it means to open the session. A listener with an authenticator then reads
+the name of a mechanism, if its kind of session names one, and tokens: each
+is eight bytes of length and that many bytes, each is given to the
+authenticator's session, and each is answered, until the session accepts or
+refuses. None of it is read by waiting: the event loop calls the handler
+when there are bytes, the handler takes what there is, and what it has of a
+word or a field is kept until the rest comes.
+
+The file has that handler, a `recv` at a time, and beside it the plainest
+reader there could be, which takes one byte at a time and makes its checks
+after each.
+
+| Lean | C++ |
+|---|---|
+| `call`, with `recvStep` and `readField` | `netREPLConnection`: `readVersionWord`, then `authenticatePeer` with `readSizedField` |
+| `settle`, `onToken` | the checks after a read: the word against the listener's, a size against its limit, and the end of `authenticatePeer` |
+| `drain`, `feed` | the event loop, which calls the handler again while there is something to read |
+| `parse` | none: the reader a byte at a time |
+| `secretsMatch` | `sharedSecretsMatch` |
+| `readReply`, `exchange` | the client's half, `authenticateSessionImpl` in `include/hobbes/netauth.H`: its reads of an answer, and its rounds with a listener |
+
+| Theorem | Statement |
+|---|---|
+| `call_adv` | A call of the handler is some steps of the reader a byte at a time, and takes at least one byte where there is one. |
+| `drain_eq_parse` | Called until it has read all there is or the handshake is over, the handler leaves the connection where reading the same bytes one at a time does, with the same bytes unread. |
+| `feed_start` | However the peer's bytes are cut into packets, the connection ends in the state, with the answers sent and the bytes left, that the bytes put end to end give. A peer gets nothing by how it times what it sends. |
+| `settle_served` | A connection comes to be served for one of two reasons: the listener has no authenticator and the word is the plain one; or a token was read whole, the client named the listener's mechanism if it named one, and the session said `accept` of that token. |
+| `served_word` | No connection is served that did not open with the word its listener requires. |
+| `rounds_le` | A session is given no more than 32 tokens. |
+| `parse_rest`, `parse_takes_all` | The handshake takes every byte until it is over and none after: what follows it is left for the reader of requests as it came. |
+| `room_le` | The room made for a field's bytes is never more than the listener's limit for it, and never more than 16K past what has arrived: a peer that announces a large field and sends none of it has 16K held for it. |
+| `readReply_wire` | The client reads the answer that was sent, or finds its token larger than it accepts: it does not read one answer as another, nor part of the next. |
+| `exchange_accepted` | A client that takes itself to be authenticated is being served. Whatever the two authenticators are and however they are set up, the client's handshake does not end well with the listener's ended otherwise or still going on. |
+| `secret_exchange` | A client is let in by a listener with a shared secret exactly when it has the secret: then the client's handshake ends well and the listener serves the connection, and otherwise the client is refused and the connection dropped. |
+| `secretsMatch_iff` | A token matches the shared secret exactly when it is the secret. (That the comparison takes the same time wherever the first difference is, which is why it is written as it is, is not something the model can say.) |
+
+An authenticator is a function here: the verdict on a token, the token to
+answer with, and the session after. One that throws, or makes no session,
+refuses, and that is a function that says `reject`. Not in the model: a
+peer that closes the connection (it is dropped), an answer that does not
+fit the socket's buffer (the connection is dropped and not waited on).
+
+The other way round from `exchange_accepted` does not hold, and should not
+be expected to: a listener can accept with a last token longer than the
+client reads, and then it serves a connection the client has given up on
+and is about to close. The comparison below meets that case nine times.
+
+`lean/difftest/nethandshake.C` installs three listeners on unix sockets:
+one with no authenticator, one with a shared secret, and one whose sessions
+do what the first byte of a token says. It connects 6,000 times, sends each
+connection what a client might (the right word and the wrong ones, names
+and tokens of every length up to and past the limits, 30 rounds and more,
+a secret a byte off or a byte long, all of it cut short, added to or with
+a byte changed) in one packet, a few or one for each byte, and writes what
+came back and whether the listener called `Server::connect`, with how many
+bytes it had not read, closed the connection or is waiting. The model has
+to send the same answers and end the same way, a packet at a time and a
+byte at a time. All 6,000 agree.
+
+It then has the client's half open 3,000 sessions with the same listeners:
+with the secret, or one a byte off, or with a mechanism of the test's whose
+session sends the tokens it was made with (up to 35 of them, some the
+listener refuses or cannot take), and a limit on the server's tokens that
+is sometimes too small for them. It writes how each ended for the client
+and whether the listener served the connection. The model's `exchange` of
+the same client and listener has to end the same way for both, and does for
+all 3,000.
+
+## The records of a protected session
+
+`HobbesCore/NetRecord.lean` is about `NetREPLRecordStream`
+(`include/hobbes/netrecord.H`). After a handshake that asks for it, nothing
+goes over the connection as it is: what one side sends is cut into pieces of
+no more than 64K, its authenticator's protector makes a token of each, and
+the token goes out after four bytes that say how long it is. The other side
+reads the four bytes and the token, has its protector open it, and only
+then gives the bytes to the code that reads requests or results. A read is
+like `recv`: it gives what it has, and on a connection that does not wait it
+says "again" when a record is not all there, keeping what it has of it.
+
+| Lean | C++ |
+|---|---|
+| `read`, with `fills` and `recvStep` | `NetREPLRecordStream::read`, with `fill` |
+| `settle` | the checks: a length of zero or over 1M, the protector's `open`, a plaintext that is empty or over 64K |
+| `parse` | none: the reader a byte at a time |
+| `frame`, `frames`, `cut` | `NetREPLRecordStream::seal`, and the loop of `sendData` (`include/hobbes/net.H`) |
+
+| Theorem | Statement |
+|---|---|
+| `fills_spec` | The reads a call makes of the connection are some steps of the reader a byte at a time. They leave the stream failed, or a record opened, or every byte that had arrived taken. |
+| `read_spec` | What a read gives is the plaintext that follows what was given before, at least a byte of it, and never past what has been opened. It says "again" only when it has given everything opened and taken every byte that had arrived: nothing that could be read is left waiting, so the event loop is not left without a reason to call. |
+| `want` (a definition) | A read asks for what is missing of the length or of the token and no more, so it does not take bytes of the record after. |
+| `parse_frame` | A whole record in order is given to the protector whole, and what the protector makes of it is the plaintext. Nothing of a record is handed on before all of it has arrived and been opened. |
+| `parse_frames`, `parse_sendData` | What is sent protected is what is read: for a sender's and a receiver's protectors that go together (`Paired`), a message of any length, cut and sealed as `sendData` does, is read at the other end as it was sent, with no failure and nothing left over. |
+
+The protectors are functions with a state (a record's number, say), and the
+receiver's may refuse. That a protector keeps what it is given secret, or
+cannot be forged, is the protector's business and is not said here. Not in
+the model: a peer that closes the connection part way through a record
+(the read throws).
+
+`lean/difftest/netrecord.C` makes 3,000 streams of records with a protector
+of the test's, most of them as a sender's stream seals them and the rest
+wrong in some way: a byte changed, a length of zero or of more than a token
+may have, a record sent twice, one that opens to nothing, one cut short. It
+writes each into a socket pair a few bytes at a time and has a
+`NetREPLRecordStream` read from the other end between the writes, for a few
+bytes or many. The model has to give the same bytes at each of the 83,830
+reads, say "again" at the same ones, and fail at the same one. It does for
+all 3,000 streams.
 
 ## Where a value's parts are
 
@@ -1117,14 +1238,30 @@ for any choice of a column where the first row tests something
 
 The model has numbers (for every primitive value), variants, records and
 arrays matched element by element. Text is an array of its characters to
-`firstMatch`, which is what the comparison below holds the compiler to; the
-way the compiler tests it, eight characters at a time
-(`makeCharArrayState`), is not what `run` does. The model does not have a
-match by a regular expression, or the column-wise form the compiler uses
-for very large tables. And it does not
-have the sharing of states: the compiler makes one state for a table and
-uses it for every equal table, where the model makes each afresh. That is
-where the comparison below found the compiler wrong.
+`firstMatch`, which is what the comparison below holds the compiler to. The
+compiler does not test it as an array but by its length and eight
+characters at a time (`makeCharArrayState`), and `HobbesCore/TextMatch.lean`
+proves that the same thing (see below). A match by a regular expression
+has a model of what it means and a comparison, but none of the automaton
+the compiler makes (see [Regular expressions](#regular-expressions)). The
+model does not have the column-wise form the compiler uses for very large
+tables.
+
+Nor does `run` share states: the compiler makes one state for a table and
+uses it for every equal table, where `run` makes each afresh. That is where
+the comparison below found the compiler wrong, and
+`HobbesCore/MatchShare.lean` says what sharing needs. There a pattern has
+its name, the place in the matched value it reads, as it has in the
+compiler, and a state made for a table reads the places its patterns are
+named for. `same_firstMatch` proves that two tables choose the same row,
+whatever the matched value, if their rows have the same guards, results and
+patterns and each pattern that tests anything is named for the same place,
+which is what `operator==` on `PatternRow` now asks; so a state made for
+one is right for the other (`reuse`). `old_not_enough` is that equal
+patterns alone, which is what it asked before, are not enough: one row that
+tests one place for 2 and one that tests another were equal, and choose
+differently where the first place holds 3. The names a pattern binds are
+not in this model.
 
 The stage `matches` of `difftest.sh` ties the model to the compiler. The
 group `LeanMatch` (`lean/difftest/match.C`) writes 400 matches at random
@@ -1179,6 +1316,14 @@ loads reach the end of the pattern (they do: there are as many as the
 longest pattern needs), and `sameLoads_not_enough` that the loads alone are
 not, by the text above.
 
+It also has what the compiler does with a column of texts: the column is
+replaced by one for the length and one for each load, a text pattern by the
+constants for its own length and loads, and `_` by `_` in each
+(`textRow`). `text_table` proves that the table this leaves means what the
+table meant, and `text_compiled` that the tests `run` makes of it take the
+first row whose text matches. That is a match on text from its patterns to
+its tests, for texts of characters below 256, which is every `char`.
+
 A load is made by the prelude's `packCArrLong`, which reads the array with
 no check and is allowed under `option Safe` all the same; a match on text
 was refused there until it was (`Safe/safeModeAllowsAMatchOnText`).
@@ -1188,6 +1333,45 @@ any `long` at all as the place to start, with the arithmetic wrapping as a
 is not read, and from zero up the load is the one `sameText_iff` is about.
 It reads nothing from below zero, and `guard_needed` is the read that test
 prevents.
+
+### Regular expressions
+
+A row of a match can be a regular expression in single quotes, and it
+matches a text when the whole text is in the expression's language. The
+compiler (`lang/pat/regex.C`) reads the rows' expressions, makes one
+automaton of them all and compiles that to a function that gives the first
+row the text matches.
+
+`HobbesCore/Regex.lean` has what that means and none of the automaton. `Re`
+is an expression: nothing, the empty text, a character in a range, a
+repeat, a choice and a sequence, which are the forms the compiler's reader
+makes (`x+` is `x x*` and `x?` is `x` or the empty text, as `plus` and
+`opt` here). `Matches` is the usual relation between an expression and a
+text. `accepts` decides it, by taking the derivative of the expression for
+each character of the text in turn and asking at the end whether what is
+left matches the empty text.
+
+| Theorem | Statement |
+|---|---|
+| `nullable_iff` | `nullable r` is whether `r` matches the empty text. |
+| `deriv_iff` | The derivative of `r` for a character `c` matches `s` exactly when `r` matches `c` followed by `s`. |
+| `accepts_iff` | `accepts r s` is whether `r` matches `s`. |
+| `plus_iff` | `x+` matches a text exactly when the text is one that `x` matches followed by one that `x*` matches. |
+| `star_star` | `(x*)*` matches what `x*` matches. |
+
+`firstRow` is the first of a list of expressions that `accepts` the text.
+The comparison (`lean/difftest/regex.C`, the stage "regular expressions")
+makes 500 matches of one to three expressions at random and a default row,
+compiles each, and runs it on 24 texts made from the same few characters,
+so that about half match some row. `difftest --regex` reads the expressions
+again and requires the row each run took to be `firstRow`'s: 12,000 runs
+agree and none differ.
+
+That holds the compiler to the meaning on those runs. It proves nothing of
+the compiler's automaton, which the model does not have: not that its
+states are the right sets of positions, nor that the rows it marks at a
+state are the ones that match. Bindings inside an expression
+(`(?<x>...)`) are not in the model either, and the comparison makes none.
 
 ## What `===` computes
 

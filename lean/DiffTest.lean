@@ -2523,6 +2523,248 @@ end
 /-- Bytes as the harnesses write them: hex digits, `-` for none. -/
 def unhexOrNone (s : String) : Option (List UInt8) := if s == "-" then some [] else unhex s
 
+/-- A regular expression as `lean/difftest/regex.C` writes it. -/
+partial def parseRe : List String → Option (Regex.Re × List String)
+  | "E" :: rest => some (.eps, rest)
+  | "(" :: "R" :: lo :: hi :: ")" :: rest => do some (.range (← lo.toNat?) (← hi.toNat?), rest)
+  | "(" :: "*" :: rest => do
+    let (a, rest) ← parseRe rest
+    match rest with
+    | ")" :: rest => some (.star a, rest)
+    | _ => none
+  | "(" :: "S" :: rest => do
+    let (a, rest) ← parseRe rest
+    let (b, rest) ← parseRe rest
+    match rest with
+    | ")" :: rest => some (.seq a b, rest)
+    | _ => none
+  | "(" :: "A" :: rest => do
+    let (a, rest) ← parseRe rest
+    let (b, rest) ← parseRe rest
+    match rest with
+    | ")" :: rest => some (.alt a b, rest)
+    | _ => none
+  | _ => none
+
+/--
+Has the model say, for each match the group `LeanRegex` compiled
+(`lean/difftest/regex.C`) and each text it ran it on, which row is the first
+whose expression matches the text, and compares with the row the compiled
+match took.
+-/
+def regexCheck (path : String) (minAgree : Nat) : IO UInt32 := do
+  let lines := (← IO.FS.lines path).filter (fun l => !l.trim.isEmpty)
+  let mut agree := 0
+  let mut taken := 0
+  let mut differ := 0
+  for l in lines do
+    match l.splitOn " | " with
+    | [res, runs] =>
+      let some rows := (res.splitOn " ; ").mapM fun r =>
+          match parseRe ((r.splitOn " ").filter (· != "")) with
+          | some (re, []) => some re
+          | _ => none
+        | differ := differ + 1; IO.println s!"DIFFER unreadable: {l.take 100}"
+      for run in (runs.splitOn " ").filter (· != "") do
+        match run.splitOn "=" with
+        | [text, theirs] =>
+          match unhexOrNone text with
+          | some bs =>
+            let mine := match Regex.firstRow rows (bs.map (·.toNat)) with
+              | some i => i + 1
+              | none => 0
+            if toString mine == theirs then
+              agree := agree + 1
+              if mine != 0 then taken := taken + 1
+            else
+              differ := differ + 1
+              IO.println s!"DIFFER {res}\n  on {text}: the compiled match takes row {theirs}, the model row {mine}"
+          | none => differ := differ + 1; IO.println s!"DIFFER unreadable: {run}"
+        | _ => differ := differ + 1; IO.println s!"DIFFER unreadable: {run}"
+    | _ => differ := differ + 1; IO.println s!"DIFFER unreadable: {l.take 100}"
+  IO.println s!"{lines.size} matches, {agree + differ} runs: {agree} take the first row whose expression matches ({taken} a row, {agree - taken} the default), {differ} differ"
+  if differ != 0 then return 1
+  if agree < minAgree then
+    IO.eprintln s!"only {agree} agree, fewer than the {minAgree} expected"
+    return 1
+  return 0
+
+/-- The protector of `lean/difftest/netrecord.C`: a token is the number of
+the record, the plaintext with `0x5a` added to each byte, and the sum of
+those bytes. -/
+def recordOpen (n : Nat) (tok : List UInt8) : Option (List UInt8 × Nat) :=
+  match tok with
+  | [] => none
+  | [_] => none
+  | num :: rest =>
+    let body := rest.dropLast
+    if num.toNat != n % 256 then none
+    else if (rest.getLast?).map (·.toNat) != some ((body.foldl (fun a b => a + b.toNat) 0) % 256) then none
+    else some (body.map (fun b => b - 0x5a), n + 1)
+
+/--
+Has the model's reader of protected records make the reads the group
+`LeanNetRecord` made (`lean/difftest/netrecord.C`) of the same bytes as they
+were written, and compares what each read gave. At the end of a line it has
+the plain reader take everything written, which must leave the same
+plaintext and fail or not as the reads did (for the streams short enough
+that a byte at a time is quick).
+-/
+def netRecordCheck (path : String) (minAgree : Nat) : IO UInt32 := do
+  let lines := (← IO.FS.lines path).filter (fun l => !l.trim.isEmpty)
+  let mut agree := 0
+  let mut reads := 0
+  let mut differ := 0
+  for l in lines do
+    let mut s : NetRecord.St Nat := NetRecord.start 0
+    let mut handed := 0
+    let mut inbox : List UInt8 := []
+    let mut written : Array UInt8 := #[]
+    let mut bad : Option String := none
+    let mut nreads := 0
+    for op in (l.splitOn " ").filter (· != "") do
+      if bad.isSome then break
+      if op.startsWith "w:" then
+        match unhexOrNone (op.drop 2) with
+        | some bs => inbox := inbox ++ bs; written := written ++ bs.toArray
+        | none => bad := some s!"unreadable {op.take 40}"
+      else if op.startsWith "r:" then
+        match (op.drop 2).splitOn "=" with
+        | [size, theirs] =>
+          let (g, s', h', inbox') := NetRecord.read recordOpen size.toNat! s handed inbox
+          let mine := match g with
+            | .bytes bs => if bs.isEmpty then "-" else hexOf bs
+            | .again => "again"
+            | .error => "error"
+          s := s'; handed := h'; inbox := inbox'
+          nreads := nreads + 1
+          if mine != theirs then
+            bad := some s!"read {nreads} of {size}: the stream gave {theirs.take 60}, the model {mine.take 60}"
+        | _ => bad := some s!"unreadable {op.take 40}"
+      else bad := some s!"unreadable {op.take 40}"
+    if bad.isNone && !s.failed && handed != s.out.length then
+      bad := some "plaintext was opened and not given"
+    -- a byte at a time is slow for a long record; `read_spec` says it is the same
+    if bad.isNone && written.size < 5000 then
+      let (p, _) := NetRecord.parse recordOpen (NetRecord.start 0) written.toList
+      if p.failed != s.failed || p.out != s.out then
+        bad := some "the reads and a byte at a time end differently"
+    match bad with
+    | some why => differ := differ + 1; IO.println s!"DIFFER {why}\n  {l.take 200}"
+    | none => agree := agree + 1; reads := reads + nreads
+  IO.println s!"{lines.size} streams: {agree} read as the model reads them, in {reads} reads; {differ} differ"
+  if differ != 0 then return 1
+  if agree < minAgree then
+    IO.eprintln s!"only {agree} agree, fewer than the {minAgree} expected"
+    return 1
+  return 0
+
+/-- The three listeners of `lean/difftest/nethandshake.C`: one with no
+authenticator, one with a shared secret, and one whose sessions do what the
+first byte of a token says. -/
+def handshakeReg (kind : Nat) : NetHandshake.Reg Unit :=
+  if kind == 0 then
+    { auth := false, version := NetHandshake.plainVersion, names := false, mech := [],
+      maxToken := 0, step := fun _ _ => (.reject, [], ()) }
+  else if kind == 1 then
+    { auth := true, version := 0x00010001, names := false, mech := "shared-secret".toUTF8.toList,
+      maxToken := 4096,
+      step := fun _ tok =>
+        (if NetHandshake.secretsMatch tok "s3cret!".toUTF8.toList then .accept else .reject, [], ()) }
+  else
+    { auth := true, version := 0x00010002, names := true, mech := "lean".toUTF8.toList,
+      maxToken := 48,
+      step := fun _ tok =>
+        match tok with
+        | 65 :: rest => (.accept, rest, ())
+        | 67 :: rest => (.cont, rest, ())
+        | _ => (.reject, [], ()) }
+
+/--
+Has the model's handshake take the packets the group `LeanNetHandshake` sent
+each connection (`lean/difftest/nethandshake.C`), a packet at a time and each
+with as many calls of the handler as it takes, and compares what it sends
+back and how it ends with what the listener did. Nothing was sent to a
+connection once it was served, so the model stops there too. It also has
+the plain reader take the same bytes put end to end, which `feed_start`
+proves is the same.
+-/
+def netHandshakeCheck (path : String) (minAgree : Nat) : IO UInt32 := do
+  let lines := (← IO.FS.lines path).filter (fun l => !l.trim.isEmpty)
+  let mut served := 0
+  let mut dropped := 0
+  let mut waiting := 0
+  let mut differ := 0
+  let mut exchanges := 0
+  for l in lines do
+    if l.startsWith "x " then
+      -- the client's half: the model's client and listener make the exchange
+      match (l.drop 2).splitOn " | " with
+      | [spec, theirEnd, theirServed] =>
+        let ws := spec.splitOn " "
+        let r := handshakeReg (ws.headD "").toNat!
+        let client : Option (NetHandshake.Client Nat) := match ws with
+          | [_, "secret", sec] => (unhexOrNone sec).map fun sec =>
+            { version := 0x00010001, names := false, mech := "shared-secret".toUTF8.toList,
+              maxToken := 65536, next := fun i _ => (sec, i) }
+          | [_, mech, most, toks] =>
+            ((if toks == "-" then [] else toks.splitOn ",").mapM unhexOrNone).map fun toks =>
+            { version := 0x00010002, names := true, mech := mech.toUTF8.toList,
+              maxToken := most.toNat!, next := fun i _ => (toks.getD i [], i + 1) }
+          | _ => none
+        match client with
+        | none => differ := differ + 1; IO.println s!"DIFFER unreadable: {l.take 100}"
+        | some c =>
+          let (e, s) := NetHandshake.exchange r c NetHandshake.maxRounds (NetHandshake.start ()) 0
+            c.opening 0 []
+          let myEnd := match e with
+            | .accepted t => s!"accepted {if t.isEmpty then "-" else hexOf t}"
+            | .refused => "refused"
+          let myServed := if s.phase == .served then "served" else "unserved"
+          if myEnd == theirEnd && myServed == theirServed then exchanges := exchanges + 1
+          else
+            differ := differ + 1
+            IO.println s!"DIFFER {l}\n  the model: {myEnd} | {myServed}"
+      | _ => differ := differ + 1; IO.println s!"DIFFER unreadable: {l.take 100}"
+      continue
+    match l.splitOn " | " with
+    | [kind, packets, answers, theirs] =>
+      let some ps := ((packets.splitOn " ").filter (· != "")).mapM unhexOrNone
+        | differ := differ + 1; IO.println s!"DIFFER unreadable: {l.take 100}"
+      let r := handshakeReg kind.toNat!
+      let mut c : NetHandshake.St Unit × List UInt8 := (NetHandshake.start (), [])
+      let mut sent : List UInt8 := []
+      for p in ps do
+        if c.1.phase != .served then
+          c := NetHandshake.feed r c p
+          sent := sent ++ p
+      let show_ (c : NetHandshake.St Unit × List UInt8) : String :=
+        let out := if c.1.out.isEmpty then "-" else hexOf (NetHandshake.wire c.1.out)
+        let how := match c.1.phase with
+          | .served => s!"served {c.2.length}"
+          | .dropped => "dropped"
+          | _ => "waiting"
+        s!"{out} | {how}"
+      let mine := show_ c
+      let plain := show_ (NetHandshake.parse r (NetHandshake.start ()) sent)
+      if mine != s!"{answers} | {theirs}" then
+        differ := differ + 1
+        IO.println s!"DIFFER {kind} | {packets}\n  the listener: {answers} | {theirs}\n  the model: {mine}"
+      else if plain != mine then
+        differ := differ + 1
+        IO.println s!"DIFFER {kind} | {packets}\n  a packet at a time: {mine}\n  a byte at a time: {plain}"
+      else if theirs.startsWith "served" then served := served + 1
+      else if theirs == "dropped" then dropped := dropped + 1
+      else waiting := waiting + 1
+    | _ => differ := differ + 1; IO.println s!"DIFFER unreadable: {l.take 100}"
+  IO.println s!"{lines.size - exchanges} connections: {served} served, {dropped} dropped and {waiting} left waiting as the model has them, with the same answers; {exchanges} sessions opened by the client's half end the same way for both; {differ} differ"
+  if differ != 0 then return 1
+  if served + dropped + waiting + exchanges < minAgree then
+    IO.eprintln s!"only {served + dropped + waiting + exchanges} agree, fewer than the {minAgree} expected"
+    return 1
+  return 0
+
+
 mutual
 /-- A value as `lean/difftest/blockcodec.C` writes it. -/
 partial def parseBcVal : List String → Option (BlockCodec.V × List String)
@@ -2670,6 +2912,21 @@ def main (args : List String) : IO UInt32 := do
       | IO.eprintln "usage: difftest --preludeeq FILE [--min-agree N]"
         return 2
     return ← preludeEqCheck path minAgree
+  if args.head? == some "--nethandshake" then
+    let some path := args[1]?
+      | IO.eprintln "usage: difftest --nethandshake FILE [--min-agree N]"
+        return 2
+    return ← netHandshakeCheck path minAgree
+  if args.head? == some "--netrecord" then
+    let some path := args[1]?
+      | IO.eprintln "usage: difftest --netrecord FILE [--min-agree N]"
+        return 2
+    return ← netRecordCheck path minAgree
+  if args.head? == some "--regex" then
+    let some path := args[1]?
+      | IO.eprintln "usage: difftest --regex FILE [--min-agree N]"
+        return 2
+    return ← regexCheck path minAgree
   if args.head? == some "--blockcodec" then
     let some path := args[1]?
       | IO.eprintln "usage: difftest --blockcodec FILE [--min-agree N]"
