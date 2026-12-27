@@ -433,6 +433,10 @@ partial def sameTerm : Term → Term → Bool
   | .absurd e, .absurd e' => sameTerm e e'
   | .inj l e, .inj l' e' => l == l' && sameTerm e e'
   | .unroll e, .unroll e' => sameTerm e e'
+  | .fnew n, .fnew n' => n == n'
+  | .flen a, .flen a' => sameTerm a a'
+  | .fidx k a i, .fidx k' a' i' => k == k' && sameTerm a a' && sameTerm i i'
+  | .fset k a i v, .fset k' a' i' v' => k == k' && sameTerm a a' && sameTerm i i' && sameTerm v v'
   -- (the terms that are pinned are made of the above)
   | _, _ => false
 
@@ -543,6 +547,16 @@ def pinned : List (String × (Term → Bool)) :=
     fun t =>
       match t with
       | .alen (.app f _) => sameTerm f mapRangeFn
+      | _ => false),
+   ("salength(fixedRange::[:long|4L:])",
+    fun t =>
+      match t with
+      | .flen f => sameTerm f (fixedRangeTm 4)
+      | _ => false),
+   ("salength(fmap(\\(.arg0).(let .t.rv0 = .arg0 in +(.t.rv0, 1L)), fixedRange::[:long|4L:]))",
+    fun t =>
+      match t with
+      | .flen (.app f _) => sameTerm f (fixedFmapG applyFn 4)
       | _ => false)]
 
 /--

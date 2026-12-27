@@ -17,7 +17,7 @@ fixedArrMap f i xs rs =
 instance SeqDesc [:t|n:] ("farr"*n) t
 
 instance Map f c a r ("farr"*n) [:t|n:] ("farr"*n) [:r|n:] where
-  fmap f xs = fixedArrMap(f, 0L, xs, newPrimZ()::[:r|n:])
+  fmap f xs = fixedArrMap(f, 0L, xs, newPrim()::[:r|n:])
 instance FilterMap p pc f c a r ("farr"*n) [:t|n:] "array" [r] where
   ffilterMap p f xs = ffilterMap(p, f, xs[0:])
 instance FilterMMap f c a r ("farr"*n) [:t|n:] "array" [r] where
@@ -41,7 +41,7 @@ instance LowerLong n where
 class FixedRange n where
   fixedRange :: [:long|n:]
 instance FixedRange n where
-  fixedRange = initFixedRange(newPrimZ(), 0L)
+  fixedRange = initFixedRange(newPrim(), 0L)
 
 instance (ArrayView t a, Array a e, Print e) => Print t where
   print x = print(openArrayView(x))

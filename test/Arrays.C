@@ -867,6 +867,24 @@ TEST(Arrays, MapRangeWritesEveryElement) {
   EXPECT_TRUE(c().compileFn<bool()>("mapRange(\\x.(x, 'a'), 0L, 2L, [1L, 2L]) == [(1L, 'a'), (2L, 'a')]")());
 }
 
+// fixedRange writes every element of its new fixed-length array, and fmap
+// over a fixed-length array every element of its result
+// (lean/HobbesCore/FillFixed.lean)
+TEST(Arrays, FixedArraysAreWrittenWhole) {
+  EXPECT_EQ(c().compileFn<long()>("salength(fixedRange::[:long|4:])")(), 4L);
+  EXPECT_EQ(c().compileFn<long()>("saelem(fixedRange::[:long|4:], 3L)")(), 3L);
+  EXPECT_EQ(c().compileFn<long()>("salength(fmap(\\x.x+1L, fixedRange::[:long|4:]))")(), 4L);
+  EXPECT_EQ(c().compileFn<long()>("saelem(fmap(\\x.x+1L, fixedRange::[:long|4:]), 3L)")(), 4L);
+  EXPECT_EQ(c().compileFn<long()>("saelem(fmap(\\x.(x, 'a'), fixedRange::[:long|4:]), 2L).0")(), 2L);
+  for (size_t k = 0; k < 3; ++k) {
+    // (leave something other than zeros behind in the region)
+    EXPECT_EQ(c().compileFn<long()>("sum(map(\\x.x+255L, [0L..99L]))")(), 30450L);
+    hobbes::resetMemoryPool();
+    EXPECT_TRUE(c().compileFn<bool()>("fmap(\\x.x*2L, fixedRange::[:long|9:])[0:] == [0L, 2L, 4L, 6L, 8L, 10L, 12L, 14L, 16L]")());
+    hobbes::resetMemoryPool();
+  }
+}
+
 // a bit vector's first byte, and then the rest, are written before it is
 // returned (lean/HobbesCore/FillBitvec.lean): no bit of a new one is set,
 // whatever the memory held before

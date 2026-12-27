@@ -23,11 +23,13 @@ what is proved is in the next section.
 | `concat` (`farray.hob`) | `concat_fills`, `concat_never_fails` | An array of arrays whose lengths do not sum to a `long`, and one with a cell that was allocated and not written. |
 | `alflatten` (`list.hob`) | `alflatten_fills`, `alflatten_never_fails` | A list of arrays whose lengths do not sum to a `long`, one that is not a chain of written cells ending at the empty list, and one with an array that has a cell that was allocated and not written. |
 | `newBitvec` (`farrfilt.hob`) | `newBitvec_fills`, `newBitvec_never_fails` | A negative `n`, which `newArray` refuses: the run stops with that error. |
+| `fixedRange` (`zstorage.hob`) | `fixedRange_fills`, `fixedRange_never_fails` | A length that is not a `long`, which no type has. |
 | `reverse` (`amapping.hob`) | `reverse_fills`, `reverse_never_fails` | An `Array` that is not `[a]`: the loop reads through the class's `element`, and the proof is of the one for `[a]`. |
 | `range` (`farray.hob`) | `range_fills`, `range_never_fails` | A type of number that is not `long`: the proof is of the term for `long`. The loop stops at the array's length and not at `hi`, so it does not depend on what `lo + 1` or `hi - lo` come to. |
 | `select` (`farrfilt.hob`) | `select_fills_or_stops`, `select_stops_only_with_an_error` | Nothing. It stops with an error at an index that `xs` does not have, and the theorems say that this is the only way it stops. |
 | `map` (`farray.hob`) | `map_stops`, `map_fails_only_in_the_function` | That a run ends: `f` may not. Every run that has stopped is at the new array with every cell written, or is about to fail in a call of `f`, which cannot reach the array. |
 | `mapRange` (`farray.hob`) | `mapRange_stops`, `mapRange_fails_only_in_the_function` | The same as `map`, and a range that is not `0 ≤ i ≤ e`: with `e` below `i` the new array would have a negative length, which `newArray` refuses, and with a negative `i` the first read is outside the source, which stops with that error. |
+| `fmap` on `[:a\|n:]` (`zstorage.hob`) | `fixedFmapG_stops` | That a run ends, as for `map`; and an `f` that can reach `xs`, or the record or array that holds it, and so can store over it an array with cells that were never written. |
 | `fmap` on `[a]` (`farrfilt.hob`) | `fmapG_stops` | That a run ends, as for `map`. It is proved for any code as `apply` and `element`, so for a plain function and for a closure. The instances in `storage.hob`, which size the array by a stored count and cannot be exported, still zero theirs. |
 | `mapC` (`farray.hob`) | `mapCFn_stops` | That a run ends. |
 | `mapIdx` (`farray.hob`) | `mapIdxFn_stops` | That a run ends. `f` is given `xs` itself, and may write to it. |
@@ -80,7 +82,7 @@ so of any code that is given no name for it.
 | `toArrayStep` (`list.hob`) | `toArray` | Filled | Proved (above). The list is walked twice, to size and to copy. |
 | `takeSInto` (`streams.hob`) | `takeS` | Filled | Proved (above). |
 | `readFromIntoArr`, `readFromIntoSA` (`proccodec.hob`) | `readFrom` at `[a]` and `[:a|n:]` | Filled | |
-| `fixedArrMap`, `initFixedRange` (`zstorage.hob`) | `fmap` on `[:a|n:]`, `fixedRange` | Filled | Source and result have the same length by type. |
+| `fixedArrMap`, `initFixedRange` (`zstorage.hob`) | `fmap` on `[:a\|n:]`, `fixedRange` | Filled | Both proved (above). Source and result have the same length by type. |
 | `hstoreReadArr`, `hstoreReadFixedArr` (`bin/hog/boot/read.hob`) | `hstoreRead` at arrays | Filled | A failed read drops the array. The fixed-length loop stops at `size(r)`, which has to be the length in the type. |
 | `selectKeyStep` (`farrfilt.hob`) | `selectKeys`, `selectKeysFrom` | Cut | |
 | `foldGroupsInt`, `foldGroupsCInt`, `pushDownFromTo` (`sscan.hob`) | `foldGroups`, `foldGroupsC` | Cut | Reads stay below the count of groups written. |
