@@ -325,7 +325,18 @@ void MatchVariant::assignSubNames(const std::string& x) {
 bool operator==(const PatternRow& pr0, const PatternRow& pr1) {
   if (pr0.guard.get() == pr1.guard.get() && pr0.result.get() == pr1.result.get() && pr0.patterns.size() == pr1.patterns.size()) {
     for (size_t i = 0; i < pr0.patterns.size(); ++i) {
-      if (!(pr0.patterns[i].get() == pr1.patterns[i].get() || *pr0.patterns[i] == *pr1.patterns[i])) {
+      if (pr0.patterns[i].get() == pr1.patterns[i].get()) {
+        continue;
+      }
+      if (!(*pr0.patterns[i] == *pr1.patterns[i])) {
+        return false;
+      }
+      // a pattern says what a value has to be, and its name says which value.
+      // Two rows that test for the same things in different values are
+      // different rows: the state made for a table is used again for every
+      // table equal to it (tableCfgStates in dfa.C), and it reads the values
+      // the first table's patterns are named for
+      if (is<MatchAny>(pr0.patterns[i]) == nullptr && pr0.patterns[i]->name() != pr1.patterns[i]->name()) {
         return false;
       }
     }

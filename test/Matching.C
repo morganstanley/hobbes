@@ -4258,3 +4258,29 @@ TEST(Matching, freeVarsOfReadExpressionsAreAsBefore) {
   EXPECT_EQ(c().compileFn<int(int, int)>("x", "y", nested)(1, 9), 1);
   EXPECT_EQ(c().compileFn<int(int, int)>("x", "y", nested)(2, 3), 10 * 5);
 }
+
+TEST(Matching, RowsThatTestDifferentValuesAreDifferentRows) {
+  // with the first row gone (the second value is not 2), what is left of the
+  // second row is "the first value is 0, the third is (1, 0)". Once the first
+  // value is found to be 0 and the third to start with 1, the table left is
+  // "0 -> 1 | _ -> 5" on the last number: the same patterns as the table
+  // "0 -> 1 | _ -> 5" on the first value, which is another table
+  EXPECT_EQ(c().compileFn<int()>("match (0, 3, (1, 2)) with | (_, 2, (2, 2)) -> 0 | (0, _, (1, 0)) -> 1 | _ -> 5")(), 5);
+  EXPECT_EQ(c().compileFn<int()>("match (0, 3, (1, 0)) with | (_, 2, (2, 2)) -> 0 | (0, _, (1, 0)) -> 1 | _ -> 5")(), 1);
+  EXPECT_EQ(c().compileFn<int()>("match (7, 3, (1, 0)) with | (_, 2, (2, 2)) -> 0 | (0, _, (1, 0)) -> 1 | _ -> 5")(), 5);
+  EXPECT_EQ(c().compileFn<int()>("match (0, 2, (2, 2)) with | (_, 2, (2, 2)) -> 0 | (0, _, (1, 0)) -> 1 | _ -> 5")(), 0);
+
+  // the same through a function, so that nothing is known of the value when the match is compiled
+  auto f = c().compileFn<int(int, int, int, int)>("a", "b", "x", "y",
+    "match (a, b, (x, y)) with | (_, 2, (2, 2)) -> 0 | (0, _, (1, 0)) -> 1 | _ -> 5");
+  for (int a = 0; a < 3; ++a) {
+    for (int b = 1; b < 4; ++b) {
+      for (int x = 0; x < 3; ++x) {
+        for (int y = 0; y < 3; ++y) {
+          const int expect = (b == 2 && x == 2 && y == 2) ? 0 : (a == 0 && x == 1 && y == 0) ? 1 : 5;
+          EXPECT_EQ(f(a, b, x, y), expect);
+        }
+      }
+    }
+  }
+}
