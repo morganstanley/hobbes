@@ -606,8 +606,17 @@ template <typename T>
     return x;
   }
 
+// The columns a text pattern becomes: its length, and its characters eight
+// at a time, padded with zeros. The length has to be one of them. Without it
+// a value matches when the characters loaded do, and those are padded with
+// zeros too, and stop at the longest pattern: "ab" would match any text that
+// goes on from "ab" with a zero character.
 Patterns sarrayPatterns(const std::string& svarName, size_t cs, const MatchArray& ma) {
   Patterns r;
+  PatternPtr lenp(new MatchLiteral(PrimitivePtr(new Long(static_cast<long>(ma.size()), ma.la())), ma.la()));
+  lenp->name(svarName + ".n");
+  r.push_back(lenp);
+
   size_t i  = 0;
   while (cs >= 8) {
     PatternPtr qwp(new MatchLiteral(PrimitivePtr(new Long(translatep<unsigned long>(ma, i), ma.la())), ma.la()));
@@ -627,27 +636,41 @@ void addSATableRow(size_t len, const PatternRow& r, size_t c, PatternRows* out) 
     prependPatterns(&out->back(), sarrayPatterns(r.patterns[c]->name(), len, *ma));
   } else {
     assert(is<MatchAny>(r.patterns[c]));
-    prependPatterns(&out->back(), arrayAnyMatches(packedSValues(len)));
+    prependPatterns(&out->back(), arrayAnyMatches(1 + packedSValues(len)));
   }
 }
 
 MStatePtr makeCharArrayState(MDFA* dfa, const PatternRows& ps, size_t c) {
   static MonoTypePtr longTy(Prim::make("long"));
 
+  // The text is named by a row that matches on it. A row that takes anything
+  // here may not name it: where the column is what a variant holds, such a
+  // row has its pattern for the whole variant in it (makeVSAnyRow), and the
+  // first row may be one of those.
   std::string arrayVar = ps[0].patterns[c]->name();
+  for (const auto& p : ps) {
+    if (is<MatchArray>(p.patterns[c]) != nullptr) {
+      arrayVar = p.patterns[c]->name();
+      break;
+    }
+  }
   auto      mlen     = align<size_t>(maxStringLen(ps, c) + 1, 8);
   size_t      cs       = mlen;
   
   // every row gets a column for each 8 characters of the longest string, and
   // the state a load for each, so that is charged before any of it is made
-  chargeLoads(dfa, 1 + packedSValues(mlen));
-  chargeTable(dfa, ps.size(), ps[0].patterns.size() - 1 + packedSValues(mlen));
+  // (and one of each for the length)
+  chargeLoads(dfa, 2 + packedSValues(mlen));
+  chargeTable(dfa, ps.size(), ps[0].patterns.size() + packedSValues(mlen));
 
   LoadVars::Defs ds;
 
   // open this array (usually a no-op)
   std::string oarrayVar = arrayVar + ".a";
   ds.push_back(LoadVars::Def(oarrayVar, openArray(dfa, arrayVar)));
+
+  // load its length
+  ds.push_back(LoadVars::Def(arrayVar + ".n", arraySize(dfa, oarrayVar)));
 
   // load string values
   size_t i = 0;
