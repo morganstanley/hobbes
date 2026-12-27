@@ -2010,4 +2010,89 @@ void jitcc::checkCount(const LexicalAnnotation& la, llvm::Value* n, llvm::Value*
   });
 }
 
+// A division that is refused raises an error (funcdefs.C, failDivideByZero
+// and failDivideOverflow). The processor has no result for either: on x86-64
+// both stop the process with a signal, and to LLVM both are undefined, so
+// code compiled without the comparison may do anything.
+void jitcc::checkDivisor(const LexicalAnnotation& la, llvm::Value* a, llvm::Value* b, bool isSigned) {
+  if (!this->checkArithmetic()) {
+    return;
+  }
+
+  llvm::Function* fz = lookupFunction(".failDivideByZero");
+  llvm::Function* fo = lookupFunction(".failDivideOverflow");
+  if (fz == nullptr || fo == nullptr) { throw std::runtime_error("Internal compiler error -- no division failure handler defined."); }
+
+  withContext([&](llvm::LLVMContext& ctx) {
+    llvm::Function* thisFn = builder()->GetInsertBlock()->getParent();
+    auto* ity = llvm::cast<llvm::IntegerType>(b->getType());
+
+    llvm::BasicBlock* zeroBlock = llvm::BasicBlock::Create(ctx, "divzero", thisFn);
+    llvm::BasicBlock* okBlock   = llvm::BasicBlock::Create(ctx, "divisor", thisFn);
+    builder()->CreateCondBr(builder()->CreateICmpNE(b, llvm::ConstantInt::get(ity, 0)), okBlock, zeroBlock);
+
+    builder()->SetInsertPoint(zeroBlock);
+    fncall(builder(), fz, fz->getFunctionType(), list<llvm::Value*>(
+      internConstString(la.filename()),
+      cvalue(static_cast<long>(la.p0.first))
+    ));
+    builder()->CreateUnreachable();
+
+    builder()->SetInsertPoint(okBlock);
+
+    if (isSigned) {
+      llvm::BasicBlock* overBlock = llvm::BasicBlock::Create(ctx, "divover", thisFn);
+      llvm::BasicBlock* divBlock  = llvm::BasicBlock::Create(ctx, "dividend", thisFn);
+      llvm::Value* least = llvm::ConstantInt::get(ity, llvm::APInt::getSignedMinValue(ity->getBitWidth()));
+      llvm::Value* over  = builder()->CreateAnd(
+        builder()->CreateICmpEQ(a, least),
+        builder()->CreateICmpEQ(b, llvm::Constant::getAllOnesValue(ity))
+      );
+      builder()->CreateCondBr(over, overBlock, divBlock);
+
+      builder()->SetInsertPoint(overBlock);
+      fncall(builder(), fo, fo->getFunctionType(), list<llvm::Value*>(
+        internConstString(la.filename()),
+        cvalue(static_cast<long>(la.p0.first))
+      ));
+      builder()->CreateUnreachable();
+
+      builder()->SetInsertPoint(divBlock);
+    }
+  });
+}
+
+// A shift that is refused raises an error (funcdefs.C, failShiftDistance).
+// To LLVM a shift by the number of bits of the value or more is undefined,
+// and a negative distance is such a number read as unsigned.
+void jitcc::checkShift(const LexicalAnnotation& la, llvm::Value* n, bool isSigned) {
+  if (!this->checkArithmetic()) {
+    return;
+  }
+
+  llvm::Function* f = lookupFunction(".failShiftDistance");
+  if (f == nullptr) { throw std::runtime_error("Internal compiler error -- no shift failure handler defined."); }
+
+  withContext([&](llvm::LLVMContext& ctx) {
+    llvm::Function* thisFn = builder()->GetInsertBlock()->getParent();
+    auto* ity = llvm::cast<llvm::IntegerType>(n->getType());
+    const unsigned bits = ity->getBitWidth();
+
+    llvm::BasicBlock* failBlock = llvm::BasicBlock::Create(ctx, "badshift", thisFn);
+    llvm::BasicBlock* okBlock   = llvm::BasicBlock::Create(ctx, "shift", thisFn);
+    builder()->CreateCondBr(builder()->CreateICmpULT(n, llvm::ConstantInt::get(ity, bits)), okBlock, failBlock);
+
+    builder()->SetInsertPoint(failBlock);
+    fncall(builder(), f, f->getFunctionType(), list<llvm::Value*>(
+      internConstString(la.filename()),
+      cvalue(static_cast<long>(la.p0.first)),
+      builder()->CreateIntCast(n, longType(), isSigned),
+      cvalue(static_cast<long>(bits))
+    ));
+    builder()->CreateUnreachable();
+
+    builder()->SetInsertPoint(okBlock);
+  });
+}
+
 } // namespace hobbes

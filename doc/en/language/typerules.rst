@@ -1131,10 +1131,12 @@ The length of a fixed-length array, ``[:a|n:]``, is part of its type, and
 that is what the index of ``saelem(a, i)`` and of ``saelem(a, i) <- v`` is
 compared with, under the same setting.
 
-Hobbes also stops a program that asks for an array of negative length. It
-does not check for a read of a new array's element before anything was
-written to it, or for an operator that is undefined at its arguments; what
-the compiled code does then is not defined.
+Hobbes also stops a program that asks for an array of negative length, and
+one that uses an operator where it is undefined: the compiled code tests the
+divisor and the shift distance first (unless ``cc::checkArithmetic`` told the
+compiler to leave the tests out). It does not check for a read of a new
+array's element before anything was written to it; what the compiled code
+does then is not defined.
 
 ``readIndex``
 
@@ -1205,8 +1207,8 @@ the compiled code does then is not defined.
 .. code-block:: text
 
    o(c1, c2) is undefined
-   ----------------------
-   o(c1, c2) is undefined
+   -----------------------------
+   o(c1, c2) stops with an error
 
 ``op1``
 

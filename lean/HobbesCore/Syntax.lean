@@ -52,7 +52,7 @@ def Const.prim : Const → Prim
 /--
 Arithmetic. Division and remainder of integers have no result when the
 divisor is zero, or when the quotient does not fit (the least number divided
-by -1): the compiled code is undefined there, and the model gives the term no
+by -1): Hobbes stops with an error there, and the model gives the term no
 step (see `Fault`). Remainder is for integers only. Division and remainder are
 left out at `char` and `byte`, where Hobbes computes them as if the number were
 signed.
@@ -63,8 +63,8 @@ inductive Arith where
 
 /--
 Operations on the bits of an integer. A shift has no result unless the
-distance is at least zero and less than the width of the type: the compiled
-code is undefined there. `lshr` fills with zeros and `ashr` with the sign bit.
+distance is at least zero and less than the width of the type: Hobbes stops
+with an error there. `lshr` fills with zeros and `ashr` with the sign bit.
 -/
 inductive Bit where
   | and | or | xor | shl | lshr | ashr

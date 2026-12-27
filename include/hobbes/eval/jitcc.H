@@ -124,6 +124,23 @@ public:
   // of length 'len': it may be the whole length, where an index may not
   void checkCount(const LexicalAnnotation& la, llvm::Value* n, llvm::Value* len);
 
+  // whether code compiled from here on compares the divisor of an integer
+  // division or remainder, and the distance of a shift, with what the
+  // operator is defined for before it uses it (see cc::checkArithmetic)
+  void checkArithmetic(bool f) { this->arithmeticChecked = f; }
+  bool checkArithmetic() const { return this->arithmeticChecked; }
+
+  // write the comparison of the divisor 'b' with zero and, for a signed
+  // division, of the dividend 'a' with the least number of its type when 'b'
+  // is -1, ahead of the division or remainder of 'a' by 'b' (if divisions are
+  // checked): the code that follows is reached only when the result is defined
+  void checkDivisor(const LexicalAnnotation& la, llvm::Value* a, llvm::Value* b, bool isSigned);
+
+  // write the comparison of the distance 'n' of a shift with the number of
+  // bits of the value shifted (if shifts are checked): the code that follows
+  // is reached only for a distance from 0 up to one less than that
+  void checkShift(const LexicalAnnotation& la, llvm::Value* n, bool isSigned);
+
   bool   boundInScope(const std::string& vn) const; // in the innermost scope only
   void   unbindScope(const std::string& vn);        // from the innermost scope only
 
@@ -228,6 +245,7 @@ private:
 #endif
   bool ignoreLocalScope;
   bool arrayBoundsChecked = true;
+  bool arithmeticChecked = true;
 
   // compile sets of mutually-recursive functions (as a special case, single-function compilation)
   struct UCF {

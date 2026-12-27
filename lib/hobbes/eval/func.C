@@ -36,6 +36,39 @@ namespace hobbes {
     } \
   }
 
+// an integer division or remainder: the divisor is compared with zero, and
+// for a signed type the dividend with the least number when the divisor is
+// -1, before the operator is used (jitcc::checkDivisor)
+#define DIVOP(opn, mem, ty, isSigned) \
+  class opn##_op : public op { \
+  public: \
+    llvm::Value* apply(jitcc* c, const MonoTypes&, const MonoTypePtr&, const Exprs& es) { \
+      llvm::Value* left  = c->compile(es[0]); \
+      llvm::Value* right = c->compile(es[1]); \
+      c->checkDivisor(es[1]->la(), left, right, isSigned); \
+      return withContext([&](auto&) { return c->builder()->mem(left, right, "t"); }); \
+    } \
+    PolyTypePtr type(typedb&) const { \
+      return polytype(prim<ty(ty,ty)>()); \
+    } \
+  }
+
+// a shift: the distance is compared with the number of bits of the value
+// before the operator is used (jitcc::checkShift)
+#define SHIFTOP(opn, mem, ty, isSigned) \
+  class opn##_op : public op { \
+  public: \
+    llvm::Value* apply(jitcc* c, const MonoTypes&, const MonoTypePtr&, const Exprs& es) { \
+      llvm::Value* left  = c->compile(es[0]); \
+      llvm::Value* right = c->compile(es[1]); \
+      c->checkShift(es[1]->la(), right, isSigned); \
+      return withContext([&](auto&) { return c->builder()->mem(left, right, "t"); }); \
+    } \
+    PolyTypePtr type(typedb&) const { \
+      return polytype(prim<ty(ty,ty)>()); \
+    } \
+  }
+
 #define CASTOP(opn, cflag, inty, outty) \
   class opn##_op : public op { \
   public: \
@@ -115,9 +148,9 @@ BOP(blte, CreateICmpULE, unsigned char, unsigned char, bool);
 BOP(bgt,  CreateICmpUGT, unsigned char, unsigned char, bool);
 BOP(bgte, CreateICmpUGE, unsigned char, unsigned char, bool);
 
-BOP(bshl,  CreateShl,  unsigned char, unsigned char, unsigned char);
-BOP(blshr, CreateLShr, unsigned char, unsigned char, unsigned char);
-BOP(bashr, CreateAShr, unsigned char, unsigned char, unsigned char);
+SHIFTOP(bshl, CreateShl, unsigned char, false);
+SHIFTOP(blshr, CreateLShr, unsigned char, false);
+SHIFTOP(bashr, CreateAShr, unsigned char, false);
 BOP(band,  CreateAnd,  unsigned char, unsigned char, unsigned char);
 BOP(bor,   CreateOr,   unsigned char, unsigned char, unsigned char);
 BOP(bxor,  CreateXor,  unsigned char, unsigned char, unsigned char);
@@ -127,20 +160,20 @@ BOP(bxor,  CreateXor,  unsigned char, unsigned char, unsigned char);
 BOP(cadd, CreateAdd,  char, char, char);
 BOP(csub, CreateSub,  char, char, char);
 BOP(cmul, CreateMul,  char, char, char);
-BOP(cdiv, CreateSDiv, char, char, char);
-BOP(crem, CreateSRem, char, char, char);
+DIVOP(cdiv, CreateSDiv, char, true);
+DIVOP(crem, CreateSRem, char, true);
 
 BOP(badd, CreateAdd,  unsigned char, unsigned char, unsigned char);
 BOP(bsub, CreateSub,  unsigned char, unsigned char, unsigned char);
 BOP(bmul, CreateMul,  unsigned char, unsigned char, unsigned char);
-BOP(bdiv, CreateUDiv, unsigned char, unsigned char, unsigned char);
-BOP(brem, CreateURem, unsigned char, unsigned char, unsigned char);
+DIVOP(bdiv, CreateUDiv, unsigned char, false);
+DIVOP(brem, CreateURem, unsigned char, false);
 
 BOP(sadd, CreateAdd,  short, short, short);
 BOP(ssub, CreateSub,  short, short, short);
 BOP(smul, CreateMul,  short, short, short);
-BOP(sdiv, CreateSDiv, short, short, short);
-BOP(srem, CreateSRem, short, short, short); // srem = short remainder, SRem = signed remainder
+DIVOP(sdiv, CreateSDiv, short, true);
+DIVOP(srem, CreateSRem, short, true); // srem = short remainder, SRem = signed remainder
 
 BOP(seq,  CreateICmpEQ,  short, short, bool);
 BOP(sneq, CreateICmpNE,  short, short, bool);
@@ -152,12 +185,12 @@ BOP(sgte, CreateICmpSGE, short, short, bool);
 BOP(iadd, CreateAdd,  int, int, int);
 BOP(isub, CreateSub,  int, int, int);
 BOP(imul, CreateMul,  int, int, int);
-BOP(idiv, CreateSDiv, int, int, int);
-BOP(irem, CreateSRem, int, int, int);
+DIVOP(idiv, CreateSDiv, int, true);
+DIVOP(irem, CreateSRem, int, true);
 
-BOP(ishl,  CreateShl,  int, int, int);
-BOP(ilshr, CreateLShr, int, int, int);
-BOP(iashr, CreateAShr, int, int, int);
+SHIFTOP(ishl, CreateShl, int, true);
+SHIFTOP(ilshr, CreateLShr, int, true);
+SHIFTOP(iashr, CreateAShr, int, true);
 BOP(iand,  CreateAnd,  int, int, int);
 BOP(ior,   CreateOr,   int, int, int);
 BOP(ixor,  CreateXor,  int, int, int);
@@ -172,12 +205,12 @@ BOP(igte, CreateICmpSGE, int, int, bool);
 BOP(ladd, CreateAdd,  long, long, long);
 BOP(lsub, CreateSub,  long, long, long);
 BOP(lmul, CreateMul,  long, long, long);
-BOP(ldiv, CreateSDiv, long, long, long);
-BOP(lrem, CreateSRem, long, long, long);
+DIVOP(ldiv, CreateSDiv, long, true);
+DIVOP(lrem, CreateSRem, long, true);
 
-BOP(lshl,  CreateShl,  long, long, long);
-BOP(llshr, CreateLShr, long, long, long);
-BOP(lashr, CreateAShr, long, long, long);
+SHIFTOP(lshl, CreateShl, long, true);
+SHIFTOP(llshr, CreateLShr, long, true);
+SHIFTOP(lashr, CreateAShr, long, true);
 BOP(land,  CreateAnd,  long, long, long);
 BOP(lor,   CreateOr,   long, long, long);
 BOP(lxor,  CreateXor,  long, long, long);
@@ -192,12 +225,12 @@ BOP(lgte, CreateICmpSGE, long, long, bool);
 BOP(i16add, CreateAdd,  int128_t, int128_t, int128_t);
 BOP(i16sub, CreateSub,  int128_t, int128_t, int128_t);
 BOP(i16mul, CreateMul,  int128_t, int128_t, int128_t);
-BOP(i16div, CreateSDiv, int128_t, int128_t, int128_t);
-BOP(i16rem, CreateSRem, int128_t, int128_t, int128_t);
+DIVOP(i16div, CreateSDiv, int128_t, true);
+DIVOP(i16rem, CreateSRem, int128_t, true);
 
-BOP(i16shl, CreateShl, int128_t, int128_t, int128_t);
-BOP(i16lshr, CreateLShr, int128_t, int128_t, int128_t);
-BOP(i16ashr, CreateAShr, int128_t, int128_t, int128_t);
+SHIFTOP(i16shl, CreateShl, int128_t, true);
+SHIFTOP(i16lshr, CreateLShr, int128_t, true);
+SHIFTOP(i16ashr, CreateAShr, int128_t, true);
 BOP(i16and, CreateAnd, int128_t, int128_t, int128_t);
 BOP(i16or, CreateOr, int128_t, int128_t, int128_t);
 BOP(i16xor, CreateXor, int128_t, int128_t, int128_t);

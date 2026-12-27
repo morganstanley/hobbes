@@ -669,6 +669,38 @@ long checkedArrayConcatByteSize(long c0, long c1, long esz) {
   throw std::runtime_error(ss.str());
 }
 
+// An integer division or remainder compares its divisor with zero in the
+// code compiled for it (jitcc::checkDivisor), and comes here when it is zero,
+// so that the division, which has no result, does not happen
+static std::string atSource(const array<char>* file, long line) {
+  const std::string f = makeStdString(file);
+  if (f.empty()) {
+    return "";
+  }
+  std::ostringstream ss;
+  ss << " at " << f << ":" << line;
+  return ss.str();
+}
+
+[[noreturn]] void failDivideByZero(const array<char>* file, long line) {
+  throw std::runtime_error("Division by zero" + atSource(file, line));
+}
+
+// and here when the least number of a signed type is divided by -1: the
+// result would be one more than the greatest number of the type
+[[noreturn]] void failDivideOverflow(const array<char>* file, long line) {
+  throw std::runtime_error("Division overflows: the least number of its type divided by -1" + atSource(file, line));
+}
+
+// A shift compares its distance with the number of bits of the value it
+// shifts (jitcc::checkShift), and comes here for a distance that is negative
+// or is not less than that number
+[[noreturn]] void failShiftDistance(const array<char>* file, long line, long n, long bits) {
+  std::ostringstream ss;
+  ss << "Shift distance out of range: " << n << " for a value of " << bits << " bits" << atSource(file, line);
+  throw std::runtime_error(ss.str());
+}
+
 // saacopy(dst, src, n) compares n with the lengths of dst and of src in the
 // code compiled for it (jitcc::checkCount), and comes here when either has
 // fewer than n elements, so that the copy does not happen
@@ -1318,6 +1350,11 @@ void initStdFuncDefs(cc& ctx) {
   // where an array index that is outside its array goes
   ctx.bind(".failArrayIndex", &failArrayIndex);
   ctx.bind(".failArrayCount", &failArrayCount);
+
+  // where a division or a shift that has no result goes
+  ctx.bind(".failDivideByZero", &failDivideByZero);
+  ctx.bind(".failDivideOverflow", &failDivideOverflow);
+  ctx.bind(".failShiftDistance", &failShiftDistance);
 
   // bounds the length newArray was handed before it becomes an allocation
   ctx.bind(".checkedArrayByteSize", &checkedArrayByteSize);

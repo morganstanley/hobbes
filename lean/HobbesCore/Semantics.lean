@@ -261,9 +261,6 @@ inductive FaultKind where
   | outOfBounds
   /-- An element of a new array is read before anything was written to it. -/
   | unwritten
-  /-- An operator is used where it is undefined: what the compiled code does
-  is up to the machine. -/
-  | undefinedOp
   deriving DecidableEq, Repr
 
 /--
@@ -287,10 +284,12 @@ error, unless the compiler was told to leave the comparison out
 (`cc::checkArrayBounds`); then nothing is checked. The second is reading an
 element of a new array before anything was written to it, which Hobbes does
 not check for. The third, asking for an array of negative length, Hobbes
-stops with an error. The fourth is an operator that is undefined at its
+stops with an error. The fourth is an operator that has no result at its
 arguments: an integer division or remainder by zero or of the least number by
--1, and a shift by a distance outside its type. Hobbes checks for none of
-those; what the compiled code does there is up to the machine. The first
+-1, and a shift by a distance outside its type. Hobbes compares the
+arguments first and stops with an error (`jitcc::checkDivisor`,
+`jitcc::checkShift`). A compiler that was told to leave those comparisons out
+(`cc::checkArithmetic`) is not what this models: its code is undefined there. The first
 six rules are those (a record's member can be unwritten as an array's
 element can, though no term here makes such a record); the rest find one at
 the position that evaluates next.
@@ -320,7 +319,7 @@ inductive Fault : FaultKind → Store → Term → Prop
   | newNegative {μ : Store} {n : Int64} :
       n.toInt < 0 → Fault .error μ (.anew (.lit (.long n)))
   | op2Undefined {μ : Store} {o : Op2} {c1 c2 : Const} :
-      o.eval c1 c2 = none → Fault .undefinedOp μ (.op2 o (.lit c1) (.lit c2))
+      o.eval c1 c2 = none → Fault .error μ (.op2 o (.lit c1) (.lit c2))
   | op1 {q : FaultKind} {μ : Store} {o : Op1} {a : Term} : Fault q μ a → Fault q μ (.op1 o a)
   | op2L {q : FaultKind} {μ : Store} {o : Op2} {a b : Term} : Fault q μ a → Fault q μ (.op2 o a b)
   | op2R {q : FaultKind} {μ : Store} {o : Op2} {a b : Term} : Value a → Fault q μ b → Fault q μ (.op2 o a b)

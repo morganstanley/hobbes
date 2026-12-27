@@ -31,12 +31,12 @@ example (μ : Store) :
 example : HasType [] [] (.op2 (.arith .div .int) (.lit (.int 1)) (.lit (.int 0))) (.prim .int) :=
   .op2 rfl .lit .lit
 
-/-- It takes no step: it fails, and the types do not rule that out. -/
-example (μ : Store) : Fault .undefinedOp μ (.op2 (.arith .div .int) (.lit (.int 1)) (.lit (.int 0))) :=
+/-- It takes no step: Hobbes stops it with an error, and the types do not rule that out. -/
+example (μ : Store) : Fault .error μ (.op2 (.arith .div .int) (.lit (.int 1)) (.lit (.int 0))) :=
   .op2Undefined rfl
 
 /-- So does a shift of an `int` by 32 places. -/
-example (μ : Store) : Fault .undefinedOp μ (.op2 (.bit .shl .int) (.lit (.int 1)) (.lit (.int 32))) :=
+example (μ : Store) : Fault .error μ (.op2 (.bit .shl .int) (.lit (.int 1)) (.lit (.int 32))) :=
   .op2Undefined rfl
 
 /-- Reading the empty array is well typed, at any element type. -/
