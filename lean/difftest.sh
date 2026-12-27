@@ -17,8 +17,9 @@
 # has the type and value the first had.
 # Last, it has the model make terms of its own, and checks that the compiler
 # accepts each and that the code returns the value the model gives it.
-# And it has the model's reader of a type's description read buffers the
-# compiler's own reader was given, and checks that they agree.
+# And it has the model's readers of a type's description read buffers the
+# compiler's own readers were given, and its reader of a storage file's page
+# table and bindings read files readFile was given, and checks that they agree.
 # Apart from the expressions, it has the model type every function the
 # compiler wrote for a member of a type class instance, and it has every
 # choice of a type class instance
@@ -140,3 +141,11 @@ echo "== type descriptions"
   "$build/hobbes-lean-export" --tests LeanTypeCodec > "$out/typecodec.log" 2>&1) ||
   { tail -5 "$out/typecodec.log"; exit 1; }
 lake exe difftest --typecodec "$out/typecodec.txt" --min-agree 50000
+
+echo "== storage files"
+# what readFile makes of some storage files, and of those files cut short and
+# changed, against the model's reader of a file's page table and bindings
+(cd "$out" && HOBBES_LEAN_FREGION="$out/fregion.txt" \
+  "$build/hobbes-lean-export" --tests LeanFRegion > "$out/fregion.log" 2>&1) ||
+  { tail -5 "$out/fregion.log"; exit 1; }
+lake exe difftest --fregion "$out/fregion.txt" --min-agree 3000

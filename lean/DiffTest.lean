@@ -2035,12 +2035,13 @@ def unhex (s : String) : Option (List UInt8) :=
   go s.toList []
 
 /--
-Has the model's reader of a type's description read each buffer the group
+Has the model's readers of a type's description read each buffer the group
 `LeanTypeCodec` wrote (`lean/difftest/typecodec.C`). The bytes `encode` gave
 a type have to be read, and writing what was read has to give those bytes.
 Any other buffer has to be read, or refused for the reason `decode` refused
 it, unless `decode` refused it for what the description says and not for its
-bytes: the model has none of those checks.
+bytes: the model has none of those checks. The same goes for the model of
+`ty::decode` (`reflect.H`) and what that made of each buffer.
 -/
 def typecodec (path : String) (verbose : Bool) (minAgree : Nat) : IO UInt32 := do
   let lines := (← IO.FS.lines path).filter (fun l => !l.trim.isEmpty)
@@ -2048,11 +2049,20 @@ def typecodec (path : String) (verbose : Bool) (minAgree : Nat) : IO UInt32 := d
   let mut agree := 0
   let mut refused := 0
   let mut differ := 0
+  let mut rwritten := 0
+  let mut ragree := 0
+  let mut rrefused := 0
+  let word : Except TypeCodec.Err TypeCodec.Desc → String
+    | .ok _ => "ok"
+    | .error .truncated => "truncated"
+    | .error .malformed => "malformed"
+    | .error .tooDeep => "deep"
+    | .error .count => "count"
   for l in lines do
     let ws := (l.trim.drop 1 |>.dropRight 1).splitOn " "
     let report (why : String) : IO Unit := IO.println s!"DIFFER {why}: {l.take 200}"
     match ws with
-    | ["enc", hex] =>
+    | ["enc", hex, rewrites] =>
       match unhex hex with
       | none => report "unreadable"; differ := differ + 1
       | some bs =>
@@ -2061,25 +2071,110 @@ def typecodec (path : String) (verbose : Bool) (minAgree : Nat) : IO UInt32 := d
           if n == bs.length && TypeCodec.encode t == bs then written := written + 1
           else report "the model writes other bytes for what it read"; differ := differ + 1
         | .error e => report s!"the model refuses it ({repr e})"; differ := differ + 1
-    | ["dec", hex, outcome] =>
+        -- reflect.H reads the bytes and writes them again exactly when the model of it reads them
+        let mine := match TypeCodec.rdecode bs with
+          | .ok _ => "same"
+          | .error _ => "refused"
+        if mine == rewrites then
+          if mine == "same" then rwritten := rwritten + 1
+        else report s!"the model of reflect.H says {mine}"; differ := differ + 1
+    | ["dec", hex, outcome, routcome] =>
       match unhex hex with
       | none => report "unreadable"; differ := differ + 1
       | some bs =>
-        let mine := match TypeCodec.decode bs with
-          | .ok _ => "ok"
-          | .error .truncated => "truncated"
-          | .error .malformed => "malformed"
-          | .error .tooDeep => "deep"
+        let mine := word (TypeCodec.decode bs)
         if outcome == "refused" then
           refused := refused + 1
           if verbose then IO.println s!"refused (the model: {mine}): {l.take 120}"
         else if mine == outcome then agree := agree + 1
         else report s!"the model says {mine}"; differ := differ + 1
+        let rmine := word (TypeCodec.rdecode bs)
+        if routcome == "refused" then rrefused := rrefused + 1
+        else if rmine == routcome then ragree := ragree + 1
+        else report s!"the model of reflect.H says {rmine}"; differ := differ + 1
     | _ => report "unreadable"; differ := differ + 1
   IO.println s!"{lines.size} buffers: {written} written by encode and read back to the same bytes, {agree} others agree, {differ} differ, {refused} refused for what they describe"
+  IO.println s!"  reflect.H: {rwritten} of the written read back to the same bytes, {ragree} others agree, {rrefused} refused for another reason"
   if differ != 0 then return 1
-  if written + agree < minAgree then
-    IO.eprintln s!"only {written + agree} agree, fewer than the {minAgree} expected"
+  if written + agree < minAgree || ragree < minAgree then
+    IO.eprintln s!"only {written + agree} and {ragree} agree, fewer than the {minAgree} expected"
+    return 1
+  return 0
+
+/-- Bytes as hex digits. -/
+def hexOf (bs : List UInt8) : String :=
+  let d (n : Nat) : Char := if n < 10 then Char.ofNat (48 + n) else Char.ofNat (87 + n)
+  String.mk (bs.foldr (fun b acc => d (b.toNat / 16) :: d (b.toNat % 16) :: acc) [])
+
+/-- The order of a `std::map<std::string, _>`: byte by byte. -/
+def bytesLt : List UInt8 → List UInt8 → Bool
+  | [], [] => false
+  | [], _ :: _ => true
+  | _ :: _, [] => false
+  | a :: as, b :: bs => a < b || (a == b && bytesLt as bs)
+
+/-- What `readFile` leaves, written as `lean/difftest/fregion.C` writes it:
+the bindings as the map they are put in, where a later binding of a name
+takes the place of an earlier one, in the order of their names. -/
+def showImage : Except FRegion.Err FRegion.Image → String
+  | .error .eof => "error eof"
+  | .error .magic => "error magic"
+  | .error .version => "error version"
+  | .error .pageSize => "error pagesize"
+  | .error .link => "error link"
+  | .error .pageIndex => "error pageindex"
+  | .error .fuel => "error fuel"
+  | .ok img =>
+    let nums (ns : List Nat) : String := ",".intercalate (ns.map toString)
+    let kept := img.bindings.foldl
+      (fun (m : List FRegion.Binding) b => m.filter (·.name != b.name) ++ [b]) []
+    let sorted := kept.toArray.qsort (fun a b => bytesLt a.name b.name) |>.toList
+    let bindings := String.join (sorted.map fun b =>
+      s!"{hexOf b.name}/{b.offset}/{b.boffset}/{hexOf b.type};")
+    s!"ok {img.pageSize} {img.version} {nums img.pages} {nums img.tocpages} {bindings}"
+
+/--
+Has the model's reader of a storage file's page table and bindings read each
+file the group `LeanFRegion` wrote (`lean/difftest/fregion.C`), and compares
+what it makes of each with what `readFile` made of it: the same page size,
+pages, pages of the table and bindings, or the same refusal.
+-/
+def fregionCheck (path : String) (verbose : Bool) (minAgree : Nat) : IO UInt32 := do
+  let lines := (← IO.FS.lines path).filter (fun l => !l.trim.isEmpty)
+  let mut images : Std.HashMap String (List UInt8) := {}
+  let mut read := 0
+  let mut refusedAlike := 0
+  let mut other := 0
+  let mut differ := 0
+  for l in lines do
+    match l.splitOn " " with
+    | ["image", id, hex] =>
+      match unhex hex with
+      | some bs => images := images.insert id bs
+      | none => IO.println s!"DIFFER unreadable image {id}"; differ := differ + 1
+    | "case" :: id :: kind :: a :: b :: theirs =>
+      let some base := images[id]?
+        | IO.println s!"DIFFER no image {id}"; differ := differ + 1
+      let a := a.toNat?.getD 0
+      let fb := match kind with
+        | "cut" => base.take a
+        | "set" => base.set a (UInt8.ofNat (b.toNat?.getD 0))
+        | _ => base
+      let theirs := " ".intercalate theirs
+      let mine := showImage (FRegion.readFile fb 2 2)
+      if theirs == "error other" then
+        other := other + 1
+        if verbose then IO.println s!"other (the model: {mine.take 60}): {l.take 80}"
+      else if mine == theirs then
+        if mine.startsWith "ok" then read := read + 1 else refusedAlike := refusedAlike + 1
+      else
+        differ := differ + 1
+        IO.println s!"DIFFER case {id} {kind} {a} {b}\n  readFile: {theirs.take 300}\n  the model: {mine.take 300}"
+    | _ => IO.println s!"DIFFER unreadable: {l.take 100}"; differ := differ + 1
+  IO.println s!"{read + refusedAlike + other + differ} files: {read} read to the same page table and bindings, {refusedAlike} refused for the same reason, {differ} differ, {other} refused for another reason"
+  if differ != 0 then return 1
+  if read + refusedAlike < minAgree then
+    IO.eprintln s!"only {read + refusedAlike} agree, fewer than the {minAgree} expected"
     return 1
   return 0
 
@@ -2100,6 +2195,11 @@ def main (args : List String) : IO UInt32 := do
       | IO.eprintln "usage: difftest --typecodec FILE [--verbose] [--min-agree N]"
         return 2
     return ← typecodec path verbose minAgree
+  if args.head? == some "--fregion" then
+    let some path := args[1]?
+      | IO.eprintln "usage: difftest --fregion FILE [--verbose] [--min-agree N]"
+        return 2
+    return ← fregionCheck path verbose minAgree
   if args.head? == some "--generate" then
     return ← generate (flagValue "--generate" args) (flagValue "--seed" args)
   let some path := args.head?

@@ -4,24 +4,32 @@
  *
  * With HOBBES_LEAN_TYPECODEC naming a file, it writes there
  *
- *   (enc HEX)
+ *   (enc HEX same|other|refused)
  *
  * for the bytes encode gives each of a set of types: types made here to have
- * every kind of type among them, and the type of everything the prelude
- * binds. After each come the same bytes cut short and with one byte changed,
+ * every kind of type among them, types made at random of the kinds a storage
+ * file holds, and the type of everything the prelude binds. After each come the same bytes cut short and with one byte changed,
  * with what decode made of them:
  *
- *   (dec HEX ok|truncated|malformed|deep|refused)
+ *   (dec HEX ok|truncated|malformed|deep|refused ok|truncated|count|malformed|deep|refused)
  *
  * 'refused' is any error but the three the reading of bytes itself gives:
  * a description that was read, and then turned down for what it says.
  *
+ * The second outcome of a (dec ...) is what ty::decode (reflect.H), the reader
+ * a program has that reads storage files without the compiler, made of the
+ * same bytes ('count': a count the buffer has no room for). The word after
+ * the bytes of an (enc ...) says whether ty::decode read them and ty::encoding
+ * wrote the same bytes for what it read.
+ *
  * 'difftest --typecodec' has the model read each. It has to read an (enc ...)
  * and write the same bytes for what it read, and it has to make of a
- * (dec ...) what decode did, unless that was 'refused'.
+ * (dec ...) what decode did, unless that was 'refused'; and the same for its
+ * model of ty::decode.
  */
 #include <hobbes/hobbes.H>
 #include <hobbes/lang/type.H>
+#include <hobbes/reflect.H>
 #include "test.H"
 
 #include <cstdlib>
@@ -60,6 +68,31 @@ std::string outcome(const bytes& bs) {
     if (startsWith(m, "Encoded type information is truncated")) { return "truncated"; }
     if (startsWith(m, "Malformed monotype encoding"))           { return "malformed"; }
     if (startsWith(m, "Encoded data nests more than"))          { return "deep"; }
+    return "refused";
+  }
+}
+
+// what ty::decode makes of the same bytes
+std::string reflectOutcome(const bytes& bs) {
+  try {
+    ty::decode(bs);
+    return "ok";
+  } catch (std::exception& ex) {
+    const std::string m = ex.what();
+    if (startsWith(m, "Invalid type encoding, expected data not available"))        { return "truncated"; }
+    if (startsWith(m, "Invalid type encoding, expected string data not available")) { return "truncated"; }
+    if (startsWith(m, "Invalid type encoding, element count exceeds"))              { return "count"; }
+    if (startsWith(m, "Invalid type description"))                                  { return "malformed"; }
+    if (startsWith(m, "Type description nesting exceeds"))                          { return "deep"; }
+    return "refused";
+  }
+}
+
+// whether ty::decode reads the bytes and ty::encoding writes them again
+std::string reflectRewrites(const bytes& bs) {
+  try {
+    return ty::encoding(ty::decode(bs)) == bs ? "same" : "other";
+  } catch (std::exception&) {
     return "refused";
   }
 }
@@ -125,8 +158,44 @@ struct Writer {
     return (this->rnd >> 16) & 0x7fff;
   }
 
+  // a type of the kinds a storage file holds, which are the kinds reflect.H has
+  MonoTypePtr stored(unsigned int depth) {
+    static const char* prims[] = { "unit", "bool", "char", "byte", "short", "int", "long", "float", "double" };
+    const unsigned int k = depth == 0 ? 0 : next() % 9;
+    switch (k) {
+    default:
+      return primty(prims[next() % 9]);
+    case 2:
+      return arrayty(stored(depth - 1));
+    case 3:
+      return FixedArray::make(stored(depth - 1), TLong::make(static_cast<long>(next() % 17)));
+    case 4: {
+      Record::Members ms;
+      const unsigned int n = 1 + next() % 4;
+      for (unsigned int i = 0; i < n; ++i) {
+        ms.push_back(Record::Member("m" + str::from(i), stored(depth - 1)));
+      }
+      return Record::make(ms);
+    }
+    case 5: {
+      Variant::Members ms;
+      const unsigned int n = 1 + next() % 4;
+      for (unsigned int i = 0; i < n; ++i) {
+        ms.push_back(Variant::Member("c" + str::from(i), stored(depth - 1), i));
+      }
+      return Variant::make(ms);
+    }
+    case 6:
+      return Recursive::make("x", sumtype(primty("unit"), tuplety(list(stored(depth - 1), TVar::make("x")))));
+    case 7:
+      return TApp::make(TAbs::make(str::strings("a"), arrayty(TVar::make("a"))), list(stored(depth - 1)));
+    case 8:
+      return Prim::make("named" + str::from(next() % 5), stored(depth - 1));
+    }
+  }
+
   void dec(const bytes& bs) {
-    this->out << "(dec " << hex(bs) << " " << outcome(bs) << ")\n";
+    this->out << "(dec " << hex(bs) << " " << outcome(bs) << " " << reflectOutcome(bs) << ")\n";
   }
 
   void type(const MonoTypePtr& t) {
@@ -139,7 +208,7 @@ struct Writer {
     if (!this->seen.insert(hex(bs)).second) {
       return;
     }
-    this->out << "(enc " << hex(bs) << ")\n";
+    this->out << "(enc " << hex(bs) << " " << reflectRewrites(bs) << ")\n";
     dec(bs);
 
     // cut short: at every length of a short description, and at some of a long one
@@ -175,6 +244,10 @@ TEST(LeanTypeCodec, Written) {
 
   for (const auto& t : madeTypes()) {
     w.type(t);
+  }
+
+  for (unsigned int i = 0; i < 300; ++i) {
+    w.type(w.stored(1 + i % 4));
   }
 
   cc c;

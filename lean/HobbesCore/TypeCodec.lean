@@ -150,6 +150,9 @@ inductive Err where
   | malformed
   /-- "Encoded data nests more than 2000 levels deep" -/
   | tooDeep
+  /-- "Invalid type encoding, element count exceeds available data"
+  (`ty::decode` in `reflect.H` only: see `HobbesCore/ReflectCodec.lean`) -/
+  | count
   deriving DecidableEq, Repr
 
 /-- The `k` bytes of a buffer from `n` on. It can only be asked for with a
