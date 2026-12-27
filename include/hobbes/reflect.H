@@ -1601,7 +1601,8 @@ inline desc decodeFrom(const bytes& bs, size_t* i) {
   case PRIV_HPPF_TYCTOR_PRIM: {
       std::string n = readString(bs, i);
       desc rep;
-      if (readValue<bool>(bs, i)) {
+      // (read as a byte: a bool copied from a byte that is not 0 or 1 is not a bool)
+      if (readValue<uint8_t>(bs, i) != 0) {
         rep = decodeFrom(bs, i);
       }
       return prim(n, rep);

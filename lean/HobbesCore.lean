@@ -34,3 +34,5 @@ import HobbesCore.Examples
 import HobbesCore.StringLiteral
 import HobbesCore.Classes
 import HobbesCore.TypeCodec
+import HobbesCore.ReflectCodec
+import HobbesCore.FRegion

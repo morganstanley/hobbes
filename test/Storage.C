@@ -225,6 +225,17 @@ TEST(Storage, ReflectDecoderReadsAnEmptyNameAtTheEndOfTheBuffer) {
   EXPECT_TRUE(ty::decode(ty::encoding(ty::var("v"))) == ty::var("v"));
 }
 
+TEST(Storage, ReflectDecoderReadsAnyByteButZeroAsARepresentationFollowing) {
+  // whether a primitive type has a representation is one byte, and decode in
+  // lang/type.C takes any byte but zero to say it has
+  ty::bytes enc = ty::encoding(ty::prim("mine", ty::prim("int")));
+  const size_t flag = sizeof(uint32_t) + sizeof(size_t) + 4;
+  EXPECT_EQ(enc[flag], 1);
+  enc[flag] = 2;
+  EXPECT_TRUE(ty::decode(enc) == ty::prim("mine", ty::prim("int")));
+  EXPECT_TRUE(*hobbes::decode(enc) == *Prim::make("mine", primty("int")));
+}
+
 TEST(Storage, ReflectTraversalsShareTheDecodeDepthLimit) {
   // decode refuses a description nested more than maxReflectDecodeDepth deep,
   // and every other function that recurs over one (encode and so ==, show,

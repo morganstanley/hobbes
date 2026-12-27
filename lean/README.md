@@ -234,6 +234,8 @@ rules accept, and the evaluator may stop where the calculus could go on.
 | `HobbesCore/Examples.lean` | A few closed terms |
 | `HobbesCore/StringLiteral.lean` | Writing a string as a literal and reading it back; apart from the calculus (see [String literals](#string-literals)) |
 | `HobbesCore/TypeCodec.lean` | The bytes a type is written as, and the reading of them; apart from the calculus (see [Type descriptions](#type-descriptions)) |
+| `HobbesCore/ReflectCodec.lean` | The reader of those bytes that `reflect.H` has, and that the two readers agree (see [Type descriptions](#type-descriptions)) |
+| `HobbesCore/FRegion.lean` | The reading of a storage file's page table and bindings; apart from the calculus (see [Storage files](#storage-files)) |
 | `docgen/Rules.lean`, `gen-doc.sh` | Generate `doc/en/language/typerules.rst` from the rules |
 | `DiffTest.lean`, `difftest/`, `difftest.sh` | Check the compiler against the model |
 
@@ -819,9 +821,9 @@ reads back as it was written.
 
 These are proofs about the transcription. What ties it to the C++ is the
 last stage of `difftest.sh`. The group `LeanTypeCodec`
-(`lean/difftest/typecodec.C`) has `encode` write some 790 types: about forty
-made to have every kind of type among them, and the type of everything the
-prelude binds. It writes each one's bytes, the same bytes cut short at up
+(`lean/difftest/typecodec.C`) has `encode` write 1,000 types: about forty
+made to have every kind of type among them, some 210 made at random of the
+kinds a storage file holds, and the type of everything the prelude binds. It writes each one's bytes, the same bytes cut short at up
 to 96 lengths, and up to 48 copies with one byte changed, each with what
 `decode` made of it: a type, or one of its three refusals while reading
 (the bytes run out, a kind of type that does not exist, nested too deep), or
@@ -829,9 +831,9 @@ a refusal for what the description says. `difftest --typecodec` has the
 model read every buffer. For the bytes `encode` wrote, it has to read them
 to the end and write the same bytes for what it read. For the others it has
 to give what `decode` gave, unless that was a refusal for what the
-description says, which the model does not have. Of 75,779 buffers, 786 are
-as written and read back to the same bytes, 70,701 others agree, none
-differ, and 4,292 are refused for what they describe.
+description says, which the model does not have. Of 95,468 buffers, 1,000 are
+as written and read back to the same bytes, 89,576 others agree, none
+differ, and 4,892 are refused for what they describe.
 
 That comparison found one thing in the C++. A name of no characters that is
 the last thing in a buffer was read by taking the address of the element
@@ -840,6 +842,89 @@ its indexes stops the process for. `readF<std::string>::read`, and
 `readString` in `include/hobbes/reflect.H`, now take the address from
 `data()`. And `decodeFrom` kept its place in the buffer in an `unsigned int`,
 which the model's place, a natural number, is not; it is now a `size_t`.
+
+### The reader in `reflect.H`
+
+A program that only reads or writes storage files does so through
+`include/hobbes/reflect.H` and `fregion.H`, without the compiler, and
+`reflect.H` has a reader of its own for the types a file holds:
+`ty::decode`. It reads the same bytes, for ten of the sixteen kinds of type,
+to a depth of 512, and it compares each count with the bytes that are left
+before it starts on the loop. `rdecodeFrom` in `HobbesCore/ReflectCodec.lean`
+follows it line by line.
+
+| Theorem | Statement |
+|---|---|
+| `rdecodeFrom_decodeFrom` | Whatever the bytes are, if `ty::decodeFrom` gives a type from some place in a buffer, `decodeFrom` gives that type from there, and ends at the same place. |
+| `rdecode_decode` | A description `ty::decode` reads, `decode` reads as the same type. A file that a program reads through `reflect.H` and the compiler reads through `lang/type.C` has the same types for both, as far as the reading of bytes goes. |
+| `rdecodeFrom_advances` | If `ty::decodeFrom` gives a type, it ends inside the buffer, at least four bytes on. |
+| `rdecode_encode` | `rdecode (encode t ++ rest) = t` for every type `t` of the ten kinds that nests no more than 512 levels deep. |
+
+The other way round does not hold, and is not meant to: `decode` reads six
+kinds of type `ty::decode` refuses, and reads deeper.
+
+The same stage of `difftest.sh` checks this model. For each buffer, the
+group `LeanTypeCodec` also writes what `ty::decode` made of it, and for the
+bytes `encode` wrote, whether `ty::encoding` writes the same bytes for what
+`ty::decode` read. The model of `ty::decode` has to say the same of each.
+`ty::decode` reads 255 of the 1,000 types, and writes the same bytes for
+each. Of the other buffers it reads 3,223, refuses 1,346 for a count, 15,456
+for bytes that run out and 73,443 for a kind of type it does not have, and
+the model says the same of every one.
+
+Writing the model found one thing in `reflect.H` too. Whether a primitive type
+has a representation is one byte, which `ty::decodeFrom` copied into a
+`bool`. A byte that is neither 0 nor 1 is not a `bool`, and what a program
+does with one is not defined. It is now read as a byte and compared with
+zero, as `decode` in `lang/type.C` does.
+
+## Storage files
+
+`HobbesCore/FRegion.lean` is about `readFile` in `include/hobbes/fregion.H`,
+which is what opening a storage file does before anything in it is used. A
+file starts with a header and a table that says what each of its pages is
+for. The table is a chain: where it reaches the end of a page, the last
+eight bytes of the page name the page it goes on in. The bindings are in the
+pages the table marks for them: each a name, the description of a type, and
+where in the file the value is.
+
+| Lean | C++ |
+|---|---|
+| `readPageData` | `readPageData`, with `ensureTOCPageLink` |
+| `readEnvRecord` | `readEnvironmentRecord`, with `ensureLengthInFile` |
+| `readEnvPage` | `readEnvironmentPage`, with `ensurePageInTable` |
+| `readEnv`, `readFile` | `readFile`, with `assertValidPageSize` |
+
+The file is a list of bytes and its size is their number. The C++ has loops
+that go round until the file says to stop; in the model each is given a
+number of times it may go round, and says `Err.fuel` if that runs out.
+
+| Theorem | Statement |
+|---|---|
+| `readFile_ends` | Whatever a file holds, `readFile` never says `Err.fuel`. The table is read in fewer steps than the file has bytes, and the bindings in fewer than a twenty-fourth of that. |
+| `readPageData_ends` | The reason for the first: each time round, the loop is two bytes further into a page, or in a page the table has not been in before. `ensureTOCPageLink` refuses a link to a page outside the file or to one the table has been in, and there are only so many pages (`nodup_bound`). |
+| `readFile_tocpages` | In a file that is read, the pages the table was read from are all different, and each but the first is a whole page inside the file. |
+| `readEnvPage_ends`, `readEnv_ends` | The reason for the second: a binding takes at least twenty-four bytes, and each page of bindings read moves the outer loop on by at least a page. |
+
+The two places the C++ indexes the page table, `f->pages[tpage]` and
+`f->pages[p]`, are `pages[tpage]'h` and `pages[p]'h` in the model, which
+cannot be written without the proof `h` that the table has that page.
+
+What a binding's type describes, and whether its value is where the binding
+says, is not in this file: the first is `decode`, above, and the second is
+checked where a value is mapped (`ensureDataInFile`), which the model does
+not have yet. Nor does it have the writing of a file.
+
+The stage `storage files` of `difftest.sh` ties the model to the C++. The
+group `LeanFRegion` (`lean/difftest/fregion.C`) makes four files: three put
+together there with page sizes of 256 and 512 bytes, one of them of 124
+pages so that its page table runs on from one page into another, and one
+that `fregion::writer` wrote three series to. It opens each to be read, and
+copies cut short and with one byte changed, and writes what `readFile` made
+of each: the page size, the page table, the pages the table was read from
+and the bindings, or why it was refused. `difftest --fregion` has the model
+read every file. Of 3,692 files, the model reads 2,671 to the same page
+table and bindings, refuses 1,021 for the same reason, and differs on none.
 
 ## How the model differs from Hobbes
 
