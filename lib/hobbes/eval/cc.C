@@ -435,6 +435,11 @@ const LetRec::Bindings& cc::generatedDefinitions() const {
   return this->generatedDefs;
 }
 
+ExprPtr cc::globalDefinition(const std::string& vname) const {
+  hlock _;
+  return this->jit->globalDefinition(vname);
+}
+
 void cc::refineFully(const Constraints& cs, MonoTypeUnifier* u) {
   hlock _;
   Definitions ds;

@@ -72,6 +72,10 @@
  *     fixed-length array type an array with a zero in each element;
  *   - a function the compiler wrote for a type class instance becomes a
  *     recursive function, written out at each place that refers to it;
+ *   - a type that a name was given to (data bitvec = [byte]) becomes the type
+ *     it names, and a cast between the two the value that is cast;
+ *   - a function defined at a single type (newBitvec) is written out at each
+ *     place that refers to it, as a type class instance's function is;
  *   - a variable becomes the number of binders between it and its own;
  *   - a function of arguments (compileFn<int(int)>("x", "x+1")) becomes a
  *     function of the model, as any other function does.
@@ -163,6 +167,10 @@ std::string modelType(const MonoTypePtr& t, TyEnv& tenv) {
     static const std::set<std::string> prims = {"unit", "bool", "char", "byte", "short", "int", "long", "int128", "float", "double"};
     if (!p->representation() && prims.count(p->name()) != 0) {
       return p->name();
+    }
+    // a type that a name was given to ('data bitvec = [byte]') is the type it names
+    if (p->representation() && !is<TAbs>(p->representation())) {
+      return modelType(p->representation(), tenv);
     }
     throw Outside("the type " + show(t));
   }
@@ -410,7 +418,15 @@ std::map<std::string, Generated>& generated() {
 bool generatedTerm(const std::string& name, std::string* out) {
   auto d = generated().find(name);
   if (d == generated().end()) {
-    return false;
+    // a function that was defined at one type ('newBitvec') is not among the generated
+    // definitions, and is written out in place as they are. Only a function: any other
+    // value is made once, and writing its definition at each use would make it again
+    ExprPtr def = (exporting() == nullptr || name.empty()) ? ExprPtr() : exporting()->globalDefinition(name);
+    if (!def || is<Fn>(stripAssumptions(def)) == nullptr) {
+      return false;
+    }
+    d = generated().insert(std::make_pair(name, Generated())).first;
+    d->second.tree = def;
   }
   Generated& g = d->second;
   if (g.state == Generated::InProgress) {
@@ -542,6 +558,17 @@ std::string apply(const App* a, Scope& s) {
           }
           if (is<Recursive>(from) != nullptr && *unroll(from) == *to) {
             return "(unroll " + modelType(from, s.tenv) + " " + term(args[0], s) + ")";
+          }
+        }
+        // a cast between a type that a name was given to and the type it names is the value
+        if (ft != nullptr && ft->parameters().size() == 1) {
+          bool same = false;
+          try {
+            same = modelType(ft->parameters()[0], s.tenv) == modelType(ft->result(), s.tenv);
+          } catch (const Outside&) {
+          }
+          if (same) {
+            return term(args[0], s);
           }
         }
         throw Outside("a cast other than roll or unroll");
