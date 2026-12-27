@@ -2231,7 +2231,8 @@ TEST(Matching, matchTablesAreChargedAsTheyAreBuilt) {
   EXPECT_TRUE(refusedForCells(bmOver));
 
   // a string column is packed to the longest string in it, 8 characters to a
-  // column, in every row, and a load is made for each of those columns
+  // column, in every row, with a column for its length, and a load is made
+  // for each of those columns
   // | "abcdefghijklmnop" -> 0 | "x" -> 1 | _ -> 2
   const auto strings = []() {
     CostedMatch m;
@@ -2240,8 +2241,8 @@ TEST(Matching, matchTablesAreChargedAsTheyAreBuilt) {
     m.row(m.anys(1), 2);
     return m;
   };
-  EXPECT_EQ(strings().cells(), size_t(85));
-  EXPECT_TRUE(budgetIsExact(strings, 85));
+  EXPECT_EQ(strings().cells(), size_t(126));
+  EXPECT_TRUE(budgetIsExact(strings, 126));
 
   // an array pattern reached from many states is loaded in each of them (250
   // states x 900 elements were 225,000 loads, and 580MB, from 12,000 cells):
@@ -4137,6 +4138,48 @@ TEST(Matching, freeVarsWhereABinderRepeatsANameOrNamesNothing) {
   EXPECT_TRUE(freeVars(unnamed) == both);
   EXPECT_EQ(freeVarsOf(unnamed), " y");
   EXPECT_TRUE(freeVars(ref("")).count("") == 1);
+}
+
+// Text is matched by its length as well as by its characters. The characters
+// are compared eight at a time, padded with zeros, up to the longest pattern,
+// so without the length "ab" matched any text that went on from "ab" with a
+// zero character.
+TEST(Matching, TextIsMatchedByItsLengthToo) {
+  EXPECT_EQ(c().compileFn<int()>("match \"ab\" with | \"ab\" -> 1 | _ -> 0")(), 1);
+  EXPECT_EQ(c().compileFn<int()>("match \"ab\\0\" with | \"ab\" -> 1 | _ -> 0")(), 0);
+  EXPECT_EQ(c().compileFn<int()>("match \"ab\\0\\0\\0\\0\\0\\0zzzz\" with | \"ab\" -> 1 | _ -> 0")(), 0);
+  EXPECT_EQ(c().compileFn<int()>("match \"\\0\" with | \"\" -> 1 | _ -> 0")(), 0);
+  EXPECT_EQ(c().compileFn<int()>("match \"\" with | \"\" -> 1 | _ -> 0")(), 1);
+
+  // a text and the same with a zero character after it are two patterns
+  const std::string m = " with | \"ab\" -> 1 | \"ab\\0\" -> 2 | _ -> 0";
+  EXPECT_EQ(c().compileFn<int()>("match \"ab\"" + m)(), 1);
+  EXPECT_EQ(c().compileFn<int()>("match \"ab\\0\"" + m)(), 2);
+  EXPECT_EQ(c().compileFn<int()>("match \"ab\\0\\0\"" + m)(), 0);
+
+  // as long as the patterns, and longer
+  const std::string l = " with | \"abcdefghijklmnop\" -> 1 | \"abcdefghijklmno\" -> 2 | _ -> 0";
+  EXPECT_EQ(c().compileFn<int()>("match \"abcdefghijklmnop\"" + l)(), 1);
+  EXPECT_EQ(c().compileFn<int()>("match \"abcdefghijklmno\"" + l)(), 2);
+  EXPECT_EQ(c().compileFn<int()>("match \"abcdefghijklmnopq\"" + l)(), 0);
+  EXPECT_EQ(c().compileFn<int()>("match \"abcdefghijklmno\\0\"" + l)(), 0);
+}
+
+// Text matched inside a variant, in a table whose first row for that
+// constructor takes any variant: the text is loaded under the name the rows
+// that match on it test, not under the variant's.
+TEST(Matching, TextInAVariantIsMatchedAfterARowThatTakesAnyVariant) {
+  const std::string m =
+    "match x v with | _ |c1=_| -> 0 | 2 _ -> 1 | _ |c2=\"b\"| -> 3 | _ |c2=\"abcdefghij\"| -> 4 | _ _ -> 5";
+  auto f = [&](const std::string& x, const std::string& v) {
+    return c().compileFn<int()>("(\\x v." + m + ")(" + x + ", " + v + " :: |c1:int, c2:[char]|)")();
+  };
+  EXPECT_EQ(f("0", "|c1=7|"), 0);
+  EXPECT_EQ(f("2", "|c2=\"b\"|"), 1);
+  EXPECT_EQ(f("1", "|c2=\"b\"|"), 3);
+  EXPECT_EQ(f("1", "|c2=\"abcdefghij\"|"), 4);
+  EXPECT_EQ(f("1", "|c2=\"abcdefghiz\"|"), 5);
+  EXPECT_EQ(f("1", "|c2=\"\"|"), 5);
 }
 
 // a use of a bound name is not free wherever it is below the binder: once
