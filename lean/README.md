@@ -86,6 +86,24 @@ About checked indexes (`HobbesCore/BoundsChecked.lean`):
 | `checked_type_safety` | A closed, well-typed program whose indexes are all checked is a value, or takes another step, or fails in one of the other ways: Hobbes stops it with an error, or it reads what was never written. |
 | `checked_fails_only_with_an_error_or_unwritten` | So such a program fails in two ways only: Hobbes stops it with an error (an index outside an array, an array of negative length, a division or a shift that has no result), or it reads what was never written. |
 
+About the safe subset (`HobbesCore/Safe.lean`). `option Safe` withholds the
+functions that hand a program memory or let it reach memory that is not its
+own. The model has two of them: an index that is not compared with its
+array's length, and `newArray` and `newPrim`, which hand back memory with
+nothing written to it. A term with neither is safe (`Term.safe`).
+
+| Theorem | Statement |
+|---|---|
+| `allocFree_never_unwritten` | However long a program with no `newArray` and no `newPrim` in it runs, starting with an empty store, it is never about to read a member that was not written: every array, record and variant it makes, it makes by writing every member. This holds of every such program, typed or not. |
+| `safe_type_safety` | A closed, well-typed program of the safe subset is a value, or takes another step, or Hobbes stops it with an error. It never reads or writes outside an array and never reads what was not written, the two ways the model has for a program to touch memory that is not its own. |
+
+This is the theorem for a program's own code. The functions of the boot
+scripts that a safe program calls and that allocate (`map`, `concat`, a
+comprehension) are not terms of the subset: they call `newArray`. Each is
+covered by its own theorem, below, that its array has every element written
+before anything can read one. Joining the two, so that the subset admits a
+call of a function that has such a theorem, is not done.
+
 What that rests on is that the compiled code makes the comparison the model
 says a checked index makes. `test/Arrays.C` tests that it does; Lean does not
 prove it. It is about `a[i]` and `a[i] <- v` for an array of type `[a]`, and
