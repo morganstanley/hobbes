@@ -93,20 +93,23 @@ A match is compiled to tests and jumps, and a match on text to an
 automaton. A bug here is a wrong answer and not memory, which is why it
 comes after the others.
 
-- [ ] A match in the model, with what it means stated row by row.
-- [ ] The tests a match is compiled to, proved to choose the first row that
+- [x] A match in the model, with what it means stated row by row.
+- [x] The tests a match is compiled to, proved to choose the first row that
       matches.
+- [ ] The same for a match on an array, and on text by a regular
+      expression; and the sharing of a state between equal tables, which
+      the model does not have and where the first comparison found a bug.
 
 ## 6. What the prelude does
 
 The model gives the functions the compiler writes for the members of
 instances their types. Nothing says what any of them computes.
 
-- [ ] Equality at a record or a variant is reflexive, symmetric and
+- [x] Equality at a record or a variant is reflexive, symmetric and
       transitive when its members' are.
 - [ ] A function of the prelude that is not a member of an instance is
       given its type as a definition of its own.
-- [ ] What a codec writes, it reads back.
+- [x] What a codec writes, it reads back.
 
 ## Not planned
 
