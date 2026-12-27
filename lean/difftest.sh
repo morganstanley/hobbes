@@ -207,6 +207,16 @@ echo "== regular expressions"
   { tail -5 "$out/regex.log"; exit 1; }
 lake exe difftest --regex "$out/regex.txt" --min-agree 12000
 
+echo "== range cuts"
+# pairs of lists of ranges of bytes made at random, each cut by
+# range_map::disjointRanges, and maps made by merging ranges with
+# mergeRange: the model's cut has to give the same ranges, and its merges
+# the same maps
+(cd "$out" && HOBBES_LEAN_RANGECUT="$out/rangecut.txt" \
+  "$build/hobbes-lean-export" --tests LeanRangeCut > "$out/rangecut.log" 2>&1) ||
+  { tail -5 "$out/rangecut.log"; exit 1; }
+lake exe difftest --rangecut "$out/rangecut.txt" --min-agree 30000
+
 echo "== prelude equality"
 # pairs of values of types made at random, compared with ===: the model has
 # to call the same pairs equal
