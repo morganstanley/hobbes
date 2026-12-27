@@ -3733,7 +3733,7 @@ template <typename T>
 // every read must confirm the requested span is present before touching it --
 // checked overflow-safely, since 'in.size() - *n' underflows once the cursor
 // has been advanced past the end.
-static void ensureAvail(const bytes& in, unsigned int n, size_t sz) {
+static void ensureAvail(const bytes& in, size_t n, size_t sz) {
   if (n > in.size() || (in.size() - n) < sz) {
     throw std::runtime_error(
       "Encoded type information is truncated (need " + str::from(sz) +
@@ -3743,10 +3743,10 @@ static void ensureAvail(const bytes& in, unsigned int n, size_t sz) {
 
 template <typename T>
   struct readF {
-    static T read(const bytes& in, unsigned int* n) {
+    static T read(const bytes& in, size_t* n) {
       ensureAvail(in, *n, sizeof(T));
       T r;
-      std::memcpy(&r, &in[*n], sizeof(T));
+      std::memcpy(&r, in.data() + *n, sizeof(T));
       *n += sizeof(T);
       return r;
     }
@@ -3754,17 +3754,19 @@ template <typename T>
 
 template <>
   struct readF<bool> {
-    static bool read(const bytes& in, unsigned int* n) {
+    static bool read(const bytes& in, size_t* n) {
       return readF<unsigned char>::read(in, n) != 0;
     }
   };
 
 template <>
   struct readF<std::string> {
-    static std::string read(const bytes& in, unsigned int* n) {
+    static std::string read(const bytes& in, size_t* n) {
       size_t sz = readF<size_t>::read(in, n);
       ensureAvail(in, *n, sz);
-      std::string r(reinterpret_cast<const char*>(&(in[*n])), sz);
+      // (not '&in[*n]': an empty string can be the last thing in the buffer, and
+      // then there is no element there to take the address of)
+      std::string r(reinterpret_cast<const char*>(in.data() + *n), sz);
       *n += sz;
       return r;
     }
@@ -3772,7 +3774,7 @@ template <>
 
 template <typename T>
   struct readF<std::vector<T>> {
-    static std::vector<T> read(const bytes& in, unsigned int* n) {
+    static std::vector<T> read(const bytes& in, size_t* n) {
       std::vector<T> rs;
       size_t sz = readF<size_t>::read(in, n);
       for (size_t i = 0; i < sz; ++i) {
@@ -3783,7 +3785,7 @@ template <typename T>
   };
 
 template <typename T>
-  T read(const bytes& in, unsigned int* n) {
+  T read(const bytes& in, size_t* n) {
     return readF<T>::read(in, n);
   }
 
@@ -3960,7 +3962,7 @@ void encode(const QualTypePtr& qty, std::vector<unsigned char>* out) {
   }
 }
 
-MonoTypePtr decodeFrom(const bytes& in, unsigned int* n, bool applied = false);
+MonoTypePtr decodeFrom(const bytes& in, size_t* n, bool applied = false);
 
 // the layout of a built-in type is decided by its name -- by sizeOfF above and by
 // translateTypeF (eval/ctype.C), which don't go by name for the same set of type
@@ -4100,7 +4102,7 @@ static bool validPEnumApplication(const MonoTypes& args) {
   return true;
 }
 
-MonoTypePtr decodePrim(const bytes& in, unsigned int* n, bool applied) {
+MonoTypePtr decodePrim(const bytes& in, size_t* n, bool applied) {
   std::string pname   = read<std::string>(in, n);
   bool        hasHRep = read<bool>(in, n);
   MonoTypePtr hrep    = hasHRep ? decodeFrom(in, n) : MonoTypePtr();
@@ -4123,7 +4125,7 @@ MonoTypePtr decodePrim(const bytes& in, unsigned int* n, bool applied) {
   return Prim::make(pname, hrep);
 }
 
-MonoTypePtr decodeOpaquePtr(const bytes& in, unsigned int* n) {
+MonoTypePtr decodeOpaquePtr(const bytes& in, size_t* n) {
   std::string  s  = read<std::string>(in, n);
   auto sz = read<unsigned int>(in, n);
   bool         sc = read<bool>(in, n);
@@ -4131,20 +4133,20 @@ MonoTypePtr decodeOpaquePtr(const bytes& in, unsigned int* n) {
   return OpaquePtr::make(s, sz, sc);
 }
 
-MonoTypePtr decodeTGen(const bytes& in, unsigned int* n) {
+MonoTypePtr decodeTGen(const bytes& in, size_t* n) {
   int i = read<int>(in, n);
 
   return TGen::make(i);
 }
 
-MonoTypePtr decodeTAbs(const bytes& in, unsigned int* n) {
+MonoTypePtr decodeTAbs(const bytes& in, size_t* n) {
   str::seq    ns = read<str::seq>(in, n);
   MonoTypePtr b  = decodeFrom(in, n);
 
   return TAbs::make(ns, b);
 }
 
-MonoTypePtr decodeTApp(const bytes& in, unsigned int* n) {
+MonoTypePtr decodeTApp(const bytes& in, size_t* n) {
   MonoTypePtr f = decodeFrom(in, n, true);
 
   MonoTypes args;
@@ -4169,13 +4171,13 @@ MonoTypePtr decodeTApp(const bytes& in, unsigned int* n) {
   return TApp::make(f, args);
 }
 
-MonoTypePtr decodeTVar(const bytes& in, unsigned int* n) {
+MonoTypePtr decodeTVar(const bytes& in, size_t* n) {
   std::string v = read<std::string>(in, n);
 
   return TVar::make(v);
 }
 
-MonoTypePtr decodeFixedArr(const bytes& in, unsigned int* n) {
+MonoTypePtr decodeFixedArr(const bytes& in, size_t* n) {
   MonoTypePtr ty  = decodeFrom(in, n);
   MonoTypePtr len = decodeFrom(in, n);
 
@@ -4202,7 +4204,7 @@ MonoTypePtr decodeFixedArr(const bytes& in, unsigned int* n) {
   return FixedArray::make(ty, len);
 }
 
-MonoTypePtr decodeArr(const bytes& in, unsigned int* n) {
+MonoTypePtr decodeArr(const bytes& in, size_t* n) {
   MonoTypePtr ty = decodeFrom(in, n);
 
   return Array::make(ty);
@@ -4256,7 +4258,7 @@ static void requireTupleNamesInOrder(const str::seq& names, bool tailRenumbers) 
   }
 }
 
-MonoTypePtr decodeVariant(const bytes& in, unsigned int* n) {
+MonoTypePtr decodeVariant(const bytes& in, size_t* n) {
   Variant::Members ms;
   str::seq         names;
 
@@ -4295,7 +4297,7 @@ MonoTypePtr decodeVariant(const bytes& in, unsigned int* n) {
   return Variant::make(ms);
 }
 
-MonoTypePtr decodeRecord(const bytes& in, unsigned int* n) {
+MonoTypePtr decodeRecord(const bytes& in, size_t* n) {
   Record::Members ms;
   str::seq        names;
 
@@ -4313,32 +4315,32 @@ MonoTypePtr decodeRecord(const bytes& in, unsigned int* n) {
   return Record::make(ms);
 }
 
-MonoTypePtr decodeFunc(const bytes& in, unsigned int* n) {
+MonoTypePtr decodeFunc(const bytes& in, size_t* n) {
   MonoTypePtr aty = decodeFrom(in, n);
   MonoTypePtr rty = decodeFrom(in, n);
 
   return Func::make(aty, rty);
 }
 
-MonoTypePtr decodeExists(const bytes& in, unsigned int* n) {
+MonoTypePtr decodeExists(const bytes& in, size_t* n) {
   std::string tn  = read<std::string>(in, n);
   MonoTypePtr aty = decodeFrom(in, n);
 
   return Exists::make(tn, aty);
 }
 
-MonoTypePtr decodeRecursive(const bytes& in, unsigned int* n) {
+MonoTypePtr decodeRecursive(const bytes& in, size_t* n) {
   std::string tn  = read<std::string>(in, n);
   MonoTypePtr rty = decodeFrom(in, n);
 
   return Recursive::make(tn, rty);
 }
 
-MonoTypePtr decodeTString(const bytes& in, unsigned int* n) {
+MonoTypePtr decodeTString(const bytes& in, size_t* n) {
   return TString::make(read<std::string>(in, n));
 }
 
-MonoTypePtr decodeTLong(const bytes& in, unsigned int* n) {
+MonoTypePtr decodeTLong(const bytes& in, size_t* n) {
   return TLong::make(read<long>(in, n));
 }
 
@@ -4360,7 +4362,7 @@ struct releasedOnExit {
 };
 }
 
-MonoTypePtr decodeTExpr(const bytes& in, unsigned int* n) {
+MonoTypePtr decodeTExpr(const bytes& in, size_t* n) {
   // the expression may hold types that hold expressions in turn (in an
   // assumption, or annotated on a node), each decoded through here, so this is
   // where that nesting is bounded
@@ -4370,7 +4372,7 @@ MonoTypePtr decodeTExpr(const bytes& in, unsigned int* n) {
   auto esz = read<size_t>(in, n);
   ensureAvail(in, *n, esz);
   std::vector<uint8_t> ebs(in.begin() + *n, in.begin() + *n + static_cast<std::ptrdiff_t>(esz));
-  *n += static_cast<unsigned int>(esz);
+  *n += esz;
 
   // Once decoded, the expression is not left to its destructor here, which
   // recurs once per level of an expression that may be as deep as the decoder
@@ -4392,7 +4394,7 @@ MonoTypePtr decodeTExpr(const bytes& in, unsigned int* n) {
   return TExpr::make(e);
 }
 
-MonoTypePtr decodeFrom(const bytes& in, unsigned int* n, bool applied) {
+MonoTypePtr decodeFrom(const bytes& in, size_t* n, bool applied) {
   // every nested type is decoded through here, so this is where the nesting a
   // description describes is bounded
   decodeNesting nesting;
@@ -4425,7 +4427,7 @@ MonoTypePtr decode(const std::vector<unsigned char>& in) {
   // and those reductions share one work budget, so that a description with many
   // members that each reduce just within the budget is still bounded as a whole
   TypeReductionWork work;
-  unsigned int n = 0;
+  size_t n = 0;
   return decodeFrom(in, &n);
 }
 

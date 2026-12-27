@@ -1572,7 +1572,7 @@ template <typename T>
       throw std::runtime_error("Invalid type encoding, expected data not available");
     }
     T result;
-    std::memcpy(&result, &bs[*i], sizeof(T));
+    std::memcpy(&result, bs.data() + *i, sizeof(T));
     *i += sizeof(T);
     return result;
   }
@@ -1581,7 +1581,9 @@ inline std::string readString(const bytes& bs, size_t* i) {
   if (*i > bs.size() || sz > bs.size() - *i) {
     throw std::runtime_error("Invalid type encoding, expected string data not available");
   }
-  const char* s = reinterpret_cast<const char*>(&bs[*i]);
+  // (not '&bs[*i]': an empty string can be the last thing in the buffer, and
+  // then there is no element there to take the address of)
+  const char* s = reinterpret_cast<const char*>(bs.data() + *i);
   std::string result(s, s + sz);
   *i += sz;
   return result;

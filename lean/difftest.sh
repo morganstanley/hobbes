@@ -17,6 +17,8 @@
 # has the type and value the first had.
 # Last, it has the model make terms of its own, and checks that the compiler
 # accepts each and that the code returns the value the model gives it.
+# And it has the model's reader of a type's description read buffers the
+# compiler's own reader was given, and checks that they agree.
 # Apart from the expressions, it has the model type every function the
 # compiler wrote for a member of a type class instance, and it has every
 # choice of a type class instance
@@ -130,3 +132,11 @@ echo "== instances chosen"
 # by the model's search from the class's table (the floor is as above)
 lake exe difftest --resolutions "$out/resolutions.sexp" --known "$root/lean/difftest/resolutions-known.txt" \
   --min-agree 20000
+
+echo "== type descriptions"
+# what decode makes of the bytes encode wrote for a set of types, and of those
+# bytes cut short and changed, against the model's reader (the floor is as above)
+(cd "$out" && HOBBES_LEAN_TYPECODEC="$out/typecodec.txt" \
+  "$build/hobbes-lean-export" --tests LeanTypeCodec > "$out/typecodec.log" 2>&1) ||
+  { tail -5 "$out/typecodec.log"; exit 1; }
+lake exe difftest --typecodec "$out/typecodec.txt" --min-agree 50000

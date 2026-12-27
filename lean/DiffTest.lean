@@ -2060,6 +2060,67 @@ def flagValue (flag : String) : List String → Nat
   | f :: v :: rest => if f == flag then v.toNat?.getD 0 else flagValue flag (v :: rest)
   | _ => 0
 
+/-- The bytes a string of hex digits writes. -/
+def unhex (s : String) : Option (List UInt8) :=
+  let digit (c : Char) : Option Nat :=
+    if '0' ≤ c ∧ c ≤ '9' then some (c.toNat - '0'.toNat)
+    else if 'a' ≤ c ∧ c ≤ 'f' then some (c.toNat - 'a'.toNat + 10)
+    else none
+  let rec go : List Char → List UInt8 → Option (List UInt8)
+    | [], acc => some acc.reverse
+    | h :: l :: rest, acc => do go rest (UInt8.ofNat ((← digit h) * 16 + (← digit l)) :: acc)
+    | _, _ => none
+  go s.toList []
+
+/--
+Has the model's reader of a type's description read each buffer the group
+`LeanTypeCodec` wrote (`lean/difftest/typecodec.C`). The bytes `encode` gave
+a type have to be read, and writing what was read has to give those bytes.
+Any other buffer has to be read, or refused for the reason `decode` refused
+it, unless `decode` refused it for what the description says and not for its
+bytes: the model has none of those checks.
+-/
+def typecodec (path : String) (verbose : Bool) (minAgree : Nat) : IO UInt32 := do
+  let lines := (← IO.FS.lines path).filter (fun l => !l.trim.isEmpty)
+  let mut written := 0
+  let mut agree := 0
+  let mut refused := 0
+  let mut differ := 0
+  for l in lines do
+    let ws := (l.trim.drop 1 |>.dropRight 1).splitOn " "
+    let report (why : String) : IO Unit := IO.println s!"DIFFER {why}: {l.take 200}"
+    match ws with
+    | ["enc", hex] =>
+      match unhex hex with
+      | none => report "unreadable"; differ := differ + 1
+      | some bs =>
+        match TypeCodec.decodeFrom bs TypeCodec.maxDecodeNesting 0 with
+        | .ok (t, n) =>
+          if n == bs.length && TypeCodec.encode t == bs then written := written + 1
+          else report "the model writes other bytes for what it read"; differ := differ + 1
+        | .error e => report s!"the model refuses it ({repr e})"; differ := differ + 1
+    | ["dec", hex, outcome] =>
+      match unhex hex with
+      | none => report "unreadable"; differ := differ + 1
+      | some bs =>
+        let mine := match TypeCodec.decode bs with
+          | .ok _ => "ok"
+          | .error .truncated => "truncated"
+          | .error .malformed => "malformed"
+          | .error .tooDeep => "deep"
+        if outcome == "refused" then
+          refused := refused + 1
+          if verbose then IO.println s!"refused (the model: {mine}): {l.take 120}"
+        else if mine == outcome then agree := agree + 1
+        else report s!"the model says {mine}"; differ := differ + 1
+    | _ => report "unreadable"; differ := differ + 1
+  IO.println s!"{lines.size} buffers: {written} written by encode and read back to the same bytes, {agree} others agree, {differ} differ, {refused} refused for what they describe"
+  if differ != 0 then return 1
+  if written + agree < minAgree then
+    IO.eprintln s!"only {written + agree} agree, fewer than the {minAgree} expected"
+    return 1
+  return 0
+
 def main (args : List String) : IO UInt32 := do
   let verbose := args.contains "--verbose"
   let expectDiffer := args.contains "--expect-differ"
@@ -2072,6 +2133,11 @@ def main (args : List String) : IO UInt32 := do
       | _ :: p :: _ => some p
       | _ => none
     return ← resolutions path known verbose minAgree
+  if args.head? == some "--typecodec" then
+    let some path := args[1]?
+      | IO.eprintln "usage: difftest --typecodec FILE [--verbose] [--min-agree N]"
+        return 2
+    return ← typecodec path verbose minAgree
   if args.head? == some "--generate" then
     return ← generate (flagValue "--generate" args) (flagValue "--seed" args)
   let some path := args.head?

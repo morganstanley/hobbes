@@ -33,3 +33,4 @@ import HobbesCore.Checked
 import HobbesCore.Examples
 import HobbesCore.StringLiteral
 import HobbesCore.Classes
+import HobbesCore.TypeCodec
