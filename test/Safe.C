@@ -91,6 +91,28 @@ TEST(Safe, safeModeStillAllowsCheckedArrayAccess) {
   EXPECT_TRUE(hobbes::show(s).find("elementM") != std::string::npos);
 }
 
+// A match on text is compiled to loads of the text eight characters at a
+// time, by 'packCArrLong'. That function was among the unsafe ones, so no
+// program could match on text under Safe. It reads inside the array whatever
+// it is given, and is allowed.
+TEST(Safe, safeModeAllowsAMatchOnText) {
+  const char* m = "match \"ab\" with | \"ab\" -> 1 | \"abcdefghijkl\" -> 2 | _ -> 0";
+  auto e = hobbes::translateExprWithOpts(std::vector<std::string>{"Safe"}, c().readExpr(m));
+  EXPECT_TRUE(e.get() != nullptr);
+  EXPECT_EQ(c().compileFn<int()>(m)(), 1);
+
+  // a load from before the text, at its end and past it reads nothing
+  EXPECT_EQ(c().compileFn<long()>("packCArrLong(\"ab\", -1L)")(), 0L);
+  EXPECT_EQ(c().compileFn<long()>("packCArrLong(\"ab\", -9223372036854775807L)")(), 0L);
+  EXPECT_EQ(c().compileFn<long()>("packCArrLong(\"ab\", 2L)")(), 0L);
+  EXPECT_EQ(c().compileFn<long()>("packCArrLong(\"ab\", 9223372036854775807L)")(), 0L);
+  // and one inside it reads what is there, padded with zeros
+  EXPECT_TRUE(c().compileFn<bool()>("packCArrLong(\"ab\", 0L) == packCArrLong(\"ab\\0\\0\", 0L)")());
+  EXPECT_TRUE(c().compileFn<bool()>("packCArrLong(\"ab\", 1L) == packCArrLong(\"b\", 0L)")());
+  EXPECT_TRUE(c().compileFn<bool()>("packCArrLong(\"abcdefghij\", 8L) == packCArrLong(\"ij\", 0L)")());
+  EXPECT_TRUE(c().compileFn<bool()>("packCArrLong(\"ab\", 0L) != packCArrLong(\"ac\", 0L)")());
+}
+
 // The structured-storage entry points open a caller-named path just as
 // writefile does -- writeFileRT is 'new writer(fname)' on whatever string it
 // is given (db/bindings.C) -- and were the pair STRFR-433924's remediation

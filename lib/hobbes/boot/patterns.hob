@@ -40,10 +40,18 @@ runLongDFA dfa s vs =
     case td of |done:x=x, step:ns=runLongDFA(dfa, ns, vs)|
 
 // used by pattern matching to reduce states in the case of char arrays
+//
+// The characters of 'cs' from 'i', up to eight of them, with a zero for each
+// that is past its end. It reads cs[i+k] only where i+k < size(cs), and
+// nothing where i is below 0, so it reads inside the array whatever it is
+// given: that is why it can be SAFE though it calls 'element', which makes
+// no check. A match on text has to be able to call it under 'option Safe'.
 packCArrLong :: (Array a char) => (a, long) -> long
 packCArrLong cs i =
   let sd = lsub(size(cs),i) in
-    (if (llte(sd,0L)) then
+    (if (llt(i,0L)) then
+       0L
+     else if (llte(sd,0L)) then
        0L
      else if (leq(sd,1L)) then
        packLong(element(cs,i), '\0',                   '\0',                   '\0',                   '\0',                   '\0',                   '\0',                   '\0')
@@ -61,7 +69,7 @@ packCArrLong cs i =
        packLong(element(cs,i), element(cs,ladd(i,1L)), element(cs,ladd(i,2L)), element(cs,ladd(i,3L)), element(cs,ladd(i,4L)), element(cs,ladd(i,5L)), element(cs,ladd(i,6L)), '\0')
      else
        packLong(element(cs,i), element(cs,ladd(i,1L)), element(cs,ladd(i,2L)), element(cs,ladd(i,3L)), element(cs,ladd(i,4L)), element(cs,ladd(i,5L)), element(cs,ladd(i,6L)), element(cs,ladd(i,7L))))
-{-# UNSAFE packCArrLong #-}
+{-# SAFE packCArrLong #-}
 
 packCArrInt :: (Array a char) => (a, long) -> int
 packCArrInt cs i =
