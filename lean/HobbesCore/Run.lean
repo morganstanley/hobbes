@@ -63,6 +63,8 @@ syntax "step1" : tactic
 macro_rules | `(tactic| step1) => `(tactic| first
   | exact Step.iteTrue | exact Step.iteFalse
   | exact Step.mkRecNil
+  | exact Step.mkNil
+  | (apply Step.mkInj; val; cpy)
   | (apply Step.projRead; sto; rfl; rfl)
   | (apply Step.mkArgCons; val; sto)
   | (apply Step.mkRecCons; val; sto; cpy)
@@ -83,7 +85,8 @@ macro_rules | `(tactic| step1) => `(tactic| first
   | (apply Step.asetA; step1) | (apply Step.asetI; val; step1)
   | (apply Step.asetV; val; val; step1)
   | (apply Step.aidxL; step1) | (apply Step.aidxR; val; step1)
-  | (apply Step.unpack; step1) | (apply Step.pack; step1))
+  | (apply Step.unpack; step1) | (apply Step.pack; step1) | (apply Step.vcase; step1)
+  | (apply Step.inj; step1))
 
 /-- The step that calls a function, wherever in the term it is the next one. -/
 syntax "stepb" : tactic
@@ -98,7 +101,8 @@ macro_rules | `(tactic| stepb) => `(tactic| first
   | (apply Step.asetA; stepb) | (apply Step.asetI; val; stepb)
   | (apply Step.asetV; val; val; stepb)
   | (apply Step.aidxL; stepb) | (apply Step.aidxR; val; stepb)
-  | (apply Step.unpack; stepb) | (apply Step.pack; stepb))
+  | (apply Step.unpack; stepb) | (apply Step.pack; stepb) | (apply Step.vcase; stepb)
+  | (apply Step.inj; stepb))
 
 /-- The step that puts the value of a `let` in its body. -/
 syntax "stepl" : tactic
@@ -106,6 +110,8 @@ macro_rules | `(tactic| stepl) => `(tactic| first
   | (apply Step.letV; val)
   | (apply Step.unpackPack; val)
   | (apply Step.beta; val)
+  | (apply Step.caseHere; sto)
+  | (apply Step.caseThere; sto; decide)
   | (apply Step.ite; stepl) | (apply Step.let_; stepl) | (apply Step.proj; stepl)
   | (apply Step.alen; stepl) | (apply Step.anew; stepl) | (apply Step.op1; stepl)
   | (apply Step.op2L; stepl) | (apply Step.op2R; val; stepl)
@@ -115,7 +121,8 @@ macro_rules | `(tactic| stepl) => `(tactic| first
   | (apply Step.asetA; stepl) | (apply Step.asetI; val; stepl)
   | (apply Step.asetV; val; val; stepl)
   | (apply Step.aidxL; stepl) | (apply Step.aidxR; val; stepl)
-  | (apply Step.unpack; stepl) | (apply Step.pack; stepl))
+  | (apply Step.unpack; stepl) | (apply Step.pack; stepl) | (apply Step.vcase; stepl)
+  | (apply Step.inj; stepl))
 
 /-- Every step up to the next call of a function. -/
 macro "stps" : tactic => `(tactic| repeat (first

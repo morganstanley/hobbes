@@ -971,7 +971,6 @@ theorem range_fills {μ : Store} {b : Nat} {lo hi : Int64}
   apply Reaches.step rangeFn_call
   by_cases hgt : hi < lo
   · adv
-    apply Reaches.step .mkNil
     exact Reaches.done ⟨_, [], rfl, by sto, fun m hm => absurd hm (Nat.not_lt_zero m)⟩
   · adv
     advcall
@@ -994,7 +993,6 @@ theorem range_fills {μ : Store} {b : Nat} {lo hi : Int64}
         obtain ⟨rfl, cs, hr, hw⟩ := hq
         exact ⟨_, cs, rfl, hr, hw⟩
     · adv
-      apply Reaches.step .mkNil
       exact Reaches.done ⟨_, [], rfl, by sto, fun m hm => absurd hm (Nat.not_lt_zero m)⟩
 
 theorem range_never_fails {S : Ctx} {T : Ty} {μ μ' : Store} {b : Nat} {lo hi : Int64} {e : Term}

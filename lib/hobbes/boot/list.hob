@@ -44,7 +44,7 @@ toArrayStep axs i xs = case unroll(xs) of |0:_=axs, 1:p=do{axs[i] <- p.0; return
 {-# UNSAFE toArrayStep #-}
 
 toArray :: (^x.(()+(a*x))) -> [a]
-toArray xs = toArrayStep(newArrayZ(llength(xs)), 0L, xs)
+toArray xs = toArrayStep(newArray(llength(xs)), 0L, xs)
 {-# SAFE toArray #-}
 
 unfold :: (a -> bool, a -> b, a -> a, a) -> (^x.(()+(b*x)))
