@@ -3849,6 +3849,18 @@ TEST(Matching, regexCharRangesAreCutAtEveryBoundary) {
   EXPECT_TRUE(cut({R(1, 2)}, {R(1, 2)}) == Ranges({R(1, 2)}));
 }
 
+// A ')' with no '(' before it closes a group around everything read so far,
+// so 'a)*b)*' is '((a)*b)*': a loop whose body begins with a loop. The two
+// loops came back to one state, and from it the inner loop could be taken and
+// the outer one left without the 'b' between them, so that "a" matched.
+TEST(Matching, regexLoopThatBeginsWithALoop) {
+  EXPECT_EQ(regexMismatches("a)*b)*", {"", "b", "ab", "aab", "bab", "abaab"}, {"a", "aa", "ba", "aba", "c"}), "");
+  EXPECT_EQ(regexMismatches("((a)*b)*", {"", "b", "ab", "aab", "bab", "abaab"}, {"a", "aa", "ba", "aba", "c"}), "");
+  EXPECT_EQ(regexMismatches("a)*b)*c", {"c", "bc", "abc", "aabbc"}, {"", "ac", "aac", "abac"}), "");
+  EXPECT_EQ(regexMismatches("a)*b)*c)*", {"", "c", "bc", "abcc", "aabbcabc"}, {"a", "b", "ab", "ac", "abca"}), "");
+  EXPECT_EQ(regexMismatches("[ab])*c)+", {"c", "ac", "abc", "cc", "bacc"}, {"", "a", "ab", "ca", "acb"}), "");
+}
+
 // A loop whose body can match nothing: the body's last state goes back to the
 // loop's by an eps edge and the loop's goes into the body by another, which
 // is a cycle of eps edges. The closure of a state on such a cycle used to be

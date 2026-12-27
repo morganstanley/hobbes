@@ -618,9 +618,18 @@ struct linkStateF : public switchRegex<UnitV> {
     return unitv;
   }
 
+  // a loop has a state of its own to come back to. Coming back to `self`
+  // instead is wrong where `self` is also the state another loop comes back
+  // to, which is what it is when the body of that loop begins with this one:
+  // in '((a)*b)*' written with its opening parentheses left off, 'a)*b)*',
+  // the two loops met at one state, and from it the inner loop could be taken
+  // and then the outer one left, so that "a" matched.
   UnitV with(const RStar* x) const override {
-    switchOf(x->v, linkStateF(this->nfa, this->self, this->self, this->id));
-    s().eps.insert(this->succ);
+    state loop = this->nfa->size();
+    this->nfa->resize(loop+1);
+    switchOf(x->v, linkStateF(this->nfa, loop, loop, this->id));
+    s(loop).eps.insert(this->succ);
+    s().eps.insert(loop);
     return unitv;
   }
 
