@@ -5,7 +5,9 @@
  *
  * With HOBBES_LEAN_REGEX naming a file, it makes regular expressions at
  * random (characters, '.', ranges and their complements, repetition with
- * '*', '+' and '?', alternatives and groups), puts one to three of them in
+ * '*', '+' and '?', alternatives and groups, and now and then two loops
+ * written with a ')' too many, "(x))*(y))*", which is read as a loop whose
+ * body begins with a loop), puts one to three of them in
  * the rows of a match with a default, compiles it, and runs it on texts:
  * some made at random, some made to be matched by one of the rows. It
  * writes a line for each match,
@@ -36,7 +38,7 @@ namespace {
 struct R;
 using RP = std::shared_ptr<R>;
 struct R {
-  enum Kind { Chr, Dot, Range, NotChr, Seq, Alt, Star, Plus, Opt } kind;
+  enum Kind { Chr, Dot, Range, NotChr, Seq, Alt, Star, Plus, Opt, Loops } kind;
   char lo = 'a', hi = 'a';
   RP   a, b;
 };
@@ -95,6 +97,8 @@ struct Maker {
     case R::Alt:    return text(r->a) + "|" + text(r->b);
     case R::Star:   return operand(r->a) + "*";
     case R::Plus:   return operand(r->a) + "+";
+    // a ')' with no '(' before it closes a group around all that was read
+    case R::Loops:  return "(" + text(r->a) + "))*(" + text(r->b) + "))*";
     default:        return operand(r->a) + "?";
     }
   }
@@ -113,6 +117,7 @@ struct Maker {
     case R::Alt:    return "( A " + read(r->a) + " " + read(r->b) + " )";
     case R::Star:   return "( * " + read(r->a) + " )";
     case R::Plus:   return "( S " + read(r->a) + " ( * " + read(r->a) + " ) )";
+    case R::Loops:  return "( * ( S ( * " + read(r->a) + " ) " + read(r->b) + " ) )";
     default:        return "( A " + read(r->a) + " E )";
     }
   }
@@ -128,6 +133,12 @@ struct Maker {
     case R::Alt:    sample(next() % 2 == 0 ? r->a : r->b, s); break;
     case R::Star:   for (unsigned int n = next() % 3; n > 0; --n) { sample(r->a, s); } break;
     case R::Plus:   for (unsigned int n = 1 + next() % 2; n > 0; --n) { sample(r->a, s); } break;
+    case R::Loops:
+      for (unsigned int n = next() % 3; n > 0; --n) {
+        for (unsigned int k = next() % 3; k > 0; --k) { sample(r->a, s); }
+        sample(r->b, s);
+      }
+      break;
     default:        if (next() % 2 == 0) { sample(r->a, s); } break;
     }
   }
@@ -166,6 +177,15 @@ TEST(LeanRegex, Written) {
     std::string hobRows, leanRows;
     for (size_t k = 0; k < nrows; ++k) {
       rows.push_back(m.make(1 + m.next() % 3));
+      if (m.next() % 8 == 0) {
+        // a loop whose body begins with a loop, which only an expression
+        // written with a ')' too many is read as
+        auto l = std::make_shared<R>();
+        l->kind = R::Loops;
+        l->a = rows.back();
+        l->b = m.make(1);
+        rows.back() = l;
+      }
       std::string t = Maker::text(rows.back());
       if (t.size() < 2) {
         t = "(" + t + ")"; // one character in quotes is a char, not an expression

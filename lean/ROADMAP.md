@@ -108,9 +108,19 @@ comes after the others.
 - [x] What a match by a regular expression means: which texts an
       expression matches, a function that decides it, proved right, and the
       compiler compared with it (`Regex.lean`).
-- [ ] The automaton the compiler makes of the expressions of a match,
-      proved to accept what they match. The comparison holds the compiler
-      to the meaning; no proof is about its automaton.
+- [x] The automaton the compiler makes of the expressions of a match,
+      proved to accept for a row what the row's expression matches
+      (`RegexNfa.lean`). Writing it found a loop the compiler joined wrongly.
+- [x] The cutting of character ranges the subset construction follows, and
+      the map from ranges to states a join is merged into
+      (`RangeCut.lean`), compared with `range_map`.
+- [x] The merging of equal states: whatever its passes merge, the automaton
+      does with each text what it did (`DfaMerge.lean`).
+- [x] The closure over joins by nothing made a component at a time, given
+      components and an order as the compiler's walk is meant to find
+      (`closure_by_components`).
+- [ ] The rest of that construction: that the walk finds such components,
+      the function the automaton is compiled to, and what a group captures.
 
 ## 6. What the prelude does
 

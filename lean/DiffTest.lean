@@ -2535,7 +2535,15 @@ def regexCheck (path : String) (minAgree : Nat) : IO UInt32 := do
             let mine := match Regex.firstRow rows (bs.map (·.toNat)) with
               | some i => i + 1
               | none => 0
-            if toString mine == theirs then
+            -- and the automaton `regex.C` makes of the rows, run on the text
+            let auto := match Regex.nfaRow rows (bs.map (·.toNat)) with
+              | some (some i) => toString (i + 1)
+              | some none => "0"
+              | none => "gave up"
+            if auto != theirs then
+              differ := differ + 1
+              IO.println s!"DIFFER {res}\n  on {text}: the compiled match takes row {theirs}, the model's automaton {auto}"
+            else if toString mine == theirs then
               agree := agree + 1
               if mine != 0 then taken := taken + 1
             else
@@ -2544,7 +2552,76 @@ def regexCheck (path : String) (minAgree : Nat) : IO UInt32 := do
           | none => differ := differ + 1; IO.println s!"DIFFER unreadable: {run}"
         | _ => differ := differ + 1; IO.println s!"DIFFER unreadable: {run}"
     | _ => differ := differ + 1; IO.println s!"DIFFER unreadable: {l.take 100}"
-  IO.println s!"{lines.size} matches, {agree + differ} runs: {agree} take the first row whose expression matches ({taken} a row, {agree - taken} the default), {differ} differ"
+  IO.println s!"{lines.size} matches, {agree + differ} runs: {agree} take the first row whose expression matches, as the model's automaton does ({taken} a row, {agree - taken} the default), {differ} differ"
+  if differ != 0 then return 1
+  if agree < minAgree then
+    IO.eprintln s!"only {agree} agree, fewer than the {minAgree} expected"
+    return 1
+  return 0
+
+/-- A list of ranges as `lean/difftest/rangecut.C` writes it. -/
+def parseRanges (t : String) : Option (List (Nat × Nat)) :=
+  ((t.splitOn " ").filter (· != "")).mapM fun r =>
+    match r.splitOn "-" with
+    | [a, b] => do some ((← a.toNat?), (← b.toNat?))
+    | _ => none
+
+/-- Whether ranges are in order and apart, none before `lb`
+(`RangeCut.Chain`). -/
+def rangesChain : Nat → List (Nat × Nat) → Bool
+  | _, [] => true
+  | lb, (a, b) :: t => decide (lb ≤ a) && decide (a ≤ b) && rangesChain (b + 1) t
+
+/-- For each pair of lists of ranges `range_map::disjointRanges` was given
+(`lean/difftest/rangecut.C`), whether the model's `cut` gives the ranges it
+gave. -/
+def rangeCutCheck (path : String) (minAgree : Nat) : IO UInt32 := do
+  let lines := (← IO.FS.lines path).filter (fun l => !l.trim.isEmpty)
+  let mut agree := 0
+  let mut pieces := 0
+  let mut differ := 0
+  let mut merged := 0
+  for l in lines do
+    if l.startsWith "M" then
+      -- merges into an empty map, and the map `mergeRange` left
+      let field (sep : String) (t : String) : Option ((Nat × Nat) × Nat) :=
+        match t.splitOn sep with
+        | [r, n] =>
+          match r.splitOn "-" with
+          | [a, b] => do some (((← a.toNat?), (← b.toNat?)), (← n.toNat?))
+          | _ => none
+        | _ => none
+      let fields (sep : String) (t : String) := ((t.splitOn " ").filter (· != "")).mapM (field sep)
+      match (l.drop 1).splitOn "|" with
+      | [ops, theirs] =>
+        match fields "+" ops, fields "=" theirs with
+        | some ops, some theirs =>
+          let mine := ops.foldl (fun m (op : (Nat × Nat) × Nat) =>
+            RangeCut.merge (· + op.2) 0 op.1 m) ([] : List ((Nat × Nat) × Nat))
+          if mine == theirs then
+            agree := agree + 1
+            merged := merged + ops.length
+          else
+            differ := differ + 1
+            IO.println s!"DIFFER {l}\n  the model's map is {mine}"
+        | _, _ => differ := differ + 1; IO.println s!"DIFFER unreadable: {l.take 100}"
+      | _ => differ := differ + 1; IO.println s!"DIFFER unreadable: {l.take 100}"
+      continue
+    match (l.splitOn "|").map parseRanges with
+    | [some ls, some rs, some theirs] =>
+      if !(rangesChain 0 ls && rangesChain 0 rs) then
+        differ := differ + 1
+        IO.println s!"DIFFER not in order and apart: {l}"
+      else
+        let mine := RangeCut.cut ls rs
+        if mine == theirs then
+          agree := agree + 1
+          pieces := pieces + mine.length
+        else
+          differ := differ + 1
+          IO.println s!"DIFFER {l}\n  the model cuts them to {mine}"
+    | _ => differ := differ + 1; IO.println s!"DIFFER unreadable: {l.take 100}"
+  IO.println s!"{lines.size} pairs of lists of ranges and maps: {agree} agree ({pieces} ranges cut, {merged} ranges merged), {differ} differ"
   if differ != 0 then return 1
   if agree < minAgree then
     IO.eprintln s!"only {agree} agree, fewer than the {minAgree} expected"
@@ -2884,6 +2961,11 @@ def main (args : List String) : IO UInt32 := do
       | IO.eprintln "usage: difftest --netrecord FILE [--min-agree N]"
         return 2
     return ← netRecordCheck path minAgree
+  if args.head? == some "--rangecut" then
+    let some path := args[1]?
+      | IO.eprintln "usage: difftest --rangecut FILE [--min-agree N]"
+        return 2
+    return ← rangeCutCheck path minAgree
   if args.head? == some "--regex" then
     let some path := args[1]?
       | IO.eprintln "usage: difftest --regex FILE [--min-agree N]"

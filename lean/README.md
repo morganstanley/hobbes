@@ -227,6 +227,9 @@ many as it needs.
 | `HobbesCore/MatchShare.lean` | When a state made for one table of patterns can be used for another |
 | `HobbesCore/TextMatch.lean` | What a match on text compares: its length, and its characters eight at a time |
 | `HobbesCore/Regex.lean` | Which texts a regular expression matches, and a function that decides it; apart from the calculus (see [Regular expressions](#regular-expressions)) |
+| `HobbesCore/RegexNfa.lean` | The automaton the compiler makes of a column of regular expressions, and that it accepts for a row what the row's expression matches |
+| `HobbesCore/RangeCut.lean` | The cutting of ranges of characters where any has a boundary, and the merging of a range into a map from ranges to values, as the subset construction and its automaton use them; apart from the calculus |
+| `HobbesCore/DfaMerge.lean` | Why merging states of an automaton that agree, pass after pass, leaves what it does with each text; apart from the calculus |
 | `HobbesCore/PreludeEq.lean` | What the prelude's `===` computes at a record, a variant and an array; apart from the calculus (see [What `===` computes](#what--computes)) |
 | `HobbesCore/BlockCodec.lean` | What the prelude's `writeTo` writes for a value and `readFrom` reads from bytes, and that the second undoes the first; apart from the calculus (see [What is written is read back](#what-is-written-is-read-back)) |
 | `docgen/Rules.lean`, `gen-doc.sh` | Generate `doc/en/language/typerules.rst` from the rules |
@@ -1214,7 +1217,7 @@ arrays matched element by element. Text is an array of its characters to
 compiler does not test it as an array but by its length and eight
 characters at a time (`makeCharArrayState`), and `HobbesCore/TextMatch.lean`
 proves that the same thing (see below). A match by a regular expression
-has a model of what it means and a comparison, but none of the automaton
+has a model of what it means, a comparison, and a model of the automaton
 the compiler makes (see [Regular expressions](#regular-expressions)). The
 model does not have the column-wise form the compiler uses for very large
 tables.
@@ -1314,7 +1317,7 @@ compiler (`lang/pat/regex.C`) reads the rows' expressions, makes one
 automaton of them all and compiles that to a function that gives the first
 row the text matches.
 
-`HobbesCore/Regex.lean` has what that means and none of the automaton. `Re`
+`HobbesCore/Regex.lean` has what that means. `Re`
 is an expression: nothing, the empty text, a character in a range, a
 repeat, a choice and a sequence, which are the forms the compiler's reader
 makes (`x+` is `x x*` and `x?` is `x` or the empty text, as `plus` and
@@ -1339,11 +1342,157 @@ so that about half match some row. `difftest --regex` reads the expressions
 again and requires the row each run took to be `firstRow`'s: 12,000 runs
 agree and none differ.
 
-That holds the compiler to the meaning on those runs. It proves nothing of
-the compiler's automaton, which the model does not have: not that its
-states are the right sets of positions, nor that the rows it marks at a
-state are the ones that match. Bindings inside an expression
-(`(?<x>...)`) are not in the model either, and the comparison makes none.
+That holds the compiler to the meaning on those runs.
+
+`HobbesCore/RegexNfa.lean` has the automaton. `link` is `linkStateF`: it
+joins one state to another by an expression, with joins by a character in
+a range and joins by nothing, making a state for each part to start at as
+`regexBefore` does. `build` is what `makeRegexFn` makes of a column: state
+0, and for each row a state that accepts for it, the row's expression
+joined to that state, and state 0 joined by nothing to where the
+expression starts. `drun` is the subset construction (`disambiguate`): from
+the states joined to state 0 by nothing, each character leads to the set
+of states a join by it leads to, closed over joins by nothing.
+
+| Theorem | Statement |
+|---|---|
+| `link_path` | A text the expression matches leads from the state it was joined from to the state it was joined to. |
+| `link_good` | Nothing else does: if each state has a set of texts and no join there is leads to a text its source lacks, joining an expression keeps that, with sets for the states it makes. |
+| `build_iff` | A text leads from state 0 to a state that accepts for row `i` exactly when the expression of row `i` matches it. |
+| `drun_iff` | The subset construction is in exactly the states the text leads to. |
+| `rows_iff` | So the set it ends in accepts for row `i` exactly when the expression of row `i` matches the text. |
+| `firstRow_rows` | The first row it accepts for is the row `firstRow` gives, which is what the comparison holds the compiler to. |
+| `closeAux_iff`, `runL_iff` | The closure and the subset construction as functions on lists of states (`closeAux`, `runL`) give those sets. |
+| `closeAux_some` | The closure is done within a step for each state it starts from and, for each state there is, one more than the joins by nothing. |
+| `nfaRow_firstRow` | Run on a text, the automaton of a column takes the first row whose expression matches it, for every column and text. |
+
+`link_good` is how a loop is dealt with. A state's set is the texts that
+lead from it to the end; a repetition's state is given the texts the
+repetition matches followed by what the state after it has, and the proof
+is that each join respects the sets, which does not care whether the joins
+make a cycle.
+
+`nfaRow` runs the automaton `build` makes, and `difftest --regex` requires
+of each of the 12,000 runs that it take the row the compiled match took, as
+well as that `firstRow` does. About a fifth of the matches now have a row
+written with a `)` too many, `(x))*(y))*`, for the reason below.
+
+### A disagreement the automaton's model found
+
+In the C++ a repetition came back to the state it was joined from, and
+reading it to write `link` showed that `link_good` would not hold of it:
+where the state a repetition is joined from is itself the state another
+repetition comes back to, the two loops share a state, and from it the
+inner loop can be taken and the outer one left. That is a repetition whose
+body begins with a repetition, which the reader makes of one form only. A
+`)` with no `(` before it closes a group around everything read so far, so
+`'a)*b)*'` is read as `((a)*b)*` with the inner loop first in the outer
+one's body, and
+
+    match "a" with | 'a)*b)*' -> 1 | _ -> 0
+
+gave 1, where `'((a)*b)*'` gave 0. A repetition now has a state of its own
+to come back to (`Matching/regexLoopThatBeginsWithALoop`), which is what
+`link` has. `linkOld` is the join as it was, and `linkOld_wrong` is that
+expression and text: not matched, and led from the start to the end. With
+the rows of that form the comparison finds it too: against the compiler as
+it was, 116 of the 12,000 runs differ.
+
+### The cutting of ranges
+
+The joins of a state are by ranges of characters, and the ranges of two
+states may overlap. Before it follows the joins out of a set of states,
+the subset construction cuts their ranges where any has a boundary
+(`usedCharRanges`, by `range_map::disjointRanges` in
+`include/hobbes/util/rmap.H`), so that it can follow a whole range at
+once. That is a walk down two lists with eleven cases for how the ranges
+at the front lie, and one of the cases was wrong until lately (see
+`Matching/regexCharRangesAreCutAtEveryBoundary`).
+
+`HobbesCore/RangeCut.lean` has the walk as `cut`, case for case. For
+two lists each in order and apart (`Chain`):
+
+| Theorem | Statement |
+|---|---|
+| `cut_chain` | What comes back is in order and apart. |
+| `cut_mem` | It holds the characters that went in, and no others. |
+| `cut_fine` | Each range that comes back is inside or apart from each range that went in. |
+| `cut_within` | So one that has a character of a range that went in is all in that range. |
+| `cutAll_chain`, `cutAll_mem`, `cutAll_fine` | The same of the cut folded over any number of lists, as it is over the states of a set. |
+
+A state's joins by characters are kept in a map from ranges, in order and
+apart, to sets of states, and a join is added to it by `mergeRange`:
+eleven cases again, cutting the ranges there are where the new one begins
+and ends. `merge` is that, for any kind of value and any change to it.
+
+| Theorem | Statement |
+|---|---|
+| `merge_chain` | The map's ranges stay in order and apart. |
+| `merge_val` | The value at a character in the merged range is the change applied to the value there was (to the empty value if there was none); at any other character it is the value there was. |
+| `lookupR_val` | For a range inside or apart from each range of a map, as a cut range is, what the map has for the whole range (`lookupRangeSubset`) is what it has for each character in it. |
+
+The stage "range cuts" of `difftest.sh` (`lean/difftest/rangecut.C`)
+gives `disjointRanges` 20,000 pairs of lists of ranges of bytes made at
+random, with ends that meet, cross and coincide and with the first and last
+byte among them, and makes 10,000 maps by merging up to eight ranges each
+with `mergeRange`. `difftest --rangecut` requires `cut` to give the
+same ranges and `merge` the same maps: all 30,000 agree, on 103,208
+ranges cut and 44,966 merged.
+
+`link` does not use these: a join in the model keeps the range it was
+made with, and `dstep` asks of each join whether the character is in its
+range. That the compiler's way, a map for each state and a lookup of each
+cut range in it, follows the same joins is what `merge_val`, `cut_fine`
+and `lookupR_val` are for, but they are not put together with `dstep`
+here.
+
+### The merging of equal states
+
+After the subset construction the compiler merges states that cannot be
+told apart (`findEquivStates`, `removeEquivStates`). It does not look for
+every such pair: it starts with each state in a class of its own, and in
+each pass merges the classes of two states that accept for the same rows
+and whose joins, range for range, lead to the same classes as they stand
+(`stateKey`), until a pass merges nothing. Then each state is replaced by
+the one that names its class.
+
+`HobbesCore/DfaMerge.lean` has why that cannot change what a text is
+matched to, whatever the passes find. A relation between states is a
+bisimulation if related states observe the same and each character leads
+them to related states, or leads neither anywhere.
+
+| Theorem | Statement |
+|---|---|
+| `bisim_out` | States a bisimulation relates do the same with every text. |
+| `pass_bisim` | Given classes that are a bisimulation, merging the classes of any pairs of states that agree up to those classes gives classes that are a bisimulation. |
+| `merged_bisim`, `merged_out` | So the classes `findEquivStates` can come to are one, and states it merges do the same with every text. |
+| `quot_out`, `merged_quot_out` | The automaton with every join led to the state that names its class does with each text what the automaton did. |
+| `merged_rows` | For the automaton of a column (`RegexNfa.lean`), merged so: it still accepts for row `i` exactly the texts the expression of row `i` matches. |
+
+The states and joins are functions here, not the vectors, range maps and
+union-find of the C++: `Merged` says what a pass may merge (pairs that
+`Agrees` up to the classes there are), which is what equal keys mean, and
+not how the keys are made or compared. The renumbering of the states that
+are kept is not modelled.
+
+### The closure, a component at a time
+
+`findEpsClosure` does not close each state by itself, as `closeAux` does.
+It groups the states into components whose members all lead to each other
+by joins by nothing, and makes one closure for a component: its members,
+and the closures of the components its members are joined to, each
+finished first. `closure_by_components` (in `RegexNfa.lean`) proves that a
+closure made so holds exactly the states reached: given components whose
+members do lead to each other, closures that hold what that says and
+nothing else, and an order of finishing that has a component after those
+it is joined to. Made a state at a time, from successors not yet finished,
+the closure was once wrong over a cycle of such joins, which `(a*)*`
+makes; the order is the hypothesis that rules that out.
+
+That the compiler's walk (Tarjan's algorithm, kept on a list of its own
+rather than the stack) finds such components in such an order is not
+modelled, nor is the function the automaton is compiled to. Bindings inside an expression (`(?<x>...)`) are not in the
+model, and the comparison makes none.
 
 ## What `===` computes
 

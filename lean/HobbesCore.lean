@@ -41,5 +41,8 @@ import HobbesCore.Match
 import HobbesCore.MatchShare
 import HobbesCore.TextMatch
 import HobbesCore.Regex
+import HobbesCore.RegexNfa
+import HobbesCore.RangeCut
+import HobbesCore.DfaMerge
 import HobbesCore.PreludeEq
 import HobbesCore.BlockCodec
