@@ -24,6 +24,7 @@ import HobbesCore.FillConcat
 import HobbesCore.FillFlatten
 import HobbesCore.FillBitvec
 import HobbesCore.FillMapRange
+import HobbesCore.FillFixed
 import HobbesCore.FillStops
 import HobbesCore.Check
 import HobbesCore.Eval

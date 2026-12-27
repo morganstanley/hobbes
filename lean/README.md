@@ -113,6 +113,7 @@ use it for the loops of the boot scripts that fill a new array:
 | `concat_fills`, `concat_never_fails` | The same of `concat(xss)`, for `xss` an array of arrays that each have every cell written, where the sum of their lengths is a `long`. The new array is sized by `sum(map(length, xss))` and filled by a loop that reads each length again; nothing between the two changes a length. |
 | `alflatten_fills`, `alflatten_never_fails` | The same of `alflatten(xss)`, for `xss` a list of arrays that each have every cell written, where the sum of their lengths is a `long`. One fold over the list sizes the new array and a second, which calls a closure for each array, copies them; nothing between the two changes a length or the list. |
 | `newBitvec_fills`, `newBitvec_never_fails` | The same of `newBitvec(n)`, the bytes of a vector of `n` bits, for an `n` that is not negative. There is at least one byte, which holds how many bits of the last are used: it is written first, and `bvInit` writes the rest. `whereP` and the filters of a comprehension make their bit vectors with it. |
+| `fixedRange_fills`, `fixedRange_never_fails` | The same of `fixedRange` at `[:long\|n:]`: it runs to a new fixed-length array of `n` cells with every cell written. The length is in the type, so `newPrim()` makes the array and there is nothing to size. |
 | `Fault.kind_unique`, `Steps.fails_only` | A term that is about to fail is about to fail in one way; and one that has a run to where it is about to fail in one way is never about to fail in another. |
 | `select_fills_or_stops` | `select(xs, idxs)` runs to a new array with every cell written, or to where it stops with an error: at an element of `idxs` that is not an index of `xs`. |
 | `select_stops_only_with_an_error` | So the only way a run of `select` is ever about to fail is with an error that Hobbes reports: never by reading a cell that has not been written. |
@@ -120,6 +121,7 @@ use it for the loops of the boot scripts that fill a new array:
 | `map_stops` | Every run of `map(f, xs)` that has stopped is at a new array with every cell written, or is about to fail in a call of `f` that cannot reach that array. |
 | `map_fails_only_in_the_function` | So `map` never fails itself: a failure a run of it comes to is one of a call of `f`. |
 | `mapRange_stops`, `mapRange_fails_only_in_the_function` | The same of `mapRange(f, i, e, xs)`, `map` over the elements of `xs` from index `i` up to `e`, for `0 ≤ i ≤ e`. Both ends are brought within `xs` first, so the new array has a cell for each element the loop reads. |
+| `fixedFmapG_stops` | The same of `fmap(f, xs)` for `xs` a fixed-length array with every cell written, any instance of `apply`, and an `f` that cannot reach `xs`. A fixed-length array is held in place by whatever holds it, so code that can reach its holder can store another over it; the loop reads `xs` itself, and what it reads has to be there. |
 | `foreign_call` | A run that is at a call of code handed to it, where the call names no marked address, either stops in the call, about to fail, or goes on from the value the call came back with, in a store where every marked object is as it was. |
 | `fmapG_stops` | Every run of `fmap(f, xs)`, for `xs` an array, that has stopped is at a new array with every cell written, or is about to fail in `apply`, `element` or `f`, which cannot reach that array. For any instance of `apply` and `element`: `f` can be a plain function or a closure. |
 | `mapCFn_stops`, `mapIdxFn_stops`, `scanlFn_stops` | The same of `mapC(f, xs)`, `mapIdx(f, xs)` and `scanl(f, s, xs)`. |
@@ -129,14 +131,14 @@ use it for the loops of the boot scripts that fill a new array:
 | `takeSFn_stops` | Every run of `takeS(n, s)`, the first `n` elements of the stream `s`, that has stopped is at a new array with every cell written, or is about to fail in the stream's code or in reading the pair it answered, neither of which can reach that array; or, for a negative `n`, with the error of a new array of a negative length. |
 | `zipWithG_stops` | The same of `zipWith(f, xs, ys)`, for arrays `xs` and `ys` and any `element`: its loop is `eachRangeC` run on a closure that `zipWith` makes, which holds the new array. |
 
-These twenty-one are the boot scripts' functions that this is proved of
+These twenty-three are the boot scripts' functions that this is proved of
 (`select` in `HobbesCore/FillStops.lean`, `map` in
 `HobbesCore/FillCalls.lean`, `mapRange` in `HobbesCore/FillMapRange.lean`, `fmap`, `mapC`, `mapIdx` and `scanl` in
 `HobbesCore/FillForeign.lean`, `zipWith` in `HobbesCore/FillZip.lean`, `filterMap` and `ffilterMMap` in
 `HobbesCore/FillFilter.lean`, `elements` in `HobbesCore/FillSlice.lean`, `takeS` in
 `HobbesCore/FillStream.lean`, `toArray` in `HobbesCore/FillList.lean`,
 `concat` in `HobbesCore/FillConcat.lean`, `alflatten` in
-`HobbesCore/FillFlatten.lean`, `newBitvec` in `HobbesCore/FillBitvec.lean`), and so the ones that allocate with `newArray`
+`HobbesCore/FillFlatten.lean`, `newBitvec` in `HobbesCore/FillBitvec.lean`, `fixedRange` and `fmap` over a fixed-length array in `HobbesCore/FillFixed.lean`), and so the ones that allocate with `newArray`
 again, which does not fill the memory
 with zeros ([ALLOCATIONS.md](ALLOCATIONS.md) has the rest). Each theorem is
 of a call that has a type, in a store that is what a typing says, and of any
@@ -301,17 +303,17 @@ xss)`) is written as the function of its arguments that applies it.
 This checks the core rules on real compiler output. It does not check
 constraint resolution itself.
 
-Today the tests compile 3,306 distinct expressions:
+Today the tests compile 3,317 distinct expressions:
 
 | | Expressions |
 |---|---|
-| Agree on type and value | 470 |
+| Agree on type and value | 478 |
 | Agree on type; the result is not a primitive value to compare | 616 |
 | Agree on type; uses names its test binds, so there is nothing to run | 841 |
 | Differ | 0 |
-| Outside the model | 1,379 |
+| Outside the model | 1,382 |
 
-Of the 1,379 outside the model, 652 use a global the model has nothing for,
+Of the 1,382 outside the model, 655 use a global the model has nothing for,
 329 a zeroed value (`newPrimZ`) at a type other than a record or a
 fixed-length array of primitive values, and 305 a type the model does not
 have. Most of the zeroed values are in the code that reads a value from a
@@ -391,7 +393,7 @@ share would go round unnoticed; what it rules out is a translation that loses
 information.
 
 How much a wrong translation would show is also measured, with
-`lake exe difftest <file> --mutate`. For each of the 469 expressions that
+`lake exe difftest <file> --mutate`. For each of the 477 expressions that
 agree on type and value, it makes every term that differs from the exported
 one in one place: a constant one higher, a variable that is its neighbour,
 `+` for `-` or `<` for `<=`, an operator's arguments or an `if`'s branches the
@@ -405,13 +407,13 @@ again, so the work goes with the square of the length.
 
 | | Changed terms |
 |---|---|
-| Caught: the model gives it no type, or another | 18,577 |
-| Caught: the model gives it another value, or none | 6,549 |
-| Not caught | 6,134 |
+| Caught: the model gives it no type, or another | 18,925 |
+| Caught: the model gives it another value, or none | 6,671 |
+| Not caught | 6,162 |
 
 So the check notices 80% of them, and `difftest.sh` fails below 70%. It
-catches nearly every wrong variable (18,469 of 19,092), under half the wrong
-constants (2,784 of 6,156) and three in five wrong operators (1,997 of 3,168).
+catches nearly every wrong variable (18,808 of 19,431), under half the wrong
+constants (2,831 of 6,217) and three in five wrong operators (2,042 of 3,225).
 The expressions it misses most in are compiled `match`es, which have a
 branch for each row of their table where one test value takes one of them,
 so a change in another branch has nothing to show it. `--mutate --verbose`
