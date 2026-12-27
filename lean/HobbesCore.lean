@@ -38,3 +38,6 @@ import HobbesCore.ReflectCodec
 import HobbesCore.FRegion
 import HobbesCore.Layout
 import HobbesCore.NetFrame
+import HobbesCore.Match
+import HobbesCore.PreludeEq
+import HobbesCore.BlockCodec

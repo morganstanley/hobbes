@@ -2347,6 +2347,286 @@ def netframeCheck (path : String) (minAgree : Nat) : IO UInt32 := do
     return 1
   return 0
 
+mutual
+/-- A pattern as `lean/difftest/match.C` writes it. -/
+partial def parseMatchPat : List String → Option (Match.Pat × List String)
+  | "_" :: rest => some (.any, rest)
+  | "(" :: "C" :: c :: rest => do
+    let (p, rest) ← parseMatchPat rest
+    match rest with
+    | ")" :: rest => some (.con (← c.toNat?) p, rest)
+    | _ => none
+  | "(" :: "R" :: rest => do
+    let (ps, rest) ← parseMatchPats rest
+    some (.recd (ps.foldr .cons .nil), rest)
+  | l :: rest => if l.startsWith "L" then (l.drop 1).toNat?.map fun n => (.lit n, rest) else none
+  | [] => none
+/-- Patterns up to a `)` or the end of the line. -/
+partial def parseMatchPats : List String → Option (List Match.Pat × List String)
+  | [] => some ([], [])
+  | ")" :: rest => some ([], rest)
+  | toks => do
+    let (p, rest) ← parseMatchPat toks
+    let (ps, rest) ← parseMatchPats rest
+    some (p :: ps, rest)
+end
+
+mutual
+/-- A value as `lean/difftest/match.C` writes it. -/
+partial def parseMatchVal : List String → Option (Match.Val × List String)
+  | "(" :: "C" :: c :: rest => do
+    let (v, rest) ← parseMatchVal rest
+    match rest with
+    | ")" :: rest => some (.con (← c.toNat?) v, rest)
+    | _ => none
+  | "(" :: "R" :: rest => do
+    let (vs, rest) ← parseMatchVals rest
+    some (.recd (vs.foldr .cons .nil), rest)
+  | l :: rest => if l.startsWith "L" then (l.drop 1).toNat?.map fun n => (.lit n, rest) else none
+  | [] => none
+partial def parseMatchVals : List String → Option (List Match.Val × List String)
+  | [] => some ([], [])
+  | ")" :: rest => some ([], rest)
+  | toks => do
+    let (v, rest) ← parseMatchVal toks
+    let (vs, rest) ← parseMatchVals rest
+    some (v :: vs, rest)
+end
+
+/--
+For each match the group `LeanMatch` compiled and ran
+(`lean/difftest/match.C`), has the model say which row each run takes, both
+as the match means it (`firstMatch`) and by the tests it is compiled to
+(`compiled`), and compares with the row the compiled code took.
+-/
+def matchCheck (path : String) (minAgree : Nat) : IO UInt32 := do
+  let lines := (← IO.FS.lines path).filter (fun l => !l.trim.isEmpty)
+  let mut tables : Std.HashMap String (List Match.Row) := {}
+  let mut agree := 0
+  let mut differ := 0
+  for l in lines do
+    match l.splitOn " " with
+    | "row" :: id :: guard :: result :: pats =>
+      match parseMatchPats pats with
+      | some (ps, []) =>
+        let row : Match.Row := { pats := ps, guard := guard.toNat?, result := result.toNat?.getD 0 }
+        tables := tables.insert id ((tables.getD id []) ++ [row])
+      | _ => differ := differ + 1; IO.println s!"DIFFER unreadable: {l.take 100}"
+    | "case" :: id :: guards :: result :: vals =>
+      match parseMatchVals vals with
+      | some (vs, []) =>
+        let rows := tables.getD id []
+        let g := fun i => (guards.toNat?.getD 0) / 2 ^ i % 2 == 1
+        let means := Match.firstMatch g rows vs
+        let tested := Match.compiled g rows vs
+        if means == result.toNat? && tested == means then agree := agree + 1
+        else
+          differ := differ + 1
+          IO.println s!"DIFFER {l}\n  the first row that matches: {means}; the tests of the model: {tested}"
+      | _ => differ := differ + 1; IO.println s!"DIFFER unreadable: {l.take 100}"
+    | _ => differ := differ + 1; IO.println s!"DIFFER unreadable: {l.take 100}"
+  IO.println s!"{tables.size} matches, {agree + differ} runs: {agree} take the first row that matches, {differ} differ"
+  if differ != 0 then return 1
+  if agree < minAgree then
+    IO.eprintln s!"only {agree} agree, fewer than the {minAgree} expected"
+    return 1
+  return 0
+
+mutual
+/-- A value as `lean/difftest/preludeeq.C` writes it. -/
+partial def parseEqVal : List String → Option (PreludeEq.V Nat × List String)
+  | "(" :: "C" :: c :: rest => do
+    let (v, rest) ← parseEqVal rest
+    match rest with
+    | ")" :: rest => some (.con (← c.toNat?) v, rest)
+    | _ => none
+  | "(" :: "R" :: rest => do
+    let (vs, rest) ← parseEqVals rest
+    some (.tup (vs.foldr .cons .nil), rest)
+  | "(" :: "A" :: rest => do
+    let (vs, rest) ← parseEqVals rest
+    some (.arr (vs.foldr .cons .nil), rest)
+  | l :: rest => if l.startsWith "L" then (l.drop 1).toNat?.map fun n => (.prim n, rest) else none
+  | [] => none
+partial def parseEqVals : List String → Option (List (PreludeEq.V Nat) × List String)
+  | [] => none
+  | ")" :: rest => some ([], rest)
+  | toks => do
+    let (v, rest) ← parseEqVal toks
+    let (vs, rest) ← parseEqVals rest
+    some (v :: vs, rest)
+end
+
+/--
+Has the model compare each pair of values the group `LeanPreludeEq` wrote
+(`lean/difftest/preludeeq.C`), and compares what it says with what `===`
+said of them.
+-/
+def preludeEqCheck (path : String) (minAgree : Nat) : IO UInt32 := do
+  let lines := (← IO.FS.lines path).filter (fun l => !l.trim.isEmpty)
+  let mut equal := 0
+  let mut unequal := 0
+  let mut differ := 0
+  for l in lines do
+    match l.splitOn " " with
+    | "eq" :: theirs :: rest =>
+      match parseEqVal rest with
+      | some (x, "|" :: rest) =>
+        match parseEqVal rest with
+        | some (y, []) =>
+          let mine := PreludeEq.eqv (fun (a b : Nat) => a == b) x y
+          if (if mine then "1" else "0") == theirs then
+            if mine then equal := equal + 1 else unequal := unequal + 1
+          else differ := differ + 1; IO.println s!"DIFFER (the model says {mine}) {l}"
+        | _ => differ := differ + 1; IO.println s!"DIFFER unreadable: {l.take 100}"
+      | _ => differ := differ + 1; IO.println s!"DIFFER unreadable: {l.take 100}"
+    | _ => differ := differ + 1; IO.println s!"DIFFER unreadable: {l.take 100}"
+  IO.println s!"{lines.size} pairs of values: {equal} equal to both, {unequal} unequal to both, {differ} differ"
+  if differ != 0 then return 1
+  if equal + unequal < minAgree then
+    IO.eprintln s!"only {equal + unequal} agree, fewer than the {minAgree} expected"
+    return 1
+  return 0
+
+mutual
+/-- A type as `lean/difftest/blockcodec.C` writes it. -/
+partial def parseBcTy : List String → Option (BlockCodec.Ty × List String)
+  | "U" :: rest => some (.unit, rest)
+  | "P" :: k :: rest => k.toNat?.map fun k => (.prim k, rest)
+  | "(" :: "A" :: rest => do
+    let (e, rest) ← parseBcTy rest
+    match rest with
+    | ")" :: rest => some (.arr e, rest)
+    | _ => none
+  | "(" :: "R" :: rest => do
+    let (ts, rest) ← parseBcTys rest
+    some (.tup (ts.foldr .cons .nil), rest)
+  | "(" :: "V" :: rest => do
+    let (ts, rest) ← parseBcTys rest
+    some (.var (ts.foldr .cons .nil), rest)
+  | _ => none
+partial def parseBcTys : List String → Option (List BlockCodec.Ty × List String)
+  | [] => none
+  | ")" :: rest => some ([], rest)
+  | toks => do
+    let (t, rest) ← parseBcTy toks
+    let (ts, rest) ← parseBcTys rest
+    some (t :: ts, rest)
+end
+
+/-- Bytes as the harnesses write them: hex digits, `-` for none. -/
+def unhexOrNone (s : String) : Option (List UInt8) := if s == "-" then some [] else unhex s
+
+mutual
+/-- A value as `lean/difftest/blockcodec.C` writes it. -/
+partial def parseBcVal : List String → Option (BlockCodec.V × List String)
+  | "U" :: rest => some (.unit, rest)
+  | "P" :: bs :: rest => (unhexOrNone bs).map fun bs => (.prim bs, rest)
+  | "(" :: "C" :: c :: rest => do
+    let (v, rest) ← parseBcVal rest
+    match rest with
+    | ")" :: rest => some (.con (← c.toNat?) v, rest)
+    | _ => none
+  | "(" :: "R" :: rest => do
+    let (vs, rest) ← parseBcVals rest
+    some (.tup (vs.foldr .cons .nil), rest)
+  | "(" :: "A" :: rest => do
+    let (vs, rest) ← parseBcVals rest
+    some (.arr (vs.foldr .cons .nil), rest)
+  | _ => none
+partial def parseBcVals : List String → Option (List BlockCodec.V × List String)
+  | [] => none
+  | ")" :: rest => some ([], rest)
+  | toks => do
+    let (v, rest) ← parseBcVal toks
+    let (vs, rest) ← parseBcVals rest
+    some (v :: vs, rest)
+end
+
+mutual
+/-- Whether two values are the same. -/
+def bcSame : BlockCodec.V → BlockCodec.V → Bool
+  | .unit, .unit => true
+  | .prim a, .prim b => a == b
+  | .arr a, .arr b => bcSameAll a b
+  | .tup a, .tup b => bcSameAll a b
+  | .con c a, .con d b => c == d && bcSame a b
+  | _, _ => false
+def bcSameAll : BlockCodec.Vs → BlockCodec.Vs → Bool
+  | .nil, .nil => true
+  | .cons a as, .cons b bs => bcSame a b && bcSameAll as bs
+  | _, _ => false
+end
+
+mutual
+/-- Where a value of a type that is sent is kept in memory, for its size. -/
+def bcLayout : BlockCodec.Ty → Layout.LTy
+  | .unit => .unit
+  | .prim k => .prim (Nat.log2 k)
+  | .arr _ => .ptr
+  | .tup ts => .record (bcLayouts ts)
+  | .var ts => .variant (bcLayouts ts)
+def bcLayouts : BlockCodec.Tys → Layout.LTys
+  | .nil => .nil
+  | .cons t ts => .cons (bcLayout t) (bcLayouts ts)
+end
+
+/--
+Has the model write each value and read each run of bytes the group
+`LeanBlockCodec` wrote (`lean/difftest/blockcodec.C`), and compares what it
+gets with what compiled code got.
+-/
+def blockCodecCheck (path : String) (minAgree : Nat) : IO UInt32 := do
+  let lines := (← IO.FS.lines path).filter (fun l => !l.trim.isEmpty)
+  let mut limit := 0
+  let mut written := 0
+  let mut readWhole := 0
+  let mut readNone := 0
+  let mut differ := 0
+  for l in lines do
+    let maxLen (e : BlockCodec.Ty) : Nat := limit / max (Layout.size (bcLayout e)) 1
+    match l.splitOn " " with
+    | ["limit", n] => limit := n.toNat!
+    | "w" :: rest =>
+      match parseBcTy rest with
+      | some (t, "|" :: rest) =>
+        match parseBcVal rest with
+        | some (v, ["|", hex]) =>
+          let mine := BlockCodec.enc v
+          if some mine == unhexOrNone hex then written := written + 1
+          else differ := differ + 1; IO.println s!"DIFFER (the model writes {hexOf mine}) {l}"
+          -- and the model reads its own bytes back, where the theorem says it does
+          let back := match BlockCodec.dec maxLen t mine with
+            | some (v', []) => bcSame v v'
+            | _ => false
+          if BlockCodec.V.has maxLen v t && !back then
+            differ := differ + 1; IO.println s!"DIFFER (the model does not read it back) {l}"
+        | _ => differ := differ + 1; IO.println s!"DIFFER unreadable: {l.take 100}"
+      | _ => differ := differ + 1; IO.println s!"DIFFER unreadable: {l.take 100}"
+    | "r" :: rest =>
+      match parseBcTy rest with
+      | some (t, "|" :: hex :: "|" :: theirs) =>
+        match unhexOrNone hex with
+        | some inp =>
+          let mine := match BlockCodec.dec maxLen t inp with
+            | some (v, left) =>
+              let out := BlockCodec.enc v
+              ["whole", toString (inp.length - left.length), if out.isEmpty then "-" else hexOf out]
+            | none => ["none"]
+          let theirs := if theirs == ["short"] || theirs == ["refused"] then ["none"] else theirs
+          if mine == theirs then
+            if mine == ["none"] then readNone := readNone + 1 else readWhole := readWhole + 1
+          else differ := differ + 1; IO.println s!"DIFFER (the model: {mine}) {l}"
+        | none => differ := differ + 1; IO.println s!"DIFFER unreadable: {l.take 100}"
+      | _ => differ := differ + 1; IO.println s!"DIFFER unreadable: {l.take 100}"
+    | _ => differ := differ + 1; IO.println s!"DIFFER unreadable: {l.take 100}"
+  IO.println s!"{written} values written as the model writes them; {readWhole + readNone} reads: {readWhole} of a value and {readNone} of none, as the model reads them; {differ} differ"
+  if differ != 0 then return 1
+  if written + readWhole + readNone < minAgree then
+    IO.eprintln s!"only {written + readWhole + readNone} agree, fewer than the {minAgree} expected"
+    return 1
+  return 0
+
 def main (args : List String) : IO UInt32 := do
   let verbose := args.contains "--verbose"
   let expectDiffer := args.contains "--expect-differ"
@@ -2374,6 +2654,21 @@ def main (args : List String) : IO UInt32 := do
       | IO.eprintln "usage: difftest --netframe FILE [--min-agree N]"
         return 2
     return ← netframeCheck path minAgree
+  if args.head? == some "--match" then
+    let some path := args[1]?
+      | IO.eprintln "usage: difftest --match FILE [--min-agree N]"
+        return 2
+    return ← matchCheck path minAgree
+  if args.head? == some "--preludeeq" then
+    let some path := args[1]?
+      | IO.eprintln "usage: difftest --preludeeq FILE [--min-agree N]"
+        return 2
+    return ← preludeEqCheck path minAgree
+  if args.head? == some "--blockcodec" then
+    let some path := args[1]?
+      | IO.eprintln "usage: difftest --blockcodec FILE [--min-agree N]"
+        return 2
+    return ← blockCodecCheck path minAgree
   if args.head? == some "--layout" then
     let some path := args[1]?
       | IO.eprintln "usage: difftest --layout FILE [--min-agree N]"

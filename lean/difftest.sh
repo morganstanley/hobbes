@@ -167,3 +167,28 @@ echo "== network requests"
   "$build/hobbes-lean-export" --tests LeanNetFrame > "$out/netframe.log" 2>&1) ||
   { tail -5 "$out/netframe.log"; exit 1; }
 lake exe difftest --netframe "$out/netframe.txt" --min-agree 33000
+
+echo "== matches"
+# matches made at random, compiled and run: each run has to take the row the
+# model says is the first that matches
+(cd "$out" && HOBBES_LEAN_MATCH="$out/match.txt" \
+  "$build/hobbes-lean-export" --tests LeanMatch > "$out/match.log" 2>&1) ||
+  { tail -5 "$out/match.log"; exit 1; }
+lake exe difftest --match "$out/match.txt" --min-agree 6400
+
+echo "== prelude equality"
+# pairs of values of types made at random, compared with ===: the model has
+# to call the same pairs equal
+(cd "$out" && HOBBES_LEAN_PRELUDEEQ="$out/preludeeq.txt" \
+  "$build/hobbes-lean-export" --tests LeanPreludeEq > "$out/preludeeq.log" 2>&1) ||
+  { tail -5 "$out/preludeeq.log"; exit 1; }
+lake exe difftest --preludeeq "$out/preludeeq.txt" --min-agree 6000
+
+echo "== block codec"
+# values of types made at random, written by compiled code and read back from
+# what was written, and from that cut short, changed or added to: the model
+# has to write the same bytes and read the same values
+(cd "$out" && HOBBES_LEAN_BLOCKCODEC="$out/blockcodec.txt" \
+  "$build/hobbes-lean-export" --tests LeanBlockCodec > "$out/blockcodec.log" 2>&1) ||
+  { tail -5 "$out/blockcodec.log"; exit 1; }
+lake exe difftest --blockcodec "$out/blockcodec.txt" --min-agree 10000

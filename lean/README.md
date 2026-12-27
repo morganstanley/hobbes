@@ -238,6 +238,9 @@ rules accept, and the evaluator may stop where the calculus could go on.
 | `HobbesCore/FRegion.lean` | The reading of a storage file's page table and bindings; apart from the calculus (see [Storage files](#storage-files)) |
 | `HobbesCore/NetFrame.lean` | The finding of a request in what a network client sent; apart from the calculus (see [Requests to a network server](#requests-to-a-network-server)) |
 | `HobbesCore/Layout.lean` | The size and alignment of a type and the offsets of a record's members; apart from the calculus (see [Where a value's parts are](#where-a-values-parts-are)) |
+| `HobbesCore/Match.lean` | What a match means and the tests it is compiled to; apart from the calculus (see [Matches](#matches)) |
+| `HobbesCore/PreludeEq.lean` | What the prelude's `===` computes at a record, a variant and an array; apart from the calculus (see [What `===` computes](#what--computes)) |
+| `HobbesCore/BlockCodec.lean` | What the prelude's `writeTo` writes for a value and `readFrom` reads from bytes, and that the second undoes the first; apart from the calculus (see [What is written is read back](#what-is-written-is-read-back)) |
 | `docgen/Rules.lean`, `gen-doc.sh` | Generate `doc/en/language/typerules.rst` from the rules |
 | `DiffTest.lean`, `difftest/`, `difftest.sh` | Check the compiler against the model |
 
@@ -1067,6 +1070,156 @@ which C++ rounds up to a multiple of sixteen bytes, and an array of such
 structs would be stepped through at the wrong stride. So every struct that
 a test binds, or a program, is checked against the C++ compiler's layout
 when it is bound.
+
+## Matches
+
+`HobbesCore/Match.lean` is about what a `match` is compiled to
+(`lib/hobbes/lang/pat/dfa.C`). A match is a table: a row for each case,
+with a pattern for each value matched, perhaps a guard, and a result. What
+it means is `firstMatch`: the result of the first row whose patterns all
+match and whose guard holds.
+
+The compiler does not go row by row. It picks a column where the first row
+tests something, tests the value there once, and goes on with a smaller
+table of the rows that test did not rule out; when the first row has
+nothing left to test, the match is that row's result, or goes on with the
+rows after it if the row has a guard that fails. `run` is that.
+
+| Lean | C++ |
+|---|---|
+| `step`, with `litRow` and `anyRow` | `makeLiteralState` (`makeSplitState`): a switch on a constant, with its default |
+| `step`, with `conRow` and `anyRow` | `makeVariantState`: a switch on a variant's constructor, with its default |
+| `step`, with `recRow` | `makeRecordState`: a record's fields loaded, each a column |
+| `run` | `makeColPivotDFAState` |
+| `firstTest` | `choosePivotColumn` (see below) |
+
+| Theorem | Statement |
+|---|---|
+| `run_eq_firstMatch` | The tests a match is compiled to choose the first row that matches. For a table with a pattern in every row for every value, whichever columns are chosen to test and in whatever order, `run` gives the result of the first row that fires, and takes no row when none does. |
+| `step_spec` | The reason: whatever value a state finds in the column it tests, the table it goes on with gives what the table it had gives, and is smaller. |
+| `litRow_keeps`, `conRow_keeps`, `recRow_keeps`, `anyRow_keeps` | For each kind of test, a row left out of the next table could not have fired, and a row kept fires on what is left exactly when it fired before. |
+| `compiled_eq_firstMatch` | The same with a number of states that is always enough: what the table has to test, and its rows (`measure`). |
+
+`choosePivotColumn` scores the columns and takes the best. The theorem is
+for any choice of a column where the first row tests something
+(`GoodChoice`), so it covers that one without the model having the score;
+`firstTest`, which the comparison uses, takes the first such column.
+
+The model has numbers (for every primitive value), variants and records.
+It does not have arrays, text matched by a regular expression, or the
+column-wise form the compiler uses for very large tables. And it does not
+have the sharing of states: the compiler makes one state for a table and
+uses it for every equal table, where the model makes each afresh. That is
+where the comparison below found the compiler wrong.
+
+The stage `matches` of `difftest.sh` ties the model to the compiler. The
+group `LeanMatch` (`lean/difftest/match.C`) writes 400 matches at random
+over one to three values (numbers, variants and tuples, nested, with
+guards), compiles each, and runs it on sixteen sets of values, most of them
+made to fit one of its rows. `difftest --match` has the model say which row
+each of the 6,400 runs takes, by `firstMatch` and by `compiled`, and both
+agree with the compiled code on all of them. (A match with a row no value
+reaches is refused by the compiler and is not among the 400.)
+
+### A disagreement this found
+
+On the first run, one of the 6,400 differed:
+
+```
+match (0, 3, (1, 2)) with | (_, 2, (2, 2)) -> 0 | (0, _, (1, 0)) -> 1 | _ -> 5
+```
+
+gave 1. The state made for the table `0 -> 1 | _ -> 5` on the first value
+had been used again for the table with the same patterns on the last
+number: two rows were equal if their patterns were, whichever values the
+patterns tested. They are now equal only if they also test the same values
+(`Matching/RowsThatTestDifferentValuesAreDifferentRows`).
+
+## What `===` computes
+
+`HobbesCore/PreludeEq.lean` is about equality in the prelude
+(`lib/hobbes/boot/eq.hob`). The prelude defines `===` once for each shape
+of type, and the compiler puts the definitions together for each type a
+program compares at:
+
+| Lean | The prelude |
+|---|---|
+| `eqAll`, for a tuple or record | `x.0 === y.0 and tupleTail(x) === tupleTail(y)`, and the same with `recordHeadValue` and `recordTail` |
+| `eqCon`, for a variant | the two uses of `variantSplit`: values made with the first constructor are compared, one made with it and one not are different, and two not made with it are compared in the rest of the variant |
+| `eqAll` after the lengths, for an array | `let n = size(xs) in n === size(ys) and eqLenEqArrs(xs,ys,0L,n)` |
+
+| Theorem | Statement |
+|---|---|
+| `eqv_refl` | `===` is reflexive at a type whenever it is at the primitive values inside. |
+| `eqv_symm` | Likewise symmetric. |
+| `eqv_trans` | Likewise transitive. |
+| `eqv_eq` | Where primitive values that are `===` are the same value, so are any values: the comparison leaves nothing out. |
+
+Each is stated for whatever equality the primitive values have, because
+not every one has every property: a NaN is not `===` to itself, so `===`
+is not reflexive at `double`, nor at a record that holds one, and the
+theorems say no more than that.
+
+The model has the definitions above and not the instances of `eq.hob` for
+a recursive type, a value in a storage file, or an enumeration (which
+compares the tags alone). `==`, which compares values of different types
+after converting one, is not in it either.
+
+The stage `prelude equality` of `difftest.sh` ties the model to the
+compiler. The group `LeanPreludeEq` (`lean/difftest/preludeeq.C`) makes
+300 types at random out of `int`, variants, tuples and arrays, and twenty
+pairs of values of each, the second often the first with something inside
+it changed, and compares each pair with `===`. `difftest --preludeeq` has
+the model compare the same pairs: of 6,000, both call 4,132 equal and
+1,868 unequal.
+
+## What is written is read back
+
+`HobbesCore/BlockCodec.lean` is about the class `BlockCodec` in the prelude
+(`lib/hobbes/boot/proccodec.hob`): `writeTo` and `readFrom`, which carry a
+value to another process and back, as an argument of an expression it is
+asked to evaluate or as the result. The prelude defines the two once for
+each shape of type:
+
+| Lean | The prelude |
+|---|---|
+| `enc`, `dec` at `prim k` | `fdWriteInt` and `fdReadInt` and the rest: the `k` bytes of the value |
+| at `arr e` | the length as a `long`, then each element. `fdReadBlockLen` refuses a length below 0 or over `maxLen e`, which is `maxBlockCodecArrayBytes` over the size of an element. Where an element takes no memory, the array is its length alone. |
+| at `tup ts` | each member in turn, for a tuple and for a record |
+| at `var ts` | the position of the constructor as an `int`, then what it holds. `readVarByTag` counts the tag down the constructors, and `fdRejectBlockTag` refuses one that is no constructor's position. |
+
+A read is `none` where the bytes run out, or a length or a tag is refused.
+
+| Theorem | Statement |
+|---|---|
+| `dec_enc` | For a value `v` of a type `t` that can be sent, `dec t (enc v ++ rest) = some (v, rest)`: reading what was written gives the value back and leaves what followed it. |
+| `dec_enc_all` | Reading the bytes of one value leaves none. |
+| `empty_v` | A type that takes no memory has one value, and it is written as no bytes. This is why an array of them can be read without reading its elements. |
+
+A value "can be sent" (`V.has`) when it has the type, none of its arrays is
+longer than the reader accepts, and no array has `2^63` elements or more.
+The first of these conditions is real: a writer does not check a length
+against the limit, so it can write an array that its reader, with the same
+limit, refuses.
+
+The model reads from memory, as a network server reads a request (an
+`FDMemoryChannel`): a read that runs out of bytes fails. A read from a
+descriptor that fails fills the value with zeros, marks the descriptor bad
+and leaves the caller to ask, which the model does not have. Static
+arrays, enumerations whose constructors are not numbered from 0, recursive
+types and opaque types sent as their representation are not in it.
+
+The stage `block codec` of `difftest.sh` ties the model to the compiler.
+The group `LeanBlockCodec` (`lean/difftest/blockcodec.C`) makes 300 types
+at random out of `()`, `byte`, `int`, `long`, variants, tuples, records and
+arrays, and six values of each, with the limit on an array set to 64 bytes
+so that it is met. Compiled code writes each value to memory, then reads a
+value of the type from what was written, from that with more after it,
+from that cut short, and twice from that with a byte changed, and writes
+out again whatever it read. `difftest --blockcodec` has the model do the
+same: all 1,800 values are written as the model writes them, and of 8,514
+reads, both get the same value from the same number of bytes in 5,836 and
+both get none in 2,678.
 
 ## How the model differs from Hobbes
 
