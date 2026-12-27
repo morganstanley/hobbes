@@ -18,6 +18,7 @@ theorem isValue_complete {v : Term} (hv : Value v) : v.isValue = true := by
   induction hv with
   | roll _ ih => simpa [Term.isValue] using ih
   | pack _ ih => simpa [Term.isValue] using ih
+  | rtail _ ih => simpa [Term.isValue] using ih
   | _ => rfl
 
 /-- A term that takes a step is not a value. -/
@@ -51,22 +52,37 @@ theorem copyAll?_complete {μ μ' : Store} {ds ss rs : Cells} (h : CopyAll μ ds
     cases hs with
     | arr ha => simp [copyAll?, ha, hn (n + k) (by omega), push]
     | _ => simp [copyAll?, hn (n + k) (by omega), push]
-  | recNew hs _ _ ih1 ih2 =>
+  | recNew hf hs _ _ ih1 ih2 =>
     obtain ⟨n1, hn1⟩ := ih1
     obtain ⟨n2, hn2⟩ := ih2
     refine ⟨n1 + n2 + 1, fun m hm => ?_⟩
     obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le hm
     have e : n1 + n2 + 1 + k = (n1 + n2 + k) + 1 := by omega
     rw [e]
-    simp [copyAll?, hs, hn1 (n1 + n2 + k) (by omega), hn2 (n1 + n2 + k) (by omega), push]
-  | recInto hs hc _ _ ih1 ih2 =>
+    have h1 := hn1 (n1 + n2 + k) (by omega)
+    have h2 := hn2 (n1 + n2 + k) (by omega)
+    have hrr := recRef?_complete hf
+    cases hf with
+    | loc =>
+      simp only [List.drop_zero, viewLabels_zero] at h1 h2
+      simp [copyAll?, copyRec, hs, h1, h2, push]
+    | tail _ => simp [copyAll?, copyRec, hrr, hs, h1, h2, push]
+  | recInto hf hd hs hc _ _ ih1 ih2 =>
     obtain ⟨n1, hn1⟩ := ih1
     obtain ⟨n2, hn2⟩ := ih2
     refine ⟨n1 + n2 + 1, fun m hm => ?_⟩
     obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le hm
     have e : n1 + n2 + 1 + k = (n1 + n2 + k) + 1 := by omega
     rw [e]
-    simp [copyAll?, hs, hc, hn1 (n1 + n2 + k) (by omega), hn2 (n1 + n2 + k) (by omega), push]
+    have h1 := hn1 (n1 + n2 + k) (by omega)
+    have h2 := hn2 (n1 + n2 + k) (by omega)
+    have hrr := recRef?_complete hf
+    have hdr := recRef?_complete hd
+    cases hf with
+    | loc =>
+      simp only [List.drop_zero] at h1 h2
+      simp [copyAll?, copyRec, hdr, hs, hc, h1, h2, push]
+    | tail _ => simp [copyAll?, copyRec, hrr, hdr, hs, hc, h1, h2, push]
   | farrNew hs _ _ ih1 ih2 =>
     obtain ⟨n1, hn1⟩ := ih1
     obtain ⟨n2, hn2⟩ := ih2
@@ -127,14 +143,22 @@ theorem stepIn_complete {μ μ' : Store} {e e' : Term} (h : Step μ e μ' e') :
   | betaFix hv => exact ⟨0, fun m _ => by simp [stepWith, isValue_complete hv, Term.isValue]⟩
   | letV hv => exact ⟨0, fun m _ => by simp [stepWith, isValue_complete hv]⟩
   | mkRecNil => exact ⟨0, fun m _ => by simp [stepWith]⟩
-  | mkRecCons hv hr hc =>
+  | mkRecCons hv hf hr hc =>
     obtain ⟨n, hn⟩ := copyAll?_complete hc
-    exact ⟨n, fun m hm => by simp [stepWith, isValue_complete hv, Term.isValue, hr, hn m hm]⟩
-  | mkArgCons hv hr => exact ⟨0, fun m _ => by simp [stepWith, isValue_complete hv, Term.isValue, hr]⟩
-  | projRead hr hk hc => exact ⟨0, fun m _ => by simp [stepWith, Term.isValue, hr, hk, hc]⟩
-  | projWrite hv hr hk hd hc =>
+    exact ⟨n, fun m hm => by
+      simp [stepWith, isValue_complete hv, isValue_complete hf.value, recRef?_complete hf, hr,
+        hn m hm]⟩
+  | mkArgCons hv hf hr =>
+    exact ⟨0, fun m _ => by
+      simp [stepWith, isValue_complete hv, isValue_complete hf.value, recRef?_complete hf, hr]⟩
+  | projRead hf hr hk hc =>
+    exact ⟨0, fun m _ => by
+      simp [stepWith, isValue_complete hf.value, recRef?_complete hf, hr, hk, hc]⟩
+  | projWrite hv hf hr hk hd hc =>
     obtain ⟨n, hn⟩ := copyAll?_complete hc
-    exact ⟨n, fun m hm => by simp [stepWith, isValue_complete hv, Term.isValue, hr, hk, hd, hn m hm]⟩
+    exact ⟨n, fun m hm => by
+      simp [stepWith, isValue_complete hv, isValue_complete hf.value, recRef?_complete hf, hr, hk,
+        hd, hn m hm]⟩
   | mkInj hv hc =>
     obtain ⟨n, hn⟩ := copyAll?_complete hc
     exact ⟨n, fun m hm => by simp [stepWith, isValue_complete hv, hn m hm]⟩
@@ -169,6 +193,9 @@ theorem stepIn_complete {μ μ' : Store} {e e' : Term} (h : Step μ e μ' e') :
     obtain ⟨n, hn⟩ := ih
     exact ⟨n, fun m hm => by simp [stepWith, hn m hm, inside]⟩
   | roll _ ih =>
+    obtain ⟨n, hn⟩ := ih
+    exact ⟨n, fun m hm => by simp [stepWith, hn m hm, inside]⟩
+  | rtail _ ih =>
     obtain ⟨n, hn⟩ := ih
     exact ⟨n, fun m hm => by simp [stepWith, hn m hm, inside]⟩
   | pack _ ih =>

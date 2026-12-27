@@ -39,6 +39,7 @@ def Term.boundsChecked : Term → Bool
   | .loc _ => true
   | .roll e => e.boundsChecked
   | .unroll e => e.boundsChecked
+  | .rtail e => e.boundsChecked
   | .pack e => e.boundsChecked
   | .unpack e b => e.boundsChecked && b.boundsChecked
 
@@ -118,6 +119,27 @@ theorem boundsChecked_no_outOfBounds {q : FaultKind} {μ : Store} {e : Term} (h 
   | op2Undefined _ => intro _; simp
   | _ => intro hc; simp [Term.boundsChecked] at hc; simp_all
 
+theorem cellsChecked_drop : ∀ (cs : Cells) (k : Nat),
+    cellsChecked cs = true → cellsChecked (cs.drop k) = true
+  | _, 0, h => h
+  | [], _ + 1, _ => rfl
+  | none :: cs, k + 1, h => cellsChecked_drop cs k (by simpa [cellsChecked] using h)
+  | some v :: cs, k + 1, h => cellsChecked_drop cs k (by simp [cellsChecked] at h; exact h.2)
+
+theorem cellsChecked_take_append : ∀ (cs cs1 : Cells) (j : Nat),
+    cellsChecked cs = true → cellsChecked cs1 = true → cellsChecked (cs.take j ++ cs1) = true
+  | _, _, 0, _, h1 => by simpa using h1
+  | [], _, _ + 1, _, h1 => by simpa using h1
+  | none :: cs, cs1, j + 1, h, h1 => by simpa [cellsChecked] using cellsChecked_take_append cs cs1 j (by simpa [cellsChecked] using h) h1
+  | some v :: cs, cs1, j + 1, h, h1 => by
+    simp [cellsChecked] at h
+    simpa [cellsChecked, h.1] using cellsChecked_take_append cs cs1 j h.2 h1
+
+theorem RecRef.checked {v : Term} {a k : Nat} (h : RecRef v a k) : v.boundsChecked = true := by
+  induction h with
+  | loc => rfl
+  | tail _ ih => simpa [Term.boundsChecked] using ih
+
 theorem boundsChecked_rename (e : Term) :
     ∀ (ξ : Nat → Nat), (e.rename ξ).boundsChecked = e.boundsChecked := by
   induction e <;> intro ξ <;> simp_all [Term.rename, Term.boundsChecked]
@@ -193,18 +215,18 @@ theorem CopyAll.checked {μ μ' : Store} {ds ss rs : Cells} (h : CopyAll μ ds s
     simp [cellsChecked] at hc
     obtain ⟨h1, h2⟩ := ih hμ hc.2
     exact ⟨h1, by simp [cellsChecked, hc.1, h2]⟩
-  | recNew hs _ _ ih1 ih2 =>
+  | recNew _ hs _ _ ih1 ih2 =>
     intro hμ hc
     simp [cellsChecked] at hc
-    obtain ⟨h1, h2⟩ := ih1 hμ (hμ _ _ hs)
+    obtain ⟨h1, h2⟩ := ih1 hμ (cellsChecked_drop _ _ (hμ _ _ hs))
     obtain ⟨h3, h4⟩ := ih2 (h1.alloc h2) hc.2
     exact ⟨h3, by simp [cellsChecked, Term.boundsChecked, h4]⟩
-  | recInto hs _ _ _ ih1 ih2 =>
+  | recInto _ hd hs hc0 _ _ ih1 ih2 =>
     intro hμ hc
     simp [cellsChecked] at hc
-    obtain ⟨h1, h2⟩ := ih1 hμ (hμ _ _ hs)
-    obtain ⟨h3, h4⟩ := ih2 (h1.set h2) hc.2
-    exact ⟨h3, by simp [cellsChecked, Term.boundsChecked, h4]⟩
+    obtain ⟨h1, h2⟩ := ih1 hμ (cellsChecked_drop _ _ (hμ _ _ hs))
+    obtain ⟨h3, h4⟩ := ih2 (h1.set (cellsChecked_take_append _ _ _ (hμ _ _ hc0) h2)) hc.2
+    exact ⟨h3, by simp [cellsChecked, hd.checked, h4]⟩
   | farrNew hs _ _ ih1 ih2 =>
     intro hμ hc
     simp [cellsChecked] at hc
@@ -264,17 +286,17 @@ theorem Step.boundsChecked {μ μ' : Store} {e e' : Term} (hs : Step μ e μ' e'
     intro hc hμ; simp [Term.boundsChecked] at hc
     exact ⟨boundsChecked_subst0 hc.2 hc.1, hμ⟩
   | mkRecNil => intro _ hμ; exact ⟨rfl, hμ.alloc rfl⟩
-  | mkRecCons _ hr hcp =>
+  | mkRecCons _ _ hr hcp =>
     intro hc hμ; simp [Term.boundsChecked] at hc
-    have hcs := hμ _ _ hr
-    obtain ⟨h1, h2⟩ := hcp.checked hμ (by simpa [cellsChecked, Obj.checked, hc] using hcs)
+    have hcs := fun k => cellsChecked_drop _ k (hμ _ _ hr)
+    obtain ⟨h1, h2⟩ := hcp.checked hμ (by simp [cellsChecked, hc, hcs])
     exact ⟨rfl, h1.alloc h2⟩
-  | mkArgCons _ hr =>
+  | mkArgCons _ _ hr =>
     intro hc hμ; simp [Term.boundsChecked] at hc
-    have hcs := hμ _ _ hr
-    exact ⟨rfl, hμ.alloc (by simpa [cellsChecked, Obj.checked, hc] using hcs)⟩
-  | projRead hr _ hk => intro _ hμ; exact ⟨cellsChecked_nth _ _ _ (hμ _ _ hr) hk, hμ⟩
-  | projWrite _ _ _ _ hcp =>
+    have hcs := fun k => cellsChecked_drop _ k (hμ _ _ hr)
+    exact ⟨rfl, hμ.alloc (by simp [cellsChecked, Obj.checked, hc, hcs])⟩
+  | projRead _ hr _ hk => intro _ hμ; exact ⟨cellsChecked_nth _ _ _ (hμ _ _ hr) hk, hμ⟩
+  | projWrite _ _ _ _ _ hcp =>
     intro hc hμ; simp [Term.boundsChecked] at hc
     obtain ⟨h1, h2⟩ := hcp.checked hμ (by simp [cellsChecked, hc])
     exact ⟨rfl, h1.setCell h2⟩

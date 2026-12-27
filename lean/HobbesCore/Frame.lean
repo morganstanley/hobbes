@@ -33,6 +33,7 @@ def Term.Clean (T : Nat → Prop) : Term → Prop
   | .flen a => a.Clean T
   | .roll a => a.Clean T
   | .unroll a => a.Clean T
+  | .rtail a => a.Clean T
   | .pack a => a.Clean T
   | .op2 _ a b => a.Clean T ∧ b.Clean T
   | .app a b => a.Clean T ∧ b.Clean T
@@ -209,6 +210,22 @@ theorem Framed.setCell {μ : Store} {l k : Nat} {c : Option Term} (hf : Framed T
   | none => exact ⟨hf, fun _ _ => rfl⟩
   | some o => exact hf.setNth hl ((hf.clean l o hl h).setCell hc)
 
+/-- A reference that names no marked address is to a record that is not marked. -/
+theorem RecRef.clean {v : Term} {a k : Nat} (h : RecRef v a k) : v.Clean T → ¬ T a := by
+  induction h with
+  | loc => exact fun hc => hc
+  | tail _ ih => exact fun hc => ih hc
+
+theorem CellsClean.drop {cs : Cells} (h : CellsClean T cs) (k : Nat) : CellsClean T (cs.drop k) :=
+  fun v hv => h v (List.mem_of_mem_drop hv)
+
+theorem CellsClean.take_append {cs cs1 : Cells} (h : CellsClean T cs) (k : Nat)
+    (h1 : CellsClean T cs1) : CellsClean T (cs.take k ++ cs1) := by
+  intro v hv
+  rcases List.mem_append.mp hv with h' | h'
+  · exact h v (List.mem_of_mem_take h')
+  · exact h1 v h'
+
 /-- Storing values leaves the marked addresses as they were. -/
 theorem CopyAll.framed {μ μ' : Store} {ds ss rs : Cells} (h : CopyAll μ ds ss μ' rs) :
     Framed T μ → CellsClean T ds → CellsClean T ss →
@@ -223,16 +240,20 @@ theorem CopyAll.framed {μ μ' : Store} {ds ss rs : Cells} (h : CopyAll μ ds ss
     intro hf hd hs
     obtain ⟨h1, h2, h3⟩ := ih hf hd.tail hs.tail
     exact ⟨h1, h2.cons_some hs.head, h3⟩
-  | recNew hsrc _ _ ih1 ih2 =>
+  | recNew hr hsrc _ _ ih1 ih2 =>
     intro hf hd hs
-    obtain ⟨f1, c1, e1⟩ := ih1 hf (.blank _) (hf.clean _ _ hs.head hsrc)
+    obtain ⟨f1, c1, e1⟩ := ih1 hf (.blank _)
+      ((hf.clean _ _ (hr.clean hs.head) hsrc : CellsClean T _).drop _)
     obtain ⟨f1', n1, e1'⟩ := f1.append (o := .record _ _) c1
     obtain ⟨f2, c2, e2⟩ := ih2 f1' hd.tail hs.tail
     exact ⟨f2, c2.cons_some n1, fun l hl => by rw [e2 l hl, e1' l hl, e1 l hl]⟩
-  | recInto hsrc hdst _ _ ih1 ih2 =>
+  | recInto hr hrd hsrc hdst _ _ ih1 ih2 =>
     intro hf hd hs
-    obtain ⟨f1, c1, e1⟩ := ih1 hf (hf.clean _ _ hd.head hdst) (hf.clean _ _ hs.head hsrc)
-    obtain ⟨f1', e1'⟩ := f1.setNth (o := .record _ _) hd.head c1
+    have hdc : CellsClean T _ := hf.clean _ _ (hrd.clean hd.head) hdst
+    obtain ⟨f1, c1, e1⟩ := ih1 hf (hdc.drop _)
+      ((hf.clean _ _ (hr.clean hs.head) hsrc : CellsClean T _).drop _)
+    obtain ⟨f1', e1'⟩ := f1.setNth (o := .record _ _) (hrd.clean hd.head)
+      (hdc.take_append _ c1)
     obtain ⟨f2, c2, e2⟩ := ih2 f1' hd.tail hs.tail
     exact ⟨f2, c2.cons_some hd.head, fun l hl => by rw [e2 l hl, e1' l hl, e1 l hl]⟩
   | farrNew hsrc _ _ ih1 ih2 =>
@@ -291,24 +312,25 @@ theorem Step.framed {μ μ' : Store} {e e' : Term} (h : Step μ e μ' e') :
     intro _ hf
     obtain ⟨f1, n1, e1⟩ := hf.append (o := .record [] []) CellsClean.nil
     exact ⟨n1, f1, e1⟩
-  | mkRecCons _ hr hcopy =>
+  | mkRecCons _ hrr hr hcopy =>
     intro hc hf
     obtain ⟨f1, c1, e1⟩ := hcopy.framed hf (CellsClean.blank _).cons_none
-      (.cons_some hc.1 (hf.clean _ _ hc.2 hr))
+      (.cons_some hc.1 ((hf.clean _ _ (hrr.clean hc.2) hr : CellsClean T _).drop _))
     obtain ⟨f2, n2, e2⟩ := f1.append (o := .record _ _) c1
     exact ⟨n2, f2, fun l hl => by rw [e2 l hl, e1 l hl]⟩
-  | mkArgCons _ hr =>
+  | mkArgCons _ hrr hr =>
     intro hc hf
     obtain ⟨f1, n1, e1⟩ := hf.append (o := .record _ _)
-      (CellsClean.cons_some hc.1 (hf.clean _ _ hc.2 hr))
+      (CellsClean.cons_some hc.1 ((hf.clean _ _ (hrr.clean hc.2) hr : CellsClean T _).drop _))
     exact ⟨n1, f1, e1⟩
-  | projRead hr _ hk =>
-    exact fun hc hf => ⟨hf.clean _ _ hc hr _ (nth?_mem _ _ _ hk), hf, fun _ _ => rfl⟩
-  | projWrite _ hr _ hd hcopy =>
+  | projRead hrr hr _ hk =>
+    exact fun hc hf =>
+      ⟨hf.clean _ _ (hrr.clean hc) hr _ (nth?_mem _ _ _ hk), hf, fun _ _ => rfl⟩
+  | projWrite _ hrr hr _ hd hcopy =>
     intro hc hf
-    obtain ⟨f1, c1, e1⟩ := hcopy.framed hf ((hf.clean _ _ hc.1 hr : CellsClean T _).cell hd)
-      (.cons_some hc.2 .nil)
-    obtain ⟨f2, e2⟩ := f1.setCell hc.1 c1.single
+    obtain ⟨f1, c1, e1⟩ := hcopy.framed hf
+      ((hf.clean _ _ (hrr.clean hc.1) hr : CellsClean T _).cell hd) (.cons_some hc.2 .nil)
+    obtain ⟨f2, e2⟩ := f1.setCell (hrr.clean hc.1) c1.single
     exact ⟨trivial, f2, fun l hl => by rw [e2 l hl, e1 l hl]⟩
   | mkInj _ hcopy =>
     intro hc hf
@@ -494,6 +516,10 @@ theorem Step.framed {μ μ' : Store} {e e' : Term} (h : Step μ e μ' e') :
     obtain ⟨h1, h2, h3⟩ := ih hc hf
     exact ⟨h1, h2, h3⟩
   | unroll _ ih =>
+    intro hc hf
+    obtain ⟨h1, h2, h3⟩ := ih hc hf
+    exact ⟨h1, h2, h3⟩
+  | rtail _ ih =>
     intro hc hf
     obtain ⟨h1, h2, h3⟩ := ih hc hf
     exact ⟨h1, h2, h3⟩
@@ -742,9 +768,9 @@ theorem CopyAll.arrays {μ μ' : Store} {ds ss rs : Cells} (h : CopyAll μ ds ss
   | nil => exact fun _ _ h => h
   | unwritten _ ih => exact ih
   | shared _ _ ih => exact ih
-  | recNew _ _ _ ih1 ih2 =>
+  | recNew _ _ _ _ ih1 ih2 =>
     exact fun l cs hl => ih2 l cs (nth?_append_left _ _ _ _ (ih1 l cs hl))
-  | recInto _ hdst _ _ ih1 ih2 =>
+  | recInto _ _ _ hdst _ _ ih1 ih2 =>
     intro l cs hl
     have hne := arr_ne hl hdst (fun _ h => by cases h)
     exact ih2 l cs (by rw [nth?_setNth_ne _ _ l _ hne]; exact ih1 l cs hl)
@@ -800,18 +826,18 @@ theorem Step.arrays {μ μ' : Store} {e e' : Term} (h : Step μ e μ' e') :
   | unrollRoll _ => exact fun l cs hl => ⟨cs, hl, .refl cs⟩
   | unpackPack _ => exact fun l cs hl => ⟨cs, hl, .refl cs⟩
   | mkRecNil => exact fun l cs hl => ⟨cs, nth?_append_left _ _ _ _ hl, .refl cs⟩
-  | mkArgCons _ _ => exact fun l cs hl => ⟨cs, nth?_append_left _ _ _ _ hl, .refl cs⟩
+  | mkArgCons _ _ _ => exact fun l cs hl => ⟨cs, nth?_append_left _ _ _ _ hl, .refl cs⟩
   | mkNil => exact fun l cs hl => ⟨cs, nth?_append_left _ _ _ _ hl, .refl cs⟩
   | newArray _ => exact fun l cs hl => ⟨cs, nth?_append_left _ _ _ _ hl, .refl cs⟩
   | newFarray => exact fun l cs hl => ⟨cs, nth?_append_left _ _ _ _ hl, .refl cs⟩
   | newRecord => exact fun l cs hl => ⟨cs, nth?_append_left _ _ _ _ hl, .refl cs⟩
-  | mkRecCons _ _ hcopy =>
+  | mkRecCons _ _ _ hcopy =>
     exact fun l cs hl => ⟨cs, nth?_append_left _ _ _ _ (hcopy.arrays l cs hl), .refl cs⟩
   | mkInj _ hcopy =>
     exact fun l cs hl => ⟨cs, nth?_append_left _ _ _ _ (hcopy.arrays l cs hl), .refl cs⟩
   | mkCons _ _ hcopy =>
     exact fun l cs hl => ⟨cs, nth?_append_left _ _ _ _ (hcopy.arrays l cs hl), .refl cs⟩
-  | projWrite _ hr _ _ hcopy =>
+  | projWrite _ _ hr _ _ hcopy =>
     intro l cs hl
     have hne := arr_ne hl hr (fun _ h => by cases h)
     exact ⟨cs, by rw [nth?_setCell_ne hne]; exact hcopy.arrays l cs hl, .refl cs⟩
@@ -849,6 +875,7 @@ theorem Step.arrays {μ μ' : Store} {e e' : Term} (h : Step μ e μ' e') :
   | fsetA _ ih => exact ih
   | roll _ ih => exact ih
   | unroll _ ih => exact ih
+  | rtail _ ih => exact ih
   | pack _ ih => exact ih
   | unpack _ ih => exact ih
   | op2R _ _ ih => exact ih

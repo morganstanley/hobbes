@@ -15,8 +15,34 @@ namespace HobbesCore
 /-- Whether a term is fully evaluated. -/
 def Term.isValue : Term → Bool
   | .lit _ | .lam _ | .fixfn _ | .loc _ => true
-  | .roll e | .pack e => e.isValue
+  | .roll e | .pack e | .rtail e => e.isValue
   | _ => false
+
+/-- The record a value refers to and the member it refers to it from, if it is such a reference. -/
+def Term.recRef? : Term → Option (Nat × Nat)
+  | .loc a => some (a, 0)
+  | .rtail v =>
+    match v.recRef? with
+    | some (a, k) => some (a, k + 1)
+    | none => none
+  | _ => none
+
+theorem recRef?_sound : ∀ (v : Term) (a k : Nat), v.recRef? = some (a, k) → RecRef v a k := by
+  intro v
+  induction v with
+  | loc l => intro a k h; simp only [Term.recRef?] at h; cases h; exact .loc
+  | rtail e ih =>
+    intro a k h
+    simp only [Term.recRef?] at h
+    split at h
+    · next he => cases h; exact .tail (ih _ _ he)
+    · cases h
+  | _ => intro a k h; simp [Term.recRef?] at h
+
+theorem recRef?_complete {v : Term} {a k : Nat} (h : RecRef v a k) : v.recRef? = some (a, k) := by
+  induction h with
+  | loc => rfl
+  | tail _ ih => simp [Term.recRef?, ih]
 
 theorem isValue_sound (e : Term) : e.isValue = true → Value e := by
   induction e with
@@ -26,6 +52,7 @@ theorem isValue_sound (e : Term) : e.isValue = true → Value e := by
   | loc l => intro _; exact .loc
   | roll e ih => intro h; exact .roll (ih h)
   | pack e ih => intro h; exact .pack (ih h)
+  | rtail e ih => intro h; exact .rtail (ih h)
   | _ => intro h; simp [Term.isValue] at h
 
 /-- Take a step inside a term: the store is the inner step's, the term is rebuilt. -/
@@ -51,6 +78,55 @@ theorem push_some {c : Option Term} {x : Option (Store × Cells)} {y : Store × 
   | some a => exact ⟨a, rfl, (Option.some.inj h).symm⟩
 
 /--
+Store the members from `k` on of the record `ls`, `cs` in a cell that holds
+`d`, and then `ss` in cells that hold `ds`, where `rec` stores values in cells.
+-/
+def copyRec (rec : Store → Cells → Cells → Option (Store × Cells)) (μ : Store)
+    (d : Option Term) (ls : List String) (cs : Cells) (k : Nat) (ds ss : Cells) :
+    Option (Store × Cells) :=
+  match d with
+  | none =>
+    match rec μ (blank (cs.drop k)) (cs.drop k) with
+    | some (μ1, cs1) => push (some (.loc μ1.length)) (rec (μ1 ++ [.record (viewLabels ls k) cs1]) ds ss)
+    | none => none
+  | some dv =>
+    match dv.recRef? with
+    | some (c, j) =>
+      match nth? μ c with
+      | some (.record ls0 cs0) =>
+        match rec μ (cs0.drop j) (cs.drop k) with
+        | some (μ1, cs1) =>
+          push (some dv) (rec (setNth μ1 c (.record ls0 (cs0.take j ++ cs1))) ds ss)
+        | none => none
+      | _ => none
+    | none => none
+
+theorem copyRec_sound {rec : Store → Cells → Cells → Option (Store × Cells)}
+    (ih : ∀ (μ : Store) (ds ss : Cells) (r : Store × Cells), rec μ ds ss = some r →
+      CopyAll μ ds ss r.1 r.2)
+    {μ : Store} {d : Option Term} {v : Term} {s k : Nat} {ls : List String} {cs ds ss : Cells}
+    {r : Store × Cells} (hv : RecRef v s k) (hs : nth? μ s = some (.record ls cs))
+    (h : copyRec rec μ d ls cs k ds ss = some r) : CopyAll μ (d :: ds) (some v :: ss) r.1 r.2 := by
+  simp only [copyRec] at h
+  split at h
+  · split at h
+    · next h1 =>
+      obtain ⟨a, ha, rfl⟩ := push_some h
+      exact .recNew hv hs (ih _ _ _ _ h1) (ih _ _ _ _ ha)
+    · cases h
+  · split at h
+    · next hd =>
+      split at h
+      · next hc =>
+        split at h
+        · next h1 =>
+          obtain ⟨a, ha, rfl⟩ := push_some h
+          exact .recInto hv (recRef?_sound _ _ _ hd) hs hc (ih _ _ _ _ h1) (ih _ _ _ _ ha)
+        · cases h
+      · cases h
+    · cases h
+
+/--
 Store the values `ss` in cells that hold `ds`, as `CopyAll` says, going no
 more than `n` calls deep.
 -/
@@ -66,22 +142,7 @@ def copyAll? : Nat → Store → Cells → Cells → Option (Store × Cells)
       | .loc s =>
         match nth? μ s with
         | some (.array _) => push (some v) (copyAll? n μ ds ss)
-        | some (.record ls cs) =>
-          match d with
-          | none =>
-            match copyAll? n μ (blank cs) cs with
-            | some (μ1, cs1) =>
-              push (some (.loc μ1.length)) (copyAll? n (μ1 ++ [.record ls cs1]) ds ss)
-            | none => none
-          | some (.loc c) =>
-            match nth? μ c with
-            | some (.record _ cs0) =>
-              match copyAll? n μ cs0 cs with
-              | some (μ1, cs1) =>
-                push (some (.loc c)) (copyAll? n (setNth μ1 c (.record ls cs1)) ds ss)
-              | none => none
-            | _ => none
-          | _ => none
+        | some (.record ls cs) => copyRec (copyAll? n) μ d ls cs 0 ds ss
         | some (.variant l w) =>
           match d with
           | none =>
@@ -121,6 +182,13 @@ def copyAll? : Nat → Store → Cells → Cells → Option (Store × Cells)
             | _ => none
           | _ => none
         | none => none
+      | .rtail _ =>
+        match v.recRef? with
+        | some (s, k) =>
+          match nth? μ s with
+          | some (.record ls cs) => copyRec (copyAll? n) μ d ls cs k ds ss
+          | _ => none
+        | none => none
       | _ => none
     | _, _ => none
 
@@ -151,22 +219,7 @@ theorem copyAll?_sound : ∀ (n : Nat) (μ : Store) (ds ss : Cells) (r : Store �
         · next hs =>
           obtain ⟨a, ha, rfl⟩ := push_some h
           exact .shared (.arr hs) (ih _ _ _ _ ha)
-        · next hs =>
-          split at h
-          · split at h
-            · next h1 =>
-              obtain ⟨a, ha, rfl⟩ := push_some h
-              exact .recNew hs (ih _ _ _ _ h1) (ih _ _ _ _ ha)
-            · cases h
-          · split at h
-            · next hc =>
-              split at h
-              · next h1 =>
-                obtain ⟨a, ha, rfl⟩ := push_some h
-                exact .recInto hs hc (ih _ _ _ _ h1) (ih _ _ _ _ ha)
-              · cases h
-            · cases h
-          · cases h
+        · next hs => exact copyRec_sound ih .loc hs h
         · next hs =>
           split at h
           · split at h
@@ -207,6 +260,12 @@ theorem copyAll?_sound : ∀ (n : Nat) (μ : Store) (ds ss : Cells) (r : Store �
                 exact .farrInto hs hc (ih _ _ _ _ h1) (ih _ _ _ _ ha)
               · cases h
             · cases h
+          · cases h
+        · cases h
+      · split at h
+        · next hr =>
+          split at h
+          · next hs => exact copyRec_sound ih (recRef?_sound _ _ _ hr) hs h
           · cases h
         · cases h
       · cases h
@@ -268,61 +327,62 @@ def stepWith (cp : Store → Cells → Cells → Option (Store × Cells)) (μ : 
   | .recCons l e r =>
     if e.isValue then
       if r.isValue then
-        match r with
-        | .loc p =>
+        match r.recRef? with
+        | some (p, j) =>
           match nth? μ p with
           | some (.record ls cs) =>
-            match cp μ (none :: blank cs) (some e :: cs) with
-            | some (μ', cs') => some (μ' ++ [.record (l :: ls) cs'], .loc μ'.length)
+            match cp μ (none :: blank (cs.drop j)) (some e :: cs.drop j) with
+            | some (μ', cs') => some (μ' ++ [.record (l :: viewLabels ls j) cs'], .loc μ'.length)
             | none => none
           | _ => none
-        | _ => none
+        | none => none
       else inside (.recCons l e) (stepWith cp μ r)
     else inside (fun e' => .recCons l e' r) (stepWith cp μ e)
   | .argCons l e r =>
     if e.isValue then
       if r.isValue then
-        match r with
-        | .loc p =>
+        match r.recRef? with
+        | some (p, j) =>
           match nth? μ p with
-          | some (.record ls cs) => some (μ ++ [.record (l :: ls) (some e :: cs)], .loc μ.length)
+          | some (.record ls cs) =>
+            some (μ ++ [.record (l :: viewLabels ls j) (some e :: cs.drop j)], .loc μ.length)
           | _ => none
-        | _ => none
+        | none => none
       else inside (.argCons l e) (stepWith cp μ r)
     else inside (fun e' => .argCons l e' r) (stepWith cp μ e)
   | .proj e l =>
     if e.isValue then
-      match e with
-      | .loc p =>
+      match e.recRef? with
+      | some (p, j) =>
         match nth? μ p with
         | some (.record ls cs) =>
-          match idx? ls l with
+          match idx? (viewLabels ls j) l with
           | some k =>
-            match nth? cs k with
+            match nth? cs (k + j) with
             | some (some v) => some (μ, v)
             | _ => none
           | none => none
         | _ => none
-      | _ => none
+      | none => none
     else inside (fun e' => .proj e' l) (stepWith cp μ e)
   | .rset e l v =>
     if e.isValue then
       if v.isValue then
-        match e with
-        | .loc p =>
+        match e.recRef? with
+        | some (p, j) =>
           match nth? μ p with
           | some (.record ls cs) =>
-            match idx? ls l with
+            match idx? (viewLabels ls j) l with
             | some k =>
-              match nth? cs k with
+              match nth? cs (k + j) with
               | some d =>
                 match cp μ [d] [some v] with
-                | some (μ', [c]) => some (setCell μ' p k c, .lit .unit)
+                | some (μ', [c]) => some (setCell μ' p (k + j) c, .lit .unit)
                 | _ => none
               | none => none
             | none => none
           | _ => none
-        | _ => none
+        | none => none
       else inside (.rset e l) (stepWith cp μ v)
     else inside (fun e' => .rset e' l v) (stepWith cp μ e)
   | .inj l e =>
@@ -466,6 +526,7 @@ def stepWith (cp : Store → Cells → Cells → Option (Store × Cells)) (μ : 
       | _ => none
     else inside .unroll (stepWith cp μ e)
   | .pack e => inside .pack (stepWith cp μ e)
+  | .rtail e => inside .rtail (stepWith cp μ e)
   | .unpack e b =>
     if e.isValue then
       match e with
@@ -554,9 +615,11 @@ theorem stepWith_sound {cp : Store → Cells → Cells → Option (Store × Cell
       split at h
       · split at h
         · split at h
-          · next hp =>
+          · next hr _ _ _ hp =>
             split at h
-            · next hc => cases h; exact .mkRecCons (isValue_sound _ hv) hp (hcp hc)
+            · next hc =>
+              cases h
+              exact .mkRecCons (isValue_sound _ hv) (recRef?_sound _ _ _ hr) hp (hcp hc)
             · cases h
           · cases h
         · cases h
@@ -572,7 +635,8 @@ theorem stepWith_sound {cp : Store → Cells → Cells → Option (Store × Cell
       split at h
       · split at h
         · split at h
-          · next hp => cases h; exact .mkArgCons (isValue_sound _ hv) hp
+          · next hr _ _ _ hp =>
+            cases h; exact .mkArgCons (isValue_sound _ hv) (recRef?_sound _ _ _ hr) hp
           · cases h
         · cases h
       · obtain ⟨x, hx, rfl⟩ := inside_some h
@@ -585,11 +649,11 @@ theorem stepWith_sound {cp : Store → Cells → Cells → Option (Store × Cell
     split at h
     · split at h
       · split at h
-        · next hp =>
+        · next hr _ _ _ hp =>
           split at h
           · next hk =>
             split at h
-            · next hc => cases h; exact .projRead hp hk hc
+            · next hc => cases h; exact .projRead (recRef?_sound _ _ _ hr) hp hk hc
             · cases h
           · cases h
         · cases h
@@ -605,7 +669,7 @@ theorem stepWith_sound {cp : Store → Cells → Cells → Option (Store × Cell
       · next hvv =>
         split at h
         · split at h
-          · next hp =>
+          · next hr _ _ _ hp =>
             split at h
             · next hk =>
               split at h
@@ -613,7 +677,7 @@ theorem stepWith_sound {cp : Store → Cells → Cells → Option (Store × Cell
                 split at h
                 · next hc =>
                   cases h
-                  exact .projWrite (isValue_sound _ hvv) hp hk hd (hcp hc)
+                  exact .projWrite (isValue_sound _ hvv) (recRef?_sound _ _ _ hr) hp hk hd (hcp hc)
                 · cases h
               · cases h
             · cases h
@@ -824,6 +888,11 @@ theorem stepWith_sound {cp : Store → Cells → Cells → Option (Store × Cell
       · cases h
     · obtain ⟨x, hx, rfl⟩ := inside_some h
       exact .unroll (ih _ _ hx)
+  | rtail e ih =>
+    intro μ r h
+    simp only [stepWith] at h
+    obtain ⟨x, hx, rfl⟩ := inside_some h
+    exact .rtail (ih _ _ hx)
   | pack e ih =>
     intro μ r h
     simp only [stepWith] at h

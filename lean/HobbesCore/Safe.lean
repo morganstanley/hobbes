@@ -52,6 +52,7 @@ def Term.allocFree : Term → Bool
   | .loc _ => true
   | .roll e => e.allocFree
   | .unroll e => e.allocFree
+  | .rtail e => e.allocFree
   | .pack e => e.allocFree
   | .unpack e b => e.allocFree && b.allocFree
 
@@ -105,6 +106,27 @@ theorem cellsFull_setNth : ∀ (cs : Cells) (k : Nat) (c : Option Term),
   | d :: cs, k + 1, c, hc, h => by
     have ih := cellsFull_setNth cs k c
     cases d <;> simp_all [cellsFull, setNth]
+
+theorem cellsFull_drop : ∀ (cs : Cells) (k : Nat),
+    cellsFull cs = true → cellsFull (cs.drop k) = true
+  | _, 0, h => h
+  | [], _ + 1, _ => rfl
+  | none :: cs, k + 1, h => by simp [cellsFull] at h
+  | some v :: cs, k + 1, h => cellsFull_drop cs k (by simp [cellsFull] at h; exact h.2)
+
+theorem cellsFull_take_append : ∀ (cs cs1 : Cells) (j : Nat),
+    cellsFull cs = true → cellsFull cs1 = true → cellsFull (cs.take j ++ cs1) = true
+  | _, _, 0, _, h1 => by simpa using h1
+  | [], _, _ + 1, _, h1 => by simpa using h1
+  | none :: cs, cs1, j + 1, h, h1 => by simp [cellsFull] at h
+  | some v :: cs, cs1, j + 1, h, h1 => by
+    simp [cellsFull] at h
+    simpa [cellsFull, h.1] using cellsFull_take_append cs cs1 j h.2 h1
+
+theorem RecRef.full {v : Term} {a k : Nat} (h : RecRef v a k) : v.allocFree = true := by
+  induction h with
+  | loc => rfl
+  | tail _ ih => simpa [Term.allocFree] using ih
 
 theorem allocFree_rename (e : Term) :
     ∀ (ξ : Nat → Nat), (e.rename ξ).allocFree = e.allocFree := by
@@ -181,18 +203,18 @@ theorem CopyAll.full {μ μ' : Store} {ds ss rs : Cells} (h : CopyAll μ ds ss �
     simp [cellsFull] at hc
     obtain ⟨h1, h2⟩ := ih hμ hc.2
     exact ⟨h1, by simp [cellsFull, hc.1, h2]⟩
-  | recNew hs _ _ ih1 ih2 =>
+  | recNew _ hs _ _ ih1 ih2 =>
     intro hμ hc
     simp [cellsFull] at hc
-    obtain ⟨h1, h2⟩ := ih1 hμ (hμ _ _ hs)
+    obtain ⟨h1, h2⟩ := ih1 hμ (cellsFull_drop _ _ (hμ _ _ hs))
     obtain ⟨h3, h4⟩ := ih2 (h1.alloc h2) hc.2
     exact ⟨h3, by simp [cellsFull, Term.allocFree, h4]⟩
-  | recInto hs _ _ _ ih1 ih2 =>
+  | recInto _ hd hs hc0 _ _ ih1 ih2 =>
     intro hμ hc
     simp [cellsFull] at hc
-    obtain ⟨h1, h2⟩ := ih1 hμ (hμ _ _ hs)
-    obtain ⟨h3, h4⟩ := ih2 (h1.set h2) hc.2
-    exact ⟨h3, by simp [cellsFull, Term.allocFree, h4]⟩
+    obtain ⟨h1, h2⟩ := ih1 hμ (cellsFull_drop _ _ (hμ _ _ hs))
+    obtain ⟨h3, h4⟩ := ih2 (h1.set (cellsFull_take_append _ _ _ (hμ _ _ hc0) h2)) hc.2
+    exact ⟨h3, by simp [cellsFull, hd.full, h4]⟩
   | farrNew hs _ _ ih1 ih2 =>
     intro hμ hc
     simp [cellsFull] at hc
@@ -252,17 +274,17 @@ theorem Step.allocFree {μ μ' : Store} {e e' : Term} (hs : Step μ e μ' e') :
     intro hc hμ; simp [Term.allocFree] at hc
     exact ⟨allocFree_subst0 hc.2 hc.1, hμ⟩
   | mkRecNil => intro _ hμ; exact ⟨rfl, hμ.alloc rfl⟩
-  | mkRecCons _ hr hcp =>
+  | mkRecCons _ _ hr hcp =>
     intro hc hμ; simp [Term.allocFree] at hc
-    have hcs := hμ _ _ hr
-    obtain ⟨h1, h2⟩ := hcp.full hμ (by simpa [cellsFull, Obj.full, hc] using hcs)
+    have hcs := fun k => cellsFull_drop _ k (hμ _ _ hr)
+    obtain ⟨h1, h2⟩ := hcp.full hμ (by simp [cellsFull, hc, hcs])
     exact ⟨rfl, h1.alloc h2⟩
-  | mkArgCons _ hr =>
+  | mkArgCons _ _ hr =>
     intro hc hμ; simp [Term.allocFree] at hc
-    have hcs := hμ _ _ hr
-    exact ⟨rfl, hμ.alloc (by simpa [cellsFull, Obj.full, hc] using hcs)⟩
-  | projRead hr _ hk => intro _ hμ; exact ⟨cellsFull_nth _ _ _ (hμ _ _ hr) hk, hμ⟩
-  | projWrite _ _ _ _ hcp =>
+    have hcs := fun k => cellsFull_drop _ k (hμ _ _ hr)
+    exact ⟨rfl, hμ.alloc (by simp [cellsFull, Obj.full, hc, hcs])⟩
+  | projRead _ hr _ hk => intro _ hμ; exact ⟨cellsFull_nth _ _ _ (hμ _ _ hr) hk, hμ⟩
+  | projWrite _ _ _ _ _ hcp =>
     intro hc hμ; simp [Term.allocFree] at hc
     obtain ⟨h1, h2⟩ := hcp.full hμ (by simp [cellsFull, hc])
     exact ⟨rfl, h1.setCell h2⟩
@@ -329,7 +351,7 @@ theorem storeFull_no_unwritten {q : FaultKind} {μ : Store} {e : Term} (h : Faul
   | @fwriteIndex _ k _ _ _ _ _ _ _ => intro _; cases k <;> simp [Bounds.fault]
   | readUnwritten hl _ hk => intro hμ; exact (cellsFull_no_blank _ _ (hμ _ _ hl) hk).elim
   | freadUnwritten hl _ hk => intro hμ; exact (cellsFull_no_blank _ _ (hμ _ _ hl) hk).elim
-  | projUnwritten hl _ hk => intro hμ; exact (cellsFull_no_blank _ _ (hμ _ _ hl) hk).elim
+  | projUnwritten _ hl _ hk => intro hμ; exact (cellsFull_no_blank _ _ (hμ _ _ hl) hk).elim
   | newNegative _ => intro _; simp
   | op2Undefined _ => intro _; simp
   | _ => intro hμ; simp_all

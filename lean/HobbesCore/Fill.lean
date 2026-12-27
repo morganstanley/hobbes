@@ -138,18 +138,18 @@ theorem arepeatNext_steps {μ : Store} {a l j : Nat} {x : Term} (hx : Value x)
   refine ⟨?s, ?a', ?run, ?args, ?keep, ?share⟩
   case run =>
     unfold arepeatNext
-    apply Steps.step (.appR .fixfn (.argConsL (.projRead ha idx_f0 rfl)))
-    apply Steps.step (.appR .fixfn (.argConsR hx (.argConsL (.op2L (.projRead ha idx_f1 rfl)))))
+    apply Steps.step (.appR .fixfn (.argConsL (.projRead .loc ha idx_f0 rfl)))
+    apply Steps.step (.appR .fixfn (.argConsR hx (.argConsL (.op2L (.projRead .loc ha idx_f1 rfl)))))
     apply Steps.step (.appR .fixfn (.argConsR hx (.argConsL
       (.op2Eval (c' := .long (Int64.ofNat (j + 1))) (by
         simp [Op2.eval, Arith.sint, Arith.int, Int64.ofNat_add])))))
     apply Steps.step (.appR .fixfn (.argConsR hx (.argConsR .lit
-      (.argConsL (.projRead ha idx_f2 rfl)))))
+      (.argConsL (.projRead .loc ha idx_f2 rfl)))))
     apply Steps.step (.appR .fixfn (.argConsR hx (.argConsR .lit (.argConsR .loc .mkRecNil))))
     apply Steps.step (.appR .fixfn (.argConsR hx (.argConsR .lit
-      (.mkArgCons .loc (nth?_append_length _ _)))))
-    apply Steps.step (.appR .fixfn (.argConsR hx (.mkArgCons .lit (nth?_append_length _ _))))
-    apply Steps.step (.appR .fixfn (.mkArgCons hx (nth?_append_length _ _)))
+      (.mkArgCons .loc .loc (nth?_append_length _ _)))))
+    apply Steps.step (.appR .fixfn (.argConsR hx (.mkArgCons .lit .loc (nth?_append_length _ _))))
+    apply Steps.step (.appR .fixfn (.mkArgCons hx .loc (nth?_append_length _ _)))
     exact .refl
   case args => exact nth?_append_length _ _
   case keep =>
@@ -181,12 +181,12 @@ theorem arepeat_fills {x : Term} (hx : Value x) :
     refine ⟨μ, cs, ?_, hl, rfl, fun m hm => hw m hm⟩
     apply Steps.step (.betaFix .loc)
     rw [arepeat_unfold]
-    apply Steps.step (.ite (.op2L (.projRead ha idx_f1 rfl)))
-    apply Steps.step (.ite (.op2R .lit (.alen (.projRead ha idx_f2 rfl))))
+    apply Steps.step (.ite (.op2L (.projRead .loc ha idx_f1 rfl)))
+    apply Steps.step (.ite (.op2R .lit (.alen (.projRead .loc ha idx_f2 rfl))))
     apply Steps.step (.ite (.op2R .lit (.length hl)))
     apply Steps.step (.ite (.op2Eval (c' := .bool true) (by simp [Op2.eval, Cmp.app])))
     apply Steps.step .iteTrue
-    exact .step (.projRead ha idx_f2 rfl) .refl
+    exact .step (.projRead .loc ha idx_f2 rfl) .refl
   | k + 1, j, μ, a, l, cs, S, T, hok, ht, ha, hl, hjk, hlt, hw, hb => by
     have hjlt : j < cs.length := by omega
     have hj63 : j < 2 ^ 63 := by omega
@@ -205,14 +205,14 @@ theorem arepeat_fills {x : Term} (hx : Value x) :
           ((arepeatNext a).rename Nat.succ)) := by
       apply Steps.step (.betaFix .loc)
       rw [arepeat_unfold]
-      apply Steps.step (.ite (.op2L (.projRead ha idx_f1 rfl)))
-      apply Steps.step (.ite (.op2R .lit (.alen (.projRead ha idx_f2 rfl))))
+      apply Steps.step (.ite (.op2L (.projRead .loc ha idx_f1 rfl)))
+      apply Steps.step (.ite (.op2R .lit (.alen (.projRead .loc ha idx_f2 rfl))))
       apply Steps.step (.ite (.op2R .lit (.length hl)))
       apply Steps.step (.ite (.op2Eval (c' := .bool false) (by simp [Op2.eval, Cmp.app, hne])))
       apply Steps.step .iteFalse
-      apply Steps.step (.let_ (.asetA (.projRead ha idx_f2 rfl)))
-      apply Steps.step (.let_ (.asetI .loc (.projRead ha idx_f1 rfl)))
-      exact .step (.let_ (.asetV .loc .lit (.projRead ha idx_f0 rfl))) .refl
+      apply Steps.step (.let_ (.asetA (.projRead .loc ha idx_f2 rfl)))
+      apply Steps.step (.let_ (.asetI .loc (.projRead .loc ha idx_f1 rfl)))
+      exact .step (.let_ (.asetV .loc .lit (.projRead .loc ha idx_f0 rfl))) .refl
     -- `x` has the array's element type there, so it can be stored
     obtain ⟨S1, hok1, ht1⟩ := hpre.preserves hok ht
     obtain ⟨A, hxA⟩ : ∃ A, HasType S1 [] x A := by
@@ -297,15 +297,15 @@ theorem repeat_fills {x : Term} (hx : Value x) {S : Ctx} {T : Ty} {μ : Store} {
     apply Steps.step (.betaFix .loc)
     show Steps μ ((Term.app arepeat _).subst (instTm2 (.loc b) repeatFn)) _ _
     rw [repeat_unfold]
-    apply Steps.step (.appR .fixfn (.argConsL (.projRead hb i0 rfl)))
+    apply Steps.step (.appR .fixfn (.argConsL (.projRead .loc hb i0 rfl)))
     apply Steps.step (.appR .fixfn (.argConsR hx (.argConsR .lit
-      (.argConsL (.anew (.projRead hb i1 rfl))))))
+      (.argConsL (.anew (.projRead .loc hb i1 rfl))))))
     apply Steps.step (.appR .fixfn (.argConsR hx (.argConsR .lit (.argConsL (.newArray hn)))))
     apply Steps.step (.appR .fixfn (.argConsR hx (.argConsR .lit (.argConsR .loc .mkRecNil))))
     apply Steps.step (.appR .fixfn (.argConsR hx (.argConsR .lit
-      (.mkArgCons .loc (nth?_append_length _ _)))))
-    apply Steps.step (.appR .fixfn (.argConsR hx (.mkArgCons .lit (nth?_append_length _ _))))
-    exact .step (.appR .fixfn (.mkArgCons hx (nth?_append_length _ _))) .refl
+      (.mkArgCons .loc .loc (nth?_append_length _ _)))))
+    apply Steps.step (.appR .fixfn (.argConsR hx (.mkArgCons .lit .loc (nth?_append_length _ _))))
+    exact .step (.appR .fixfn (.mkArgCons hx .loc (nth?_append_length _ _))) .refl
   obtain ⟨S1, hok1, ht1⟩ := hpre.preserves hok ht
   obtain ⟨μ', cs', hrun, hl', hlen, hall⟩ :=
     arepeat_fills hx n.toInt.toNat 0 _ _ μ.length (List.replicate n.toInt.toNat none) S1 T

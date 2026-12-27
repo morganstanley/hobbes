@@ -21,6 +21,17 @@ inductive Value : Term → Prop
   | loc {l : Nat} : Value (.loc l)
   | roll {e : Term} : Value e → Value (.roll e)
   | pack {e : Term} : Value e → Value (.pack e)
+  /-- A record from a later member on is a reference to that record. -/
+  | rtail {e : Term} : Value e → Value (.rtail e)
+
+/--
+`RecRef v a k`: the value `v` refers to the record at address `a` from its
+member `k` on. A record's address refers to all of it, and each `recordTail`
+to one member fewer.
+-/
+inductive RecRef : Term → Nat → Nat → Prop
+  | loc {a : Nat} : RecRef (.loc a) a 0
+  | tail {v : Term} {a k : Nat} : RecRef v a k → RecRef (.rtail v) a (k + 1)
 
 /--
 The values that are stored as they are: a constant, or a reference that the
@@ -55,17 +66,22 @@ inductive CopyAll : Store → Cells → Cells → Store → Cells → Prop
   | shared {μ μ' : Store} {d : Option Term} {v : Term} {ds ss rs : Cells} :
       Shared μ v → CopyAll μ ds ss μ' rs →
       CopyAll μ (d :: ds) (some v :: ss) μ' (some v :: rs)
-  /-- A record stored in an unwritten cell is copied to a new record. -/
-  | recNew {μ μ1 μ' : Store} {s : Nat} {ls : List String} {cs cs1 ds ss rs : Cells} :
-      nth? μ s = some (.record ls cs) → CopyAll μ (blank cs) cs μ1 cs1 →
-      CopyAll (μ1 ++ [.record ls cs1]) ds ss μ' rs →
-      CopyAll μ (none :: ds) (some (.loc s) :: ss) μ' (some (.loc μ1.length) :: rs)
-  /-- A record stored in a cell that holds one is copied over it. -/
-  | recInto {μ μ1 μ' : Store} {s c : Nat} {ls ls0 : List String} {cs cs0 cs1 ds ss rs : Cells} :
+  /-- A record stored in an unwritten cell is copied to a new record: the
+  members the reference is to, where it is to a record from a later member on. -/
+  | recNew {μ μ1 μ' : Store} {v : Term} {s k : Nat} {ls : List String} {cs cs1 ds ss rs : Cells} :
+      RecRef v s k → nth? μ s = some (.record ls cs) →
+      CopyAll μ (blank (cs.drop k)) (cs.drop k) μ1 cs1 →
+      CopyAll (μ1 ++ [.record (viewLabels ls k) cs1]) ds ss μ' rs →
+      CopyAll μ (none :: ds) (some v :: ss) μ' (some (.loc μ1.length) :: rs)
+  /-- A record stored in a cell that holds one is copied over it: over the
+  members the cell's reference is to. -/
+  | recInto {μ μ1 μ' : Store} {v d : Term} {s k c j : Nat} {ls ls0 : List String}
+      {cs cs0 cs1 ds ss rs : Cells} :
+      RecRef v s k → RecRef d c j →
       nth? μ s = some (.record ls cs) → nth? μ c = some (.record ls0 cs0) →
-      CopyAll μ cs0 cs μ1 cs1 →
-      CopyAll (setNth μ1 c (.record ls cs1)) ds ss μ' rs →
-      CopyAll μ (some (.loc c) :: ds) (some (.loc s) :: ss) μ' (some (.loc c) :: rs)
+      CopyAll μ (cs0.drop j) (cs.drop k) μ1 cs1 →
+      CopyAll (setNth μ1 c (.record ls0 (cs0.take j ++ cs1))) ds ss μ' rs →
+      CopyAll μ (some d :: ds) (some v :: ss) μ' (some d :: rs)
   /-- A fixed-length array stored in an unwritten cell is copied to a new one. -/
   | farrNew {μ μ1 μ' : Store} {s : Nat} {cs cs1 ds ss rs : Cells} :
       nth? μ s = some (.farray cs) → CopyAll μ (blank cs) cs μ1 cs1 →
@@ -117,27 +133,33 @@ inductive Step : Store → Term → Store → Term → Prop
   | mkRecNil {μ : Store} : Step μ .recNil (μ ++ [.record [] []]) (.loc μ.length)
   /-- Putting a member in front of a record makes a new record, with a copy
   of the member and of each member the record had. -/
-  | mkRecCons {μ μ' : Store} {l : String} {r : Nat} {ls : List String} {cs cs' : Cells}
-      {v : Term} :
-      Value v → nth? μ r = some (.record ls cs) →
-      CopyAll μ (none :: blank cs) (some v :: cs) μ' cs' →
-      Step μ (.recCons l v (.loc r)) (μ' ++ [.record (l :: ls) cs']) (.loc μ'.length)
+  | mkRecCons {μ μ' : Store} {l : String} {rv : Term} {r j : Nat} {ls : List String}
+      {cs cs' : Cells} {v : Term} :
+      Value v → RecRef rv r j → nth? μ r = some (.record ls cs) →
+      CopyAll μ (none :: blank (cs.drop j)) (some v :: cs.drop j) μ' cs' →
+      Step μ (.recCons l v rv) (μ' ++ [.record (l :: viewLabels ls j) cs']) (.loc μ'.length)
   /-- An argument is passed as it is: a record or a variant by reference. -/
-  | mkArgCons {μ : Store} {l : String} {r : Nat} {ls : List String} {cs : Cells} {v : Term} :
-      Value v → nth? μ r = some (.record ls cs) →
-      Step μ (.argCons l v (.loc r)) (μ ++ [.record (l :: ls) (some v :: cs)]) (.loc μ.length)
+  | mkArgCons {μ : Store} {l : String} {rv : Term} {r j : Nat} {ls : List String} {cs : Cells}
+      {v : Term} :
+      Value v → RecRef rv r j → nth? μ r = some (.record ls cs) →
+      Step μ (.argCons l v rv) (μ ++ [.record (l :: viewLabels ls j) (some v :: cs.drop j)])
+        (.loc μ.length)
   /-- A member that is a record or a variant is read as a reference to it:
-  writing through what was read changes the member. -/
-  | projRead {μ : Store} {l : String} {r k : Nat} {ls : List String} {cs : Cells} {v : Term} :
-      nth? μ r = some (.record ls cs) → idx? ls l = some k → nth? cs k = some (some v) →
-      Step μ (.proj (.loc r) l) μ v
+  writing through what was read changes the member. A member of a record
+  from a later member on is a member of that record. -/
+  | projRead {μ : Store} {l : String} {rv : Term} {r j k : Nat} {ls : List String} {cs : Cells}
+      {v : Term} :
+      RecRef rv r j → nth? μ r = some (.record ls cs) → idx? (viewLabels ls j) l = some k →
+      nth? cs (k + j) = some (some v) →
+      Step μ (.proj rv l) μ v
   /-- Writing a member changes the store, and every reference to the record
   sees it. -/
-  | projWrite {μ μ' : Store} {l : String} {r k : Nat} {ls : List String} {cs : Cells}
-      {d c : Option Term} {v : Term} :
-      Value v → nth? μ r = some (.record ls cs) → idx? ls l = some k → nth? cs k = some d →
+  | projWrite {μ μ' : Store} {l : String} {rv : Term} {r j k : Nat} {ls : List String}
+      {cs : Cells} {d c : Option Term} {v : Term} :
+      Value v → RecRef rv r j → nth? μ r = some (.record ls cs) →
+      idx? (viewLabels ls j) l = some k → nth? cs (k + j) = some d →
       CopyAll μ [d] [some v] μ' [c] →
-      Step μ (.rset (.loc r) l v) (setCell μ' r k c) (.lit .unit)
+      Step μ (.rset rv l v) (setCell μ' r (k + j) c) (.lit .unit)
   /-- A variant value is a new variant, with a copy of its payload. -/
   | mkInj {μ μ' : Store} {l : String} {v v' : Term} :
       Value v → CopyAll μ [none] [some v] μ' [some v'] →
@@ -246,6 +268,7 @@ inductive Step : Store → Term → Store → Term → Prop
       Value a → Value i → Step μ v μ' v' → Step μ (.fset k a i v) μ' (.fset k a i v')
   | roll {μ μ' : Store} {e e' : Term} : Step μ e μ' e' → Step μ (.roll e) μ' (.roll e')
   | unroll {μ μ' : Store} {e e' : Term} : Step μ e μ' e' → Step μ (.unroll e) μ' (.unroll e')
+  | rtail {μ μ' : Store} {e e' : Term} : Step μ e μ' e' → Step μ (.rtail e) μ' (.rtail e')
   | pack {μ μ' : Store} {e e' : Term} : Step μ e μ' e' → Step μ (.pack e) μ' (.pack e')
   | unpack {μ μ' : Store} {e e' b : Term} : Step μ e μ' e' → Step μ (.unpack e b) μ' (.unpack e' b)
 
@@ -316,9 +339,11 @@ inductive Fault : FaultKind → Store → Term → Prop
   | fwriteIndex {μ : Store} {k : Bounds} {l : Nat} {cs : Cells} {n : Int64} {v : Term} :
       Value v → nth? μ l = some (.farray cs) → n.toInt < 0 ∨ cs.length ≤ n.toInt.toNat →
       Fault k.fault μ (.fset k (.loc l) (.lit (.long n)) v)
-  | projUnwritten {μ : Store} {l : String} {r k : Nat} {ls : List String} {cs : Cells} :
-      nth? μ r = some (.record ls cs) → idx? ls l = some k → nth? cs k = some none →
-      Fault .unwritten μ (.proj (.loc r) l)
+  | projUnwritten {μ : Store} {l : String} {rv : Term} {r j k : Nat} {ls : List String}
+      {cs : Cells} :
+      RecRef rv r j → nth? μ r = some (.record ls cs) → idx? (viewLabels ls j) l = some k →
+      nth? cs (k + j) = some none →
+      Fault .unwritten μ (.proj rv l)
   | newNegative {μ : Store} {n : Int64} :
       n.toInt < 0 → Fault .error μ (.anew (.lit (.long n)))
   | op2Undefined {μ : Store} {o : Op2} {c1 c2 : Const} :
@@ -364,6 +389,7 @@ inductive Fault : FaultKind → Store → Term → Prop
       Value a → Value i → Fault q μ v → Fault q μ (.fset k a i v)
   | roll {q : FaultKind} {μ : Store} {e : Term} : Fault q μ e → Fault q μ (.roll e)
   | unroll {q : FaultKind} {μ : Store} {e : Term} : Fault q μ e → Fault q μ (.unroll e)
+  | rtail {q : FaultKind} {μ : Store} {e : Term} : Fault q μ e → Fault q μ (.rtail e)
   | pack {q : FaultKind} {μ : Store} {e : Term} : Fault q μ e → Fault q μ (.pack e)
   | unpack {q : FaultKind} {μ : Store} {e b : Term} : Fault q μ e → Fault q μ (.unpack e b)
 

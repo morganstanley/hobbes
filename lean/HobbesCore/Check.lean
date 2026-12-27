@@ -56,6 +56,7 @@ inductive ATerm where
   /-- The result has type `mu T`. -/
   | roll (T : Ty) (e : ATerm)
   | unroll (e : ATerm)
+  | rtail (e : ATerm)
   /-- The result has type `ex T`. -/
   | pack (T : Ty) (e : ATerm)
   | unpack (e b : ATerm)
@@ -92,6 +93,7 @@ def ATerm.erase : ATerm → Term
   | .fset k a i v => .fset k a.erase i.erase v.erase
   | .roll _ e => .roll e.erase
   | .unroll e => .unroll e.erase
+  | .rtail e => .rtail e.erase
   | .pack _ e => .pack e.erase
   | .unpack e b => .unpack e.erase b.erase
 
@@ -265,6 +267,11 @@ def infer : Ctx → ATerm → Option Ty
   | Γ, .unroll e =>
     match infer Γ e with
     | some (.mu T) => some (T.subst0 (.mu T))
+    | _ => none
+  | Γ, .rtail e =>
+    match infer Γ e with
+    | some (.record (.rowCons l A R)) =>
+      if R.isRow then some (.record (Ty.tailRow (.rowCons l A R))) else none
     | _ => none
   | Γ, .pack T e =>
     match infer Γ e with
@@ -506,6 +513,15 @@ theorem infer_sound (a : ATerm) :
     simp only [infer] at h
     split at h
     · next T' he => cases h; exact .unroll (ih _ _ he)
+    · cases h
+  | rtail e ih =>
+    intro Γ T h
+    simp only [infer] at h
+    split at h
+    · next l A R he =>
+      split at h
+      · next hr => cases h; exact .rtail hr (ih _ _ he)
+      · cases h
     · cases h
   | pack T' e ih =>
     intro Γ T h

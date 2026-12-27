@@ -304,6 +304,7 @@ partial def toTerm (s : Sexp) : Except String ATerm := do
     | _ => .error "a roll at a type that is not recursive"
   -- (the type is the recursive type unrolled, which the model's rule finds for itself)
   | .list [.atom "unroll", _, e] => return .unroll (← toTerm e)
+  | .list [.atom "rtail", e] => return .rtail (← toTerm e)
   | .list [.atom "pack", t, e] =>
     match ← toTy t with
     | .ex b => return .pack b (← toTerm e)
@@ -461,6 +462,7 @@ partial def sameTerm : Term → Term → Bool
   | .absurd e, .absurd e' => sameTerm e e'
   | .inj l e, .inj l' e' => l == l' && sameTerm e e'
   | .unroll e, .unroll e' => sameTerm e e'
+  | .rtail e, .rtail e' => sameTerm e e'
   | .fnew n, .fnew n' => n == n'
   | .rnew ls, .rnew ls' => ls == ls'
   | .flen a, .flen a' => sameTerm a a'
@@ -738,6 +740,7 @@ partial def mutants : ATerm → List (String × ATerm)
   | .fset k a i v => sub a (.fset k · i v) ++ sub i (.fset k a · v) ++ sub v (.fset k a i ·)
   | .roll T e => sub e (.roll T ·)
   | .unroll e => sub e (.unroll ·)
+  | .rtail e => sub e (.rtail ·)
   | .pack T e => sub e (.pack T ·)
   | .unpack e b => sub e (.unpack · b) ++ sub b (.unpack e ·)
 where
@@ -943,6 +946,7 @@ partial def showTerm : ATerm → String
     s!"({if k = .checked then "fset" else "fsetU"} {showTerm a} {showTerm i} {showTerm v})"
   | .roll T e => s!"(roll {showTy (.mu T)} {showTerm e})"
   | .unroll e => s!"(unroll {showTerm e})"
+  | .rtail e => s!"(rtail {showTerm e})"
   | .pack T e => s!"(pack {showTy (.ex T)} {showTerm e})"
   | .unpack e b => s!"(unpack {showTerm e} {showTerm b})"
 

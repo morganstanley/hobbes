@@ -81,6 +81,7 @@ partial def ty (e : Expr) : MetaM String := do
   | Ty.ex t => return s!"exists t.{← ty t}"
   | Ty.subst0 t w => return s!"{atom (← ty t)}[{← ty w}/t]"
   | Ty.shift t => ty t
+  | Ty.tailRow r => return s!"tail({← row r})"
   | Ty.rowNil => return ""
   | Ty.rowCons _ _ _ => row e
   | _ => fallback e
@@ -160,6 +161,7 @@ partial def term (e : Expr) : MetaM String := do
     | _ => return s!"#{← fallback l}"
   | Term.roll a => return s!"roll({← term a})"
   | Term.unroll a => return s!"unroll({← term a})"
+  | Term.rtail a => return s!"recordTail({← term a})"
   | Term.pack a => return s!"pack {← term a}"
   | Term.unpack a b => return s!"unpack x = {← term a} in {← term b}"
   | Term.subst0 b v => return s!"{atom (← term b)}[{← term v}/x]"
@@ -188,6 +190,9 @@ partial def cells (e : Expr) : MetaM String := do
   | List.cons _ _ _ => go e #[]
   | List.replicate _ k _ => return s!"[{← num k} unwritten]"
   | blank cs => return s!"unwritten({← cells cs})"
+  | List.drop _ k cs => return s!"{← cells cs} from {← num k}"
+  | List.take _ k cs => return s!"{← cells cs} up to {← num k}"
+  | HAppend.hAppend _ _ _ _ a b => return s!"{← cells a} ++ {← cells b}"
   | setNth _ cs k c => return s!"{← cells cs}[{← num k} := {← cell c}]"
   | _ => fallback e
 
@@ -196,6 +201,7 @@ partial def labels (e : Expr) : MetaM String := do
   match_expr e with
   | List.nil _ => return "[]"
   | List.cons _ l ls => return s!"[{← fallback l}, ..{← labels ls}]"
+  | viewLabels ls j => return s!"{← labels ls} from {← num j}"
   | _ => fallback e
 
 /-- An object of the store. -/
@@ -227,6 +233,7 @@ partial def judgment (e : Expr) : MetaM String := do
     if m == m' then return s!"{← term a}  ⟶  {← term b}"
     else return s!"{← store m} | {← term a}  ⟶  {← store m'} | {← term b}"
   | Value a => return s!"{← term a} is a value"
+  | RecRef v a k => return s!"{← term v} is #{← num a} from member {← num k} on"
   | Shared _ a => return s!"{← term a} is shared"
   | CopyAll m ds ss m' rs =>
     if m == m' then return s!"{← cells ds} <- {← cells ss}  ⟶  {← cells rs}"
@@ -261,7 +268,7 @@ partial def judgment (e : Expr) : MetaM String := do
       | _ => fallback e
     | idx? ls l =>
       match_expr rhs with
-      | Option.some _ k => return s!"{← fallback l} is member {← fallback k} of {← fallback ls}"
+      | Option.some _ k => return s!"{← fallback l} is member {← fallback k} of {← labels ls}"
       | _ => fallback e
     | Ty.isRow r => return s!"{← ty r} is a list of members"
     | lookup g x =>

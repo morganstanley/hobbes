@@ -393,6 +393,39 @@ def Ty.labels : Ty → List String
   | .rowCons l _ r => l :: r.labels
   | _ => []
 
+/-- The labels of a tuple of `n` members. -/
+def tupLabels (n : Nat) : List String := (List.range n).map (fun i => ".f" ++ toString i)
+
+/--
+The labels of a record's members after the first. A tuple's are numbered from
+zero again, as `Record::tailType` numbers them (`lib/hobbes/lang/type.C`): a
+record is a tuple there when a member's name begins `.f`.
+-/
+def tailLabels (ls : List String) : List String :=
+  if ls.any (fun l => l.startsWith ".f") then tupLabels (ls.length - 1) else ls.tail
+
+/-- The labels of a record's members from member `j` on. -/
+def viewLabels (ls : List String) : Nat → List String
+  | 0 => ls
+  | j + 1 => tailLabels (viewLabels ls j)
+
+@[simp] theorem viewLabels_zero (ls : List String) : viewLabels ls 0 = ls := rfl
+
+/-- A row with its members labelled by `ls`, in order. -/
+def Ty.relabel : Ty → List String → Ty
+  | .rowCons _ t r, l :: ls => .rowCons l t (r.relabel ls)
+  | r, _ => r
+
+/-- A row without its first member. -/
+def Ty.tailRow : Ty → Ty
+  | .rowCons l _ r => r.relabel (tailLabels (l :: r.labels))
+  | r => r
+
+/-- A row without its first `k` members. -/
+def Ty.dropRow : Nat → Ty → Ty
+  | 0, r => r
+  | k + 1, r => (r.dropRow k).tailRow
+
 /-- The types of a row's members, in order. -/
 def Ty.tys : Ty → List Ty
   | .rowCons _ t r => t :: r.tys
@@ -488,6 +521,9 @@ inductive Term where
   | loc (l : Nat)
   | roll (e : Term)
   | unroll (e : Term)
+  /-- The record `e` without its first member (`recordTail`, `tupleTail`):
+  the same record, from its second member on. -/
+  | rtail (e : Term)
   | pack (e : Term)
   /-- `unpack x = e in b`. -/
   | unpack (e b : Term)
@@ -525,6 +561,7 @@ def Term.rename : Term → (Nat → Nat) → Term
   | .loc l, _ => .loc l
   | .roll e, ξ => .roll (e.rename ξ)
   | .unroll e, ξ => .unroll (e.rename ξ)
+  | .rtail e, ξ => .rtail (e.rename ξ)
   | .pack e, ξ => .pack (e.rename ξ)
   | .unpack e b, ξ => .unpack (e.rename ξ) (b.rename (upRen ξ))
 
@@ -566,6 +603,7 @@ def Term.subst : Term → (Nat → Term) → Term
   | .loc l, _ => .loc l
   | .roll e, σ => .roll (e.subst σ)
   | .unroll e, σ => .unroll (e.subst σ)
+  | .rtail e, σ => .rtail (e.subst σ)
   | .pack e, σ => .pack (e.subst σ)
   | .unpack e b, σ => .unpack (e.subst σ) (b.subst (upTm σ))
 

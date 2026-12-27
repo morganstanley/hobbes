@@ -76,7 +76,7 @@ example :
     Step [.record ["x"] [some (.lit (.int 1))]] (.rset (.loc 0) "x" (.lit (.int 7)))
       [.record ["x"] [some (.lit (.int 7))]]
       (.lit .unit) :=
-  .projWrite (k := 0) (cs := [some (.lit (.int 1))]) .lit rfl rfl rfl (.shared .lit .nil)
+  .projWrite (k := 0) (cs := [some (.lit (.int 1))]) .lit .loc rfl rfl rfl (.shared .lit .nil)
 
 /-- A record that is made a member of another is copied: the new record's
 member is at address `2`, not `0`. -/
@@ -84,7 +84,7 @@ example :
     Step [.record [] [], .record [] []] (.recCons "a" (.loc 0) (.loc 1))
       [.record [] [], .record [] [], .record [] [], .record ["a"] [some (.loc 2)]]
       (.loc 3) :=
-  .mkRecCons (cs := []) .loc rfl (.recNew (cs := []) rfl .nil .nil)
+  .mkRecCons (cs := []) .loc .loc rfl (.recNew (cs := []) .loc rfl .nil .nil)
 
 /-- The length of an array is a `long`, whatever its elements are. -/
 example : HasType [] [] (.alen (.arrCons (.lit (.int 7)) .arrNil)) (.prim .long) :=

@@ -252,7 +252,7 @@ theorem writesAt_stops {r : Nat} {ls : List String} :
     obtain ⟨μ1, w', hcopy, hext⟩ := copy_blank hokv hw hwB
     have hseg : Steps μv (.let_ (.rset (.loc r) l w) (writesAt r rest))
         (setCell μ1 r k (some w')) (writesAt r rest) := by
-      refine .step (.let_ (.projWrite hw hrv hk hnone hcopy)) (.step (.letV .lit) ?_)
+      refine .step (.let_ (.projWrite hw .loc hrv hk hnone hcopy)) (.step (.letV .lit) ?_)
       rw [Term.subst0, writesAt_subst rest hcrest]
       exact .refl
     obtain ⟨S2, hok2, ht2⟩ := hseg.preserves hokv htv
