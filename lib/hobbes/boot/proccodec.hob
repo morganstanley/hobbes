@@ -147,11 +147,11 @@ instance (r={h*t}, BlockCodec h, BlockDecInto t) => BlockDecInto r where
   readFromInto fd z = do{recordHeadValue(z) <- (readFrom(fd) :: h); readFromInto(fd, recordTail(z));}
 
 instance (p=(h*t), BlockCodec h, BlockCodec t) => BlockCodec p where
-  readFrom fd = do{r = (newPrimZ() :: p); readFromInto(fd, r); return r}
+  readFrom fd = do{r = (newPrim() :: p); readFromInto(fd, r); return r}
   writeTo fd p = do{writeTo(fd, p.0); writeTo(fd, tupleTail(p));}
 
 instance (r={h*t}, BlockCodec h, BlockCodec t) => BlockCodec r where
-  readFrom fd = do{z = (newPrimZ() :: r); readFromInto(fd, z); return z}
+  readFrom fd = do{z = (newPrim() :: r); readFromInto(fd, z); return z}
   writeTo fd z = do{writeTo(fd, recordHeadValue(z)); writeTo(fd, recordTail(z));}
 
 // enum-like variants

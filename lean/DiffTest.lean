@@ -239,6 +239,28 @@ def zeroWhereKnown (R : Ty) : ATerm :=
     (fun d => .var d)
   .let_ (.rnew R) (writes 0)
 
+instance : Inhabited ATerm := ⟨.recNil⟩
+
+/--
+What makes a new record ready where it has records inside it, a function for
+each member: `initN` of `FillNested.lean`, with its types. A member that is a
+record is part of the record, so it is there to be written to before anything
+is stored in it.
+-/
+partial def initA (R : Ty) : ATerm :=
+  match R with
+  | .rowCons l (.record Ri) _ =>
+    .lam (.record R) (.let_ (.rset (.var 0) l (.rnew Ri))
+      (.let_ (.app (initA Ri) (.proj (.var 1) l)) (.app (initA (Ty.tailRow R)) (.rtail (.var 2)))))
+  | .rowCons _ _ _ => .lam (.record R) (.app (initA (Ty.tailRow R)) (.rtail (.var 0)))
+  | _ => .lam (.record R) (.lit .unit)
+
+/-- `newPrim()` at a record: nothing written to it, and the records inside it there. -/
+def blankA (R : Ty) : ATerm :=
+  if (rowMembers R).any (fun (_, t) => match t with | .record _ => true | _ => false) then
+    .let_ (.rnew R) (.let_ (.app (initA R) (.var 0)) (.var 1))
+  else .rnew R
+
 partial def toTerm (s : Sexp) : Except String ATerm := do
   if let some c ← toConst s then
     return .lit c
@@ -250,7 +272,7 @@ partial def toTerm (s : Sexp) : Except String ATerm := do
     | _ => throw "a zeroed record at a type that is not a record"
   if let .list [.atom "rnew", t] := s then
     match ← toTy t with
-    | .record R => return .rnew R
+    | .record R => return blankA R
     | _ => throw "a new record at a type that is not a record"
   match s with
   | .list [.atom "v", .atom n] => return .var (← toNat n)
@@ -463,6 +485,7 @@ partial def sameTerm : Term → Term → Bool
   | .inj l e, .inj l' e' => l == l' && sameTerm e e'
   | .unroll e, .unroll e' => sameTerm e e'
   | .rtail e, .rtail e' => sameTerm e e'
+  | .rset e l v, .rset e' l' v' => l == l' && sameTerm e e' && sameTerm v v'
   | .fnew n, .fnew n' => n == n'
   | .rnew ls, .rnew ls' => ls == ls'
   | .flen a, .flen a' => sameTerm a a'
@@ -471,7 +494,19 @@ partial def sameTerm : Term → Term → Bool
   -- (the terms that are pinned are made of the above)
   | _, _ => false
 
-def pinned : List (String × (Term → Bool)) :=
+/-- Whether a function is `newInto` with the chain `intoFn tup ms`. -/
+def isNewInto (tup : Bool) (ls : List String) (ms : Members) (f : Term) : Bool :=
+  sameTerm f (newInto tup ls ms)
+
+/-- Whether a function is `newIntoN` with the chain for the members `ts`. -/
+def isNewIntoN (tup : Bool) (ls : List String) (ts : List Tree) (f : Term) : Bool :=
+  sameTerm f (newIntoN tup ls (Tree.members ts))
+
+/-- The code for a member that is read from a connection: `read(fd)`. -/
+def readWith (read : Term) : Term → Term := fun t => .app read (.argCons ".f0" t .recNil)
+
+/-- The loops that fill a new array. -/
+def pinnedArrays : List (String × (Term → Bool)) :=
   [("size(repeat(7L, 5L))", fun t =>
       match t with
       | .alen (.app f _) => sameTerm f repeatFn
@@ -590,17 +625,96 @@ def pinned : List (String × (Term → Bool)) :=
       | .flen (.app f _) => sameTerm f (fixedFmapG applyFn 4)
       | _ => false)]
 
+/-- The chains that fill a new record. -/
+def pinnedRecords : List (String × (Term → Bool)) :=
+  [-- `convert` at a record, a member at a time by its name
+   ("convert({a = 3S, b = 4})::{ a:int, b:long }.b", fun t =>
+      match t with
+      | .proj (.app f _) _ =>
+        isNewInto false ["a", "b"]
+          [("a", fun t => .op1 (.conv .s2i) (.proj t "a")),
+           ("b", fun t => .op1 (.conv .i2l) (.proj t "b"))] f
+      | _ => false),
+   -- and at a tuple, a member at a time in order
+   ("convert((3S, 4, 5L))::(int * long * long)..f1", fun t =>
+      match t with
+      | .proj (.app f _) _ =>
+        isNewInto true [".f0", ".f1", ".f2"]
+          [(".f0", fun t => .op1 (.conv .s2i) (.proj t ".f0")),
+           (".f0", fun t => .op1 (.conv .i2l) (.proj t ".f0")),
+           (".f0", fun t => .proj t ".f0")] f
+      | _ => false),
+   -- and at a record with a record inside it, which is filled in place
+   ("convert({a = {x = 1S, y = 2}, b = 4})::{ a:{ x:int, y:long }, b:long }.a.y", fun t =>
+      match t with
+      | .proj (.proj (.app f _) _) _ =>
+        isNewIntoN false ["a", "b"]
+          [.inl "a" (fun t => .proj t "a") false ["x", "y"]
+             [.val "x" (fun t => .op1 (.conv .s2i) (.proj t "x")),
+              .val "y" (fun t => .op1 (.conv .i2l) (.proj t "y"))],
+           .val "b" (fun t => .op1 (.conv .i2l) (.proj t "b"))] f
+      | _ => false),
+   -- a tuple inside a tuple
+   ("convert((1S, (2S, 3), 4))::(int * (int * long) * long)..f1..f1", fun t =>
+      match t with
+      | .proj (.proj (.app f _) _) _ =>
+        isNewIntoN true [".f0", ".f1", ".f2"]
+          [.val ".f0" (fun t => .op1 (.conv .s2i) (.proj t ".f0")),
+           .inl ".f0" (fun t => .proj t ".f0") true [".f0", ".f1"]
+             [.val ".f0" (fun t => .op1 (.conv .s2i) (.proj t ".f0")),
+              .val ".f0" (fun t => .op1 (.conv .i2l) (.proj t ".f0"))],
+           .val ".f0" (fun t => .op1 (.conv .i2l) (.proj t ".f0"))] f
+      | _ => false),
+   -- and a record inside a record inside a record
+   ("convert({a = {p = {x = 1S}, q = 2}, b = 4})::{ a:{ p:{ x:int }, q:long }, b:long }.a.p.x",
+    fun t =>
+      match t with
+      | .proj (.proj (.proj (.app f _) _) _) _ =>
+        isNewIntoN false ["a", "b"]
+          [.inl "a" (fun t => .proj t "a") false ["p", "q"]
+             [.inl "p" (fun t => .proj t "p") false ["x"]
+                [.val "x" (fun t => .op1 (.conv .s2i) (.proj t "x"))],
+              .val "q" (fun t => .op1 (.conv .i2l) (.proj t "q"))],
+           .val "b" (fun t => .op1 (.conv .i2l) (.proj t "b"))] f
+      | _ => false),
+   -- `readFrom` on a connection, at a record, a tuple and a record with a record inside
+   -- it. The functions that read an `int` and a `long` are names from outside the term,
+   -- so they are variables in it, each counted past the binders around where it is used
+   ("\\.local:fd.readFrom(fd)::{ a:int, b:long }.b", fun t =>
+      match t with
+      | .lam (.proj (.app f _) _) =>
+        isNewInto false ["a", "b"]
+          [("a", readWith (.var 6)), ("b", readWith (.var 10))] f
+      | _ => false),
+   ("\\.local:fd.readFrom(fd)::(int * long)..f1", fun t =>
+      match t with
+      | .lam (.proj (.app f _) _) =>
+        isNewInto false [".f0", ".f1"]
+          [(".f0", readWith (.var 6)), (".f0", readWith (.var 10))] f
+      | _ => false),
+   ("\\.local:fd.readFrom(fd)::{ a:{ x:int, y:long }, b:long }.a.y", fun t =>
+      match t with
+      | .lam (.proj (.proj (.app f _) _) _) =>
+        isNewIntoN false ["a", "b"]
+          [.inl "a" (fun (t : Term) => t) false ["x", "y"]
+             [.val "x" (readWith (.var 8)), .val "y" (readWith (.var 12))],
+           .val "b" (readWith (.var 10))] f
+      | _ => false)]
+
+def pinned : List (String × (Term → Bool)) := pinnedArrays ++ pinnedRecords
+
 /--
 An exported expression with the numbers taken out of the names the compiler
 makes up for a lambda's arguments (`.t115359.rv0`), which change whenever a
 test is added before it.
 -/
 partial def stableName (s : String) : String :=
-  let rec go : List Char → List Char
-    | '.' :: 't' :: rest => '.' :: 't' :: go (rest.dropWhile Char.isDigit)
-    | c :: rest => c :: go rest
-    | [] => []
-  String.mk (go s.toList)
+  -- (a loop, not a recursion a character deep: an expression's source can be long)
+  let rec go (acc : Array Char) : List Char → Array Char
+    | '.' :: 't' :: rest => go ((acc.push '.').push 't') (rest.dropWhile Char.isDigit)
+    | c :: rest => go (acc.push c) rest
+    | [] => acc
+  String.mk (go #[] s.toList).toList
 
 /-- Whether each pinned expression is among the lines, as the term it is pinned to. -/
 def checkPinned (lines : Array String) : IO Bool := do
@@ -840,7 +954,6 @@ Each is written with the type and value the model gives it, for
 
 abbrev Gen := StateM UInt64
 
-instance : Inhabited ATerm := ⟨.recNil⟩
 instance : Inhabited Prim := ⟨.unit⟩
 instance : Inhabited Ty := ⟨.prim .unit⟩
 instance : Inhabited Op1 := ⟨.not⟩

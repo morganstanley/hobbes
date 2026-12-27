@@ -268,7 +268,30 @@ struct Scope {
   // may take any: each is the variable that many binders beyond the
   // expression's own
   Globals* globals = nullptr;
+  // a generated function is written out once and put wherever it is used, so
+  // the names it takes from outside are left as marks until it is put there
+  bool marksGlobals = false;
 };
+
+// a mark for a name from outside, under that many binders of the function it is in
+const char markOpen  = '\x01';
+const char markSep   = '\x1f';
+const char markClose = '\x02';
+std::string globalMark(const std::string& name, const std::string& mty, size_t depth) {
+  return std::string(1, markOpen) + name + markSep + mty + markSep + std::to_string(depth) + markClose;
+}
+
+// the variable a name from outside is, under that many binders
+std::string globalVariable(const std::string& name, const std::string& mty, size_t depth, Scope& s) {
+  size_t k = 0;
+  while (k < s.globals->size() && ((*s.globals)[k].first != name || (*s.globals)[k].second != mty)) {
+    ++k;
+  }
+  if (k == s.globals->size()) {
+    s.globals->push_back(std::make_pair(name, mty));
+  }
+  return "(v " + std::to_string(depth + k) + ")";
+}
 
 std::string global(const std::string& name, const MonoTypePtr& ty, Scope& s) {
   // a C++ object passed as one of its base classes has its pointer adjusted by one of
@@ -278,19 +301,44 @@ std::string global(const std::string& name, const MonoTypePtr& ty, Scope& s) {
   if (name == ".adjustPtr" || name == ".adjustVtblPtr") {
     throw Outside("a C++ object passed as one of its base classes");
   }
-  if (s.globals == nullptr) {
+  if (s.globals == nullptr && !s.marksGlobals) {
     throw Outside("the global " + name);
   }
   TyEnv       closed;
   std::string mty = modelType(ty, closed);
-  size_t      k   = 0;
-  while (k < s.globals->size() && ((*s.globals)[k].first != name || (*s.globals)[k].second != mty)) {
-    ++k;
+  if (s.marksGlobals) {
+    return globalMark(name, mty, s.env.size());
   }
-  if (k == s.globals->size()) {
-    s.globals->push_back(std::make_pair(name, mty));
+  return globalVariable(name, mty, s.env.size(), s);
+}
+
+// a generated function's term where it is used: each name it takes from
+// outside is a variable beyond the binders around the use and its own
+std::string placeGlobals(const std::string& t, Scope& s) {
+  std::string out;
+  size_t      i = 0;
+  while (true) {
+    size_t m = t.find(markOpen, i);
+    if (m == std::string::npos) {
+      out.append(t, i, std::string::npos);
+      return out;
+    }
+    out.append(t, i, m - i);
+    size_t a = t.find(markSep, m);
+    size_t b = t.find(markSep, a + 1);
+    size_t c = t.find(markClose, b + 1);
+    std::string name  = t.substr(m + 1, a - m - 1);
+    std::string mty   = t.substr(a + 1, b - a - 1);
+    size_t      depth = std::stoul(t.substr(b + 1, c - b - 1)) + s.env.size();
+    if (s.marksGlobals) {
+      out += globalMark(name, mty, depth);
+    } else if (s.globals == nullptr) {
+      throw Outside("the global " + name);
+    } else {
+      out += globalVariable(name, mty, depth, s);
+    }
+    i = c + 1;
   }
-  return "(v " + std::to_string(s.env.size() + k) + ")";
 }
 
 // removes a binder when it goes out of scope, however the scope is left
@@ -404,7 +452,8 @@ std::string function(const Fn* f, const MonoTypePtr& fty, Scope& s, std::string*
  * each type class instance member that is used (.rfn.tN). the compiler is
  * made to keep their typed trees (cc::KeepGeneratedDefinitions), and main
  * copies them here. a reference to one becomes its definition, written out
- * in place: a definition is closed, so it reads the same wherever it is put
+ * in place: a definition has no variable free, and a name it takes from outside
+ * is marked in it and becomes a variable where it is put (placeGlobals)
  */
 struct Generated {
   ExprPtr     tree;
@@ -444,6 +493,7 @@ bool generatedTerm(const std::string& name, std::string* out) {
     g.state = Generated::InProgress;
     try {
       Scope   s;
+      s.marksGlobals = true;
       ExprPtr e = stripAssumptions(g.tree);
       if (const Fn* f = is<Fn>(e)) {
         // it may call itself, so it is the model's recursive function, with
@@ -561,10 +611,21 @@ std::string apply(const App* a, Scope& s) {
         if (rt == nullptr || rt->members().empty()) {
           throw Outside("the global " + name);
         }
+        // a record with padding between its members has members that are not seen,
+        // which the model's records do not have: the tail leaves them out with the first
+        const Record* tt     = is<Record>(rt->tailType());
+        bool          hidden = true;
+        for (const auto& m : rt->members()) {
+          bool pad = m.field.substr(0, 2) == ".p";
+          if (pad && !hidden) {
+            throw Outside("the tail of a record with padding");
+          }
+          hidden = hidden && pad;
+        }
         if (name == ".recordHeadValue") {
           return "(proj " + term(args[0], s) + " " + quote(rt->headMember().field) + ")";
         }
-        if (is<Record>(rt->tailType()) == nullptr) {
+        if (tt == nullptr) {
           return "(let " + term(args[0], s) + " (unit))";
         }
         return "(rtail " + term(args[0], s) + ")";
@@ -771,8 +832,11 @@ std::string term(const ExprPtr& ae, Scope& s) {
 
   if (const Var* v = is<Var>(e)) {
     std::string ref;
-    if (local(s.env, v->value(), &ref) || generatedTerm(v->value(), &ref)) {
+    if (local(s.env, v->value(), &ref)) {
       return ref;
+    }
+    if (generatedTerm(v->value(), &ref)) {
+      return placeGlobals(ref, s);
     }
     if (v->value().compare(0, 5, ".rfn.") == 0) {
       throw Outside("a function a type class instance stands for");
