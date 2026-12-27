@@ -20,6 +20,8 @@ what is proved is in the next section.
 | `unzip` (`farray.hob`) | `unzip_fills`, `unzip_never_fails` | Nothing. |
 | `selectRange` (`farrfilt.hob`) | `selectRange_fills`, `selectRange_never_fails` | Nothing. The bounds can be any two numbers. |
 | `toArray` (`list.hob`) | `toArray_fills`, `toArray_never_fails` | A list that is not a chain of written cells ending at the empty list: one with a cell that was allocated and not written, or one made to lead back to itself, which has no end. |
+| `concat` (`farray.hob`) | `concat_fills`, `concat_never_fails` | An array of arrays whose lengths do not sum to a `long`, and one with a cell that was allocated and not written. |
+| `alflatten` (`list.hob`) | `alflatten_fills`, `alflatten_never_fails` | A list of arrays whose lengths do not sum to a `long`, one that is not a chain of written cells ending at the empty list, and one with an array that has a cell that was allocated and not written. |
 | `reverse` (`amapping.hob`) | `reverse_fills`, `reverse_never_fails` | An `Array` that is not `[a]`: the loop reads through the class's `element`, and the proof is of the one for `[a]`. |
 | `range` (`farray.hob`) | `range_fills`, `range_never_fails` | A type of number that is not `long`: the proof is of the term for `long`. The loop stops at the array's length and not at `hi`, so it does not depend on what `lo + 1` or `hi - lo` come to. |
 | `select` (`farrfilt.hob`) | `select_fills_or_stops`, `select_stops_only_with_an_error` | Nothing. It stops with an error at an index that `xs` does not have, and the theorems say that this is the only way it stops. |
@@ -66,7 +68,7 @@ so of any code that is given no name for it.
 | `rangeInto` (`farray.hob`) | `range` | Filled | Proved (above). |
 | `arepeat` (`farray.hob`) | `repeat` | Filled | Proved (above). |
 | `amapRange` (`farray.hob`) | `mapRange` | Filled | The bounds are clamped to the source. |
-| `concatInto`, `copyRange` (`farray.hob`) | `concat`; `alflatten` (`list.hob`) | Filled | The inner lengths are read twice, to size and to copy. The exporter skips `concat` ("the global length"), so there is no term to prove it of yet. |
+| `concatInto`, `copyRange` (`farray.hob`) | `concat`; `alflatten` (`list.hob`) | Filled | Both proved (above). The inner lengths are read twice, to size and to copy. |
 | `eachRangeC` closures, `unzipStep` (`farray.hob`) | `zip`, `zipWith`, `unzip` | Filled | `unzip` and `zipWith` are proved (above). `zip` writes the two members of each cell one at a time, and the model has no record in a new array's cell to write a member of until a whole one is written there: it is outside what the model can say, and stays zeroed. |
 | `selectElementsInto` (`amapping.hob`) | slices, `reverse` | Filled | Both are proved (above). |
 | `bvInit` (`farrfilt.hob`) | `newBitvec` | Filled | |

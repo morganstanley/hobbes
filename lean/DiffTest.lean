@@ -258,6 +258,7 @@ partial def toTerm (s : Sexp) : Except String ATerm := do
   | .list [.atom "aidxU", a, i] => return .aidx .unchecked (← toTerm a) (← toTerm i)
   | .list [.atom "alen", a] => return .alen (← toTerm a)
   | .list [.atom "anew", t, n] => return .anew (← toTy t) (← toTerm n)
+  | .list [.atom "anewz", t, n] => return .anew (← toTy t) (← toTerm n)
   | .list [.atom "aset", a, i, v] =>
     return .aset .checked (← toTerm a) (← toTerm i) (← toTerm v)
   | .list [.atom "asetU", a, i, v] =>
@@ -327,6 +328,36 @@ inductive Outcome where
 /-- More steps than any test expression needs. -/
 def fuel : Nat := 1000000
 
+/--
+More objects than the model is run to: the store is a list, so each step of a
+run that has allocated this many costs as many again, and a loop over ten
+thousand elements would take minutes. An expression that allocates more is
+set aside, and says so.
+-/
+def storeCap : Nat := 10000
+
+/-- `run`, a thousand steps at a time, that gives up once the store is past `storeCap`. -/
+def runCapped : Nat → Store → Term → Store × Term
+  | 0, μ, e => (μ, e)
+  | k + 1, μ, e =>
+    let (μ', e') := run 1000 μ e
+    if μ'.length > storeCap || (step? μ' e').isNone then (μ', e') else runCapped k μ' e'
+
+/-- Whether an exported term allocates an array that `newArrayZ` fills with zeros. -/
+partial def zeroes : Sexp → Bool
+  | .list (.atom "anewz" :: _) => true
+  | .list xs => xs.any zeroes
+  | _ => false
+
+/-- The store with a value in every cell that nothing was written to. -/
+def written (μ : Store) : Store :=
+  let fill : Cells → Cells := List.map (fun c => some (c.getD (.lit .unit)))
+  μ.map fun
+    | .array cs => .array (fill cs)
+    | .farray cs => .farray (fill cs)
+    | .record ls cs => .record ls (fill cs)
+    | o => o
+
 def check (term type value : Sexp) : Outcome :=
   match toTerm term, toTy type with
   | .error why, _ => .outside why
@@ -339,12 +370,18 @@ def check (term type value : Sexp) : Outcome :=
       else
         match toConst value with
         | .ok (some expected) =>
-          match run fuel [] a.erase with
+          match runCapped (fuel / 1000) [] a.erase with
           | (_, .lit got) =>
             if sameConst got expected then .agree
             else .differ s!"the compiled code returned {showConst expected}, the model {showConst got}"
           | (store, stopped) =>
-            if (step? store stopped).isSome then .differ "the model did not finish evaluating it"
+            if store.length > storeCap then
+              .outside s!"it allocates more than {storeCap} objects, more than the model is run to"
+            else if (step? store stopped).isSome then .differ "the model did not finish evaluating it"
+            -- (stopped at a cell nothing wrote, where there would be a step if every cell
+            -- were written: the compiled code read a zero there, and the model has none)
+            else if zeroes term && (step? (written store) stopped).isSome then
+              .outside "it reads a zero of a zeroed array, and the model's new arrays have none"
             else .differ "the model's evaluation stops before reaching a constant"
         | _ => .agreeType
 
@@ -486,6 +523,16 @@ def pinned : List (String × (Term → Bool)) :=
     fun t =>
       match t with
       | .alen (.app f _) => sameTerm f toArrayFn
+      | _ => false),
+   ("size(concat([[1L, 2L], [3L], [4L, 5L, 6L]]))",
+    fun t =>
+      match t with
+      | .alen (.app f _) => sameTerm f concatFn
+      | _ => false),
+   ("size(alflatten(cons([1L, 2L], cons([3L], cons([4L, 5L, 6L], nil(()))))))",
+    fun t =>
+      match t with
+      | .alen (.app f _) => sameTerm f alflattenFn
       | _ => false)]
 
 /--

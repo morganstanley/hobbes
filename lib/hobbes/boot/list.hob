@@ -58,7 +58,7 @@ alflatten :: (^x.(()+([a]*x))) -> [a]
 alflatten xss =
   let
     n  = lfoldl(\s xs.s+length(xs), 0L, xss);
-    xs = newArrayZ(n);
+    xs = newArray(n);
     _  = lfoldlC(\i nxs.let _ = copy(xs, i, nxs) in (i+length(nxs)), 0L, xss)
   in
     xs

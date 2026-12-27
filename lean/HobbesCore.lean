@@ -20,6 +20,8 @@ import HobbesCore.FillFilter
 import HobbesCore.FillSlice
 import HobbesCore.FillStream
 import HobbesCore.FillList
+import HobbesCore.FillConcat
+import HobbesCore.FillFlatten
 import HobbesCore.FillStops
 import HobbesCore.Check
 import HobbesCore.Eval
