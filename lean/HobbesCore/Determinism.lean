@@ -237,6 +237,7 @@ theorem Step.det {μ μ1 : Store} {e e1 : Term} (h1 : Step μ e μ1 e1) :
     | asetI _ _ => value_steps
     | asetV _ _ _ => value_steps
   | newFarray => intro _ _ h2; cases h2; exact ⟨rfl, rfl⟩
+  | newRecord => intro _ _ h2; cases h2; exact ⟨rfl, rfl⟩
   | fread hl hn hc => intro _ _ h2; cases h2 with
     | fread hl' _ hc' =>
       rw [hl] at hl'; cases hl'

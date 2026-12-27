@@ -279,6 +279,16 @@ A new fixed-length array can be of any element type; nothing is in it yet.
    -----------------------
    Γ ⊢ newPrim() : [:A|n:]
 
+``rnew``
+
+A new record can be of any record type with those members; none is written yet.
+
+.. code-block:: text
+
+   R is a list of members     ls are the labels of R
+   -------------------------------------------------
+   Γ ⊢ newPrim() : {R}
+
 ``flen``
 
 .. code-block:: text
@@ -781,6 +791,15 @@ A new fixed-length array of ``n`` elements has ``n`` cells, none of them written
 
    ---------------------------------------------------
    μ | newPrim()  ⟶  μ, fixed [n unwritten] | #next(μ)
+
+``newRecord``
+
+A new record has a cell for each member, none of them written.
+
+.. code-block:: text
+
+   ----------------------------------------------------------------
+   μ | newPrim()  ⟶  μ, record ls [length(ls) unwritten] | #next(μ)
 
 ``fread``
 

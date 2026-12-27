@@ -154,6 +154,7 @@ theorem stepIn_complete {μ μ' : Store} {e e' : Term} (h : Step μ e μ' e') :
     obtain ⟨n, hn⟩ := copyAll?_complete hc
     exact ⟨n, fun m hm => by simp [stepWith, isValue_complete hv, Term.isValue, hl, h0, hd, hn m hm]⟩
   | newFarray => exact ⟨0, fun m _ => by simp [stepWith]⟩
+  | newRecord => exact ⟨0, fun m _ => by simp [stepWith]⟩
   | fread hl h0 hc =>
     simp only [Int64.toNat_toInt] at hc
     exact ⟨0, fun m _ => by simp [stepWith, Term.isValue, hl, h0, hc]⟩

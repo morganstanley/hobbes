@@ -32,6 +32,7 @@ def Term.boundsChecked : Term → Bool
   | .anew n => n.boundsChecked
   | .aset k a i v => k = .checked && a.boundsChecked && i.boundsChecked && v.boundsChecked
   | .fnew _ => true
+  | .rnew _ => true
   | .flen a => a.boundsChecked
   | .fidx k a i => k = .checked && a.boundsChecked && i.boundsChecked
   | .fset k a i v => k = .checked && a.boundsChecked && i.boundsChecked && v.boundsChecked
@@ -301,6 +302,7 @@ theorem Step.boundsChecked {μ μ' : Store} {e e' : Term} (hs : Step μ e μ' e'
     obtain ⟨h1, h2⟩ := hcp.checked hμ (by simp [cellsChecked, hc])
     exact ⟨rfl, h1.setCell h2⟩
   | newFarray => intro _ hμ; exact ⟨rfl, hμ.alloc (cellsChecked_replicate _)⟩
+  | newRecord => intro _ hμ; exact ⟨rfl, hμ.alloc (cellsChecked_replicate _)⟩
   | fread hcs _ hk => intro _ hμ; exact ⟨cellsChecked_nth _ _ _ (hμ _ _ hcs) hk, hμ⟩
   | flength _ => intro _ hμ; exact ⟨rfl, hμ⟩
   | fwrite _ _ _ _ hcp =>

@@ -95,6 +95,9 @@ inductive HasType : Ctx → Ctx → Term → Ty → Prop
       HasType S Γ (.aset k a i v) (.prim .unit)
   /-- A new fixed-length array can be of any element type; nothing is in it yet. -/
   | fnew {S Γ : Ctx} {n : Nat} {A : Ty} : HasType S Γ (.fnew n) (.farr A n)
+  /-- A new record can be of any record type with those members; none is written yet. -/
+  | rnew {S Γ : Ctx} {ls : List String} {R : Ty} :
+      R.isRow = true → ls = R.labels → HasType S Γ (.rnew ls) (.record R)
   | flen {S Γ : Ctx} {a : Term} {A : Ty} {n : Nat} :
       HasType S Γ a (.farr A n) → HasType S Γ (.flen a) (.prim .long)
   | fidx {S Γ : Ctx} {k : Bounds} {a i : Term} {A : Ty} {n : Nat} :

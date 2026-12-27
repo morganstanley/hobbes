@@ -45,6 +45,7 @@ def Term.allocFree : Term → Bool
   | .anew _ => false
   | .aset _ a i v => a.allocFree && i.allocFree && v.allocFree
   | .fnew _ => false
+  | .rnew _ => false
   | .flen a => a.allocFree
   | .fidx _ a i => a.allocFree && i.allocFree
   | .fset _ a i v => a.allocFree && i.allocFree && v.allocFree
@@ -289,6 +290,7 @@ theorem Step.allocFree {μ μ' : Store} {e e' : Term} (hs : Step μ e μ' e') :
     obtain ⟨h1, h2⟩ := hcp.full hμ (by simp [cellsFull, hc])
     exact ⟨rfl, h1.setCell h2⟩
   | newFarray => intro hc _; simp [Term.allocFree] at hc
+  | newRecord => intro hc _; simp [Term.allocFree] at hc
   | fread hcs _ hk => intro _ hμ; exact ⟨cellsFull_nth _ _ _ (hμ _ _ hcs) hk, hμ⟩
   | flength _ => intro _ hμ; exact ⟨rfl, hμ⟩
   | fwrite _ _ _ _ hcp =>

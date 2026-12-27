@@ -16,6 +16,7 @@ import HobbesCore.Frame
 import HobbesCore.FillCalls
 import HobbesCore.Foreign
 import HobbesCore.FillForeign
+import HobbesCore.FillRecord
 import HobbesCore.FillZip
 import HobbesCore.FillFilter
 import HobbesCore.FillSlice

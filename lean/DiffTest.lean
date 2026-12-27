@@ -220,11 +220,38 @@ where
     | .rowCons l t r => return .recCons l (← zeroTerm t) (← zeroRow r)
     | _ => pure .recNil
 
+/-- The members of a row, in order. -/
+def rowMembers : Ty → List (String × Ty)
+  | .rowCons l t r => (l, t) :: rowMembers r
+  | _ => []
+
+/--
+What `newPrimZ` gives at a record with a member that has no zero in the model
+(an array, whose zero is not an array at all): a new record with a zero
+written to each member that has one, and the others not written.
+-/
+def zeroWhereKnown (R : Ty) : ATerm :=
+  let writes := (rowMembers R).foldr
+    (fun (l, t) (rest : Nat → ATerm) (d : Nat) =>
+      match zeroTerm t with
+      | .ok z => .let_ (.rset (.var d) l z) (rest (d + 1))
+      | .error _ => rest d)
+    (fun d => .var d)
+  .let_ (.rnew R) (writes 0)
+
 partial def toTerm (s : Sexp) : Except String ATerm := do
   if let some c ← toConst s then
     return .lit c
   if let .list [.atom "rzero", t] := s then
     return ← zeroTerm (← toTy t)
+  if let .list [.atom "rzerou", t] := s then
+    match ← toTy t with
+    | .record R => return zeroWhereKnown R
+    | _ => throw "a zeroed record at a type that is not a record"
+  if let .list [.atom "rnew", t] := s then
+    match ← toTy t with
+    | .record R => return .rnew R
+    | _ => throw "a new record at a type that is not a record"
   match s with
   | .list [.atom "v", .atom n] => return .var (← toNat n)
   | .list [.atom "op1", .str name, a] =>
@@ -346,6 +373,7 @@ def runCapped : Nat → Store → Term → Store × Term
 /-- Whether an exported term allocates an array that `newArrayZ` fills with zeros. -/
 partial def zeroes : Sexp → Bool
   | .list (.atom "anewz" :: _) => true
+  | .list (.atom "rzerou" :: _) => true
   | .list xs => xs.any zeroes
   | _ => false
 
@@ -434,6 +462,7 @@ partial def sameTerm : Term → Term → Bool
   | .inj l e, .inj l' e' => l == l' && sameTerm e e'
   | .unroll e, .unroll e' => sameTerm e e'
   | .fnew n, .fnew n' => n == n'
+  | .rnew ls, .rnew ls' => ls == ls'
   | .flen a, .flen a' => sameTerm a a'
   | .fidx k a i, .fidx k' a' i' => k == k' && sameTerm a a' && sameTerm i i'
   | .fset k a i v, .fset k' a' i' v' => k == k' && sameTerm a a' && sameTerm i i' && sameTerm v v'
@@ -703,6 +732,7 @@ partial def mutants : ATerm → List (String × ATerm)
   | .anew A n => sub n (.anew A ·)
   | .aset k a i v => sub a (.aset k · i v) ++ sub i (.aset k a · v) ++ sub v (.aset k a i ·)
   | .fnew _ _ => []
+  | .rnew _ => []
   | .flen a => sub a (.flen ·)
   | .fidx k a i => sub a (.fidx k · i) ++ sub i (.fidx k a ·)
   | .fset k a i v => sub a (.fset k · i v) ++ sub i (.fset k a · v) ++ sub v (.fset k a i ·)
@@ -906,6 +936,7 @@ partial def showTerm : ATerm → String
   | .aset k a i v =>
     s!"({if k = .checked then "aset" else "asetU"} {showTerm a} {showTerm i} {showTerm v})"
   | .fnew A n => s!"(fnew {showTy A} {n})"
+  | .rnew R => s!"(rnew {showTy (.record R)})"
   | .flen a => s!"(flen {showTerm a})"
   | .fidx k a i => s!"({if k = .checked then "fidx" else "fidxU"} {showTerm a} {showTerm i})"
   | .fset k a i v =>
@@ -1111,7 +1142,16 @@ partial def genValue (d : Nat) (Γ : List Ty) (T : Ty) : Gen ATerm := do
       return .alen (← genTerm (d - 1) Γ (.arr (← genTy 0)))
     return .lit (← genConst p)
   | .record R =>
-    let es ← (rowFields R).mapM fun (l, t) => return (l, ← genTerm (d - 1) Γ t)
+    let fs := rowFields R
+    if !fs.isEmpty && (← below 4) == 0 then
+      -- a new one, with each member written: the writes are bound to names nothing uses
+      let es ← fs.zipIdx.mapM fun ((l, t), i) =>
+        return (l, ← genTerm (d - 1) (List.replicate i (Ty.prim .unit) ++ .record R :: Γ) t)
+      let writes := es.zipIdx.foldr
+        (fun ((l, e), i) (rest : ATerm) => .let_ (.rset (.var i) l e) rest)
+        (.var fs.length)
+      return .let_ (.rnew R) writes
+    let es ← fs.mapM fun (l, t) => return (l, ← genTerm (d - 1) Γ t)
     return es.foldr (fun (l, e) r => .recCons l e r) .recNil
   | .arr A =>
     let es ← (List.range (← below 4)).mapM fun _ => genTerm (d - 1) Γ A

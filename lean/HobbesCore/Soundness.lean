@@ -127,6 +127,10 @@ theorem HasType.tsubst {S Γ : Ctx} {e : Term} {T : Ty} (h : HasType S Γ e T) :
   | flen _ ih => intro σ; exact .flen (ih σ)
   | anew _ ih => intro σ; exact .anew (ih σ)
   | fnew => intro σ; exact .fnew
+  | rnew hr hl =>
+    intro σ
+    obtain ⟨h1, h2⟩ := Ty.isRow_subst σ _ hr
+    exact .rnew h1 (hl.trans h2.symm)
   | aset _ _ _ iha ihi ihv => intro σ; exact .aset (iha σ) (ihi σ) (ihv σ)
   | fset _ _ _ iha ihi ihv => intro σ; exact .fset (iha σ) (ihi σ) (ihv σ)
   | locArr hl => intro σ; exact .locArr (lookup_substCtx σ _ _ _ hl)
@@ -197,6 +201,7 @@ theorem HasType.weakenStore {S Γ : Ctx} {e : Term} {T : Ty} (h : HasType S Γ e
   | flen _ ih => intro X; exact .flen (ih X)
   | anew _ ih => intro X; exact .anew (ih X)
   | fnew => intro X; exact .fnew
+  | rnew hr hl => intro X; exact .rnew hr hl
   | aset _ _ _ iha ihi ihv => intro X; exact .aset (iha X) (ihi X) (ihv X)
   | fset _ _ _ iha ihi ihv => intro X; exact .fset (iha X) (ihi X) (ihv X)
   | locArr hl => intro X; exact .locArr (lookup_append_left X hl)
@@ -264,6 +269,7 @@ theorem HasType.rename {S Γ : Ctx} {e : Term} {T : Ty} (h : HasType S Γ e T) :
   | flen _ ih => intro Δ ξ hξ; exact .flen (ih ξ hξ)
   | anew _ ih => intro Δ ξ hξ; exact .anew (ih ξ hξ)
   | fnew => intro Δ ξ hξ; exact .fnew
+  | rnew hr hl => intro Δ ξ hξ; exact .rnew hr hl
   | aset _ _ _ iha ihi ihv => intro Δ ξ hξ; exact .aset (iha ξ hξ) (ihi ξ hξ) (ihv ξ hξ)
   | fset _ _ _ iha ihi ihv => intro Δ ξ hξ; exact .fset (iha ξ hξ) (ihi ξ hξ) (ihv ξ hξ)
   | locArr hl => intro Δ ξ hξ; exact .locArr hl
@@ -332,6 +338,7 @@ theorem HasType.subst {S Γ : Ctx} {e : Term} {T : Ty} (h : HasType S Γ e T) :
   | flen _ ih => intro Δ σ hσ; exact .flen (ih σ hσ)
   | anew _ ih => intro Δ σ hσ; exact .anew (ih σ hσ)
   | fnew => intro Δ σ hσ; exact .fnew
+  | rnew hr hl => intro Δ σ hσ; exact .rnew hr hl
   | aset _ _ _ iha ihi ihv => intro Δ σ hσ; exact .aset (iha σ hσ) (ihi σ hσ) (ihv σ hσ)
   | fset _ _ _ iha ihi ihv => intro Δ σ hσ; exact .fset (iha σ hσ) (ihi σ hσ) (ihv σ hσ)
   | locArr hl => intro Δ σ hσ; exact .locArr hl
@@ -724,6 +731,15 @@ theorem CellsOk.set {S : Ctx} {cs : Cells} {Ts : List Ty} (h : CellsOk S cs Ts) 
     cases k with
     | zero => exact (hc _ rfl).cons h
     | succ k => exact .written hv ht (ih hc)
+
+/-- A cell for each member of a row, none of them written. -/
+theorem CellsOk.blank_row (S : Ctx) : ∀ (R : Ty),
+    CellsOk S (List.replicate R.labels.length none) R.tys
+  | .rowCons _ _ r => .unwritten (CellsOk.blank_row S r)
+  | .rowNil => .nil
+  | .prim _ => .nil | .fn _ _ => .nil | .var _ => .nil | .record _ => .nil
+  | .variant _ => .nil | .arr _ => .nil | .farr _ _ => .nil | .mu _ => .nil | .ex _ => .nil
+  | .ptr _ => .nil
 
 theorem CellsOk.replicate_none (S : Ctx) (A : Ty) :
     ∀ (n : Nat), CellsOk S (List.replicate n none) (List.replicate n A)
@@ -1423,6 +1439,7 @@ theorem progress_aux {S Γ : Ctx} {e : Term} {T : Ty} (ht : HasType S Γ e T) :
     · exact .inr (.inl ⟨_, _, .fidxL hs⟩)
     · exact .inr (.inr ⟨_, .fidxL hb⟩)
   | fnew => intro μ _ _; exact .inr (.inl ⟨_, _, .newFarray⟩)
+  | rnew _ _ => intro μ _ _; exact .inr (.inl ⟨_, _, .newRecord⟩)
   | flen ha ih =>
     intro μ hΓ hok
     rcases ih μ hΓ hok with hv | ⟨_, _, hs⟩ | ⟨_, hb⟩
@@ -1750,6 +1767,15 @@ theorem preservation {μ μ' : Store} {e e' : Term} (hs : Step μ e μ' e') :
       · exact CellsOk.replicate_none S A n
       · rw [hok.1]
         exact .locFarr (lookup_append_length S _)
+  | newRecord =>
+    intro S T hok ht
+    cases ht with
+    | rnew hr hl =>
+      rename_i R
+      subst hl
+      refine ⟨[.record R], hok.alloc (.record rfl (CellsOk.blank_row S R)), ?_⟩
+      rw [hok.1]
+      exact .locRec (lookup_append_length S _)
   | fread hcs _ hk =>
     intro S T hok ht
     cases ht with
