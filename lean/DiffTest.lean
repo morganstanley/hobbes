@@ -2359,6 +2359,9 @@ partial def parseMatchPat : List String → Option (Match.Pat × List String)
   | "(" :: "R" :: rest => do
     let (ps, rest) ← parseMatchPats rest
     some (.recd (ps.foldr .cons .nil), rest)
+  | "(" :: "A" :: rest => do
+    let (ps, rest) ← parseMatchPats rest
+    some (.arr (ps.foldr .cons .nil), rest)
   | l :: rest => if l.startsWith "L" then (l.drop 1).toNat?.map fun n => (.lit n, rest) else none
   | [] => none
 /-- Patterns up to a `)` or the end of the line. -/
@@ -2382,6 +2385,9 @@ partial def parseMatchVal : List String → Option (Match.Val × List String)
   | "(" :: "R" :: rest => do
     let (vs, rest) ← parseMatchVals rest
     some (.recd (vs.foldr .cons .nil), rest)
+  | "(" :: "A" :: rest => do
+    let (vs, rest) ← parseMatchVals rest
+    some (.arr (vs.foldr .cons .nil), rest)
   | l :: rest => if l.startsWith "L" then (l.drop 1).toNat?.map fun n => (.lit n, rest) else none
   | [] => none
 partial def parseMatchVals : List String → Option (List Match.Val × List String)

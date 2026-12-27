@@ -4,7 +4,7 @@
  * the match.
  *
  * With HOBBES_LEAN_MATCH naming a file, it writes matches at random over
- * one to three values (numbers, variants and tuples, nested), compiles each
+ * one to three values (numbers, text, variants, tuples and arrays, nested), compiles each
  * and runs it on some values, and writes
  *
  *   row ID GUARD RESULT PATTERN...
@@ -13,7 +13,9 @@
  * a line for each row of the match ID (GUARD is the number of its guard, or
  * '-') and a line for each run (GUARDS has bit i set if guard i held;
  * RESULT is the row the compiled match took). A pattern is '_', 'L' and a
- * number, '( C CTOR PATTERN )' or '( R PATTERN... )'; a value likewise.
+ * number, '( C CTOR PATTERN )', '( R PATTERN... )' for a tuple or
+ * '( A PATTERN... )' for an array, and for text, which is an array of its
+ * characters' numbers; a value likewise.
  *
  * 'difftest --match' has the model say which row each run should take.
  *
@@ -33,12 +35,12 @@ using namespace hobbes;
 namespace {
 
 struct Ty {
-  int             kind = 0; // 0: int, 1: variant, 2: tuple
+  int             kind = 0; // 0: int, 1: variant, 2: tuple, 3: array, 4: text
   std::vector<Ty> parts;
 };
 
 struct P {
-  int            kind = 0; // 0: any, 1: literal, 2: constructor, 3: tuple
+  int            kind = 0; // 0: any, 1: literal, 2: constructor, 3: tuple, 4: array, 5: text
   unsigned int   n = 0;
   std::vector<P> kids;
 };
@@ -51,9 +53,18 @@ struct Maker {
     return (this->rnd >> 16) & 0x7fff;
   }
 
+  // a letter of a text: a, b or c, now and then the zero character
+  char letter() { return next() % 8 == 0 ? '\0' : static_cast<char>('a' + next() % 3); }
+
+  static std::string quoted(const std::string& txt) {
+    std::string r = "\"";
+    for (char ch : txt) { if (ch == '\0') { r += "\\0"; } else { r += ch; } }
+    return r + "\"";
+  }
+
   Ty type(unsigned int depth) {
     Ty t;
-    const unsigned int k = depth == 0 ? 0 : next() % 5;
+    const unsigned int k = depth == 0 ? (next() % 5 == 0 ? 6 : 0) : next() % 7;
     if (k == 3) {
       t.kind = 1;
       const unsigned int n = 2 + next() % 2;
@@ -62,12 +73,19 @@ struct Maker {
       t.kind = 2;
       const unsigned int n = 2 + next() % 2;
       for (unsigned int i = 0; i < n; ++i) { t.parts.push_back(type(depth - 1)); }
+    } else if (k == 5) {
+      t.kind = 3;
+      t.parts.push_back(type(depth - 1));
+    } else if (k == 6) {
+      t.kind = 4;
     }
     return t;
   }
 
   static std::string text(const Ty& t) {
     if (t.kind == 0) { return "int"; }
+    if (t.kind == 3) { return "[" + text(t.parts[0]) + "]"; }
+    if (t.kind == 4) { return "[char]"; }
     std::string s = t.kind == 1 ? "|" : "(";
     for (size_t i = 0; i < t.parts.size(); ++i) {
       if (i > 0) { s += t.kind == 1 ? ", " : " * "; }
@@ -87,9 +105,18 @@ struct Maker {
       p.kind = 2;
       p.n    = next() % t.parts.size();
       p.kids.push_back(pattern(t.parts[p.n]));
-    } else {
+    } else if (t.kind == 2) {
       p.kind = 3;
       for (const auto& pt : t.parts) { p.kids.push_back(pattern(pt)); }
+    } else if (t.kind == 3) {
+      p.kind = 4;
+      const unsigned int n = next() % 4;
+      for (unsigned int i = 0; i < n; ++i) { p.kids.push_back(pattern(t.parts[0])); }
+    } else {
+      // text: some letters, now and then more than fit in a word
+      p.kind = 5;
+      const unsigned int n = next() % 8 == 0 ? 7 + next() % 5 : next() % 4;
+      for (unsigned int i = 0; i < n; ++i) { P ch; ch.kind = 1; ch.n = static_cast<unsigned char>(letter()); p.kids.push_back(ch); }
     }
     return p;
   }
@@ -103,14 +130,21 @@ struct Maker {
       write(p.kids[0], hob, lean);
       *hob += "|"; *lean += " )";
       break;
+    case 5: {
+      std::string txt;
+      *lean += "( A";
+      for (const auto& ch : p.kids) { txt += static_cast<char>(ch.n); *lean += " L" + str::from(ch.n); }
+      *hob += quoted(txt); *lean += " )";
+      break;
+    }
     default:
-      *hob += "("; *lean += "( R";
+      *hob += p.kind == 3 ? "(" : "["; *lean += p.kind == 3 ? "( R" : "( A";
       for (size_t i = 0; i < p.kids.size(); ++i) {
         if (i > 0) { *hob += ", "; }
         *lean += " ";
         write(p.kids[i], hob, lean);
       }
-      *hob += ")"; *lean += " )";
+      *hob += p.kind == 3 ? ")" : "]"; *lean += " )";
       break;
     }
   }
@@ -126,7 +160,7 @@ struct Maker {
       *hob += "(|c" + str::from(c) + "="; *lean += "( C " + str::from(c) + " ";
       value(t.parts[c], (like != nullptr && like->n == c) ? &like->kids[0] : nullptr, hob, lean);
       *hob += "| :: " + text(t) + ")"; *lean += " )";
-    } else {
+    } else if (t.kind == 2) {
       *hob += "("; *lean += "( R";
       for (size_t i = 0; i < t.parts.size(); ++i) {
         if (i > 0) { *hob += ", "; }
@@ -134,6 +168,34 @@ struct Maker {
         value(t.parts[i], like != nullptr ? &like->kids[i] : nullptr, hob, lean);
       }
       *hob += ")"; *lean += " )";
+    } else if (t.kind == 4) {
+      // the pattern's text, now and then with a letter changed, dropped or added
+      std::string txt;
+      if (like != nullptr) {
+        for (const auto& ch : like->kids) { txt += static_cast<char>(ch.n); }
+        const unsigned int how = next() % 8;
+        if (how == 0 && !txt.empty()) { txt[next() % txt.size()] = letter(); }
+        if (how == 1 && !txt.empty()) { txt.erase(txt.size() - 1); }
+        if (how == 2) { txt += letter(); }
+        if (how == 3) { txt += '\0'; }
+      } else {
+        const unsigned int n = next() % 4;
+        for (unsigned int i = 0; i < n; ++i) { txt += letter(); }
+      }
+      *hob += quoted(txt); *lean += "( A";
+      for (char ch : txt) { *lean += " L" + str::from(static_cast<unsigned int>(static_cast<unsigned char>(ch))); }
+      *lean += " )";
+    } else {
+      // an array as long as the pattern's, now and then one longer or shorter
+      size_t n = like != nullptr ? like->kids.size() : next() % 4;
+      if (like != nullptr && next() % 6 == 0) { n = next() % 2 == 0 ? n + 1 : (n > 0 ? n - 1 : 0); }
+      *hob += "(["; *lean += "( A";
+      for (size_t i = 0; i < n; ++i) {
+        if (i > 0) { *hob += ", "; }
+        *lean += " ";
+        value(t.parts[0], (like != nullptr && i < like->kids.size()) ? &like->kids[i] : nullptr, hob, lean);
+      }
+      *hob += "] :: " + text(t) + ")"; *lean += " )";
     }
   }
 };

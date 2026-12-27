@@ -30,6 +30,7 @@ import HobbesCore.FillStops
 import HobbesCore.Check
 import HobbesCore.Eval
 import HobbesCore.Checked
+import HobbesCore.EvalComplete
 import HobbesCore.Examples
 import HobbesCore.StringLiteral
 import HobbesCore.Classes
@@ -39,5 +40,6 @@ import HobbesCore.FRegion
 import HobbesCore.Layout
 import HobbesCore.NetFrame
 import HobbesCore.Match
+import HobbesCore.TextMatch
 import HobbesCore.PreludeEq
 import HobbesCore.BlockCodec

@@ -231,25 +231,29 @@ theorem copy?_sound {μ : Store} {ds ss : Cells} {r : Store × Cells}
     (h : copy? μ ds ss = some r) : CopyAll μ ds ss r.1 r.2 :=
   copyAll?_sound _ _ _ _ _ h
 
-/-- The next step of a term with the store `μ`, if it has one, and the store it leaves. -/
-def step? (μ : Store) : Term → Option (Store × Term)
+/--
+The next step of a term with the store `μ`, if it has one, and the store it
+leaves, where `cp` is what stores values in cells.
+-/
+def stepWith (cp : Store → Cells → Cells → Option (Store × Cells)) (μ : Store) :
+    Term → Option (Store × Term)
   | .var _ | .lit _ | .lam _ | .fixfn _ | .loc _ => none
   | .recNil => some (μ ++ [.record [] []], .loc μ.length)
   | .arrNil => some (μ ++ [.array []], .loc μ.length)
   | .op1 o a =>
     match a with
     | .lit c => (o.eval c).map (fun c' => (μ, Term.lit c'))
-    | _ => inside (.op1 o) (step? μ a)
+    | _ => inside (.op1 o) (stepWith cp μ a)
   | .op2 o a b =>
     match a, b with
     | .lit c1, .lit c2 => (o.eval c1 c2).map (fun c' => (μ, Term.lit c'))
     | _, _ =>
-      if a.isValue then inside (.op2 o a) (step? μ b) else inside (fun a' => .op2 o a' b) (step? μ a)
+      if a.isValue then inside (.op2 o a) (stepWith cp μ b) else inside (fun a' => .op2 o a' b) (stepWith cp μ a)
   | .ite c t e =>
     match c with
     | .lit (.bool true) => some (μ, t)
     | .lit (.bool false) => some (μ, e)
-    | _ => inside (fun c' => .ite c' t e) (step? μ c)
+    | _ => inside (fun c' => .ite c' t e) (stepWith cp μ c)
   | .app f a =>
     if f.isValue then
       if a.isValue then
@@ -257,10 +261,10 @@ def step? (μ : Store) : Term → Option (Store × Term)
         | .lam b => some (μ, (b.subst0 a))
         | .fixfn b => some (μ, (b.subst (instTm2 a (.fixfn b))))
         | _ => none
-      else inside (.app f) (step? μ a)
-    else inside (fun f' => .app f' a) (step? μ f)
+      else inside (.app f) (stepWith cp μ a)
+    else inside (fun f' => .app f' a) (stepWith cp μ f)
   | .let_ e b =>
-    if e.isValue then some (μ, (b.subst0 e)) else inside (fun e' => .let_ e' b) (step? μ e)
+    if e.isValue then some (μ, (b.subst0 e)) else inside (fun e' => .let_ e' b) (stepWith cp μ e)
   | .recCons l e r =>
     if e.isValue then
       if r.isValue then
@@ -268,13 +272,13 @@ def step? (μ : Store) : Term → Option (Store × Term)
         | .loc p =>
           match nth? μ p with
           | some (.record ls cs) =>
-            match copy? μ (none :: blank cs) (some e :: cs) with
+            match cp μ (none :: blank cs) (some e :: cs) with
             | some (μ', cs') => some (μ' ++ [.record (l :: ls) cs'], .loc μ'.length)
             | none => none
           | _ => none
         | _ => none
-      else inside (.recCons l e) (step? μ r)
-    else inside (fun e' => .recCons l e' r) (step? μ e)
+      else inside (.recCons l e) (stepWith cp μ r)
+    else inside (fun e' => .recCons l e' r) (stepWith cp μ e)
   | .argCons l e r =>
     if e.isValue then
       if r.isValue then
@@ -284,8 +288,8 @@ def step? (μ : Store) : Term → Option (Store × Term)
           | some (.record ls cs) => some (μ ++ [.record (l :: ls) (some e :: cs)], .loc μ.length)
           | _ => none
         | _ => none
-      else inside (.argCons l e) (step? μ r)
-    else inside (fun e' => .argCons l e' r) (step? μ e)
+      else inside (.argCons l e) (stepWith cp μ r)
+    else inside (fun e' => .argCons l e' r) (stepWith cp μ e)
   | .proj e l =>
     if e.isValue then
       match e with
@@ -300,7 +304,7 @@ def step? (μ : Store) : Term → Option (Store × Term)
           | none => none
         | _ => none
       | _ => none
-    else inside (fun e' => .proj e' l) (step? μ e)
+    else inside (fun e' => .proj e' l) (stepWith cp μ e)
   | .rset e l v =>
     if e.isValue then
       if v.isValue then
@@ -312,21 +316,21 @@ def step? (μ : Store) : Term → Option (Store × Term)
             | some k =>
               match nth? cs k with
               | some d =>
-                match copy? μ [d] [some v] with
+                match cp μ [d] [some v] with
                 | some (μ', [c]) => some (setCell μ' p k c, .lit .unit)
                 | _ => none
               | none => none
             | none => none
           | _ => none
         | _ => none
-      else inside (.rset e l) (step? μ v)
-    else inside (fun e' => .rset e' l v) (step? μ e)
+      else inside (.rset e l) (stepWith cp μ v)
+    else inside (fun e' => .rset e' l v) (stepWith cp μ e)
   | .inj l e =>
     if e.isValue then
-      match copy? μ [none] [some e] with
+      match cp μ [none] [some e] with
       | some (μ', [some v']) => some (μ' ++ [.variant l v'], .loc μ'.length)
       | _ => none
-    else inside (.inj l) (step? μ e)
+    else inside (.inj l) (stepWith cp μ e)
   | .vcase e l b r =>
     if e.isValue then
       match e with
@@ -336,8 +340,8 @@ def step? (μ : Store) : Term → Option (Store × Term)
           if l' = l then some (μ, (b.subst0 v)) else some (μ, (r.subst0 (.loc p)))
         | _ => none
       | _ => none
-    else inside (fun e' => .vcase e' l b r) (step? μ e)
-  | .absurd e => inside .absurd (step? μ e)
+    else inside (fun e' => .vcase e' l b r) (stepWith cp μ e)
+  | .absurd e => inside .absurd (stepWith cp μ e)
   | .arrCons e a =>
     if e.isValue then
       if a.isValue then
@@ -345,13 +349,13 @@ def step? (μ : Store) : Term → Option (Store × Term)
         | .loc l =>
           match nth? μ l with
           | some (.array cs) =>
-            match copy? μ (none :: blank cs) (some e :: cs) with
+            match cp μ (none :: blank cs) (some e :: cs) with
             | some (μ', cs') => some (μ' ++ [.array cs'], .loc μ'.length)
             | none => none
           | _ => none
         | _ => none
-      else inside (.arrCons e) (step? μ a)
-    else inside (fun e' => .arrCons e' a) (step? μ e)
+      else inside (.arrCons e) (stepWith cp μ a)
+    else inside (fun e' => .arrCons e' a) (stepWith cp μ e)
   | .aidx k a i =>
     if a.isValue then
       match i with
@@ -367,8 +371,8 @@ def step? (μ : Store) : Term → Option (Store × Term)
             else none
           | _ => none
         | _ => none
-      | _ => inside (.aidx k a) (step? μ i)
-    else inside (fun a' => .aidx k a' i) (step? μ a)
+      | _ => inside (.aidx k a) (stepWith cp μ i)
+    else inside (fun a' => .aidx k a' i) (stepWith cp μ a)
   | .alen a =>
     if a.isValue then
       match a with
@@ -377,13 +381,13 @@ def step? (μ : Store) : Term → Option (Store × Term)
         | some (.array cs) => some (μ, .lit (.long (Int64.ofNat cs.length)))
         | _ => none
       | _ => none
-    else inside .alen (step? μ a)
+    else inside .alen (stepWith cp μ a)
   | .anew n =>
     match n with
     | .lit (.long k) =>
       if 0 ≤ k.toInt then some (μ ++ [.array (List.replicate k.toInt.toNat none)], .loc μ.length)
       else none
-    | _ => inside .anew (step? μ n)
+    | _ => inside .anew (stepWith cp μ n)
   | .aset k a i v =>
     if a.isValue then
       if i.isValue then
@@ -395,16 +399,16 @@ def step? (μ : Store) : Term → Option (Store × Term)
               if 0 ≤ n.toInt then
                 match nth? cs n.toInt.toNat with
                 | some d =>
-                  match copy? μ [d] [some v] with
+                  match cp μ [d] [some v] with
                   | some (μ', [c]) => some (setCell μ' l n.toInt.toNat c, .lit .unit)
                   | _ => none
                 | none => none
               else none
             | _ => none
           | _, _ => none
-        else inside (.aset k a i) (step? μ v)
-      else inside (fun i' => .aset k a i' v) (step? μ i)
-    else inside (fun a' => .aset k a' i v) (step? μ a)
+        else inside (.aset k a i) (stepWith cp μ v)
+      else inside (fun i' => .aset k a i' v) (stepWith cp μ i)
+    else inside (fun a' => .aset k a' i v) (stepWith cp μ a)
   | .fnew n => some (μ ++ [.farray (List.replicate n none)], .loc μ.length)
   | .fidx k a i =>
     if a.isValue then
@@ -421,8 +425,8 @@ def step? (μ : Store) : Term → Option (Store × Term)
             else none
           | _ => none
         | _ => none
-      | _ => inside (.fidx k a) (step? μ i)
-    else inside (fun a' => .fidx k a' i) (step? μ a)
+      | _ => inside (.fidx k a) (stepWith cp μ i)
+    else inside (fun a' => .fidx k a' i) (stepWith cp μ a)
   | .flen a =>
     if a.isValue then
       match a with
@@ -431,7 +435,7 @@ def step? (μ : Store) : Term → Option (Store × Term)
         | some (.farray cs) => some (μ, .lit (.long (Int64.ofNat cs.length)))
         | _ => none
       | _ => none
-    else inside .flen (step? μ a)
+    else inside .flen (stepWith cp μ a)
   | .fset k a i v =>
     if a.isValue then
       if i.isValue then
@@ -443,30 +447,33 @@ def step? (μ : Store) : Term → Option (Store × Term)
               if 0 ≤ n.toInt then
                 match nth? cs n.toInt.toNat with
                 | some d =>
-                  match copy? μ [d] [some v] with
+                  match cp μ [d] [some v] with
                   | some (μ', [c]) => some (setCell μ' l n.toInt.toNat c, .lit .unit)
                   | _ => none
                 | none => none
               else none
             | _ => none
           | _, _ => none
-        else inside (.fset k a i) (step? μ v)
-      else inside (fun i' => .fset k a i' v) (step? μ i)
-    else inside (fun a' => .fset k a' i v) (step? μ a)
-  | .roll e => inside .roll (step? μ e)
+        else inside (.fset k a i) (stepWith cp μ v)
+      else inside (fun i' => .fset k a i' v) (stepWith cp μ i)
+    else inside (fun a' => .fset k a' i v) (stepWith cp μ a)
+  | .roll e => inside .roll (stepWith cp μ e)
   | .unroll e =>
     if e.isValue then
       match e with
       | .roll v => some (μ, v)
       | _ => none
-    else inside .unroll (step? μ e)
-  | .pack e => inside .pack (step? μ e)
+    else inside .unroll (stepWith cp μ e)
+  | .pack e => inside .pack (stepWith cp μ e)
   | .unpack e b =>
     if e.isValue then
       match e with
       | .pack v => some (μ, (b.subst0 v))
       | _ => none
-    else inside (fun e' => .unpack e' b) (step? μ e)
+    else inside (fun e' => .unpack e' b) (stepWith cp μ e)
+
+/-- The next step of a term with the store `μ`, if it has one, and the store it leaves. -/
+def step? (μ : Store) (e : Term) : Option (Store × Term) := stepWith copy? μ e
 
 theorem map_some {α β : Type} {f : α → β} {x : Option α} {y : β}
     (h : x.map f = some y) : ∃ a, x = some a ∧ y = f a := by
@@ -474,20 +481,23 @@ theorem map_some {α β : Type} {f : α → β} {x : Option α} {y : β}
   | none => cases h
   | some a => exact ⟨a, rfl, (Option.some.inj h).symm⟩
 
-/-- **The evaluator is sound.** Every step it takes is a step of the calculus. -/
-theorem step?_sound (e : Term) :
-    ∀ (μ : Store) (r : Store × Term), step? μ e = some r → Step μ e r.1 r.2 := by
+/-- Every step the evaluator takes is a step of the calculus, where every
+store `cp` makes is one `CopyAll` allows. -/
+theorem stepWith_sound {cp : Store → Cells → Cells → Option (Store × Cells)}
+    (hcp : ∀ {μ : Store} {ds ss : Cells} {r : Store × Cells},
+      cp μ ds ss = some r → CopyAll μ ds ss r.1 r.2) (e : Term) :
+    ∀ (μ : Store) (r : Store × Term), stepWith cp μ e = some r → Step μ e r.1 r.2 := by
   induction e with
-  | var x => intro μ r h; simp [step?] at h
-  | lit c => intro μ r h; simp [step?] at h
-  | lam b => intro μ r h; simp [step?] at h
-  | fixfn b => intro μ r h; simp [step?] at h
-  | recNil => intro μ r h; simp only [step?] at h; cases h; exact .mkRecNil
-  | arrNil => intro μ r h; simp only [step?] at h; cases h; exact .mkNil
-  | loc l => intro μ r h; simp [step?] at h
+  | var x => intro μ r h; simp [stepWith] at h
+  | lit c => intro μ r h; simp [stepWith] at h
+  | lam b => intro μ r h; simp [stepWith] at h
+  | fixfn b => intro μ r h; simp [stepWith] at h
+  | recNil => intro μ r h; simp only [stepWith] at h; cases h; exact .mkRecNil
+  | arrNil => intro μ r h; simp only [stepWith] at h; cases h; exact .mkNil
+  | loc l => intro μ r h; simp [stepWith] at h
   | op1 o a ih =>
     intro μ r h
-    simp only [step?] at h
+    simp only [stepWith] at h
     split at h
     · obtain ⟨c', hc, rfl⟩ := map_some h
       exact .op1Eval hc
@@ -495,7 +505,7 @@ theorem step?_sound (e : Term) :
       exact .op1 (ih _ _ ha)
   | op2 o a b iha ihb =>
     intro μ r h
-    simp only [step?] at h
+    simp only [stepWith] at h
     split at h
     · obtain ⟨c', hc, rfl⟩ := map_some h
       exact .op2Eval hc
@@ -507,7 +517,7 @@ theorem step?_sound (e : Term) :
         exact .op2L (iha _ _ ha)
   | ite c t e ihc _ _ =>
     intro μ r h
-    simp only [step?] at h
+    simp only [stepWith] at h
     split at h
     · cases h; exact .iteTrue
     · cases h; exact .iteFalse
@@ -515,7 +525,7 @@ theorem step?_sound (e : Term) :
       exact .ite (ihc _ _ hc)
   | app f a ihf iha =>
     intro μ r h
-    simp only [step?] at h
+    simp only [stepWith] at h
     split at h
     · next hvf =>
       split at h
@@ -530,14 +540,14 @@ theorem step?_sound (e : Term) :
       exact .appL (ihf _ _ hf)
   | let_ e b ihe _ =>
     intro μ r h
-    simp only [step?] at h
+    simp only [stepWith] at h
     split at h
     · next hv => cases h; exact .letV (isValue_sound _ hv)
     · obtain ⟨x, hx, rfl⟩ := inside_some h
       exact .let_ (ihe _ _ hx)
   | recCons l e r ihe ihr =>
     intro μ r h
-    simp only [step?] at h
+    simp only [stepWith] at h
     split at h
     · next hv =>
       split at h
@@ -545,7 +555,7 @@ theorem step?_sound (e : Term) :
         · split at h
           · next hp =>
             split at h
-            · next hc => cases h; exact .mkRecCons (isValue_sound _ hv) hp (copy?_sound hc)
+            · next hc => cases h; exact .mkRecCons (isValue_sound _ hv) hp (hcp hc)
             · cases h
           · cases h
         · cases h
@@ -555,7 +565,7 @@ theorem step?_sound (e : Term) :
       exact .recConsL (ihe _ _ hx)
   | argCons l e r ihe ihr =>
     intro μ r h
-    simp only [step?] at h
+    simp only [stepWith] at h
     split at h
     · next hv =>
       split at h
@@ -570,7 +580,7 @@ theorem step?_sound (e : Term) :
       exact .argConsL (ihe _ _ hx)
   | proj e l ihe =>
     intro μ r h
-    simp only [step?] at h
+    simp only [stepWith] at h
     split at h
     · split at h
       · split at h
@@ -587,7 +597,7 @@ theorem step?_sound (e : Term) :
       exact .proj (ihe _ _ hx)
   | rset e l v ihe ihv =>
     intro μ r h
-    simp only [step?] at h
+    simp only [stepWith] at h
     split at h
     · next hve =>
       split at h
@@ -602,7 +612,7 @@ theorem step?_sound (e : Term) :
                 split at h
                 · next hc =>
                   cases h
-                  exact .projWrite (isValue_sound _ hvv) hp hk hd (copy?_sound hc)
+                  exact .projWrite (isValue_sound _ hvv) hp hk hd (hcp hc)
                 · cases h
               · cases h
             · cases h
@@ -614,17 +624,17 @@ theorem step?_sound (e : Term) :
       exact .rsetE (ihe _ _ hx)
   | inj l e ih =>
     intro μ r h
-    simp only [step?] at h
+    simp only [stepWith] at h
     split at h
     · next hv =>
       split at h
-      · next hc => cases h; exact .mkInj (isValue_sound _ hv) (copy?_sound hc)
+      · next hc => cases h; exact .mkInj (isValue_sound _ hv) (hcp hc)
       · cases h
     · obtain ⟨x, hx, rfl⟩ := inside_some h
       exact .inj (ih _ _ hx)
   | vcase e l b r ihe _ _ =>
     intro μ r h
-    simp only [step?] at h
+    simp only [stepWith] at h
     split at h
     · split at h
       · split at h
@@ -638,12 +648,12 @@ theorem step?_sound (e : Term) :
       exact .vcase (ihe _ _ hx)
   | absurd e ih =>
     intro μ r h
-    simp only [step?] at h
+    simp only [stepWith] at h
     obtain ⟨x, hx, rfl⟩ := inside_some h
     exact .absurd (ih _ _ hx)
   | arrCons e a ihe iha =>
     intro μ r h
-    simp only [step?] at h
+    simp only [stepWith] at h
     split at h
     · next hve =>
       split at h
@@ -651,7 +661,7 @@ theorem step?_sound (e : Term) :
         · split at h
           · next hcs =>
             split at h
-            · next hc => cases h; exact .mkCons (isValue_sound _ hve) hcs (copy?_sound hc)
+            · next hc => cases h; exact .mkCons (isValue_sound _ hve) hcs (hcp hc)
             · cases h
           · cases h
         · cases h
@@ -661,7 +671,7 @@ theorem step?_sound (e : Term) :
       exact .arrConsL (ihe _ _ hx)
   | aidx k a i iha ihi =>
     intro μ r h
-    simp only [step?] at h
+    simp only [stepWith] at h
     split at h
     · next hv =>
       split at h
@@ -682,7 +692,7 @@ theorem step?_sound (e : Term) :
       exact .aidxL (iha _ _ hx)
   | alen a ih =>
     intro μ r h
-    simp only [step?] at h
+    simp only [stepWith] at h
     split at h
     · split at h
       · split at h
@@ -693,7 +703,7 @@ theorem step?_sound (e : Term) :
       exact .alen (ih _ _ hx)
   | anew n ih =>
     intro μ r h
-    simp only [step?] at h
+    simp only [stepWith] at h
     split at h
     · split at h
       · next hn => cases h; exact .newArray hn
@@ -702,7 +712,7 @@ theorem step?_sound (e : Term) :
       exact .anew (ih _ _ hx)
   | aset k a i v iha ihi ihv =>
     intro μ r h
-    simp only [step?] at h
+    simp only [stepWith] at h
     split at h
     · next hva =>
       split at h
@@ -719,7 +729,7 @@ theorem step?_sound (e : Term) :
                   split at h
                   · next hc =>
                     cases h
-                    exact .write (isValue_sound _ hvv) hcs hn hd (copy?_sound hc)
+                    exact .write (isValue_sound _ hvv) hcs hn hd (hcp hc)
                   · cases h
                 · cases h
               · cases h
@@ -733,7 +743,7 @@ theorem step?_sound (e : Term) :
       exact .asetA (iha _ _ hx)
   | fidx k a i iha ihi =>
     intro μ r h
-    simp only [step?] at h
+    simp only [stepWith] at h
     split at h
     · next hv =>
       split at h
@@ -754,7 +764,7 @@ theorem step?_sound (e : Term) :
       exact .fidxL (iha _ _ hx)
   | flen a ih =>
     intro μ r h
-    simp only [step?] at h
+    simp only [stepWith] at h
     split at h
     · split at h
       · split at h
@@ -765,7 +775,7 @@ theorem step?_sound (e : Term) :
       exact .flen (ih _ _ hx)
   | fset k a i v iha ihi ihv =>
     intro μ r h
-    simp only [step?] at h
+    simp only [stepWith] at h
     split at h
     · next hva =>
       split at h
@@ -782,7 +792,7 @@ theorem step?_sound (e : Term) :
                   split at h
                   · next hc =>
                     cases h
-                    exact .fwrite (isValue_sound _ hvv) hcs hn hd (copy?_sound hc)
+                    exact .fwrite (isValue_sound _ hvv) hcs hn hd (hcp hc)
                   · cases h
                 · cases h
               · cases h
@@ -794,15 +804,15 @@ theorem step?_sound (e : Term) :
         exact .fsetI (isValue_sound _ hva) (ihi _ _ hx)
     · obtain ⟨x, hx, rfl⟩ := inside_some h
       exact .fsetA (iha _ _ hx)
-  | fnew n => intro μ r h; simp only [step?] at h; cases h; exact .newFarray
+  | fnew n => intro μ r h; simp only [stepWith] at h; cases h; exact .newFarray
   | roll e ih =>
     intro μ r h
-    simp only [step?] at h
+    simp only [stepWith] at h
     obtain ⟨x, hx, rfl⟩ := inside_some h
     exact .roll (ih _ _ hx)
   | unroll e ih =>
     intro μ r h
-    simp only [step?] at h
+    simp only [stepWith] at h
     split at h
     · next hv =>
       split at h
@@ -814,12 +824,12 @@ theorem step?_sound (e : Term) :
       exact .unroll (ih _ _ hx)
   | pack e ih =>
     intro μ r h
-    simp only [step?] at h
+    simp only [stepWith] at h
     obtain ⟨x, hx, rfl⟩ := inside_some h
     exact .pack (ih _ _ hx)
   | unpack e b ihe _ =>
     intro μ r h
-    simp only [step?] at h
+    simp only [stepWith] at h
     split at h
     · next hv =>
       split at h
@@ -829,6 +839,11 @@ theorem step?_sound (e : Term) :
       · cases h
     · obtain ⟨x, hx, rfl⟩ := inside_some h
       exact .unpack (ihe _ _ hx)
+
+/-- **The evaluator is sound.** Every step it takes is a step of the calculus. -/
+theorem step?_sound (e : Term) :
+    ∀ (μ : Store) (r : Store × Term), step? μ e = some r → Step μ e r.1 r.2 :=
+  stepWith_sound copy?_sound e
 
 /-- Take up to `n` steps. -/
 def run : Nat → Store → Term → Store × Term

@@ -212,10 +212,17 @@ About the two programs that make the model something you can run:
 |---|---|
 | `infer_sound` | A type the checker `infer` computes for a term is a type the rules give it. |
 | `step?_sound` | A step the evaluator `step?` takes is a step of the calculus. |
+| `copyAll?_complete`, `stepIn_complete` | Where a term has a step, the evaluator takes it, once its copy of a stored value may go as many calls deep as that copy takes. With `Step.det` it is the one step there is. |
+| `stops_value_or_fault` | So a closed, well-typed term the evaluator takes no step from, however deep its copy may go, is a value or fails in one of the ways `Fault` lists. |
 | `checked_run_safe`, `checked_run_typed` | A term the checker accepts, run for any number of steps, still has its type and is a value, takes another step, or fails in one of the ways `Fault` lists. |
 
-Nothing is proved in the other direction: the checker may refuse a term the
-rules accept, and the evaluator may stop where the calculus could go on.
+For the checker nothing is proved in the other direction: it may refuse a
+term the rules accept. The evaluator stops short of the calculus only where
+storing a value takes more calls than `step?` allows the copy (`copyFuel`,
+a number meant to be more than any copy takes in a store where no object is
+part of itself). That it is enough for every store a well-typed program
+makes is not proved; `stepIn_complete` is about an evaluator allowed as
+many as it needs.
 
 ## The calculus
 
@@ -229,6 +236,7 @@ rules accept, and the evaluator may stop where the calculus could go on.
 | `HobbesCore/Soundness.lean` | Progress, preservation, type safety |
 | `HobbesCore/Check.lean` | A type checker that runs (`infer`), proved sound |
 | `HobbesCore/Eval.lean` | An evaluator that runs (`step?`, `run`), proved sound |
+| `HobbesCore/EvalComplete.lean` | The evaluator takes every step there is |
 | `HobbesCore/Checked.lean` | The two together |
 | `HobbesCore/Classes.lean` | Type classes: what resolving a constraint is (`Resolves`), a search that does it (`resolve?`), and that the result types |
 | `HobbesCore/Examples.lean` | A few closed terms |
@@ -239,6 +247,7 @@ rules accept, and the evaluator may stop where the calculus could go on.
 | `HobbesCore/NetFrame.lean` | The finding of a request in what a network client sent; apart from the calculus (see [Requests to a network server](#requests-to-a-network-server)) |
 | `HobbesCore/Layout.lean` | The size and alignment of a type and the offsets of a record's members; apart from the calculus (see [Where a value's parts are](#where-a-values-parts-are)) |
 | `HobbesCore/Match.lean` | What a match means and the tests it is compiled to; apart from the calculus (see [Matches](#matches)) |
+| `HobbesCore/TextMatch.lean` | What a match on text compares: its length, and its characters eight at a time |
 | `HobbesCore/PreludeEq.lean` | What the prelude's `===` computes at a record, a variant and an array; apart from the calculus (see [What `===` computes](#what--computes)) |
 | `HobbesCore/BlockCodec.lean` | What the prelude's `writeTo` writes for a value and `readFrom` reads from bytes, and that the second undoes the first; apart from the calculus (see [What is written is read back](#what-is-written-is-read-back)) |
 | `docgen/Rules.lean`, `gen-doc.sh` | Generate `doc/en/language/typerules.rst` from the rules |
@@ -1090,6 +1099,7 @@ rows after it if the row has a guard that fails. `run` is that.
 | `step`, with `litRow` and `anyRow` | `makeLiteralState` (`makeSplitState`): a switch on a constant, with its default |
 | `step`, with `conRow` and `anyRow` | `makeVariantState`: a switch on a variant's constructor, with its default |
 | `step`, with `recRow` | `makeRecordState`: a record's fields loaded, each a column |
+| `step`, with `arrRow` and `anyRow` | `makeArrayState`: a switch on an array's length, with its default; where a row wants that length, the elements are loaded, each a column |
 | `run` | `makeColPivotDFAState` |
 | `firstTest` | `choosePivotColumn` (see below) |
 
@@ -1097,7 +1107,7 @@ rows after it if the row has a guard that fails. `run` is that.
 |---|---|
 | `run_eq_firstMatch` | The tests a match is compiled to choose the first row that matches. For a table with a pattern in every row for every value, whichever columns are chosen to test and in whatever order, `run` gives the result of the first row that fires, and takes no row when none does. |
 | `step_spec` | The reason: whatever value a state finds in the column it tests, the table it goes on with gives what the table it had gives, and is smaller. |
-| `litRow_keeps`, `conRow_keeps`, `recRow_keeps`, `anyRow_keeps` | For each kind of test, a row left out of the next table could not have fired, and a row kept fires on what is left exactly when it fired before. |
+| `litRow_keeps`, `conRow_keeps`, `recRow_keeps`, `arrRow_keeps`, `anyRow_keeps` | For each kind of test, a row left out of the next table could not have fired, and a row kept fires on what is left exactly when it fired before. |
 | `compiled_eq_firstMatch` | The same with a number of states that is always enough: what the table has to test, and its rows (`measure`). |
 
 `choosePivotColumn` scores the columns and takes the best. The theorem is
@@ -1105,17 +1115,21 @@ for any choice of a column where the first row tests something
 (`GoodChoice`), so it covers that one without the model having the score;
 `firstTest`, which the comparison uses, takes the first such column.
 
-The model has numbers (for every primitive value), variants and records.
-It does not have arrays, text matched by a regular expression, or the
-column-wise form the compiler uses for very large tables. And it does not
+The model has numbers (for every primitive value), variants, records and
+arrays matched element by element. Text is an array of its characters to
+`firstMatch`, which is what the comparison below holds the compiler to; the
+way the compiler tests it, eight characters at a time
+(`makeCharArrayState`), is not what `run` does. The model does not have a
+match by a regular expression, or the column-wise form the compiler uses
+for very large tables. And it does not
 have the sharing of states: the compiler makes one state for a table and
 uses it for every equal table, where the model makes each afresh. That is
 where the comparison below found the compiler wrong.
 
 The stage `matches` of `difftest.sh` ties the model to the compiler. The
 group `LeanMatch` (`lean/difftest/match.C`) writes 400 matches at random
-over one to three values (numbers, variants and tuples, nested, with
-guards), compiles each, and runs it on sixteen sets of values, most of them
+over one to three values (numbers, text, variants, tuples and arrays,
+nested, with guards), compiles each, and runs it on sixteen sets of values, most of them
 made to fit one of its rows. `difftest --match` has the model say which row
 each of the 6,400 runs takes, by `firstMatch` and by `compiled`, and both
 agree with the compiled code on all of them. (A match with a row no value
@@ -1134,6 +1148,46 @@ had been used again for the table with the same patterns on the last
 number: two rows were equal if their patterns were, whichever values the
 patterns tested. They are now equal only if they also test the same values
 (`Matching/RowsThatTestDifferentValuesAreDifferentRows`).
+
+When text was added to the matches, the compiler refused one of the first:
+
+```
+match x v with | _ |c1=_| -> 0 | 2 _ -> 1 | _ |c2="b"| -> 3 | _ _ -> 5
+```
+
+failed with `Undefined variable`. The characters of a text are loaded under
+the name of its column, which was taken from the first row of the table;
+for text inside a variant, a first row that takes any variant named the
+variant. The name is now taken from a row that matches on the text
+(`Matching/TextInAVariantIsMatchedAfterARowThatTakesAnyVariant`).
+
+Reading how text is compiled for that showed another fault, which the
+comparison now covers by putting zero characters in its text:
+
+```
+match "ab\0" with | "ab" -> 1 | _ -> 0
+```
+
+gave 1. Text is compared eight characters at a time, padded with zeros, up
+to the longest pattern, and nothing compared the lengths. The length is now
+one of the columns a text pattern becomes
+(`Matching/TextIsMatchedByItsLengthToo`).
+
+`HobbesCore/TextMatch.lean` has what is compared: `sameText_iff` proves
+that comparing the lengths and the loads is comparing the texts, where the
+loads reach the end of the pattern (they do: there are as many as the
+longest pattern needs), and `sameLoads_not_enough` that the loads alone are
+not, by the text above.
+
+A load is made by the prelude's `packCArrLong`, which reads the array with
+no check and is allowed under `option Safe` all the same; a match on text
+was refused there until it was (`Safe/safeModeAllowsAMatchOnText`).
+`loadChar_inside` is why that is sound: for an array shorter than 2^63 and
+any `long` at all as the place to start, with the arithmetic wrapping as a
+`long`'s does, every character of the load is read from inside the array or
+is not read, and from zero up the load is the one `sameText_iff` is about.
+It reads nothing from below zero, and `guard_needed` is the read that test
+prevents.
 
 ## What `===` computes
 
@@ -1195,6 +1249,10 @@ A read is `none` where the bytes run out, or a length or a tag is refused.
 | `dec_enc` | For a value `v` of a type `t` that can be sent, `dec t (enc v ++ rest) = some (v, rest)`: reading what was written gives the value back and leaves what followed it. |
 | `dec_enc_all` | Reading the bytes of one value leaves none. |
 | `empty_v` | A type that takes no memory has one value, and it is written as no bytes. This is why an array of them can be read without reading its elements. |
+| `dec_spec` | The other direction: bytes that `dec` reads as a value `v` of a type `t`, leaving `rest`, are `enc v ++ rest`, and `v` is a value of `t` that can be sent. So nothing is read that could not have been written, and no array that is read is longer than the reader allows, however the bytes were made. |
+| `dec_inj` | Two runs of bytes read whole as the same value are the same bytes: a value has one encoding. |
+| `dec_suffix` | A read takes bytes from the front and leaves the rest as they were. |
+| `dec_arr_bound` | An array that is read has no more elements than the bytes it was read from, less the eight of its length, where its elements take memory: each is written as at least a byte (`enc_pos`). So what a read builds is bounded by what it was sent as well as by the limit. |
 
 A value "can be sent" (`V.has`) when it has the type, none of its arrays is
 longer than the reader accepts, and no array has `2^63` elements or more.
