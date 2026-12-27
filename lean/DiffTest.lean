@@ -533,6 +533,16 @@ def pinned : List (String × (Term → Bool)) :=
     fun t =>
       match t with
       | .alen (.app f _) => sameTerm f alflattenFn
+      | _ => false),
+   ("bvLength(newBitvec(13L))",
+    fun t =>
+      match t with
+      | .app _ (.argCons _ (.app f _) _) => sameTerm f newBitvecFn
+      | _ => false),
+   ("size(mapRange(\\(.arg0).(let .t.rv0 = .arg0 in +(.t.rv0, 1L)), 1L, 3L, [1L, 2L, 3L, 4L]))",
+    fun t =>
+      match t with
+      | .alen (.app f _) => sameTerm f mapRangeFn
       | _ => false)]
 
 /--
@@ -710,6 +720,14 @@ def checkMutant (a : ATerm) (t : Ty) (expected : Const) : Caught :=
       | (_, .lit got) => if sameConst got expected then .notCaught else .byValue
       | _ => .byValue
 
+/--
+An exported term longer than this is not changed. A term has a change for
+each place in it and each change is typed again, so the work goes with the
+square of the length: the function a regular expression compiles to, written
+out whole, would take hours.
+-/
+def mutantSourceLimit : Nat := 100000
+
 structure Tally where
   byType : Nat := 0
   byValue : Nat := 0
@@ -729,7 +747,11 @@ def mutate (path : String) (lines : Array String) (verbose : Bool) (minCaught : 
   let mut kinds : Std.HashMap String Tally := {}
   let mut all : Tally := {}
   let mut sources := 0
+  let mut tooLong := 0
   for line in lines do
+    if line.length > mutantSourceLimit then
+      tooLong := tooLong + 1
+      continue
     let .ok (s, _) := parseSexp line.toList
       | IO.eprintln s!"cannot read a line of {path}\n  {line}"
         return 2
@@ -744,6 +766,8 @@ def mutate (path : String) (lines : Array String) (verbose : Bool) (minCaught : 
       if verbose then
         if let .notCaught := caught then IO.println s!"not caught  {src}\n              {kind}"
   IO.println s!"{all.total} changed terms, from {sources} expressions that agree on type and value"
+  if tooLong > 0 then
+    IO.println s!"  ({tooLong} exported lines are longer than {mutantSourceLimit} characters and were not changed)"
   IO.println s!"  {all.byType} caught by the type"
   IO.println s!"  {all.byValue} caught by the value"
   IO.println s!"  {all.notCaught} not caught"

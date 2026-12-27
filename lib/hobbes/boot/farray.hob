@@ -349,7 +349,7 @@ mapRange f i e xs =
     ni = min(i, length(xs));
     ne = min(e, length(xs))
   in
-    amapRange(f, xs, ni, ne, newArrayZ(ne - ni), 0L)
+    amapRange(f, xs, ni, ne, newArray(ne - ni), 0L)
 {-# UNSAFE mapRange #-}
 
 foldliRange :: ((b,a)->b,b,long,long,[a])->b

@@ -17,7 +17,7 @@ bvInit bs i x =
 newBitvec :: long -> bitvec
 newBitvec n = do {
   t  = n % 8;
-  r  = newArrayZ(if (n < 0L) then n else (1 + ((n / 8) + (if (t > 0L) then 1 else 0))));
+  r  = newArray(if (n < 0L) then n else (1 + ((n / 8) + (if (t > 0L) then 1 else 0))));
   r[0] <- tl2b(t);
   bvInit(r, 1L, 0X00);
   return (convert(r) :: bitvec)

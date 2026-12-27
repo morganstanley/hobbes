@@ -22,10 +22,12 @@ what is proved is in the next section.
 | `toArray` (`list.hob`) | `toArray_fills`, `toArray_never_fails` | A list that is not a chain of written cells ending at the empty list: one with a cell that was allocated and not written, or one made to lead back to itself, which has no end. |
 | `concat` (`farray.hob`) | `concat_fills`, `concat_never_fails` | An array of arrays whose lengths do not sum to a `long`, and one with a cell that was allocated and not written. |
 | `alflatten` (`list.hob`) | `alflatten_fills`, `alflatten_never_fails` | A list of arrays whose lengths do not sum to a `long`, one that is not a chain of written cells ending at the empty list, and one with an array that has a cell that was allocated and not written. |
+| `newBitvec` (`farrfilt.hob`) | `newBitvec_fills`, `newBitvec_never_fails` | A negative `n`, which `newArray` refuses: the run stops with that error. |
 | `reverse` (`amapping.hob`) | `reverse_fills`, `reverse_never_fails` | An `Array` that is not `[a]`: the loop reads through the class's `element`, and the proof is of the one for `[a]`. |
 | `range` (`farray.hob`) | `range_fills`, `range_never_fails` | A type of number that is not `long`: the proof is of the term for `long`. The loop stops at the array's length and not at `hi`, so it does not depend on what `lo + 1` or `hi - lo` come to. |
 | `select` (`farrfilt.hob`) | `select_fills_or_stops`, `select_stops_only_with_an_error` | Nothing. It stops with an error at an index that `xs` does not have, and the theorems say that this is the only way it stops. |
 | `map` (`farray.hob`) | `map_stops`, `map_fails_only_in_the_function` | That a run ends: `f` may not. Every run that has stopped is at the new array with every cell written, or is about to fail in a call of `f`, which cannot reach the array. |
+| `mapRange` (`farray.hob`) | `mapRange_stops`, `mapRange_fails_only_in_the_function` | The same as `map`, and a range that is not `0 ≤ i ≤ e`: with `e` below `i` the new array would have a negative length, which `newArray` refuses, and with a negative `i` the first read is outside the source, which stops with that error. |
 | `fmap` on `[a]` (`farrfilt.hob`) | `fmapG_stops` | That a run ends, as for `map`. It is proved for any code as `apply` and `element`, so for a plain function and for a closure. The instances in `storage.hob`, which size the array by a stored count and cannot be exported, still zero theirs. |
 | `mapC` (`farray.hob`) | `mapCFn_stops` | That a run ends. |
 | `mapIdx` (`farray.hob`) | `mapIdxFn_stops` | That a run ends. `f` is given `xs` itself, and may write to it. |
@@ -67,11 +69,11 @@ so of any code that is given no name for it.
 | `scanlStep` (`farray.hob`) | `scanl` | Filled | Proved (above). Writes before it tests, `length(xs) + 1` times. |
 | `rangeInto` (`farray.hob`) | `range` | Filled | Proved (above). |
 | `arepeat` (`farray.hob`) | `repeat` | Filled | Proved (above). |
-| `amapRange` (`farray.hob`) | `mapRange` | Filled | The bounds are clamped to the source. |
+| `amapRange` (`farray.hob`) | `mapRange` | Filled | Proved (above). Both ends are brought within the source before the array is sized by their difference. |
 | `concatInto`, `copyRange` (`farray.hob`) | `concat`; `alflatten` (`list.hob`) | Filled | Both proved (above). The inner lengths are read twice, to size and to copy. |
 | `eachRangeC` closures, `unzipStep` (`farray.hob`) | `zip`, `zipWith`, `unzip` | Filled | `unzip` and `zipWith` are proved (above). `zip` writes the two members of each cell one at a time, and the model has no record in a new array's cell to write a member of until a whole one is written there: it is outside what the model can say, and stays zeroed. |
 | `selectElementsInto` (`amapping.hob`) | slices, `reverse` | Filled | Both are proved (above). |
-| `bvInit` (`farrfilt.hob`) | `newBitvec` | Filled | |
+| `bvInit` (`farrfilt.hob`) | `newBitvec` | Filled | Proved (above). The first byte is written before the loop, which writes the rest. |
 | `selectStep`, `selectRStep` (`farrfilt.hob`) | `select`, `selectRange` | Filled | Both are proved (above). |
 | `filterMapStep`, `ffilterMMapStep`, then `selectJust` (`farrfilt.hob`) | `filterMap`, `ffilterMMap` (also in `storage.hob`) | Filled | Both are proved (above). The second array is sized by the number of values the first pass counted. `ffilterMMap` has a class's `apply` and `element`, and a first pass that stops at the new array's length. |
 | `fmapArrStep` (`farrfilt.hob`) | `fmap` on arrays (also in `storage.hob`) | Filled | `fmap` on `[a]` is proved (above). Stops at the new array's own length. |

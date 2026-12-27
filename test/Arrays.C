@@ -855,6 +855,34 @@ TEST(Arrays, ToArrayWritesEveryElement) {
   EXPECT_TRUE(c().compileFn<bool()>("toArray(cons((1L, 'a'), cons((2L, 'b'), nil()))) == [(1L, 'a'), (2L, 'b')]")());
 }
 
+// mapRange maps over the part of an array between two indexes, each brought
+// within the array, into a new array of that many elements
+// (lean/HobbesCore/FillMapRange.lean)
+TEST(Arrays, MapRangeWritesEveryElement) {
+  EXPECT_EQ(c().compileFn<long()>("size(mapRange(\\x.x+1L, 1L, 3L, [1L, 2L, 3L, 4L]))")(), 2L);
+  EXPECT_TRUE(c().compileFn<bool()>("mapRange(\\x.x+1L, 1L, 3L, [1L, 2L, 3L, 4L]) == [3L, 4L]")());
+  EXPECT_TRUE(c().compileFn<bool()>("mapRange(\\x.x+1L, 2L, 10L, [1L, 2L, 3L]) == [4L]")());
+  EXPECT_EQ(c().compileFn<long()>("size(mapRange(\\x.x+1L, 2L, 2L, [1L, 2L, 3L]))")(), 0L);
+  EXPECT_EQ(c().compileFn<long()>("size(mapRange(\\x.x+1L, 7L, 9L, [1L, 2L, 3L]))")(), 0L);
+  EXPECT_TRUE(c().compileFn<bool()>("mapRange(\\x.(x, 'a'), 0L, 2L, [1L, 2L]) == [(1L, 'a'), (2L, 'a')]")());
+}
+
+// a bit vector's first byte, and then the rest, are written before it is
+// returned (lean/HobbesCore/FillBitvec.lean): no bit of a new one is set,
+// whatever the memory held before
+TEST(Arrays, NewBitvecWritesEveryByte) {
+  EXPECT_EQ(c().compileFn<long()>("bvLength(newBitvec(13L))")(), 13L);
+  for (size_t k = 0; k < 3; ++k) {
+    // (leave something other than zeros behind in the region)
+    EXPECT_EQ(c().compileFn<long()>("sum(map(\\x.x+255L, [0L..99L]))")(), 30450L);
+    hobbes::resetMemoryPool();
+    EXPECT_TRUE(c().compileFn<bool()>("let bv = newBitvec(203L) in bvLength(bv) == 203L and not(bvIsSet(bv, 0L) or bvIsSet(bv, 7L) or bvIsSet(bv, 100L) or bvIsSet(bv, 202L))")());
+    hobbes::resetMemoryPool();
+  }
+  EXPECT_EQ(c().compileFn<long()>("bvLength(newBitvec(8L))")(), 8L);
+  EXPECT_EQ(c().compileFn<long()>("bvLength(whereP(\\x.x > 2L, [1L, 2L, 3L, 4L]))")(), 4L);
+}
+
 // the arrays of an array are measured, and then copied one after another to
 // a new array of the sum of their lengths (lean/HobbesCore/FillConcat.lean)
 TEST(Arrays, ConcatWritesEveryElement) {

@@ -1285,6 +1285,11 @@ llvm::Value* jitcc::loadConstant(const std::string& vn) {
 }
 #endif
 
+ExprPtr jitcc::globalDefinition(const std::string& vn) const {
+  auto ge = this->globalExprs.find(vn);
+  return ge == this->globalExprs.end() ? ExprPtr() : ge->second;
+}
+
 void jitcc::defineGlobal(const std::string& vn, const ExprPtr& ue) {
   std::string vname = vn.empty() ? (".global" + freshName()) : vn;
   this->globalExprs[vn] = ue;

@@ -110,6 +110,12 @@ public:
   // made to keep them)
   const LetRec::Bindings& generatedDefinitions() const;
 
+  // the typed expression that a definition with a single type was compiled
+  // from ('newBitvec', and not 'map', which is compiled once for each type it
+  // is used at and is among the generated definitions), or null if this
+  // compiler has no such definition by that name. For the same tools
+  ExprPtr globalDefinition(const std::string& vname) const;
+
   // a function as 'compileFn' has just compiled it: the expression as it was
   // given, its body as typed and with its constraints resolved (what the code
   // was generated from), its arguments, and the code itself

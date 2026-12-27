@@ -64,6 +64,9 @@ public:
   // define a global from a primitive expression
   void defineGlobal(const std::string& vname, const ExprPtr& unsweetExp);
 
+  // the typed expression a monotyped global was defined as (null if there is none by that name)
+  ExprPtr globalDefinition(const std::string& vname) const;
+
   // define a global on some existing memory
   // (for a C++ function, 'unsignedShortArgs' says which of its arguments are
   //  'unsigned short', which the hobbes type 'short' does not tell from 'short')
