@@ -14,6 +14,17 @@ call of a function, and `call` takes that one.
 attribute [unfolds] Term.subst0 Term.subst Term.rename instTm instTm2 upTm upRen
   Nat.succ_eq_add_one Nat.reduceAdd
 
+/-- A term the substitutions of a run leave alone: a value of a type is one. -/
+class Closed (t : Term) : Prop where
+  subst : ∀ σ : Nat → Term, t.subst σ = t
+  rename : ∀ ξ : Nat → Nat, t.rename ξ = t
+
+@[unfolds] theorem Closed.subst_eq (t : Term) [Closed t] (σ : Nat → Term) : t.subst σ = t :=
+  Closed.subst σ
+
+@[unfolds] theorem Closed.rename_eq (t : Term) [Closed t] (ξ : Nat → Nat) : t.rename ξ = t :=
+  Closed.rename ξ
+
 theorem ne_of_obj {μ : Store} {a b : Nat} {o1 o2 : Obj} (h1 : nth? μ a = some o1)
     (h2 : nth? μ b = some o2) (h : o1 ≠ o2) : a ≠ b := by
   intro e; subst e; rw [h1] at h2; exact h (Option.some.inj h2)
@@ -35,6 +46,21 @@ macro_rules | `(tactic| sto) => `(tactic| first
   | (apply nth?_append_left; sto)
   | assumption
   | (apply Ext.nth; assumption; sto))
+
+/-- What is put in the store is written, and has no `newArray` of its own. -/
+syntax "okk" : tactic
+macro_rules | `(tactic| okk) => `(tactic| first
+  | (solve | simp [Obj.ok, cellsOk, Term.Ok])
+  | (solve | simp [Obj.ok, cellsOk, Term.Ok, *]))
+
+/-- Everything in the store is written, but for the arrays that are being filled,
+through the writes and additions made to it. -/
+syntax "snd" : tactic
+macro_rules | `(tactic| snd) => `(tactic| first
+  | with_reducible assumption
+  | (with_reducible apply SoundM.alloc; snd; okk)
+  | (with_reducible apply SoundM.setCell; snd; okk)
+  | (with_reducible apply SoundM.new; snd))
 
 /-- The store is an earlier one with objects added. -/
 syntax "grows" : tactic
@@ -66,6 +92,7 @@ macro_rules | `(tactic| step1) => `(tactic| first
   | exact Step.mkNil
   | (apply Step.mkInj; val; cpy)
   | (apply Step.projRead; exact .loc; sto; rfl; rfl)
+  | (apply Step.projRead; assumption; sto; assumption; assumption)
   | (apply Step.mkArgCons; val; exact .loc; sto)
   | (apply Step.mkRecCons; val; exact .loc; sto; cpy)
   | (apply Step.length; sto)
