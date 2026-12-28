@@ -70,7 +70,7 @@ theorem CopyAll.grows {μ μ' : Store} {ds ss rs : Cells} (h : CopyAll μ ds ss 
   | nil => intro _; exact .refl
   | unwritten _ ih => intro hn; exact ih (fun d hd => hn d (.tail _ hd))
   | shared _ _ ih => intro hn; exact ih (fun d hd => hn d (.tail _ hd))
-  | recNew _ _ _ ih1 ih2 =>
+  | recNew _ _ _ _ ih1 ih2 =>
     intro hn
     exact ((ih1 (blank_none _)).append _).trans (ih2 (fun d hd => hn d (.tail _ hd)))
   | recInto => intro hn; cases hn _ (.head _)

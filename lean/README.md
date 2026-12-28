@@ -166,8 +166,9 @@ again, which does not fill the memory
 with zeros ([ALLOCATIONS.md](ALLOCATIONS.md) has the rest). `newFilled_stops`
 (`HobbesCore/FillRecord.lean`) is of a shape and not of one function: it is
 what `readFrom`, `convert` and `flip` do at a record, but they reach the
-members after the first through `recordTail`, which the model does not have,
-so they still allocate with zeros. Each theorem is
+members after the first through `recordTail` (`rtail` in the model), in a
+function they call for each member, and no theorem is about a record written
+that way yet, so they still allocate with zeros. Each theorem is
 of a call that has a type, in a store that is what a typing says, and of any
 element: a record, a variant or a fixed-length array is stored in an array by
 copying it, and `copy_blank` (`HobbesCore/Copy.lean`) says that a value of a
@@ -291,6 +292,7 @@ Each typing rule is the declarative reading of one case of `expTypeInfF` in
 | `aset` | `a[i] <- v`, checked or not | `with(Assign*)`, where the left side is an array element |
 | `fnew` | `newPrim()` at a type `[:a\|n:]` | the type of the built-in `newPrim` |
 | `rnew` | `newPrim()` at a record type | the type of the built-in `newPrim` |
+| `rtail` | `recordTail(r)`, `tupleTail(p)`: the same record from its second member on, not a copy; a tuple's members are numbered from zero again | `Record::tailType` (`lang/type.C`), `recTail` (`eval/func.C`) |
 | `flen` | `salength(a)` | the type of the built-in `salength` |
 | `fidx` | `saelem(a, i)`, checked or not | the type of the built-in `saelem` |
 | `fset` | `saelem(a, i) <- v`, checked or not | `with(Assign*)`, where the left side is an element of a fixed-length array |
@@ -355,17 +357,17 @@ xss)`) is written as the function of its arguments that applies it.
 This checks the core rules on real compiler output. It does not check
 constraint resolution itself.
 
-Today the tests compile 3,382 distinct expressions:
+Today the tests compile 3,389 distinct expressions:
 
 | | Expressions |
 |---|---|
-| Agree on type and value | 518 |
-| Agree on type; the result is not a primitive value to compare | 630 |
+| Agree on type and value | 552 |
+| Agree on type; the result is not a primitive value to compare | 631 |
 | Agree on type; uses names its test binds, so there is nothing to run | 844 |
 | Differ | 0 |
-| Outside the model | 1,390 |
+| Outside the model | 1,362 |
 
-Of the 1,390 outside the model, 987 use a global the model has nothing for
+Of the 1,362 outside the model, 958 use a global the model has nothing for
 and 305 a type the model does not have. More than half of the globals are the
 functions that read from a network connection, which the code that reads a
 record or a tuple calls on a zeroed record (`newPrimZ`). The types are mostly
@@ -735,15 +737,14 @@ suite:
 
 | | Functions |
 |---|---|
-| Agree on type | 7,618 |
-| Agree on type; uses names from outside it | 511 |
+| Agree on type | 9,125 |
+| Agree on type; uses names from outside it | 370 |
 | Differ | 0 |
-| Outside the model | 2,525 |
+| Outside the model | 1,644 |
 
-Those outside are nearly all at a type the model does not have (780, of
+Those outside are nearly all at a type the model does not have (778, of
 which more than half are a storage file's) or use a global it has nothing
-for (1,586, of which 709 are `.recordTail`, what is left of a record value
-after its first member, and 212 `unsafeCast`).
+for (774, of which 219 are `unsafeCast`).
 
 A member that is not a function (one defined as another name, or as a
 value) is not written a function for, and is not checked here.

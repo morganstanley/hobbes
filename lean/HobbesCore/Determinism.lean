@@ -15,10 +15,33 @@ theorem Value.no_step {v : Term} (hv : Value v) : ∀ {μ μ' : Store} {e : Term
   | loc => intro _ _ _ hs; cases hs
   | roll _ ih => intro _ _ _ hs; cases hs with | roll h => exact ih h
   | pack _ ih => intro _ _ _ hs; cases hs with | pack h => exact ih h
+  | rtail _ ih => intro _ _ _ hs; cases hs with | rtail h => exact ih h
 
 theorem Shared.not_obj {μ : Store} {s : Nat} (h : Shared μ (.loc s)) :
     ∃ cs, nth? μ s = some (.array cs) := by
   cases h with | arr h => exact ⟨_, h⟩
+
+/-- A reference to a record is to one record, from one member on. -/
+theorem RecRef.det {v : Term} {a k a' k' : Nat} (h : RecRef v a k) :
+    RecRef v a' k' → a = a' ∧ k = k' := by
+  induction h generalizing k' with
+  | loc => intro h'; cases h'; exact ⟨rfl, rfl⟩
+  | tail _ ih =>
+    intro h'
+    cases h' with
+    | tail h'' => obtain ⟨rfl, rfl⟩ := ih h''; exact ⟨rfl, rfl⟩
+
+theorem RecRef.value {v : Term} {a k : Nat} (h : RecRef v a k) : Value v := by
+  induction h with
+  | loc => exact .loc
+  | tail _ ih => exact .rtail ih
+
+/-- A reference to a record is not stored as it is. -/
+theorem Shared.not_rec {μ : Store} {v : Term} {s k : Nat} {ls : List String} {cs : Cells}
+    (h : Shared μ v) (hr : RecRef v s k) (hs : nth? μ s = some (.record ls cs)) : False := by
+  cases hr with
+  | loc => obtain ⟨_, ha⟩ := h.not_obj; rw [ha] at hs; cases hs
+  | tail _ => cases h
 
 /-- Storing values in cells has one outcome. -/
 theorem CopyAll.det {μ μ1 : Store} {ds ss rs1 : Cells} (h1 : CopyAll μ ds ss μ1 rs1) :
@@ -32,37 +55,40 @@ theorem CopyAll.det {μ μ1 : Store} {ds ss rs1 : Cells} (h1 : CopyAll μ ds ss 
     intro _ _ h2
     cases h2 with
     | shared _ h => obtain ⟨rfl, rfl⟩ := ih h; exact ⟨rfl, rfl⟩
-    | recNew hs _ _ => obtain ⟨_, ha⟩ := hsh.not_obj; rw [ha] at hs; cases hs
-    | recInto hs _ _ _ => obtain ⟨_, ha⟩ := hsh.not_obj; rw [ha] at hs; cases hs
+    | recNew hr hs _ _ => exact (hsh.not_rec hr hs).elim
+    | recInto hr _ hs _ _ _ => exact (hsh.not_rec hr hs).elim
     | farrNew hs _ _ => obtain ⟨_, ha⟩ := hsh.not_obj; rw [ha] at hs; cases hs
     | farrInto hs _ _ _ => obtain ⟨_, ha⟩ := hsh.not_obj; rw [ha] at hs; cases hs
     | varNew hs _ _ => obtain ⟨_, ha⟩ := hsh.not_obj; rw [ha] at hs; cases hs
     | varInto hs _ _ _ => obtain ⟨_, ha⟩ := hsh.not_obj; rw [ha] at hs; cases hs
     | varOver hs _ _ _ _ => obtain ⟨_, ha⟩ := hsh.not_obj; rw [ha] at hs; cases hs
-  | recNew hs _ _ ih1 ih2 =>
+  | recNew hr hs _ _ ih1 ih2 =>
     intro _ _ h2
     cases h2 with
-    | shared hsh _ => obtain ⟨_, ha⟩ := hsh.not_obj; rw [ha] at hs; cases hs
-    | recNew hs' c1 c2 =>
+    | shared hsh _ => exact (hsh.not_rec hr hs).elim
+    | recNew hr' hs' c1 c2 =>
+      obtain ⟨rfl, rfl⟩ := hr.det hr'
       rw [hs] at hs'; cases hs'
       obtain ⟨rfl, rfl⟩ := ih1 c1
       obtain ⟨rfl, rfl⟩ := ih2 c2
       exact ⟨rfl, rfl⟩
-    | farrNew hs' _ _ => rw [hs] at hs'; cases hs'
-    | varNew hs' _ _ => rw [hs] at hs'; cases hs'
-  | recInto hs hc _ _ ih1 ih2 =>
+    | farrNew hs' _ _ => cases hr; rw [hs] at hs'; cases hs'
+    | varNew hs' _ _ => cases hr; rw [hs] at hs'; cases hs'
+  | recInto hr hd hs hc _ _ ih1 ih2 =>
     intro _ _ h2
     cases h2 with
-    | shared hsh _ => obtain ⟨_, ha⟩ := hsh.not_obj; rw [ha] at hs; cases hs
-    | recInto hs' hc' c1 c2 =>
+    | shared hsh _ => exact (hsh.not_rec hr hs).elim
+    | recInto hr' hd' hs' hc' c1 c2 =>
+      obtain ⟨rfl, rfl⟩ := hr.det hr'
+      obtain ⟨rfl, rfl⟩ := hd.det hd'
       rw [hs] at hs'; cases hs'
       rw [hc] at hc'; cases hc'
       obtain ⟨rfl, rfl⟩ := ih1 c1
       obtain ⟨rfl, rfl⟩ := ih2 c2
       exact ⟨rfl, rfl⟩
-    | farrInto hs' _ _ _ => rw [hs] at hs'; cases hs'
-    | varInto hs' _ _ _ => rw [hs] at hs'; cases hs'
-    | varOver hs' _ _ _ _ => rw [hs] at hs'; cases hs'
+    | farrInto hs' _ _ _ => cases hr; rw [hs] at hs'; cases hs'
+    | varInto hs' _ _ _ => cases hr; rw [hs] at hs'; cases hs'
+    | varOver hs' _ _ _ _ => cases hr; rw [hs] at hs'; cases hs'
   | farrNew hs _ _ ih1 ih2 =>
     intro _ _ h2
     cases h2 with
@@ -72,7 +98,7 @@ theorem CopyAll.det {μ μ1 : Store} {ds ss rs1 : Cells} (h1 : CopyAll μ ds ss 
       obtain ⟨rfl, rfl⟩ := ih1 c1
       obtain ⟨rfl, rfl⟩ := ih2 c2
       exact ⟨rfl, rfl⟩
-    | recNew hs' _ _ => rw [hs] at hs'; cases hs'
+    | recNew hr' hs' _ _ => cases hr'; rw [hs] at hs'; cases hs'
     | varNew hs' _ _ => rw [hs] at hs'; cases hs'
   | farrInto hs hc _ _ ih1 ih2 =>
     intro _ _ h2
@@ -84,7 +110,7 @@ theorem CopyAll.det {μ μ1 : Store} {ds ss rs1 : Cells} (h1 : CopyAll μ ds ss 
       obtain ⟨rfl, rfl⟩ := ih1 c1
       obtain ⟨rfl, rfl⟩ := ih2 c2
       exact ⟨rfl, rfl⟩
-    | recInto hs' _ _ _ => rw [hs] at hs'; cases hs'
+    | recInto hr' _ hs' _ _ _ => cases hr'; rw [hs] at hs'; cases hs'
     | varInto hs' _ _ _ => rw [hs] at hs'; cases hs'
     | varOver hs' _ _ _ _ => rw [hs] at hs'; cases hs'
   | varNew hs _ _ ih1 ih2 =>
@@ -97,7 +123,7 @@ theorem CopyAll.det {μ μ1 : Store} {ds ss rs1 : Cells} (h1 : CopyAll μ ds ss 
       cases h
       obtain ⟨rfl, rfl⟩ := ih2 c2
       exact ⟨rfl, rfl⟩
-    | recNew hs' _ _ => rw [hs] at hs'; cases hs'
+    | recNew hr' hs' _ _ => cases hr'; rw [hs] at hs'; cases hs'
     | farrNew hs' _ _ => rw [hs] at hs'; cases hs'
   | varInto hs hc _ _ ih1 ih2 =>
     intro _ _ h2
@@ -114,7 +140,7 @@ theorem CopyAll.det {μ μ1 : Store} {ds ss rs1 : Cells} (h1 : CopyAll μ ds ss 
       rw [hs] at hs'; cases hs'
       rw [hc] at hc'; cases hc'
       exact (hne rfl).elim
-    | recInto hs' _ _ _ => rw [hs] at hs'; cases hs'
+    | recInto hr' _ hs' _ _ _ => cases hr'; rw [hs] at hs'; cases hs'
     | farrInto hs' _ _ _ => rw [hs] at hs'; cases hs'
   | varOver hs hc hne _ _ ih1 ih2 =>
     intro _ _ h2
@@ -131,7 +157,7 @@ theorem CopyAll.det {μ μ1 : Store} {ds ss rs1 : Cells} (h1 : CopyAll μ ds ss 
       rw [hs] at hs'; cases hs'
       rw [hc] at hc'; cases hc'
       exact (hne rfl).elim
-    | recInto hs' _ _ _ => rw [hs] at hs'; cases hs'
+    | recInto hr' _ hs' _ _ _ => cases hr'; rw [hs] at hs'; cases hs'
     | farrInto hs' _ _ _ => rw [hs] at hs'; cases hs'
 
 /-- A value that is at hand, or plainly one, does not step. -/
@@ -143,7 +169,8 @@ macro "value_steps" : tactic => `(tactic| first
   | exact absurd ‹Step _ (.roll _) _ _› (Value.roll ‹Value _›).no_step
   | exact absurd ‹Step _ (.pack _) _ _› (Value.pack ‹Value _›).no_step
   | exact (Value.no_step ‹Value _› ‹Step _ _ _ _›).elim
-  | exact absurd ‹Step _ _ _ _› (Value.no_step ‹Value _›))
+  | exact absurd ‹Step _ _ _ _› (Value.no_step ‹Value _›)
+  | exact absurd ‹Step _ _ _ _› (RecRef.value ‹RecRef _ _ _›).no_step)
 
 /-- A term and a store take at most one step. -/
 theorem Step.det {μ μ1 : Store} {e e1 : Term} (h1 : Step μ e μ1 e1) :
@@ -174,24 +201,29 @@ theorem Step.det {μ μ1 : Store} {e e1 : Term} (h1 : Step μ e μ1 e1) :
     | letV _ => exact ⟨rfl, rfl⟩
     | let_ _ => value_steps
   | mkRecNil => intro _ _ h2; cases h2; exact ⟨rfl, rfl⟩
-  | mkRecCons hv hr hc => intro _ _ h2; cases h2 with
-    | mkRecCons _ hr' hc' =>
+  | mkRecCons hv hf hr hc => intro _ _ h2; cases h2 with
+    | mkRecCons _ hf' hr' hc' =>
+      obtain ⟨rfl, rfl⟩ := hf.det hf'
       rw [hr] at hr'; cases hr'
       obtain ⟨rfl, rfl⟩ := hc.det hc'; exact ⟨rfl, rfl⟩
     | recConsL _ => value_steps
     | recConsR _ _ => value_steps
-  | mkArgCons hv hr => intro _ _ h2; cases h2 with
-    | mkArgCons _ hr' => rw [hr] at hr'; cases hr'; exact ⟨rfl, rfl⟩
+  | mkArgCons hv hf hr => intro _ _ h2; cases h2 with
+    | mkArgCons _ hf' hr' =>
+      obtain ⟨rfl, rfl⟩ := hf.det hf'
+      rw [hr] at hr'; cases hr'; exact ⟨rfl, rfl⟩
     | argConsL _ => value_steps
     | argConsR _ _ => value_steps
-  | projRead hr hi hc => intro _ _ h2; cases h2 with
-    | projRead hr' hi' hc' =>
+  | projRead hf hr hi hc => intro _ _ h2; cases h2 with
+    | projRead hf' hr' hi' hc' =>
+      obtain ⟨rfl, rfl⟩ := hf.det hf'
       rw [hr] at hr'; cases hr'
       rw [hi] at hi'; cases hi'
       rw [hc] at hc'; cases hc'; exact ⟨rfl, rfl⟩
     | proj _ => value_steps
-  | projWrite hv hr hi hd hc => intro _ _ h2; cases h2 with
-    | projWrite _ hr' hi' hd' hc' =>
+  | projWrite hv hf hr hi hd hc => intro _ _ h2; cases h2 with
+    | projWrite _ hf' hr' hi' hd' hc' =>
+      obtain ⟨rfl, rfl⟩ := hf.det hf'
       rw [hr] at hr'; cases hr'
       rw [hi] at hi'; cases hi'
       rw [hd] at hd'; cases hd'
@@ -290,30 +322,30 @@ theorem Step.det {μ μ1 : Store} {e e1 : Term} (h1 : Step μ e μ1 e1) :
     | letV _ => value_steps
     | let_ h => obtain ⟨rfl, rfl⟩ := ih h; exact ⟨rfl, rfl⟩
   | recConsL _ ih => intro _ _ h2; cases h2 with
-    | mkRecCons _ _ _ => value_steps
+    | mkRecCons _ _ _ _ => value_steps
     | recConsL h => obtain ⟨rfl, rfl⟩ := ih h; exact ⟨rfl, rfl⟩
     | recConsR _ _ => value_steps
   | recConsR _ _ ih => intro _ _ h2; cases h2 with
-    | mkRecCons _ _ _ => value_steps
+    | mkRecCons _ _ _ _ => value_steps
     | recConsL _ => value_steps
     | recConsR _ h => obtain ⟨rfl, rfl⟩ := ih h; exact ⟨rfl, rfl⟩
   | argConsL _ ih => intro _ _ h2; cases h2 with
-    | mkArgCons _ _ => value_steps
+    | mkArgCons _ _ _ => value_steps
     | argConsL h => obtain ⟨rfl, rfl⟩ := ih h; exact ⟨rfl, rfl⟩
     | argConsR _ _ => value_steps
   | argConsR _ _ ih => intro _ _ h2; cases h2 with
-    | mkArgCons _ _ => value_steps
+    | mkArgCons _ _ _ => value_steps
     | argConsL _ => value_steps
     | argConsR _ h => obtain ⟨rfl, rfl⟩ := ih h; exact ⟨rfl, rfl⟩
   | proj _ ih => intro _ _ h2; cases h2 with
-    | projRead _ _ _ => value_steps
+    | projRead _ _ _ _ => value_steps
     | proj h => obtain ⟨rfl, rfl⟩ := ih h; exact ⟨rfl, rfl⟩
   | rsetE _ ih => intro _ _ h2; cases h2 with
-    | projWrite _ _ _ _ _ => value_steps
+    | projWrite _ _ _ _ _ _ => value_steps
     | rsetE h => obtain ⟨rfl, rfl⟩ := ih h; exact ⟨rfl, rfl⟩
     | rsetV _ _ => value_steps
   | rsetV _ _ ih => intro _ _ h2; cases h2 with
-    | projWrite _ _ _ _ _ => value_steps
+    | projWrite _ _ _ _ _ _ => value_steps
     | rsetE _ => value_steps
     | rsetV _ h => obtain ⟨rfl, rfl⟩ := ih h; exact ⟨rfl, rfl⟩
   | inj _ ih => intro _ _ h2; cases h2 with
@@ -395,6 +427,8 @@ theorem Step.det {μ μ1 : Store} {e e1 : Term} (h1 : Step μ e μ1 e1) :
     | unroll h => obtain ⟨rfl, rfl⟩ := ih h; exact ⟨rfl, rfl⟩
   | pack _ ih => intro _ _ h2; cases h2 with
     | pack h => obtain ⟨rfl, rfl⟩ := ih h; exact ⟨rfl, rfl⟩
+  | rtail _ ih => intro _ _ h2; cases h2 with
+    | rtail h => obtain ⟨rfl, rfl⟩ := ih h; exact ⟨rfl, rfl⟩
   | unpack _ ih => intro _ _ h2; cases h2 with
     | unpackPack _ => value_steps
     | unpack h => obtain ⟨rfl, rfl⟩ := ih h; exact ⟨rfl, rfl⟩
@@ -406,6 +440,7 @@ theorem Value.no_fault {v : Term} (hv : Value v) : ∀ {q : FaultKind} {μ : Sto
   | lam => intro _ _ h; cases h
   | fixfn => intro _ _ h; cases h
   | loc => intro _ _ h; cases h
+  | rtail _ ih => intro _ _ h; cases h with | rtail h => exact ih h
   | roll _ ih => intro _ _ h; cases h with | roll h => exact ih h
   | pack _ ih => intro _ _ h; cases h with | pack h => exact ih h
 
@@ -417,6 +452,7 @@ macro "value_fails" : tactic => `(tactic| first
   | exact absurd ‹Fault _ _ (.roll _)› (Value.roll ‹Value _›).no_fault
   | exact absurd ‹Fault _ _ (.pack _)› (Value.pack ‹Value _›).no_fault
   | exact (Value.no_fault ‹Value _› ‹Fault _ _ _›).elim
+  | exact ((RecRef.value ‹RecRef _ _ _›).no_fault ‹Fault _ _ _›).elim
   | exact (Value.no_step ‹Value _› ‹Step _ _ _ _›).elim
   | value_steps)
 
@@ -471,8 +507,9 @@ theorem Fault.no_step {q : FaultKind} {μ : Store} {e : Term} (hf : Fault q μ e
     | fsetA _ => value_steps
     | fsetI _ _ => value_steps
     | fsetV _ _ h => exact hv.no_step h
-  | projUnwritten hr hi hc => intro _ _ hs; cases hs with
-    | projRead hr' hi' hc' =>
+  | projUnwritten hf hr hi hc => intro _ _ hs; cases hs with
+    | projRead hf' hr' hi' hc' =>
+      obtain ⟨rfl, rfl⟩ := hf.det hf'
       rw [hr] at hr'; cases hr'; rw [hi] at hi'; cases hi'; rw [hc] at hc'; cases hc'
     | proj _ => value_steps
   | newNegative hn => intro _ _ hs; cases hs with
@@ -511,30 +548,30 @@ theorem Fault.no_step {q : FaultKind} {μ : Store} {e : Term} (hf : Fault q μ e
     | letV _ => value_fails
     | let_ h => exact ih h
   | recConsL _ ih => intro _ _ hs; cases hs with
-    | mkRecCons _ _ _ => value_fails
+    | mkRecCons _ _ _ _ => value_fails
     | recConsL h => exact ih h
     | recConsR _ _ => value_fails
   | recConsR _ _ ih => intro _ _ hs; cases hs with
-    | mkRecCons _ _ _ => value_fails
+    | mkRecCons _ _ _ _ => value_fails
     | recConsL _ => value_fails
     | recConsR _ h => exact ih h
   | argConsL _ ih => intro _ _ hs; cases hs with
-    | mkArgCons _ _ => value_fails
+    | mkArgCons _ _ _ => value_fails
     | argConsL h => exact ih h
     | argConsR _ _ => value_fails
   | argConsR _ _ ih => intro _ _ hs; cases hs with
-    | mkArgCons _ _ => value_fails
+    | mkArgCons _ _ _ => value_fails
     | argConsL _ => value_fails
     | argConsR _ h => exact ih h
   | proj _ ih => intro _ _ hs; cases hs with
-    | projRead _ _ _ => value_fails
+    | projRead _ _ _ _ => value_fails
     | proj h => exact ih h
   | rsetE _ ih => intro _ _ hs; cases hs with
-    | projWrite _ _ _ _ _ => value_fails
+    | projWrite _ _ _ _ _ _ => value_fails
     | rsetE h => exact ih h
     | rsetV _ _ => value_fails
   | rsetV _ _ ih => intro _ _ hs; cases hs with
-    | projWrite _ _ _ _ _ => value_fails
+    | projWrite _ _ _ _ _ _ => value_fails
     | rsetE _ => value_fails
     | rsetV _ h => exact ih h
   | inj _ ih => intro _ _ hs; cases hs with
@@ -616,6 +653,8 @@ theorem Fault.no_step {q : FaultKind} {μ : Store} {e : Term} (hf : Fault q μ e
     | unroll h => exact ih h
   | pack _ ih => intro _ _ hs; cases hs with
     | pack h => exact ih h
+  | rtail _ ih => intro _ _ hs; cases hs with
+    | rtail h => exact ih h
   | unpack _ ih => intro _ _ hs; cases hs with
     | unpackPack _ => value_fails
     | unpack h => exact ih h

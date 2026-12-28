@@ -284,4 +284,25 @@ theorem Ty.isRow_subst (σ : Nat → Ty) (r : Ty) (h : r.isRow = true) :
     exact ⟨h1, by show l :: _ = l :: _; rw [h2]⟩
   | _ => cases h
 
+theorem Ty.relabel_subst (σ : Nat → Ty) (r : Ty) (h : r.isRow = true) :
+    ∀ (ls : List String), (r.relabel ls).subst σ = (r.subst σ).relabel ls := by
+  induction r with
+  | rowNil => intro ls; cases ls <;> rfl
+  | rowCons l t r _ ih =>
+    intro ls
+    cases ls with
+    | nil => rfl
+    | cons l' ls =>
+      show Ty.rowCons l' (t.subst σ) ((r.relabel ls).subst σ) = _
+      rw [ih h ls]
+      rfl
+  | _ => cases h
+
+/-- The tail of a record's members is the same tail under a substitution of types. -/
+theorem Ty.tailRow_subst (σ : Nat → Ty) (l : String) (t r : Ty) (h : r.isRow = true) :
+    (Ty.tailRow (.rowCons l t r)).subst σ = Ty.tailRow ((Ty.rowCons l t r).subst σ) := by
+  show (r.relabel (tailLabels (l :: r.labels))).subst σ =
+    (r.subst σ).relabel (tailLabels (l :: (r.subst σ).labels))
+  rw [(Ty.isRow_subst σ r h).2, Ty.relabel_subst σ r h]
+
 end HobbesCore

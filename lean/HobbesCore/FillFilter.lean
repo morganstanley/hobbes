@@ -363,7 +363,7 @@ theorem CopyAll.var_blank {μ μ' : Store} {p : Nat} {l : String} {v : Term} {c 
   cases h with
   | shared hs _ => cases hs with
     | arr ha => rw [hp] at ha; cases ha
-  | recNew ha _ _ => rw [hp] at ha; cases ha
+  | recNew hf ha _ _ => cases hf; rw [hp] at ha; cases ha
   | farrNew ha _ _ => rw [hp] at ha; cases ha
   | varNew ha hin htl =>
     rw [hp] at ha

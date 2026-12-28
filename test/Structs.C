@@ -438,6 +438,21 @@ TEST(Structs, ANewRecordIsWrittenAMemberAtATime) {
   EXPECT_EQ(c().compileFn<long()>("do { r = newPrimZ()::{id:long, text:[char]}; r.text <- \"abc\"; return r.id + length(r.text) }")(), 3L);
 }
 
+TEST(Structs, TheTailOfARecordIsTheSameRecord) {
+  // the tail of a record is the record from its second member on
+  EXPECT_EQ(c().compileFn<long()>("recordTail({a=1, b=2L, c=3}).b")(), 2L);
+  EXPECT_EQ(c().compileFn<int()>("recordTail(recordTail({a=1, b=2L, c=3})).c")(), 3);
+  EXPECT_EQ(c().compileFn<int()>("recordHeadValue({a=7, b=2L})")(), 7);
+  // a tuple's tail is a tuple: its members are numbered from zero again
+  EXPECT_EQ(c().compileFn<long()>("tupleTail((1, 2L, 3)).0")(), 2L);
+  EXPECT_EQ(c().compileFn<int()>("tupleTail(tupleTail((1, 2L, 3))).0")(), 3);
+  // it is not a copy: a member written through the tail is written in the record
+  EXPECT_EQ(c().compileFn<long()>("let r = {a=1, b=2L, c=3}; _ = (recordTail(r).b <- 9L) in r.b")(), 9L);
+  EXPECT_EQ(c().compileFn<int()>("let r = (1, 2L, 3); _ = (tupleTail(r).1 <- 8) in r.2")(), 8);
+  // a new record can be written through its tails, a member at a time
+  EXPECT_EQ(c().compileFn<long()>("do { r = newPrim()::{a:long, b:long, c:long}; r.a <- 1L; recordTail(r).b <- 2L; recordTail(recordTail(r)).c <- 4L; return r.a + r.b + r.c }")(), 7L);
+}
+
 TEST(Structs, ARecordOfConstantsCanBeWrittenTo) {
   EXPECT_EQ(c().compileFn<int()>("let r = {f=1, g=2} in do { r.f <- 5; return r.f + r.g }")(), 7);
   EXPECT_EQ(c().compileFn<int()>("let r = (1, 2) in do { r.0 <- 5; return r.0 + r.1 }")(), 7);

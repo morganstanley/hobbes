@@ -127,6 +127,13 @@ theorem HasType.tsubst {S Γ : Ctx} {e : Term} {T : Ty} (h : HasType S Γ e T) :
   | flen _ ih => intro σ; exact .flen (ih σ)
   | anew _ ih => intro σ; exact .anew (ih σ)
   | fnew => intro σ; exact .fnew
+  | @rtail _ _ _ l A R hr _ ih =>
+    intro σ
+    have h := HasType.rtail (Ty.isRow_subst σ R hr).1 (ih σ)
+    have e := Ty.tailRow_subst σ l A R hr
+    show HasType _ _ _ (.record ((Ty.tailRow (.rowCons l A R)).subst σ))
+    rw [e]
+    exact h
   | rnew hr hl =>
     intro σ
     obtain ⟨h1, h2⟩ := Ty.isRow_subst σ _ hr
@@ -210,6 +217,7 @@ theorem HasType.weakenStore {S Γ : Ctx} {e : Term} {T : Ty} (h : HasType S Γ e
   | locVar hl hf => intro X; exact .locVar (lookup_append_left X hl) hf
   | roll _ ih => intro X; exact .roll (ih X)
   | unroll _ ih => intro X; exact .unroll (ih X)
+  | rtail hr _ ih => intro X; exact .rtail hr (ih X)
   | pack _ ih => intro X; exact .pack (ih X)
   | unpack _ _ ihe ihb =>
     intro X
@@ -278,6 +286,7 @@ theorem HasType.rename {S Γ : Ctx} {e : Term} {T : Ty} (h : HasType S Γ e T) :
   | locVar hl hf => intro Δ ξ hξ; exact .locVar hl hf
   | roll _ ih => intro Δ ξ hξ; exact .roll (ih ξ hξ)
   | unroll _ ih => intro Δ ξ hξ; exact .unroll (ih ξ hξ)
+  | rtail hr _ ih => intro Δ ξ hξ; exact .rtail hr (ih ξ hξ)
   | pack _ ih => intro Δ ξ hξ; exact .pack (ih ξ hξ)
   | unpack _ _ ihe ihb =>
     intro Δ ξ hξ
@@ -347,6 +356,7 @@ theorem HasType.subst {S Γ : Ctx} {e : Term} {T : Ty} (h : HasType S Γ e T) :
   | locVar hl hf => intro Δ σ hσ; exact .locVar hl hf
   | roll _ ih => intro Δ σ hσ; exact .roll (ih σ hσ)
   | unroll _ ih => intro Δ σ hσ; exact .unroll (ih σ hσ)
+  | rtail hr _ ih => intro Δ σ hσ; exact .rtail hr (ih σ hσ)
   | pack _ ih => intro Δ σ hσ; exact .pack (ih σ hσ)
   | unpack _ _ ihe ihb =>
     intro Δ σ hσ
@@ -501,14 +511,35 @@ theorem canon_farr {S Γ : Ctx} {v : Term} {A : Ty} {n : Nat} (hv : Value v)
     | locFarr hl => exact ⟨_, rfl, hl⟩
   | _ => cases ht
 
-/-- A value of record type is the address of a record of that type. -/
-theorem canon_rec {S Γ : Ctx} {v : Term} {R : Ty} (hv : Value v)
-    (ht : HasType S Γ v (.record R)) : ∃ l, v = .loc l ∧ lookup S l = some (.record R) := by
-  cases hv with
+/-- Dropping one member more of a row drops the next member. -/
+theorem Ty.dropRow_succ (k : Nat) (R0 : Ty) {T : Ty} (h : R0.dropRow k = T) :
+    R0.dropRow (k + 1) = T.tailRow := by
+  show (R0.dropRow k).tailRow = _
+  rw [h]
+
+/--
+A value of record type refers to a record, from some member on, and its type
+is the record's from that member on.
+-/
+theorem canon_rec {S Γ : Ctx} {v : Term} (hv : Value v) : ∀ {R : Ty},
+    HasType S Γ v (.record R) →
+    ∃ a k R0, RecRef v a k ∧ lookup S a = some (.record R0) ∧ R = R0.dropRow k := by
+  induction hv with
   | loc =>
+    intro R ht
     cases ht with
-    | locRec hl => exact ⟨_, rfl, hl⟩
-  | _ => cases ht
+    | locRec hl => exact ⟨_, 0, R, .loc, hl, rfl⟩
+  | rtail _ ih =>
+    intro R ht
+    cases ht with
+    | rtail _ he =>
+      obtain ⟨a, k, R0, hr, hl, hR⟩ := ih he
+      exact ⟨a, k + 1, R0, .tail hr, hl, (Ty.dropRow_succ k R0 hR.symm).symm⟩
+  | lit => intro R ht; cases ht
+  | lam => intro R ht; cases ht
+  | fixfn => intro R ht; cases ht
+  | roll _ _ => intro R ht; cases ht
+  | pack _ _ => intro R ht; cases ht
 
 /-- A value of variant type is the address of a variant made with one of the
 type's constructors. -/
@@ -866,6 +897,126 @@ theorem StoreOk.varAt {S : Ctx} {μ : Store} {p : Nat} {l : String} {v : Term} {
     cases hok.2 _ _ _ hp h with
     | variant hv hvt => exact ⟨_, _, rfl, h, hf, hv, hvt⟩
 
+/-! ## A record from a later member on -/
+
+theorem tupLabels_length (n : Nat) : (tupLabels n).length = n := by simp [tupLabels]
+
+theorem tailLabels_length (ls : List String) : (tailLabels ls).length = ls.length - 1 := by
+  unfold tailLabels
+  split
+  · exact tupLabels_length _
+  · simp
+
+theorem Ty.labels_relabel (R : Ty) :
+    ∀ (ls : List String), ls.length = R.labels.length → (R.relabel ls).labels = ls := by
+  induction R with
+  | rowCons l t r _ ih =>
+    intro ls h
+    cases ls with
+    | nil => simp [Ty.labels] at h
+    | cons l' ls =>
+      show l' :: (r.relabel ls).labels = _
+      rw [ih ls (by simpa [Ty.labels] using h)]
+  | _ =>
+    intro ls h
+    cases ls with
+    | nil => rfl
+    | cons _ _ => simp [Ty.labels] at h
+
+theorem Ty.tys_relabel (R : Ty) : ∀ (ls : List String), (R.relabel ls).tys = R.tys := by
+  induction R with
+  | rowCons l t r _ ih =>
+    intro ls
+    cases ls with
+    | nil => rfl
+    | cons l' ls =>
+      show t :: (r.relabel ls).tys = t :: r.tys
+      rw [ih ls]
+  | _ => intro ls; cases ls <;> rfl
+
+theorem Ty.labels_tailRow (R : Ty) : R.tailRow.labels = tailLabels R.labels := by
+  cases R with
+  | rowCons l t r =>
+    exact Ty.labels_relabel r _ (by rw [tailLabels_length]; simp)
+  | _ => simp [Ty.tailRow, Ty.labels, tailLabels]
+
+theorem Ty.tys_tailRow (R : Ty) : R.tailRow.tys = R.tys.tail := by
+  cases R with
+  | rowCons l t r => exact Ty.tys_relabel r _
+  | _ => rfl
+
+theorem Ty.labels_dropRow : ∀ (k : Nat) (R : Ty), (R.dropRow k).labels = viewLabels R.labels k
+  | 0, _ => rfl
+  | k + 1, R => by
+    show (R.dropRow k).tailRow.labels = tailLabels (viewLabels R.labels k)
+    rw [Ty.labels_tailRow, Ty.labels_dropRow k R]
+
+theorem Ty.tys_dropRow : ∀ (k : Nat) (R : Ty), (R.dropRow k).tys = R.tys.drop k
+  | 0, _ => rfl
+  | k + 1, R => by
+    show (R.dropRow k).tailRow.tys = _
+    rw [Ty.tys_tailRow, Ty.tys_dropRow k R, List.tail_drop]
+
+theorem nth?_drop {α : Type} : ∀ (xs : List α) (k j : Nat), nth? (xs.drop k) j = nth? xs (j + k)
+  | _, 0, _ => rfl
+  | [], _ + 1, _ => rfl
+  | _ :: xs, k + 1, j => nth?_drop xs k j
+
+theorem CellsOk.drop {S : Ctx} {cs : Cells} {Ts : List Ty} (h : CellsOk S cs Ts) :
+    ∀ (k : Nat), CellsOk S (cs.drop k) (Ts.drop k) := by
+  induction h with
+  | nil => intro k; cases k <;> exact .nil
+  | unwritten h ih => intro k; cases k with
+    | zero => exact .unwritten h
+    | succ k => exact ih k
+  | written hv ht h ih => intro k; cases k with
+    | zero => exact .written hv ht h
+    | succ k => exact ih k
+
+/-- The first cells of a row of cells, and then cells for the rest of the types. -/
+theorem CellsOk.take_append {S : Ctx} {cs : Cells} {Ts : List Ty} (h : CellsOk S cs Ts) :
+    ∀ (j : Nat) {cs1 : Cells}, CellsOk S cs1 (Ts.drop j) → CellsOk S (cs.take j ++ cs1) Ts := by
+  induction h with
+  | nil => intro j cs1 h1; cases j <;> exact h1
+  | unwritten h ih => intro j cs1 h1; cases j with
+    | zero => exact h1
+    | succ j => exact .unwritten (ih j h1)
+  | written hv ht h ih => intro j cs1 h1; cases j with
+    | zero => exact h1
+    | succ j => exact .written hv ht (ih j h1)
+
+/-- The members a reference to a record is to are the members its type has. -/
+theorem CellsOk.dropRow {S : Ctx} {cs : Cells} {R0 : Ty} (h : CellsOk S cs R0.tys) (k : Nat) :
+    CellsOk S (cs.drop k) (R0.dropRow k).tys := by
+  rw [Ty.tys_dropRow]; exact h.drop k
+
+/-- What a reference to a record in the store has for a type. -/
+theorem StoreOk.refAt {S : Ctx} {μ : Store} {v : Term} {l k : Nat} (hr : RecRef v l k) :
+    ∀ {ls : List String} {cs : Cells} {T : Ty}, StoreOk S μ → nth? μ l = some (.record ls cs) →
+      HasType S [] v T →
+      ∃ R0, T = .record (R0.dropRow k) ∧ lookup S l = some (.record R0) ∧ ls = R0.labels ∧
+        CellsOk S cs R0.tys := by
+  induction hr with
+  | loc =>
+    intro ls cs T hok hl ht
+    obtain ⟨R, rfl, h, hls, hcs⟩ := hok.recAt hl ht
+    exact ⟨R, rfl, h, hls, hcs⟩
+  | @tail v a k _ ih =>
+    intro ls cs T hok hl ht
+    cases ht with
+    | rtail _ he =>
+      obtain ⟨R0, hT, h, hls, hcs⟩ := ih hok hl he
+      exact ⟨R0, by rw [Ty.dropRow_succ k R0 (Ty.record.inj hT).symm], h, hls, hcs⟩
+
+/-- A member of a record's type from member `k` on is a member of the record. -/
+theorem Ty.field?_drop_idx (R0 : Ty) (k : Nat) {l : String} {A : Ty}
+    (h : (R0.dropRow k).field? l = some A) :
+    ∃ j, idx? (viewLabels R0.labels k) l = some j ∧ nth? R0.tys (j + k) = some A := by
+  obtain ⟨j, hj, hn⟩ := Ty.field?_idx _ h
+  rw [Ty.labels_dropRow] at hj
+  rw [Ty.tys_dropRow, nth?_drop] at hn
+  exact ⟨j, hj, hn⟩
+
 /-! ## Storing a value keeps the store what its typing says -/
 
 /--
@@ -896,42 +1047,49 @@ theorem CopyAll.typed {μ μ' : Store} {ds ss rs : Cells} (h : CopyAll μ ds ss 
       cases hd
       obtain ⟨X, hok', hrs⟩ := ih hok hds' hss
       exact ⟨X, hok', .written hv (ht.weakenStore X) hrs⟩
-  | @recNew μ μ1 μ' s ls cs cs1 ds ss rs hs _ _ ih1 ih2 =>
+  | @recNew μ μ1 μ' v s k ls cs cs1 ds ss rs hr hs _ _ ih1 ih2 =>
     intro S Ts hok hds hss
     cases hss with
     | written hv ht hss =>
       obtain ⟨_, _, hd, _, hds'⟩ := hds.cons_inv
       cases hd
-      obtain ⟨R, rfl, _, hls, hcs⟩ := hok.recAt hs ht
-      obtain ⟨X1, hok1, hcs1⟩ := ih1 hok hcs.blank hcs
-      have hok1' := hok1.alloc (.record hls hcs1)
+      obtain ⟨R0, rfl, _, hls, hcs⟩ := hok.refAt hr hs ht
+      have hcsk := hcs.dropRow k
+      obtain ⟨X1, hok1, hcs1⟩ := ih1 hok hcsk.blank hcsk
+      have hlk : viewLabels ls k = (R0.dropRow k).labels := by rw [Ty.labels_dropRow, hls]
+      have hok1' := hok1.alloc (.record hlk hcs1)
       obtain ⟨X2, hok2, hrs⟩ :=
         ih2 hok1' ((hds'.weaken X1).weaken [_]) ((hss.weaken X1).weaken [_])
-      refine ⟨X1 ++ ([.record R] ++ X2), ?_, ?_⟩
+      refine ⟨X1 ++ ([.record (R0.dropRow k)] ++ X2), ?_, ?_⟩
       · rw [← List.append_assoc, ← List.append_assoc]
         exact hok2
       · rw [← List.append_assoc, ← List.append_assoc]
         refine .written .loc (.locRec (lookup_append_left X2 ?_)) hrs
         rw [hok1.1]
         exact lookup_append_length _ _
-  | @recInto μ μ1 μ' s c ls ls0 cs cs0 cs1 ds ss rs hs hc _ _ ih1 ih2 =>
+  | @recInto μ μ1 μ' v d s k c j ls ls0 cs cs0 cs1 ds ss rs hr hrd hs hc _ _ ih1 ih2 =>
     intro S Ts hok hds hss
     cases hss with
     | written hv ht hss =>
       obtain ⟨_, _, hd, hd1, hds'⟩ := hds.cons_inv
       cases hd
-      obtain ⟨R, rfl, _, hls, hcs⟩ := hok.recAt hs ht
-      obtain ⟨R0, hR0, hlc, _, hcs0⟩ := hok.recAt hc hd1.one.2
-      cases hR0
-      obtain ⟨X1, hok1, hcs1⟩ := ih1 hok hcs0 hcs
-      have hok1' := hok1.set (lookup_append_left X1 hlc) (.record hls hcs1)
+      obtain ⟨R0, rfl, _, hls, hcs⟩ := hok.refAt hr hs ht
+      obtain ⟨Rc, hRc, hlc, hlsc, hcs0⟩ := hok.refAt hrd hc hd1.one.2
+      have hRc' : R0.dropRow k = Rc.dropRow j := Ty.record.inj hRc
+      have hcsk := hcs.dropRow k
+      have hcs0j := hcs0.dropRow j
+      rw [← hRc'] at hcs0j
+      obtain ⟨X1, hok1, hcs1⟩ := ih1 hok hcs0j hcsk
+      have hcs1' : CellsOk (S ++ X1) cs1 (Rc.tys.drop j) := by
+        rw [← Ty.tys_dropRow, ← hRc']; exact hcs1
+      have hok1' := hok1.set (lookup_append_left X1 hlc)
+        (.record hlsc ((hcs0.weaken X1).take_append j hcs1'))
       obtain ⟨X2, hok2, hrs⟩ := ih2 hok1' (hds'.weaken X1) (hss.weaken X1)
       refine ⟨X1 ++ X2, ?_, ?_⟩
       · rw [← List.append_assoc]
         exact hok2
       · rw [← List.append_assoc]
-        exact .written .loc
-          (.locRec (lookup_append_left X2 (lookup_append_left X1 hlc))) hrs
+        exact .written hd1.one.1 ((hd1.one.2.weakenStore X1).weakenStore X2) hrs
   | @farrNew μ μ1 μ' s cs cs1 ds ss rs hs _ _ ih1 ih2 =>
     intro S Ts hok hds hss
     cases hss with
@@ -1035,8 +1193,8 @@ theorem CopyAll.cons {μ μ1 μ' : Store} {d s r : Option Term} {ds ss rs : Cell
   cases h1 with
   | unwritten h => cases h; exact .unwritten h2
   | shared hsh h => cases h; exact .shared hsh h2
-  | recNew hs hc h => cases h; exact .recNew hs hc h2
-  | recInto hs hc hcp h => cases h; exact .recInto hs hc hcp h2
+  | recNew hr hs hc h => cases h; exact .recNew hr hs hc h2
+  | recInto hr hd hs hc hcp h => cases h; exact .recInto hr hd hs hc hcp h2
   | farrNew hs hc h => cases h; exact .farrNew hs hc h2
   | farrInto hs hc hcp h => cases h; exact .farrInto hs hc hcp h2
   | varNew hs hc h => cases h; exact .varNew hs hc h2
@@ -1048,13 +1206,43 @@ theorem CopyAll.some_out {μ μ' : Store} {d : Option Term} {v : Term} {rs : Cel
     (h : CopyAll μ [d] [some v] μ' rs) : ∃ v', rs = [some v'] := by
   cases h with
   | shared _ h => cases h; exact ⟨_, rfl⟩
-  | recNew _ _ h => cases h; exact ⟨_, rfl⟩
-  | recInto _ _ _ h => cases h; exact ⟨_, rfl⟩
+  | recNew _ _ _ h => cases h; exact ⟨_, rfl⟩
+  | recInto _ _ _ _ _ h => cases h; exact ⟨_, rfl⟩
   | farrNew _ _ h => cases h; exact ⟨_, rfl⟩
   | farrInto _ _ _ h => cases h; exact ⟨_, rfl⟩
   | varNew _ _ h => cases h; exact ⟨_, rfl⟩
   | varInto _ _ _ h => cases h; exact ⟨_, rfl⟩
   | varOver _ _ _ _ h => cases h; exact ⟨_, rfl⟩
+
+/-- A reference to a record can be stored in a cell of its type. -/
+theorem copyRec_total (n : Nat)
+    (ih : ∀ {S : Ctx} {μ : Store} {ds ss : Cells} {Ts : List Ty}, sizes Ts ≤ n →
+      StoreOk S μ → CellsOk S ds Ts → CellsOk S ss Ts → ∃ μ' rs, CopyAll μ ds ss μ' rs)
+    {S : Ctx} {μ : Store} {d : Option Term} {v : Term} {R : Ty}
+    (hn : (Ty.record R).size ≤ n + 1) (hok : StoreOk S μ) (hd : CellsOk S [d] [.record R])
+    (hv : Value v) (ht : HasType S [] v (.record R)) :
+    ∃ μ' r, CopyAll μ [d] [some v] μ' [r] := by
+  obtain ⟨s, k, R0, hr, hl, hR⟩ := canon_rec hv ht
+  obtain ⟨o, ho, hobj⟩ := hok.obj hl
+  cases hobj with
+  | @record ls cs _ hls hcs =>
+    have hsz : sizes R.tys ≤ n := by
+      have := Ty.sizes_tys R
+      simp [Ty.size] at hn
+      omega
+    have hcsk : CellsOk S (cs.drop k) R.tys := by rw [hR]; exact hcs.dropRow k
+    cases hd with
+    | unwritten _ =>
+      obtain ⟨μ1, cs1, h1⟩ := ih hsz hok hcsk.blank hcsk
+      exact ⟨_, _, .recNew hr ho h1 .nil⟩
+    | written hdv hdt _ =>
+      obtain ⟨c, j, Rc, hrc, hlc, hRc⟩ := canon_rec hdv hdt
+      obtain ⟨o0, ho0, hobj0⟩ := hok.obj hlc
+      cases hobj0 with
+      | @record ls0 cs0 _ _ hcs0 =>
+        have hcs0j : CellsOk S (cs0.drop j) R.tys := by rw [hRc]; exact hcs0.dropRow j
+        obtain ⟨μ1, cs1, h1⟩ := ih hsz hok hcs0j hcsk
+        exact ⟨_, _, .recInto hr hrc ho ho0 h1 .nil⟩
 
 /-- A value of a cell's type can be stored in the cell. -/
 theorem copyOne_total (n : Nat)
@@ -1069,6 +1257,9 @@ theorem copyOne_total (n : Nat)
   | fixfn => exact ⟨_, _, .shared .fixfn .nil⟩
   | roll _ => exact ⟨_, _, .shared .roll .nil⟩
   | pack _ => exact ⟨_, _, .shared .pack .nil⟩
+  | rtail hv' =>
+    cases ht with
+    | rtail hr he => exact copyRec_total n @ih hn hok hd (.rtail hv') (.rtail hr he)
   | @loc s =>
     cases ht with
     | locArr hl =>
@@ -1094,25 +1285,7 @@ theorem copyOne_total (n : Nat)
           | farray _ hcs0 =>
             obtain ⟨μ1, cs1, h1⟩ := ih hsz hok hcs0 hcs
             exact ⟨_, _, .farrInto ho ho0 h1 .nil⟩
-    | @locRec _ _ _ R hl =>
-      obtain ⟨o, ho, hobj⟩ := hok.obj hl
-      cases hobj with
-      | @record ls cs _ hls hcs =>
-        have hsz : sizes R.tys ≤ n := by
-          have := Ty.sizes_tys R
-          simp [Ty.size] at hn
-          omega
-        cases hd with
-        | unwritten _ =>
-          obtain ⟨μ1, cs1, h1⟩ := ih hsz hok hcs.blank hcs
-          exact ⟨_, _, .recNew ho h1 .nil⟩
-        | written hdv hdt _ =>
-          obtain ⟨c, rfl, hlc⟩ := canon_rec hdv hdt
-          obtain ⟨o0, ho0, hobj0⟩ := hok.obj hlc
-          cases hobj0 with
-          | record _ hcs0 =>
-            obtain ⟨μ1, cs1, h1⟩ := ih hsz hok hcs0 hcs
-            exact ⟨_, _, .recInto ho ho0 h1 .nil⟩
+    | @locRec _ _ _ R hl => exact copyRec_total n @ih hn hok hd .loc (.locRec hl)
     | @locVar _ _ _ l A R hl hf =>
       obtain ⟨o, ho, hobj⟩ := hok.obj hl
       cases hobj with
@@ -1305,11 +1478,13 @@ theorem progress_aux {S Γ : Ctx} {e : Term} {T : Ty} (ht : HasType S Γ e T) :
     subst hΓ
     rcases ihe μ rfl hok with hv | ⟨_, _, hs⟩ | ⟨_, hb⟩
     · rcases ihr μ rfl hok with hvr | ⟨_, _, hs⟩ | ⟨_, hb⟩
-      · obtain ⟨r, rfl, hl⟩ := canon_rec hvr hr
+      · obtain ⟨r, j, R0, hrr, hl, hR⟩ := canon_rec hvr hr
         obtain ⟨ls, cs, hcs, _, hcok⟩ := hok.rcd hl
-        obtain ⟨_, _, hc⟩ := copyAll_total _ (Nat.le_refl _) hok (.unwritten hcok.blank)
-          (.written hv he hcok)
-        exact .inr (.inl ⟨_, _, .mkRecCons hv hcs hc⟩)
+        have hck := hcok.dropRow j
+        rw [← hR] at hck
+        obtain ⟨_, _, hc⟩ := copyAll_total _ (Nat.le_refl _) hok (.unwritten hck.blank)
+          (.written hv he hck)
+        exact .inr (.inl ⟨_, _, .mkRecCons hv hrr hcs hc⟩)
       · exact .inr (.inl ⟨_, _, .recConsR hv hs⟩)
       · exact .inr (.inr ⟨_, .recConsR hv hb⟩)
     · exact .inr (.inl ⟨_, _, .recConsL hs⟩)
@@ -1318,9 +1493,9 @@ theorem progress_aux {S Γ : Ctx} {e : Term} {T : Ty} (ht : HasType S Γ e T) :
     intro μ hΓ hok
     rcases ihe μ hΓ hok with hv | ⟨_, _, hs⟩ | ⟨_, hb⟩
     · rcases ihr μ hΓ hok with hvr | ⟨_, _, hs⟩ | ⟨_, hb⟩
-      · obtain ⟨r, rfl, hl⟩ := canon_rec hvr hr
+      · obtain ⟨r, j, R0, hrr, hl, _⟩ := canon_rec hvr hr
         obtain ⟨ls, cs, hcs, _, _⟩ := hok.rcd hl
-        exact .inr (.inl ⟨_, _, .mkArgCons hv hcs⟩)
+        exact .inr (.inl ⟨_, _, .mkArgCons hv hrr hcs⟩)
       · exact .inr (.inl ⟨_, _, .argConsR hv hs⟩)
       · exact .inr (.inr ⟨_, .argConsR hv hb⟩)
     · exact .inr (.inl ⟨_, _, .argConsL hs⟩)
@@ -1328,14 +1503,15 @@ theorem progress_aux {S Γ : Ctx} {e : Term} {T : Ty} (ht : HasType S Γ e T) :
   | proj he hf ihe =>
     intro μ hΓ hok
     rcases ihe μ hΓ hok with hv | ⟨_, _, hs⟩ | ⟨_, hb⟩
-    · obtain ⟨r, rfl, hl⟩ := canon_rec hv he
+    · obtain ⟨r, j, R0, hrr, hl, hR⟩ := canon_rec hv he
       obtain ⟨ls, cs, hcs, hls, hcok⟩ := hok.rcd hl
-      obtain ⟨k, hk, hT⟩ := Ty.field?_idx _ hf
+      rw [hR] at hf
+      obtain ⟨k, hk, hT⟩ := Ty.field?_drop_idx R0 j hf
       obtain ⟨c, hc, _⟩ := hcok.cell hT
       rw [← hls] at hk
       cases c with
-      | none => exact .inr (.inr ⟨_, .projUnwritten hcs hk hc⟩)
-      | some v => exact .inr (.inl ⟨_, _, .projRead hcs hk hc⟩)
+      | none => exact .inr (.inr ⟨_, .projUnwritten hrr hcs hk hc⟩)
+      | some v => exact .inr (.inl ⟨_, _, .projRead hrr hcs hk hc⟩)
     · exact .inr (.inl ⟨_, _, .proj hs⟩)
     · exact .inr (.inr ⟨_, .proj hb⟩)
   | rset he hf hvt ihe ihv =>
@@ -1343,13 +1519,14 @@ theorem progress_aux {S Γ : Ctx} {e : Term} {T : Ty} (ht : HasType S Γ e T) :
     subst hΓ
     rcases ihe μ rfl hok with hv | ⟨_, _, hs⟩ | ⟨_, hb⟩
     · rcases ihv μ rfl hok with hvv | ⟨_, _, hs⟩ | ⟨_, hb⟩
-      · obtain ⟨r, rfl, hl⟩ := canon_rec hv he
+      · obtain ⟨r, j, R0, hrr, hl, hR⟩ := canon_rec hv he
         obtain ⟨ls, cs, hcs, hls, hcok⟩ := hok.rcd hl
-        obtain ⟨k, hk, hT⟩ := Ty.field?_idx _ hf
+        rw [hR] at hf
+        obtain ⟨k, hk, hT⟩ := Ty.field?_drop_idx R0 j hf
         obtain ⟨d, hd, hdok⟩ := hcok.cell hT
         rw [← hls] at hk
         obtain ⟨_, _, hc⟩ := copy_total hok hdok hvv hvt
-        exact .inr (.inl ⟨_, _, .projWrite hvv hcs hk hd hc⟩)
+        exact .inr (.inl ⟨_, _, .projWrite hvv hrr hcs hk hd hc⟩)
       · exact .inr (.inl ⟨_, _, .rsetV hv hs⟩)
       · exact .inr (.inr ⟨_, .rsetV hv hb⟩)
     · exact .inr (.inl ⟨_, _, .rsetE hs⟩)
@@ -1526,6 +1703,12 @@ theorem progress_aux {S Γ : Ctx} {e : Term} {T : Ty} (ht : HasType S Γ e T) :
     · exact .inl (.pack hv)
     · exact .inr (.inl ⟨_, _, .pack hs⟩)
     · exact .inr (.inr ⟨_, .pack hb⟩)
+  | rtail _ _ ih =>
+    intro μ hΓ hok
+    rcases ih μ hΓ hok with hv | ⟨_, _, hs⟩ | ⟨_, hb⟩
+    · exact .inl (.rtail hv)
+    · exact .inr (.inl ⟨_, _, .rtail hs⟩)
+    · exact .inr (.inr ⟨_, .rtail hb⟩)
   | unpack he _ ihe _ =>
     intro μ hΓ hok
     rcases ihe μ hΓ hok with hv | ⟨_, _, hs⟩ | ⟨_, hb⟩
@@ -1613,47 +1796,57 @@ theorem preservation {μ μ' : Store} {e e' : Term} (hs : Step μ e μ' e') :
       refine ⟨[.record .rowNil], hok.alloc (.record rfl .nil), ?_⟩
       rw [hok.1]
       exact .locRec (lookup_append_length S _)
-  | @mkRecCons _ l _ _ _ _ _ hv hr hc =>
+  | @mkRecCons _ l _ _ j ls _ _ _ hv hf hr hc =>
     intro S T hok ht
     cases ht with
     | @recCons _ _ _ _ _ A R he hrt =>
-      obtain ⟨R', hR', _, hls, hcs⟩ := hok.recAt hr hrt
-      cases hR'
-      obtain ⟨X, hok', hcs'⟩ := hc.typed hok (.unwritten hcs.blank) (.written hv he hcs)
+      obtain ⟨R0, hR', _, hls, hcs⟩ := hok.refAt hf hr hrt
+      have hR : R = R0.dropRow j := Ty.record.inj hR'
+      have hck := hcs.dropRow j
+      rw [← hR] at hck
+      have hlk : l :: viewLabels ls j = (Ty.rowCons l A R).labels := by
+        show l :: viewLabels ls j = l :: R.labels
+        rw [hR, Ty.labels_dropRow, hls]
+      obtain ⟨X, hok', hcs'⟩ := hc.typed hok (.unwritten hck.blank) (.written hv he hck)
       refine ⟨X ++ [.record (.rowCons l A R)], ?_, ?_⟩
       · rw [← List.append_assoc]
-        exact hok'.alloc (.record (by rw [hls]; rfl) hcs')
+        exact hok'.alloc (.record hlk hcs')
       · rw [← List.append_assoc, hok'.1]
         exact .locRec (lookup_append_length _ _)
-  | @mkArgCons l _ _ _ _ hv hr =>
+  | @mkArgCons l _ _ j ls _ _ hv hf hr =>
     intro S T hok ht
     cases ht with
     | @argCons _ _ _ _ _ A R he hrt =>
-      obtain ⟨R', hR', _, hls, hcs⟩ := hok.recAt hr hrt
-      cases hR'
-      refine ⟨[.record (.rowCons l A R)], hok.alloc (.record (by rw [hls]; rfl) (.written hv he hcs)), ?_⟩
+      obtain ⟨R0, hR', _, hls, hcs⟩ := hok.refAt hf hr hrt
+      have hR : R = R0.dropRow j := Ty.record.inj hR'
+      have hck := hcs.dropRow j
+      rw [← hR] at hck
+      have hlk : l :: viewLabels ls j = (Ty.rowCons l A R).labels := by
+        show l :: viewLabels ls j = l :: R.labels
+        rw [hR, Ty.labels_dropRow, hls]
+      refine ⟨[.record (.rowCons l A R)], hok.alloc (.record hlk (.written hv he hck)), ?_⟩
       rw [hok.1]
       exact .locRec (lookup_append_length _ _)
-  | projRead hr hk hc =>
+  | @projRead _ _ _ j _ _ _ _ hf hr hk hc =>
     intro S T hok ht
     cases ht with
-    | proj he hf =>
-      obtain ⟨R', hR', _, hls, hcs⟩ := hok.recAt hr he
-      cases hR'
-      obtain ⟨k', hk', hT⟩ := Ty.field?_idx _ hf
+    | proj he hfld =>
+      obtain ⟨R0, hR', _, hls, hcs⟩ := hok.refAt hf hr he
+      rw [Ty.record.inj hR'] at hfld
+      obtain ⟨k', hk', hT⟩ := Ty.field?_drop_idx R0 j hfld
       rw [hls, hk'] at hk
       cases hk
       obtain ⟨T', hT', _, hvt⟩ := hcs.nth hc
       rw [hT] at hT'
       cases hT'
       exact pres_same hok hvt
-  | projWrite hv hr hk hd hc =>
+  | @projWrite _ _ _ _ j _ _ _ _ _ _ hv hf hr hk hd hc =>
     intro S T hok ht
     cases ht with
-    | rset he hf hvt =>
-      obtain ⟨R', hR', hl, hls, hcs⟩ := hok.recAt hr he
-      cases hR'
-      obtain ⟨k', hk', hT⟩ := Ty.field?_idx _ hf
+    | rset he hfld hvt =>
+      obtain ⟨R0, hR', hl, hls, hcs⟩ := hok.refAt hf hr he
+      rw [Ty.record.inj hR'] at hfld
+      obtain ⟨k', hk', hT⟩ := Ty.field?_drop_idx R0 j hfld
       rw [hls, hk'] at hk
       cases hk
       obtain ⟨d', hd', hdok⟩ := hcs.cell hT
@@ -2018,6 +2211,12 @@ theorem preservation {μ μ' : Store} {e e' : Term} (hs : Step μ e μ' e') :
     | unroll he =>
       obtain ⟨X, hok', h'⟩ := ih hok he
       exact ⟨X, hok', .unroll h'⟩
+  | rtail _ ih =>
+    intro S T hok ht
+    cases ht with
+    | rtail hr he =>
+      obtain ⟨X, hok', h'⟩ := ih hok he
+      exact ⟨X, hok', .rtail hr h'⟩
   | pack _ ih =>
     intro S T hok ht
     cases ht with

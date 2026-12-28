@@ -56,7 +56,7 @@ syntax "cpy" : tactic
 macro_rules | `(tactic| cpy) => `(tactic| first
   | exact CopyAll.nil
   | (apply CopyAll.shared; shr; cpy)
-  | (apply CopyAll.recNew; sto; cpy; cpy))
+  | (apply CopyAll.recNew; exact .loc; sto; cpy; cpy))
 
 /-- One step that is not a call of a function. -/
 syntax "step1" : tactic
@@ -65,9 +65,9 @@ macro_rules | `(tactic| step1) => `(tactic| first
   | exact Step.mkRecNil
   | exact Step.mkNil
   | (apply Step.mkInj; val; cpy)
-  | (apply Step.projRead; sto; rfl; rfl)
-  | (apply Step.mkArgCons; val; sto)
-  | (apply Step.mkRecCons; val; sto; cpy)
+  | (apply Step.projRead; exact .loc; sto; rfl; rfl)
+  | (apply Step.mkArgCons; val; exact .loc; sto)
+  | (apply Step.mkRecCons; val; exact .loc; sto; cpy)
   | (apply Step.length; sto)
   | (apply Step.newArray; assumption)
   | (apply Step.read; sto; assumption; assumption)

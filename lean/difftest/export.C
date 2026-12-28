@@ -208,9 +208,16 @@ std::string modelType(const MonoTypePtr& t, TyEnv& tenv) {
     return "(ptr " + quote(o->name()) + ")";
   }
   if (const Record* r = is<Record>(t)) {
-    std::string s = "(rec";
+    // (the tail of a record is typed as the record with its first members hidden, under
+    // names that begin '.p': Record::tailType in lang/type.C. The model's type for it has
+    // the members that are left)
+    std::string s      = "(rec";
+    bool        hidden = true;
     for (const auto& m : r->members()) {
-      s += " (" + quote(m.field) + " " + modelType(m.type, tenv) + ")";
+      hidden = hidden && m.field.substr(0, 2) == ".p";
+      if (!hidden) {
+        s += " (" + quote(m.field) + " " + modelType(m.type, tenv) + ")";
+      }
     }
     return s + ")";
   }
@@ -546,6 +553,21 @@ std::string apply(const App* a, Scope& s) {
       }
       if (name == "id" && args.size() == 1) {
         return term(args[0], s);
+      }
+      if ((name == ".recordTail" || name == ".recordHeadValue") && args.size() == 1) {
+        // the tail of a record is the same record from its second member on, and the
+        // tail of a record of one member is the unit value (recTail in eval/func.C)
+        const Record* rt = is<Record>(typeOf(args[0]));
+        if (rt == nullptr || rt->members().empty()) {
+          throw Outside("the global " + name);
+        }
+        if (name == ".recordHeadValue") {
+          return "(proj " + term(args[0], s) + " " + quote(rt->headMember().field) + ")";
+        }
+        if (is<Record>(rt->tailType()) == nullptr) {
+          return "(let " + term(args[0], s) + " (unit))";
+        }
+        return "(rtail " + term(args[0], s) + ")";
       }
       if (name == ".cast" && args.size() == 1) {
         // roll and unroll are casts between a recursive type and its unrolling
@@ -1640,6 +1662,9 @@ struct Back {
     // for the type the value has, and the expression no longer has the type it was written at)
     if ((t.isList("roll", 3) || t.isList("unroll", 3)) && t.items[1].isList("mu", 2) && t.items[1].items[1].isList("ex", 2)) {
       throw NoWayBack("a value of a recursive type that hides a type");
+    }
+    if (t.isList("rtail", 2)) {
+      throw NoWayBack("the tail of a record");
     }
     if (t.isList("roll", 3)) {
       return assume(call(".cast", list(term(t.items[2]))), type(t.items[1]), la);

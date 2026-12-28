@@ -62,6 +62,11 @@ inductive HasType : Ctx → Ctx → Term → Ty → Prop
       HasType S Γ (.argCons l e r) (.record (.rowCons l A R))
   | proj {S Γ : Ctx} {e : Term} {l : String} {R A : Ty} :
       HasType S Γ e (.record R) → R.field? l = some A → HasType S Γ (.proj e l) A
+  /-- A record without its first member is a record of the rest. A tuple's
+  members are numbered from zero again. -/
+  | rtail {S Γ : Ctx} {e : Term} {l : String} {A R : Ty} :
+      R.isRow = true → HasType S Γ e (.record (.rowCons l A R)) →
+      HasType S Γ (.rtail e) (.record (Ty.tailRow (.rowCons l A R)))
   /-- A member is written with a value of the member's type. -/
   | rset {S Γ : Ctx} {e : Term} {l : String} {v : Term} {R A : Ty} :
       HasType S Γ e (.record R) → R.field? l = some A → HasType S Γ v A →

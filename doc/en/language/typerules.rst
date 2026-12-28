@@ -181,6 +181,16 @@ Inside its own body a recursive function has the type it is given.
    --------------------------
    Γ ⊢ e.l : A
 
+``rtail``
+
+A record without its first member is a record of the rest. A tuple's members are numbered from zero again.
+
+.. code-block:: text
+
+   R is a list of members     Γ ⊢ e : {l:A, R}
+   -------------------------------------------
+   Γ ⊢ recordTail(e) : {tail(l:A, R)}
+
 ``rset``
 
 A member is written with a value of the member's type.
@@ -434,6 +444,16 @@ A value is a term that is fully evaluated.
    -----------------
    pack e is a value
 
+``rtail``
+
+A record from a later member on is a reference to that record.
+
+.. code-block:: text
+
+   e is a value
+   ------------------------
+   recordTail(e) is a value
+
 Storing a value
 ===============
 
@@ -519,23 +539,23 @@ Nothing was written to the source cell: nothing is in the copy.
 
 ``recNew``
 
-A record stored in an unwritten cell is copied to a new record.
+A record stored in an unwritten cell is copied to a new record: the members the reference is to, where it is to a record from a later member on.
 
 .. code-block:: text
 
-   μ(#s) = record ls cs     μ | unwritten(cs) <- cs  ⟶  μ1 | cs1     μ1, record ls cs1 | ds <- ss  ⟶  μ' | rs
-   ----------------------------------------------------------------------------------------------------------
-   μ | [_, ..ds] <- [#s, ..ss]  ⟶  μ' | [#next(μ1), ..rs]
+   v is #s from member k on     μ(#s) = record ls cs     μ | unwritten(cs from k) <- cs from k  ⟶  μ1 | cs1     μ1, record ls from k cs1 | ds <- ss  ⟶  μ' | rs
+   ------------------------------------------------------------------------------------------------------------------------------------------------------------
+   μ | [_, ..ds] <- [v, ..ss]  ⟶  μ' | [#next(μ1), ..rs]
 
 ``recInto``
 
-A record stored in a cell that holds one is copied over it.
+A record stored in a cell that holds one is copied over it: over the members the cell's reference is to.
 
 .. code-block:: text
 
-   μ(#s) = record ls cs     μ(#c) = record ls0 cs0     μ | cs0 <- cs  ⟶  μ1 | cs1     μ1[#c := record ls cs1] | ds <- ss  ⟶  μ' | rs
-   ---------------------------------------------------------------------------------------------------------------------------------
-   μ | [#c, ..ds] <- [#s, ..ss]  ⟶  μ' | [#c, ..rs]
+   v is #s from member k on     d is #c from member j on     μ(#s) = record ls cs     μ(#c) = record ls0 cs0     μ | cs0 from j <- cs from k  ⟶  μ1 | cs1     μ1[#c := record ls0 cs0 up to j ++ cs1] | ds <- ss  ⟶  μ' | rs
+   -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+   μ | [d, ..ds] <- [v, ..ss]  ⟶  μ' | [d, ..rs]
 
 ``farrNew``
 
@@ -664,9 +684,9 @@ Putting a member in front of a record makes a new record, with a copy of the mem
 
 .. code-block:: text
 
-   v is a value     μ(#r) = record ls cs     μ | [_, ..unwritten(cs)] <- [v, ..cs]  ⟶  μ' | cs'
-   --------------------------------------------------------------------------------------------
-   μ | {l = v, ..#r}  ⟶  μ', record [l, ..ls] cs' | #next(μ')
+   v is a value     rv is #r from member j on     μ(#r) = record ls cs     μ | [_, ..unwritten(cs from j)] <- [v, ..cs from j]  ⟶  μ' | cs'
+   ----------------------------------------------------------------------------------------------------------------------------------------
+   μ | {l = v, ..rv}  ⟶  μ', record [l, ..ls from j] cs' | #next(μ')
 
 ``mkArgCons``
 
@@ -674,19 +694,19 @@ An argument is passed as it is: a record or a variant by reference.
 
 .. code-block:: text
 
-   v is a value     μ(#r) = record ls cs
-   --------------------------------------------------------------
-   μ | (l = v, ..#r)  ⟶  μ, record [l, ..ls] [v, ..cs] | #next(μ)
+   v is a value     rv is #r from member j on     μ(#r) = record ls cs
+   ----------------------------------------------------------------------------
+   μ | (l = v, ..rv)  ⟶  μ, record [l, ..ls from j] [v, ..cs from j] | #next(μ)
 
 ``projRead``
 
-A member that is a record or a variant is read as a reference to it: writing through what was read changes the member.
+A member that is a record or a variant is read as a reference to it: writing through what was read changes the member. A member of a record from a later member on is a member of that record.
 
 .. code-block:: text
 
-   μ(#r) = record ls cs     l is member k of ls     cs(k) = v
-   ----------------------------------------------------------
-   #r.l  ⟶  v
+   rv is #r from member j on     μ(#r) = record ls cs     l is member k of ls from j     cs(k + j) = v
+   ---------------------------------------------------------------------------------------------------
+   rv.l  ⟶  v
 
 ``projWrite``
 
@@ -694,9 +714,9 @@ Writing a member changes the store, and every reference to the record sees it.
 
 .. code-block:: text
 
-   v is a value     μ(#r) = record ls cs     l is member k of ls     cs(k) = d     μ | [d] <- [v]  ⟶  μ' | [c]
-   -----------------------------------------------------------------------------------------------------------
-   μ | #r.l <- v  ⟶  μ'[#r.k := c] | ()
+   v is a value     rv is #r from member j on     μ(#r) = record ls cs     l is member k of ls from j     cs(k + j) = d     μ | [d] <- [v]  ⟶  μ' | [c]
+   ----------------------------------------------------------------------------------------------------------------------------------------------------
+   μ | rv.l <- v  ⟶  μ'[#r.k + j := c] | ()
 
 ``mkInj``
 
@@ -1118,6 +1138,14 @@ Evaluation inside a term
    ---------------------------------
    μ | unroll(e)  ⟶  μ' | unroll(e')
 
+``rtail``
+
+.. code-block:: text
+
+   μ | e  ⟶  μ' | e'
+   -----------------------------------------
+   μ | recordTail(e)  ⟶  μ' | recordTail(e')
+
 ``pack``
 
 .. code-block:: text
@@ -1209,9 +1237,9 @@ does then is not defined.
 
 .. code-block:: text
 
-   μ(#r) = record ls cs     l is member k of ls     cs(k) is unwritten
-   -------------------------------------------------------------------
-   #r.l reads what was never written
+   rv is #r from member j on     μ(#r) = record ls cs     l is member k of ls from j     cs(k + j) is unwritten
+   ------------------------------------------------------------------------------------------------------------
+   rv.l reads what was never written
 
 ``newNegative``
 
@@ -1500,6 +1528,14 @@ does then is not defined.
    e fails
    ---------------
    unroll(e) fails
+
+``rtail``
+
+.. code-block:: text
+
+   e fails
+   -------------------
+   recordTail(e) fails
 
 ``pack``
 
