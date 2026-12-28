@@ -50,6 +50,17 @@ static bool dec(const ConstraintPtr& c, ConsVariant* cv) {
   return false;
 }
 
+// is the tail type of this constraint the tail of the variant type 'vty'?
+//
+// going forward, a value of the tail is a value of the variant as it stands, so its type has
+// to number the constructors as the variant does (and so have the same hidden ones)
+//
+// going backward, the variant is made from a head and a tail, and is numbered on its own
+static bool hasTail(const Variant* vty, const ConsVariant& cv) {
+  const MonoTypePtr tail = vty->tailType();
+  return cv.forward ? *tail == *cv.tailType : *normalizeCtorIDs(tail) == *normalizeCtorIDs(cv.tailType);
+}
+
 #define REF_VAR_LABEL "variantHeadLabel"
 #define REF_VAR_SPLIT "variantSplit"
 #define REF_VAR_INJH  "variantInjectHead"
@@ -95,7 +106,7 @@ bool VariantDeconstructor::satisfied(const TEnvPtr&, const ConstraintPtr& cst, D
       return (!vty->members().empty())                                &&
              (*cv.headCtorName == *tstring(vty->headMember().selector)) &&
              (*cv.headType == *vty->headMember().type)                  &&
-             (*normalizeCtorIDs(cv.tailType) == *normalizeCtorIDs(vty->tailType()));
+             hasTail(vty, cv);
     } else {
       return false;
     }
@@ -182,6 +193,18 @@ struct VDUnqualify : public switchExprTyFn {
   const ConstraintPtr& constraint;
   VDUnqualify(const ConstraintPtr& constraint) : constraint(constraint) { }
 
+  // the 'unsafe' functions take the tail's type on trust, so check it here whatever was decided before
+  void checkTail(const Var* v) const {
+    ConsVariant cv;
+    if (!dec(this->constraint, &cv)) {
+      throw annotated_error(*v, "For cons-variant resolution, unqualifying non cons constraint: " + show(this->constraint));
+    }
+    const Variant* vty = is<Variant>(cv.variantType);
+    if (vty == nullptr || !cv.forward || !hasTail(vty, cv)) {
+      throw annotated_error(*v, "Type '" + show(cv.tailType) + "' is not the tail of variant type '" + show(cv.variantType) + "'");
+    }
+  }
+
   QualTypePtr withTy(const QualTypePtr& qt) const override {
     return removeConstraint(this->constraint, qt);
   }
@@ -192,10 +215,12 @@ struct VDUnqualify : public switchExprTyFn {
       if (v->value() == REF_VAR_LABEL) {
         return wrapWithTy(v->type(), new Var(".variantHeadLabel", v->la()));
       } else if (v->value() == REF_VAR_SPLIT) {
+        checkTail(v);
         return wrapWithTy(v->type(), new Var(".variantSplit", v->la()));
       } else if (v->value() == REF_VAR_INJH) {
         return wrapWithTy(v->type(), new Var(".variantInjectHead", v->la()));
       } else if (v->value() == REF_VAR_LIFTT) {
+        checkTail(v);
         return wrapWithTy(v->type(), new Var(".cast", v->la()));
       } else {
         return wrapWithTy(v->type(), v->clone());

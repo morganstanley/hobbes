@@ -2,6 +2,7 @@
 #include <hobbes/hobbes.H>
 #include <algorithm>
 #include <cstring>
+#include <hobbes/lang/preds/consvariant.H>
 #include "test.H"
 
 using namespace hobbes;
@@ -407,4 +408,46 @@ TEST(Variants, APayloadThatIsARecordIsCopiedInAndSeenByReference) {
   EXPECT_EQ(c().compileFn<int()>("(\\n.let r = {f=n, g=2}; " + made + " in do { " + write + "; return r.f })(1)")(), 1);
   EXPECT_EQ(c().compileFn<int()>("(\\n.let r = {f=n, g=2}; " + made + "; x = {a=v, b=1} in do { " + write + "; return (match x.a with | |s=q| -> q.f | _ -> 0) })(1)")(), 1);
   EXPECT_EQ(c().compileFn<int()>("(\\n.let r = {f=n, g=2}; " + made + "; x = {a=v, b=1}; u = x.a in do { (match u with | |s=q| -> q.f <- 7 | _ -> ()); return (match x.a with | |s=q| -> q.f | _ -> 0) })(1)")(), 7);
+}
+
+TEST(Variants, ATailHasTheConstructorIDsOfItsVariant) {
+  // 'variantLiftTail' as a function from 't' to 'r', where 'r' and 't' are only known once
+  // the constraints in 'tys' are refined (which is after the function's own type is ascribed)
+  const auto lift = [](const std::string& tys, const std::string& v) {
+    return "((((\\x.variantLiftTail(x)) :: (ConsVariant q r \"a\" int t) => t -> r) :: (" + tys + ") => t -> r)(" + v + "))";
+  };
+  const std::string r = "Array [|a:int, b:long, c:[char]|] r";
+
+  // where the tail's type is left to be determined by the variant's, it is the variant's tail
+  EXPECT_EQ(c().compileFn<long()>("match " + lift(r, "|b=5L|") + " with | |b=x| -> x | _ -> 0L")(), 5L);
+
+  // (this is only compiled) a variant of the same constructors on its own numbers them
+  // from zero, so it isn't the tail
+  EXPECT_EXCEPTION(c().compileFn<long()>("match " + lift(r + ", Array [|b:long, c:[char]|] t", "|b=5L|") + " with | |b=x| -> x | _ -> 0L"));
+}
+
+TEST(Variants, ConsVariantIsStrictAboutTailsOnlyWhenTakingVariantsApart) {
+  const auto pred = [](long fwd, const MonoTypePtr& v, const MonoTypePtr& t) {
+    return std::make_shared<Constraint>(VariantDeconstructor::constraintName(), list(tlong(fwd), v, tstring("a"), primty("int"), t));
+  };
+  const auto sat = [](const ConstraintPtr& cst) {
+    return VariantDeconstructor().satisfied(c().typeEnv(), cst, nullptr);
+  };
+  const MonoTypePtr var2(Variant::make(list(Variant::Member("a", primty("int"), 0), Variant::Member("b", primty("long"), 1))));
+  const MonoTypePtr alone(Variant::make(list(Variant::Member("b", primty("long"), 0)))), tail = is<Variant>(var2)->tailType();
+
+  EXPECT_TRUE(sat(pred(1, var2, tail)));
+  EXPECT_FALSE(sat(pred(1, var2, alone)));
+  EXPECT_TRUE(sat(pred(0, var2, tail)));
+  EXPECT_TRUE(sat(pred(0, var2, alone)));
+
+  // whatever was decided of a constraint before, it is checked where 'variantLiftTail' is resolved with it
+  const auto resolve = [&](const ConstraintPtr& cst, const MonoTypePtr& t) {
+    cst->state = Constraint::Satisfied;
+    ExprPtr f(var("variantLiftTail", LexicalAnnotation::null()));
+    f->type(qualtype(list(cst), functy(list(t), var2)));
+    return show(VariantDeconstructor().unqualify(c().typeEnv(), cst, f, nullptr));
+  };
+  EXPECT_EQ(resolve(pred(1, var2, tail), tail), ".cast");
+  EXPECT_EXCEPTION(resolve(pred(1, var2, alone), alone));
 }
