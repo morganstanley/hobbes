@@ -237,6 +237,27 @@ size_t storedDArrayElemSize(const MonoTypePtr& ty) {
 // whoever sent the log statements), and with such a type the bytes of the
 // file would be called or followed as addresses by whoever loads them.
 namespace {
+// The C++ types that the functions bound in every compiler take or return.
+// Those functions read such a value as pointers (a std::string, a
+// std::string_view, the state of a compressed reader or writer) or read on
+// from its address for as far as they expect it to go (a char is a C string),
+// so bytes out of a file can't be given to them as one. A function bound over
+// another C++ type needs that type here (the test
+// Storage/NoTypeThatTheLibraryTakesApartIsLoaded fails until it is).
+bool takenApart(const std::string& cppType) {
+  static const std::set<std::string> names = {
+    "std::string",
+    "std::string_view",
+    "char",
+    "unsigned char",
+    "unsigned int",
+    "hobbes::UCReader",
+    "hobbes::UCWriter",
+    "hobbes::DynDModel0"
+  };
+  return names.count(cppType) != 0;
+}
+
 struct storedInPlaceF : public switchType<bool> {
   // (each type is looked at once, however many times it is shared)
   mutable std::set<const MonoType*> seen;
@@ -250,9 +271,9 @@ struct storedInPlaceF : public switchType<bool> {
 
   bool with(const Prim*        ) const override { return true; }
   // a C++ object can be stored in place (writer::define<T> does that for any
-  // T it is given), but whether it is says the file, and the one such type
-  // that this library itself takes apart is a std::string, which is pointers
-  bool with(const OpaquePtr*  v) const override { return v->storedContiguously() && v->name() != "std::string"; }
+  // T it is given), but whether it is says the file, and it can't be one that
+  // this library itself takes apart
+  bool with(const OpaquePtr*  v) const override { return v->storedContiguously() && !takenApart(v->name()); }
   bool with(const FixedArray* v) const override { return storedInPlace(v->type()); }
   bool with(const Variant*    v) const override {
     for (const auto& m : v->members()) {

@@ -7261,6 +7261,45 @@ TEST(Storage, WhatAProducerDescribesIsPlainData) {
   EXPECT_TRUE(is<Record>(producedStatementType<Vehicle, MyColor>()) != nullptr);
 }
 
+// the C++ types named in the types of everything that a new compiler binds
+struct OpaqueNamesF : public walkTy {
+  std::set<std::string>* names;
+  explicit OpaqueNamesF(std::set<std::string>* names) : names(names) { }
+  UnitV with(const OpaquePtr* v) const override { this->names->insert(v->name()); return unitv; }
+};
+
+// a C++ type that a function of this library takes is one whose bytes the
+// library reads its own way, so no file can be let supply them. The types
+// refused are listed by name (takenApart, in db/file.C), and this fails if
+// a function is bound over another without its name being added there.
+TEST(Storage, NoTypeThatTheLibraryTakesApartIsLoaded) {
+  cc fresh;
+  std::set<std::string> names;
+  for (const auto& b : fresh.typeEnv()->typeEnvTable()) {
+    const QualTypePtr qt = b.second->instantiate();
+    switchOf(qt->monoType(), OpaqueNamesF(&names));
+    // (a parameter of a class type is a variable, constrained to be a subtype of it)
+    for (const auto& ct : qt->constraints()) {
+      for (const auto& t : ct->arguments()) {
+        switchOf(t, OpaqueNamesF(&names));
+      }
+    }
+  }
+
+  // (that the names are found at all)
+  EXPECT_TRUE(names.count("std::string") == 1);
+  EXPECT_TRUE(names.count("std::string_view") == 1);
+  EXPECT_TRUE(names.count("char") == 1);
+
+  std::string storable;
+  for (const auto& n : names) {
+    if (isStorableType(tuplety(list(OpaquePtr::make(n, 8, true))))) {
+      storable += " " + n;
+    }
+  }
+  EXPECT_EQ(storable, "");
+}
+
 // a stored value is loaded by handing out the bytes of the file as a value of
 // its type, and that type is read out of the file as well: in a log written by
 // hog, it is the type that a producer declared for its statement. A function, a
@@ -7305,11 +7344,20 @@ TEST(Storage, OnlyTypesOfStoredValuesAreLoaded) {
   unstored.push_back(arrayty(tuplety(list(lng, fn))));
   unstored.push_back(Recursive::make("x", sumtype(primty("unit"), tuplety(list(lng, tvar("x"))))));
 
-  // a C++ object that is known by address, and one that says it is stored in
-  // place but that every bound function takes apart as the pointers it is
+  // a C++ object that is known by address, and ones that say they are stored
+  // in place but that the library's own functions take apart (as pointers, as
+  // a string that ends somewhere, or as the state of a reader or writer)
   unstored.push_back(tuplety(list(lng, OpaquePtr::make("Blob", 0, false))));
   unstored.push_back(tuplety(list(lift<std::string, true>::type(nulltdb))));
   unstored.push_back(arrayty(tuplety(list(OpaquePtr::make("std::string", 8, true)))));
+  unstored.push_back(tuplety(list(lift<std::string_view, true>::type(nulltdb))));
+  unstored.push_back(arrayty(tuplety(list(OpaquePtr::make("std::string_view", 1, true)))));
+  unstored.push_back(tuplety(list(OpaquePtr::make("char", 8, true), lng)));
+  unstored.push_back(tuplety(list(OpaquePtr::make("unsigned char", 8, true))));
+  unstored.push_back(tuplety(list(OpaquePtr::make("unsigned int", 8, true))));
+  unstored.push_back(tuplety(list(OpaquePtr::make("hobbes::UCReader", 8, true))));
+  unstored.push_back(tuplety(list(OpaquePtr::make("hobbes::UCWriter", 8, true))));
+  unstored.push_back(tuplety(list(OpaquePtr::make("hobbes::DynDModel0", 8, true))));
 
   // a darray is loaded as an array of its argument, by its name, whatever
   // array a type says that it stands for. (A description in a file can't say
