@@ -453,6 +453,30 @@ TEST(Structs, TheTailOfARecordIsTheSameRecord) {
   EXPECT_EQ(c().compileFn<long()>("do { r = newPrim()::{a:long, b:long, c:long}; r.a <- 1L; recordTail(r).b <- 2L; recordTail(recordTail(r)).c <- 4L; return r.a + r.b + r.c }")(), 7L);
 }
 
+TEST(Structs, ConvertWritesEachMemberOfItsResult) {
+  // convert at a record makes the result and writes it a member at a time, each
+  // by the function for the members from that one on
+  EXPECT_EQ(c().compileFn<long()>("(convert({a = 3S, b = 4}) :: {a:int, b:long}).b")(), 4L);
+  EXPECT_EQ(c().compileFn<int()>("(convert({a = 3S, b = 4}) :: {a:int, b:long}).a")(), 3);
+  EXPECT_EQ(c().compileFn<long()>("(convert((3S, 4, 5L)) :: (int * long * long)).1")(), 4L);
+  // a member that is a record is converted in place
+  EXPECT_EQ(c().compileFn<long()>("(convert({a = {x = 1S, y = 2}, b = 4}) :: {a:{x:int, y:long}, b:long}).a.y")(), 2L);
+}
+
+TEST(Structs, ConvertFillsARecordInsideItsResultWhereItIs) {
+  // the result is not zeroed: every member is written before it is handed back, and a
+  // member that is a record is filled where it is, by the functions for its own members
+  EXPECT_EQ(c().compileFn<long()>("(convert({a = {x = 1S, y = 2}, b = 4}) :: {a:{x:int, y:long}, b:long}).b")(), 4L);
+  EXPECT_EQ(c().compileFn<int()>("(convert({a = {x = 1S, y = 2}, b = 4}) :: {a:{x:int, y:long}, b:long}).a.x")(), 1);
+  EXPECT_EQ(c().compileFn<long()>("(convert((1S, (2S, 3), 4)) :: (int * (int * long) * long)).1.1")(), 3L);
+  EXPECT_EQ(c().compileFn<int()>("(convert({a = {p = {x = 1S}, q = 2}, b = 4}) :: {a:{p:{x:int}, q:long}, b:long}).a.p.x")(), 1);
+  EXPECT_EQ(c().compileFn<long()>("(convert({a = {p = {x = 1S}, q = 2}, b = 4}) :: {a:{p:{x:int}, q:long}, b:long}).a.q")(), 2L);
+  EXPECT_EQ(c().compileFn<long()>("size((convert({a = [1S, 2S], b = 4}) :: {a:[int], b:long}).a)")(), 2L);
+
+  // a new record's members that are records are part of it, there to be written to
+  EXPECT_EQ(c().compileFn<long()>("do { r = newPrim()::{a:{x:long, y:long}, b:long}; r.a.x <- 1L; r.a.y <- 2L; r.b <- 4L; return r.a.x + r.a.y + r.b }")(), 7L);
+}
+
 TEST(Structs, ARecordOfConstantsCanBeWrittenTo) {
   EXPECT_EQ(c().compileFn<int()>("let r = {f=1, g=2} in do { r.f <- 5; return r.f + r.g }")(), 7);
   EXPECT_EQ(c().compileFn<int()>("let r = (1, 2) in do { r.0 <- 5; return r.0 + r.1 }")(), 7);

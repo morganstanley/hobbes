@@ -304,6 +304,40 @@ TEST(Codec, RecordArrayLengthIsBoundedInBytes) {
   EXPECT_FALSE(unmarkBadFD(channelFD));
 }
 
+TEST(Codec, ARecordReadFromAConnectionHasEachMemberRead) {
+  // the record is not zeroed: each member is read into it, in order, and a member that is
+  // a record is read into where it is
+  cc compiler;
+  char bytes[20];
+  const int  i = 3;
+  const long l = 4, m = 5;
+  memcpy(bytes, &i, 4);
+  memcpy(bytes + 4, &l, 8);
+  memcpy(bytes + 12, &m, 8);
+
+  auto readA = compiler.compileFn<int(int)>("fd", "(readFrom(fd) :: {a:int, b:long}).a");
+  auto readB = compiler.compileFn<long(int)>("fd", "(readFrom(fd) :: {a:int, b:long}).b");
+  auto readT = compiler.compileFn<long(int)>("fd", "(readFrom(fd) :: (int * long)).1");
+  auto readY = compiler.compileFn<long(int)>("fd", "(readFrom(fd) :: {a:{x:int, y:long}, b:long}).a.y");
+  auto readZ = compiler.compileFn<long(int)>("fd", "(readFrom(fd) :: {a:{x:int, y:long}, b:long}).b");
+
+  int fd = pipeContaining(bytes, 12);
+  EXPECT_EQ(readA(fd), 3);
+  close(fd);
+  fd = pipeContaining(bytes, 12);
+  EXPECT_EQ(readB(fd), 4L);
+  close(fd);
+  fd = pipeContaining(bytes, 12);
+  EXPECT_EQ(readT(fd), 4L);
+  close(fd);
+  fd = pipeContaining(bytes, 20);
+  EXPECT_EQ(readY(fd), 4L);
+  close(fd);
+  fd = pipeContaining(bytes, 20);
+  EXPECT_EQ(readZ(fd), 5L);
+  close(fd);
+}
+
 TEST(Codec, BlockArrayByteLimitIsConfigurable) {
   cc compiler;
   auto readLongs = compiler.compileFn<const array<long>*(int)>(

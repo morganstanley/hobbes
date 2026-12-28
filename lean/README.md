@@ -153,6 +153,14 @@ use it for the loops of the boot scripts that fill a new array:
 | `zipWithG_stops` | The same of `zipWith(f, xs, ys)`, for arrays `xs` and `ys` and any `element`: its loop is `eachRangeC` run on a closure that `zipWith` makes, which holds the new array. |
 | `newFilled_stops` | The same of a new record that is written a member at a time, `let z = newPrim() in do { z.l1 <- t1; ...; z.ln <- tn; return z }`, where the labels are the record's members, each once, and no `t` names `z`: every run that has stopped is at the record with every member written, or is about to fail in one of the `t`, which could not reach the record. The members and what computes them can be anything. |
 | `newFilled_fails_only_in_the_members` | So nothing reads a member of the record that was not written. |
+| `intoFn_stops` | The same of a record written through its tails, as `convertInto`, `flipInto` and `readFromInto` write one: a chain with a function for each member, `\(s, r). do { r.l <- E(s); into(s, recordTail(r)); }`, where `E` is any code around the source `s` and `l` is the first member of what the function is handed. A tuple's chain hands on the tail of the source as well. Every run of the chain that has stopped is done, with every member of the record written, or is about to fail in the code for a member's value, which could not reach the record or the arguments. |
+| `newInto_stops` | So of `\s. do { z = newPrim(); into(s, z); return z }`, which is `convert` at a record or a tuple with no record inside it: every run that has stopped is at the new record with every member written, or is about to fail in the code for a member's value. |
+| `newInto_fails_only_in_the_members` | So nothing reads a member of the record that was not written. |
+| `intoN_stops` | The same of a chain where a member is itself a record or a tuple. The chain does not make that record and store it: the member is part of the new record, and the chain hands a reference to it to the chain for its own members, `\(s, r). do { g(E(s), recordHeadValue(r)); into(s, recordTail(r)); }`. So it reads a member of the new record before anything was stored in it. `g` is any function that fills a record in place (`Fills`): one that, handed a record that is ready, leaves it filled and writes to nothing else that the code for the members' values cannot reach. Every run of the chain that has stopped is done, with each member filled, or is about to fail in the code for a member's value. |
+| `intoN_fills` | A chain is such a function, so the records can be inside each other to any depth. |
+| `initN_stops` | What makes a new record ready, with the records inside it there to be written to and nothing written to anything else, has only runs that end with it so. |
+| `newIntoN_stops`, `newIntoN_tree_stops` | So of `\s. do { z = newPrim(); into(s, z); return z }` at a record with records inside it, which is `convert` there, and `readFrom` on a connection: every run that has stopped is at the new record, with every member written and every member of each record inside it, or is about to fail in the code for a member's value, which could not reach any of them. The second is for the members written out as a tree, with nothing assumed of the functions that fill the records inside. |
+| `newIntoN_fails_only_in_the_members` | So nothing reads a member of the record, or of a record inside it, that was not written. |
 
 The first twenty-three are the boot scripts' functions that this is proved of
 (`select` in `HobbesCore/FillStops.lean`, `map` in
@@ -167,8 +175,19 @@ with zeros ([ALLOCATIONS.md](ALLOCATIONS.md) has the rest). `newFilled_stops`
 (`HobbesCore/FillRecord.lean`) is of a shape and not of one function: it is
 what `readFrom`, `convert` and `flip` do at a record, but they reach the
 members after the first through `recordTail` (`rtail` in the model), in a
-function they call for each member, and no theorem is about a record written
-that way yet, so they still allocate with zeros. Each theorem is
+function they call for each member. `newInto_stops`
+(`HobbesCore/FillTail.lean`) is of that chain where each member is written a
+value, and `newIntoN_stops` (`HobbesCore/FillNested.lean`) where a member is
+a record or a tuple that the chain fills where it is. The term the compiler
+makes for `convert` is the one they are about, at a record, a tuple, a record
+with a record inside it, a tuple with a tuple inside it and a record three
+deep; and so is the term for `readFrom` on a connection, at a record, a tuple
+and a record with a record inside it. So both allocate with `newPrim` again.
+In the term for `readFrom`, the functions that read an `int` or a `long` from
+the connection are names from outside it, so they are variables there, and
+the theorem is about the term with any function put for each. `flip` still
+allocates with zeros: the chain is its own, and it casts its array for each
+member, which the model has nothing for. Each theorem is
 of a call that has a type, in a store that is what a typing says, and of any
 element: a record, a variant or a fixed-length array is stored in an array by
 copying it, and `copy_blank` (`HobbesCore/Copy.lean`) says that a value of a
@@ -357,27 +376,28 @@ xss)`) is written as the function of its arguments that applies it.
 This checks the core rules on real compiler output. It does not check
 constraint resolution itself.
 
-Today the tests compile 3,389 distinct expressions:
+Today the tests compile 3,410 distinct expressions:
 
 | | Expressions |
 |---|---|
-| Agree on type and value | 552 |
+| Agree on type and value | 563 |
 | Agree on type; the result is not a primitive value to compare | 631 |
-| Agree on type; uses names its test binds, so there is nothing to run | 844 |
+| Agree on type; uses names its test binds, so there is nothing to run | 1,755 |
 | Differ | 0 |
-| Outside the model | 1,362 |
+| Outside the model | 461 |
 
-Of the 1,362 outside the model, 958 use a global the model has nothing for
-and 305 a type the model does not have. More than half of the globals are the
-functions that read from a network connection, which the code that reads a
-record or a tuple calls on a zeroed record (`newPrimZ`). The types are mostly
-a storage file's. Forty pass a C++ object as one of its base classes (see
-below), fifteen are at a fixed-length array of no elements or of elements of
-no size, four assign to a variable, and twenty-five stop with an error when
-they are run, as they are meant to. Four allocate more than 10,000 objects in
-the model, whose store is a list that every step walks: the comparison does
-not run a term that far. One
-reads a zero that `newArrayZ` put there (see "What is left out").
+Of the 461 outside the model, 305 are at a type the model does not have,
+mostly a storage file's, and 48 use a cast other than `roll` or `unroll`
+(`unsafeCast`). Forty pass a C++ object as one of its base classes (see
+below), sixteen are at a fixed-length array of no elements or of elements of
+no size, seven want a zeroed value of a long fixed-length array, four assign
+to a variable, and twenty-five stop with an error when they are run, as they
+are meant to. Four allocate more than 10,000 objects in the model, whose
+store is a list that every step walks: the comparison does not run a term
+that far. One takes the tail of a record with padding written between its
+members, which the model's records do not have. Eight make a variant at a
+type the model does not have, one has functions defined in terms of each
+other, and two read a zero that `newArrayZ` put there (see "What is left out").
 
 A type a test binds from C++ (`<std.string>`, `<char>`) is in the model as a
 name (`Ty.ptr`). The model has no value of such a type and no operator on
@@ -455,19 +475,19 @@ other way round, a conversion left out. The check has to tell each from the
 original. Changes that cannot matter are not made: the arguments of an
 operator that commutes, and the inside of a `packLong`, which is the
 exporter's own expansion. An exported term of more than 100,000 characters is
-not changed either (six lines are that long; the longest are the functions that
+not changed either (22 lines are that long; the longest are the functions that
 regular expressions compile to): there is a change for each place in a term and each is typed
 again, so the work goes with the square of the length.
 
 | | Changed terms |
 |---|---|
-| Caught: the model gives it no type, or another | 18,925 |
-| Caught: the model gives it another value, or none | 6,671 |
-| Not caught | 6,162 |
+| Caught: the model gives it no type, or another | 21,603 |
+| Caught: the model gives it another value, or none | 7,956 |
+| Not caught | 8,674 |
 
-So the check notices 80% of them, and `difftest.sh` fails below 70%. It
-catches nearly every wrong variable (18,808 of 19,431), under half the wrong
-constants (2,831 of 6,217) and three in five wrong operators (2,042 of 3,225).
+So the check notices 77% of them, and `difftest.sh` fails below 70%. It
+catches nearly every wrong variable (21,523 of 22,454), under half the wrong
+constants (3,334 of 7,826) and three in five wrong operators (2,363 of 4,077).
 The expressions it misses most in are compiled `match`es, which have a
 branch for each row of their table where one test value takes one of them,
 so a change in another branch has nothing to show it. `--mutate --verbose`
@@ -732,19 +752,21 @@ overloaded name is replaced with, so they are what has to be well typed.
 
 `difftest.sh` has each of them written out (`HOBBES_LEAN_MEMBERS` in
 `difftest/export.C`), whether or not a test expression inside the model uses
-it, and has `infer` give it the type the compiler gave it. Over the test
-suite:
+it, and has `infer` give it the type the compiler gave it. One that uses a
+name from outside it (a function that reads a connection does) is written
+with a variable for that name wherever it is used, so an expression that
+calls it is typed as one that uses the name. Over the test suite:
 
 | | Functions |
 |---|---|
-| Agree on type | 9,125 |
-| Agree on type; uses names from outside it | 370 |
+| Agree on type | 9,146 |
+| Agree on type; uses names from outside it | 982 |
 | Differ | 0 |
-| Outside the model | 1,644 |
+| Outside the model | 1,046 |
 
-Those outside are nearly all at a type the model does not have (778, of
-which more than half are a storage file's) or use a global it has nothing
-for (774, of which 219 are `unsafeCast`).
+Those outside are nearly all at a type the model does not have (805, of
+which more than half are a storage file's) or at a fixed-length array of no
+elements or of elements of no size (177).
 
 A member that is not a function (one defined as another name, or as a
 value) is not written a function for, and is not checked here.
@@ -1688,7 +1710,9 @@ to the member, and compiled code has the inner record's memory already.
 - **`newPrim` at a type that is not a record or a fixed-length array**
   (a variant, a number). At those two it makes a value with nothing written
   to it, `rnew` and `fnew`, and reading a member or an element before it is
-  written is a failure. The differential test writes `newPrimZ` at a record
+  written is a failure. A member of a new record that is itself a record is
+  part of the record in memory, so it is there to be written to, with nothing
+  written to its own members (`initN` in `HobbesCore/FillNested.lean`). The differential test writes `newPrimZ` at a record
   type as the record of zeros, and `newArrayZ` as `newArray`: a cell of a
   new array is unwritten in the model, where reading it is a failure, and
   is zero in the code compiled for `newArrayZ`. An expression whose run in
