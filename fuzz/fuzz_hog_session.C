@@ -22,6 +22,7 @@
 #include <hobbes/eval/cc.H>
 
 #include "../bin/hog/hstore_bridge.H"
+#include "../bin/hog/session.H" // hog::checkStatementType, hog::checkWireType
 #include "../bin/hog/boot/gen/boot.H" // hog::compileBootCode
 
 #include <cstddef>
@@ -37,14 +38,29 @@ namespace {
 // (false if there was no value to read, as for WriteFn in bin/hog/session.C)
 using ReadFn = bool (*)(storage::Transaction *);
 
-// One compiled reader per shape named in STRFR-433920's three flaws:
-//  - a FixedWidth element wider than a byte (the elements-vs-bytes
-//    confusion; already patched for this one case in commit 9754380, kept
-//    here as a regression check)
-//  - a FixedWidth element exactly one byte wide (the signed/unsigned
-//    wraparound in Transaction::canRead, still open)
-//  - a non-FixedWidth element (the unguarded newArray(n) path at
-//    bin/hog/boot/read.hob:139, still open)
+// The most memory that one statement's values may be read into here.
+//
+// hog sets this for a session from the network (DecodeLimit in batchrecv.C, at
+// 256MB or more), and without it hstoreCanMake answers yes to anything that is
+// a size: none of what it does for an untrusted producer was reached from here.
+// It is far lower than hog's so that inputs of a few KB get to both sides of it.
+const uint64_t maxStatementBytes = 1024 * 1024;
+
+// A value that takes more memory than hstoreCanMake allows for without asking
+// for its bytes (maxMemoryPastWire in bin/hog/limits.H): 66004 bytes, of which
+// 4104 must be in the transaction at least.
+const char *const largeVariant = "|a:[:byte|4100:], b:[:byte|66000:]|";
+
+// One compiled reader per statement type:
+//  - the three shapes named in STRFR-433920's flaws
+//     - an array of a FixedWidth element wider than a byte (the
+//       elements-vs-bytes confusion)
+//     - an array of a FixedWidth element exactly one byte wide (the
+//       signed/unsigned wraparound in Transaction::canRead)
+//     - an array of an element that is not FixedWidth (dynamic arrays never
+//       are), which is allocated by its count and read an element at a time
+//  - an array of large values, and one large value, for which hstoreCanMake
+//    asks whether the transaction has the bytes they must have
 const std::vector<ReadFn> &readers() {
   static const std::vector<ReadFn> fns = [] {
     static cc c; // cc's own constructor already loads the core prelude
@@ -54,21 +70,25 @@ const std::vector<ReadFn> &readers() {
     c.bind("hstoreUnsafeReadFixedArray", &hog::hstoreUnsafeReadFixedArray);
     hog::compileBootCode(c);
 
-    auto compileDiscard = [&](const char *ty) {
-      // say whether there was a value, but drop it -- we only care whether
-      // *reading* corrupts memory, not about persisting a value
+    auto compileDiscard = [&](const std::string &ty) {
+      // only a type that hog lets a producer on the network declare: the
+      // readers rely on what these two refuse
+      const MonoTypePtr t = c.readMonoType(ty);
+      hog::checkStatementType("fuzz", t);
+      hog::checkWireType("fuzz", t);
+
+      // as session.C compiles it, but the value is dropped where hog stores it
+      // -- we only care whether *reading* corrupts memory
       return c.compileFn<bool(storage::Transaction *)>(
-          "txn", std::string("either(hstoreRead(txn) :: (()+") + ty +
-                     "), false, \\_.true)");
+          "txn", "hstoreStore(txn, (\\_.()) :: (" + ty + ") -> ())");
     };
 
     return std::vector<ReadFn>{
-        compileDiscard("[long]"),    // FixedWidth element, width 8
-        compileDiscard("[byte]"),    // FixedWidth element, width 1
-        compileDiscard("[[byte]]"),  // element [byte] is not FixedWidth
-                                      // (dynamic arrays never are) -> the
-                                      // outer array takes the unguarded
-                                      // newArray(n) path, read.hob:138-139
+        compileDiscard("[long]"),
+        compileDiscard("[byte]"),
+        compileDiscard("[[byte]]"),
+        compileDiscard(std::string("[") + largeVariant + "]"),
+        compileDiscard(largeVariant),
     };
   }();
   return fns;
@@ -90,6 +110,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
   // Scoped as well, because a reader can throw on malformed input, and the
   // allocations it made before throwing need reclaiming just the same.
   scoped_pool_reset resetPool;
+  hog::DecodeLimit limit(maxStatementBytes);
 
   try {
     storage::Transaction txn(data, size);
