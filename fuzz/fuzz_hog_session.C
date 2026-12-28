@@ -11,8 +11,8 @@
 // consumers)" (include/hobbes/storage.H). That gives a zero-copy view over
 // the fuzz input with no sockets or files involved.
 //
-// Setup (compiler + boot code + one compiled reader per exercised element
-// type) runs once, lazily, on the first input; each iteration after that is
+// Setup (compiler + boot code + one compiled reader per statement type
+// exercised) runs once, lazily, on the first input; each iteration after that is
 // just a Transaction view plus a handful of native calls through
 // already-JITed function pointers, so this should run about as fast as any
 // harness here despite depending on the JIT.
@@ -43,12 +43,17 @@ using ReadFn = bool (*)(storage::Transaction *);
 // hog sets this for a session from the network (DecodeLimit in batchrecv.C, at
 // 256MB or more), and without it hstoreCanMake answers yes to anything that is
 // a size: none of what it does for an untrusted producer was reached from here.
-// It is far lower than hog's so that inputs of a few KB get to both sides of it.
-const uint64_t maxStatementBytes = 1024 * 1024;
+//
+// It is far lower than hog's, so that inputs of a few KB get to both sides of
+// it with the large values below, and above the 4MB or so that 1MB of input
+// can take as a value of the first three types, so that those are read as hog
+// reads them.
+const uint64_t maxStatementBytes = 8 * 1024 * 1024;
 
 // A value that takes more memory than hstoreCanMake allows for without asking
-// for its bytes (maxMemoryPastWire in bin/hog/limits.H): 66004 bytes, of which
-// 4104 must be in the transaction at least.
+// for its bytes (maxMemoryPastWire in bin/hog/limits.H): it takes 66004 bytes,
+// so hstoreCanMake asks for 29 for each. (A value has 4104 in a transaction at
+// least, and no more than that lets checkWireType accept the type.)
 const char *const largeVariant = "|a:[:byte|4100:], b:[:byte|66000:]|";
 
 // One compiled reader per statement type:

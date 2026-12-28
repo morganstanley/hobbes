@@ -2,7 +2,7 @@
  * hstore_bridge : the raw C++ sinks that hog's JIT-compiled transaction
  * readers (bin/hog/boot/read.hob) call by name via session.C's
  * loggerCompiler(). Pulled out of session.C so that a fuzz harness can bind
- * the exact same functions without linking Session/StoredSeries state.
+ * the exact same functions to a compiler of its own, with no session.
  */
 
 #ifndef HOG_HSTORE_BRIDGE_H_INCLUDED
