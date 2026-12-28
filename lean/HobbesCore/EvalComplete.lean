@@ -165,9 +165,10 @@ theorem stepIn_complete {μ μ' : Store} {e e' : Term} (h : Step μ e μ' e') :
   | caseHere hp => exact ⟨0, fun m _ => by simp [stepWith, Term.isValue, hp]⟩
   | caseThere hp hne => exact ⟨0, fun m _ => by simp [stepWith, Term.isValue, hp, hne]⟩
   | mkNil => exact ⟨0, fun m _ => by simp [stepWith]⟩
-  | mkCons hv hl hc =>
+  | mkCons hv hl hc hfull =>
     obtain ⟨n, hn⟩ := copyAll?_complete hc
-    exact ⟨n, fun m hm => by simp [stepWith, isValue_complete hv, Term.isValue, hl, hn m hm]⟩
+    exact ⟨n, fun m hm => by
+      simp [stepWith, isValue_complete hv, Term.isValue, hl, hfull, hn m hm]⟩
   | newArray h0 => exact ⟨0, fun m _ => by simp [stepWith, h0]⟩
   | read hl h0 hc =>
     simp only [Int64.toNat_toInt] at hc

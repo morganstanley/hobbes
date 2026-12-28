@@ -409,9 +409,11 @@ def stepWith (cp : Store → Cells → Cells → Option (Store × Cells)) (μ : 
         | .loc l =>
           match nth? μ l with
           | some (.array cs) =>
-            match cp μ (none :: blank cs) (some e :: cs) with
-            | some (μ', cs') => some (μ' ++ [.array cs'], .loc μ'.length)
-            | none => none
+            if cs.length + 1 < 2 ^ 63 then
+              match cp μ (none :: blank cs) (some e :: cs) with
+              | some (μ', cs') => some (μ' ++ [.array cs'], .loc μ'.length)
+              | none => none
+            else none
           | _ => none
         | _ => none
       else inside (.arrCons e) (stepWith cp μ a)
@@ -726,7 +728,10 @@ theorem stepWith_sound {cp : Store → Cells → Cells → Option (Store × Cell
         · split at h
           · next hcs =>
             split at h
-            · next hc => cases h; exact .mkCons (isValue_sound _ hve) hcs (hcp hc)
+            · next hfull =>
+              split at h
+              · next hc => cases h; exact .mkCons (isValue_sound _ hve) hcs (hcp hc) hfull
+              · cases h
             · cases h
           · cases h
         · cases h

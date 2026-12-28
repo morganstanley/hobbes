@@ -57,3 +57,6 @@ import HobbesCore.Sound
 import HobbesCore.Programs
 import HobbesCore.Registry
 import HobbesCore.RegistryCalls
+import HobbesCore.RegistryFilter
+import HobbesCore.RegistryConcat
+import HobbesCore.Filling

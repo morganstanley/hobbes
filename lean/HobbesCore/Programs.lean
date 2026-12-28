@@ -56,6 +56,7 @@ theorem sound_no_unwritten {q : FaultKind} {μ : Store} {e : Term} (h : Fault q 
   | projUnwritten _ hl _ hk =>
     intro _ hμ; exact (cellsOk_no_blank _ _ (hμ.ok_rec hl (fun _ h => by cases h)) hk).elim
   | newNegative _ => intro _ _; simp
+  | consFull _ _ _ => intro _ _; simp
   | op2Undefined _ => intro _ _; simp
   | _ => intro hc hμ; simp only [Term.Clean] at hc; simp_all
 

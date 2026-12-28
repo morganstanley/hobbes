@@ -173,10 +173,12 @@ inductive Step : Store → Term → Store → Term → Prop
   /-- The empty array is a new array with no cells. -/
   | mkNil {μ : Store} : Step μ .arrNil (μ ++ [.array []]) (.loc μ.length)
   /-- Putting an element in front of an array makes a new array, with a copy
-  of the element and of each element the array had. -/
+  of the element and of each element the array had. An array's length is a
+  `long`, so there is no array of 2^63 elements to make: see `Fault.consFull`. -/
   | mkCons {μ μ' : Store} {l : Nat} {cs cs' : Cells} {v : Term} :
       Value v → nth? μ l = some (.array cs) →
       CopyAll μ (none :: blank cs) (some v :: cs) μ' cs' →
+      cs.length + 1 < 2 ^ 63 →
       Step μ (.arrCons v (.loc l)) (μ' ++ [.array cs']) (.loc μ'.length)
   /-- A new array of `n` elements has `n` cells, none of them written. -/
   | newArray {μ : Store} {n : Int64} :
@@ -346,6 +348,11 @@ inductive Fault : FaultKind → Store → Term → Prop
       Fault .unwritten μ (.proj rv l)
   | newNegative {μ : Store} {n : Int64} :
       n.toInt < 0 → Fault .error μ (.anew (.lit (.long n)))
+  /-- An array of 2^63 elements cannot be made: no machine has the memory, and
+  its length would not be a `long`. So every array has a length that is one. -/
+  | consFull {μ : Store} {l : Nat} {cs : Cells} {v : Term} :
+      Value v → nth? μ l = some (.array cs) → 2 ^ 63 ≤ cs.length + 1 →
+      Fault .error μ (.arrCons v (.loc l))
   | op2Undefined {μ : Store} {o : Op2} {c1 c2 : Const} :
       o.eval c1 c2 = none → Fault .error μ (.op2 o (.lit c1) (.lit c2))
   | op1 {q : FaultKind} {μ : Store} {o : Op1} {a : Term} : Fault q μ a → Fault q μ (.op1 o a)

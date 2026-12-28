@@ -10,7 +10,8 @@ array that is being filled, which `ok_call` is about. That needs the functions
 of the registry to fill what they allocate, these among them, but only
 for runs shorter than this one: hence `FillsOwnRec`.
 
-Then the theorem of `HobbesCore/Programs.lean` for every function shown so far.
+The theorem of `HobbesCore/Programs.lean` for every function shown so far is in
+`HobbesCore/Filling.lean`.
 -/
 import HobbesCore.Registry
 import HobbesCore.FillMapRange
@@ -304,6 +305,310 @@ theorem map_FillsOwnRec (hR : ClosedFns R) : FillsOwnRec R mapFn := by
           (fun l h => h.elim (fun h => by have := hμ.2 l h; omega) (fun h => h.2))
           hs2 hok2 ht2 m2 μ' e' (by omega) h2
       · have hrun : ∃ ef, Steps μ (.app amapFn
+              (.argCons ".f0" (.proj v ".f0")
+                (.argCons ".f1" (.lit (.long 0))
+                  (.argCons ".f2" (.anew (.alen (.proj v ".f1")))
+                    (.argCons ".f3" (.proj v ".f1")
+                      .recNil))))) μ ef ∧ Fault .error μ ef := by
+          refine ⟨?_, ?run, ?flt⟩
+          case run =>
+            stps
+            exact .refl
+          case flt =>
+            exact .appR .fixfn (.argConsR hfv (.argConsR .lit
+              (.argConsL (.newNegative (by omega)))))
+        obtain ⟨ef, hrun, hq⟩ := hrun
+        exact fills_of_run hrun (.inr ⟨.error, hq, by simp⟩) μ' e' rest.steps
+
+/-!
+## `mapC`
+
+`map` for a closure. The loop calls `apply`, which unpacks the closure and
+calls its function: code with no `newArray` of its own, that is given the
+closure and `xs[i]` and so cannot reach the new array.
+-/
+
+set_option maxHeartbeats 4000000 in
+/--
+`mapiC(f, i, ys, xs)`, where `f` is `Ok R`, `ys` is the array being filled,
+its cells below `i` are written, and `f` cannot reach `ys` or the loop's own
+arguments. Given that every function of the registry fills what it allocates
+on the runs of fewer than `NN` steps, a run of fewer than `NN` steps is never
+about to read what was not written, and if it has come to a value everything
+in the store is written, `ys` too.
+-/
+theorem mapiC_fillsOwn (hR : ClosedFns R) {f : Term} {xs ys N NN : Nat} {T0 : Nat → Prop}
+    (hrec : ∀ m, m < NN → ∀ G, R G → FillsOwnN R m G)
+    (hfv : Value f) (hfok : f.Ok R) (hN : N < 2 ^ 63) (hxy : xs ≠ ys) :
+    ∀ (k i : Nat) (T : Nat → Prop) (μ : Store) (a : Nat) (S : Ctx) (A : Ty) (scs dcs : Cells),
+      nth? μ a = some (.record [".f0", ".f1", ".f2", ".f3"]
+        [some f, some (.lit (.long (Int64.ofNat i))), some (.loc ys), some (.loc xs)]) →
+      nth? μ xs = some (.array scs) → N ≤ scs.length →
+      Int64.ofNat scs.length = Int64.ofNat N → Written scs →
+      nth? μ ys = some (.array dcs) → dcs.length = N → i + k = N → FilledTo i dcs →
+      Framed T μ → T ys → T a → ¬ T xs → f.Clean T →
+      (∀ l, T0 l → T l) → (∀ l, T l → l < μ.length) → SoundM R (Marked T0 ys) μ →
+      StoreOk S μ → HasType S [] (.app mapiCFn (.loc a)) A →
+      ∀ (m : Nat) (μ' : Store) (e' : Term), m < NN → StepsN m μ (.app mapiCFn (.loc a)) μ' e' →
+        ¬ Fault .unwritten μ' e' ∧ (Value e' → e'.Ok R ∧ SoundM R T0 μ')
+  | 0, i, T, μ, a, S, A, scs, dcs, ha, hxs, hNle, hlen, hsw, hys, hdl, hik, hfill, hfr, hTys, hTa,
+      hTxs, hfc, hbase, hbd, hsnd, hok, ht => by
+    intro m μ' e' hm h'
+    have hi : Int64.ofNat i = Int64.ofNat scs.length := by
+      have : i = N := by omega
+      rw [hlen, this]
+    have hseg : Steps μ (.app mapiCFn (.loc a)) μ (.loc ys) := by
+      apply Steps.step mapiCFn_call
+      stps
+      exact .refl
+    rcases StepsN.past hseg h' with ⟨μ2, e2, hst⟩ | ⟨m', _, h2⟩
+    · exact ⟨fun hq => hq.no_step hst, fun hv => (hv.no_step hst).elim⟩
+    · obtain ⟨rfl, rfl⟩ := h2.of_value .loc
+      have hid : i = dcs.length := by omega
+      subst hid
+      exact ⟨fun hq => Value.loc.no_fault hq, fun _ => ⟨trivial, hsnd.done hys hfill.written⟩⟩
+  | k + 1, i, T, μ, a, S, A, scs, dcs, ha, hxs, hNle, hlen, hsw, hys, hdl, hik, hfill, hfr, hTys,
+      hTa, hTxs, hfc, hbase, hbd, hsnd, hok, ht => by
+    intro m μ' e' hm h'
+    have hi63 : i < 2 ^ 63 := by omega
+    obtain ⟨hi0, hin⟩ := int64_ofNat_toInt hi63
+    have hne : ¬ Int64.ofNat i = Int64.ofNat scs.length := by
+      intro h
+      rw [hlen] at h
+      have := int64_ofNat_inj hi63 hN h
+      omega
+    have hne' : ¬ Int64.ofNat i = Int64.ofNat N := hlen ▸ hne
+    obtain ⟨x, hcell⟩ := hsw i (by omega)
+    have hblank : nth? dcs i = some none := hfill.2 i (Nat.le_refl _) (by omega)
+    rw [← hin] at hcell hblank
+    have hxok : x.Ok R := hsnd.cell_ok hxs hcell
+    obtain ⟨hxv, _, _⟩ := hok.arrCell hxs hcell
+    have hxc : x.Clean T := (hfr.clean xs _ hTxs hxs : CellsClean T scs) x (nth?_mem _ _ _ hcell)
+    have hay : a ≠ ys := ne_of_obj ha hys (fun e => by cases e)
+    -- up to the call of `f`
+    have hseg1 : Steps μ (.app mapiCFn (.loc a))
+        (μ ++ [Obj.record [] []] ++ [Obj.record [".f1"] [some x]] ++
+          [Obj.record [".f0", ".f1"] [some f, some x]])
+        (mapiCFnAt ys (Int64.ofNat i) a (.app applyCFn
+          (.loc (μ ++ [Obj.record [] []] ++ [Obj.record [".f1"] [some x]]).length))) := by
+      apply Steps.step mapiCFn_call
+      stps
+      exact .refl
+    obtain ⟨hfr1, hnar, _⟩ := Framed.append hfr (o := .record [] []) CellsClean.nil
+    obtain ⟨hfr2', _, _⟩ := Framed.append hfr1 (o := .record [".f1"] [some x])
+      (CellsClean.cons_some hxc .nil)
+    obtain ⟨hfrc, hnarg, _⟩ := Framed.append hfr2' (o := .record [".f0", ".f1"] [some f, some x])
+      (CellsClean.cons_some hfc (CellsClean.cons_some hxc .nil))
+    have hclean : (Term.app applyCFn
+        (.loc (μ ++ [Obj.record [] []] ++ [Obj.record [".f1"] [some x]]).length)).Clean T :=
+      ⟨Code.clean_any applyCFn T, hnarg⟩
+    obtain ⟨S1, hok1, ht1⟩ := hseg1.preserves hok ht
+    have EC := (EvalCtx.let_ (mapiCFnRest a)).comp
+      (EvalCtx.asetV (k := .checked) (a := .loc ys) (i := .lit (.long (Int64.ofNat i))) .loc .lit)
+    -- the store where `f` is called: `ys` is being filled, and what else is marked is written
+    have hsc : SoundM R (Marked T0 ys)
+        (μ ++ [Obj.record [] []] ++ [Obj.record [".f1"] [some x]] ++
+          [Obj.record [".f0", ".f1"] [some f, some x]]) := by snd
+    have hsub : ∀ l, Marked T0 ys l → T l := fun l h => h.elim (hbase l) (fun e => e ▸ hTys)
+    have hsT : SoundM R T
+        (μ ++ [Obj.record [] []] ++ [Obj.record [".f1"] [some x]] ++
+          [Obj.record [".f0", ".f1"] [some f, some x]]) :=
+      hsc.grow hsub
+        (fun l h => by
+          have := hbd l h
+          simp only [List.length_append, List.length_cons, List.length_nil]
+          omega)
+        (fun l o _ hn hl => (hsc.1 l o hl).1 hn)
+    rcases StepsN.past hseg1 h' with ⟨μ2, e2, hst⟩ | ⟨m1, hm1, h1⟩
+    · exact ⟨fun hq => hq.no_step hst, fun hv => (hv.no_step hst).elim⟩
+    rcases ok_call hR (fun G hG => hrec m1 (by omega) G hG) EC hfrc
+        (t0 := .app applyCFn
+          (.loc (μ ++ [Obj.record [] []] ++ [Obj.record [".f1"] [some x]]).length)) hclean
+        ⟨.inr (by simp [Term.Ok]), trivial⟩ hsT hok1 ht1
+        h1 with ⟨hnf, hnv⟩ | ⟨j, μv, w, Sv, hj, hw, hcb, hrest, _, hwok, hsv, hfrv, heq, hokv,
+          htv⟩
+    · -- the run is in the call of `f`
+      exact ⟨hnf, fun hv => (hnv hv).elim⟩
+    · -- the call has come back with a value
+      have hysv : nth? μv ys = some (.array dcs) := by rw [heq ys hTys]; sto
+      have hav : nth? μv a = some (.record [".f0", ".f1", ".f2", ".f3"]
+          [some f, some (.lit (.long (Int64.ofNat i))), some (.loc ys), some (.loc xs)]) := by
+        rw [heq a hTa]; sto
+      obtain ⟨scs', hxsv, hle⟩ := hcb.arrays xs scs (by sto)
+      obtain ⟨μ1, w', hext, hwr⟩ := write_blank hokv htv hw hysv hi0 hblank
+      have hsv0 : SoundM R (Marked T0 ys) μv := hsv.restore hsc hsub heq
+      have hs1 : SoundM R (Marked T0 ys)
+          (setCell μ1 ys (Int64.ofNat i).toInt.toNat (some w')) :=
+        aset_step_sound hw hwr hsv0 hwok
+      have hseg2 : ∃ μ2 a2, Steps μv (mapiCFnAt ys (Int64.ofNat i) a w) μ2 (.app mapiCFn (.loc a2)) ∧
+          nth? μ2 a2 = some (.record [".f0", ".f1", ".f2", ".f3"]
+            [some f, some (.lit (.long (Int64.ofNat i + 1))), some (.loc ys), some (.loc xs)]) ∧
+          nth? μ2 ys = some (.array (setNth dcs (Int64.ofNat i).toInt.toNat (some w'))) ∧
+          nth? μ2 xs = some (.array scs') ∧
+          Ext (setCell μ1 ys (Int64.ofNat i).toInt.toNat (some w')) μ2 ∧
+          μv.length ≤ a2 ∧ a2 < μ2.length ∧ SoundM R (Marked T0 ys) μ2 := by
+        refine ⟨?store2, ?args2, ?run2, ?g1, ?g2, ?g3, ?g4, ?g5, ?g6, ?g7⟩
+        case run2 =>
+          apply Steps.step hwr
+          unfold mapiCFnRest
+          stps
+          exact .refl
+        case g1 => sto
+        case g2 => sto
+        case g3 => sto
+        case g4 => grows
+        case g5 =>
+          have := hext.length_le
+          simp only [List.length_append, List.length_cons, List.length_nil, length_setCell]
+          omega
+        case g6 =>
+          simp only [List.length_append, List.length_cons, List.length_nil, length_setCell]
+          omega
+        case g7 => snd
+      obtain ⟨μ2, a2, hseg2, ha2, hys2, hxs2, hext2, hale, halt, hs2⟩ := hseg2
+      obtain ⟨S2, hok2, ht2⟩ := hseg2.preserves hokv htv
+      have hfr2 := Framed.mark_written hfrv hokv hTys hext hext2
+      have hfcl : f.Clean (fun l => μv.length ≤ l) :=
+        (hokv.closed hav : CellsClean _ _) f List.mem_cons_self
+      rw [← int64_ofNat_succ'] at ha2
+      have hlen2 : μv.length ≤ μ2.length := by
+        have h1 := hext.length_le
+        have h2 := hext2.length_le
+        rw [length_setCell] at h2
+        omega
+      rcases StepsN.past hseg2 hrest with ⟨μ3, e3, hst⟩ | ⟨m2, hm2, h2⟩
+      · exact ⟨fun hq => hq.no_step hst, fun hv => (hv.no_step hst).elim⟩
+      refine mapiC_fillsOwn hR hrec hfv hfok hN hxy k (i + 1) _ μ2 a2 S2 A scs'
+        (setNth dcs (Int64.ofNat i).toInt.toNat (some w')) ha2 hxs2 (by rw [hle.1]; exact hNle)
+        (by rw [hle.1]; exact hlen) (hle.written hsw) hys2 (by rw [length_setNth]; exact hdl)
+        (by omega) ?_ hfr2 (.inl hTys) (.inr ⟨hale, halt⟩) ?_
+        (Term.Clean.or f hfc (Term.Clean.mono (fun _ h => h.1) f hfcl))
+        (fun l h => .inl (hbase l h)) ?_ hs2 hok2 ht2 m2 μ' e' (by omega) h2
+      · rw [hin]; exact hfill.set (by omega) w'
+      · exact fun h => h.elim hTxs (fun h => Nat.not_le.mpr (nth?_lt _ _ _ hxsv) h.1)
+      · intro l h
+        rcases h with h | h
+        · have := hsv.2 l h
+          omega
+        · exact h.2
+
+theorem mapCFn_callv {μ : Store} {v : Term} (hv : Value v) [Closed v] :
+    Step μ (.app mapCFn v) μ
+  (.app mapiCFn
+    (.argCons ".f0" (.proj v ".f0")
+      (.argCons ".f1" (.lit (.long 0))
+        (.argCons ".f2" (.anew (.alen (.proj v ".f1")))
+          (.argCons ".f3" (.proj v ".f1")
+            .recNil))))) := by
+  have h : Step μ (.app mapCFn v) μ _ := Step.betaFix hv
+  simp only [unfolds] at h
+  exact h
+
+set_option maxHeartbeats 4000000 in
+/--
+`map` fills what it allocates, whatever it is handed: given that every
+function of the registry does on shorter runs, which is what is known of the
+runs of the function it calls.
+-/
+theorem mapC_FillsOwnRec (hR : ClosedFns R) : FillsOwnRec R mapCFn := by
+  intro NN hrec T μ v S A hμ hfr _ hcl hv hok ht m μ' e' hm h'
+  cases ht with
+  | app hf ha =>
+    haveI : Closed v := ha.closedTm
+    have hp : ∃ A0 B0, HasType S [] (.proj v ".f0") A0 ∧
+        HasType S [] (.proj v ".f1") (.arr B0) := by
+      have hf' := hf
+      unfold mapCFn at hf'
+      cases hf' with
+      | fixfn hbody =>
+        cases hbody with
+        | app _ harg =>
+          cases harg with
+          | argCons h0 hr1 =>
+            cases hr1 with
+            | argCons _ hr2 =>
+              cases hr2 with
+              | argCons hnew _ =>
+                cases hnew with
+                | anew hlen =>
+                  cases hlen with
+                  | alen hpj =>
+                    cases h0 with
+                    | proj hvar0 hfld0 =>
+                      cases hvar0 with
+                      | var hl0 =>
+                        cases hl0
+                        cases hpj with
+                        | proj hvar hfld =>
+                          cases hvar with
+                          | var hl =>
+                            cases hl
+                            exact ⟨_, _, .proj ha hfld0, .proj ha hfld⟩
+    obtain ⟨A0, B0, hp0, hp1⟩ := hp
+    obtain ⟨b, j, ls, cs0, k0, f, hr, hb, hi0, hc0, hfv, _⟩ := proj_reads hok hv hp0 hμ
+    obtain ⟨b', j', ls', cs0', k1, xs, scs, hr', hb', hi1, hc1, hxs, hsw, hTxs, _⟩ :=
+      proj_reads_array hok hv hp1 hμ hfr hcl
+    obtain ⟨rfl, rfl⟩ := hr.same hr'
+    rw [hb] at hb'
+    cases hb'
+    have hbT : ¬ T b := hr.clean hcl
+    have hfok : f.Ok R :=
+      cellsOk_nth _ _ _ (hμ.ok_rec hb (fun _ h => by cases h)) hc0
+    have hfc : f.Clean T := (hfr.clean b _ hbT hb : CellsClean T cs0) f (nth?_mem _ _ _ hc0)
+    have hfcl : f.Clean (fun l => μ.length ≤ l) :=
+      (hok.closed hb : CellsClean _ _) f (nth?_mem _ _ _ hc0)
+    have hxlt := nth?_lt _ _ _ hxs
+    cases h' with
+    | refl =>
+      exact ⟨fun hq => hq.no_step (mapCFn_callv hv), fun hv' => by cases hv'⟩
+    | @step m0 _ _ _ _ _ _ hs0 rest =>
+      obtain ⟨rfl, rfl⟩ := (mapCFn_callv hv).det hs0
+      by_cases hn : 0 ≤ (Int64.ofNat scs.length).toInt
+      · have hNle := int64_ofNat_le scs.length hn
+        have hN63 : (Int64.ofNat scs.length).toInt.toNat < 2 ^ 63 := by
+          have := Int64.toInt_lt (Int64.ofNat scs.length); omega
+        have hseg : ∃ μ2 a2, Steps μ (.app mapiCFn
+              (.argCons ".f0" (.proj v ".f0")
+                (.argCons ".f1" (.lit (.long 0))
+                  (.argCons ".f2" (.anew (.alen (.proj v ".f1")))
+                    (.argCons ".f3" (.proj v ".f1")
+                      .recNil))))) μ2 (.app mapiCFn (.loc a2)) ∧
+            nth? μ2 a2 = some (.record [".f0", ".f1", ".f2", ".f3"]
+              [some f, some (.lit (.long (Int64.ofNat 0))), some (.loc μ.length),
+                some (.loc xs)]) ∧
+            nth? μ2 μ.length = some (.array
+              (List.replicate (Int64.ofNat scs.length).toInt.toNat none)) ∧
+            nth? μ2 xs = some (.array scs) ∧
+            (∀ l, l < μ.length → nth? μ2 l = nth? μ l) ∧ μ.length < a2 ∧ a2 < μ2.length ∧
+            SoundM R (Marked T μ.length) μ2 := by
+          refine ⟨?store, ?args, ?run, ?g1, ?g2, ?g3, ?g4, ?g5, ?g6, ?g7⟩
+          case run =>
+            stps
+            exact .refl
+          case g1 => sto
+          case g2 => sto
+          case g3 => sto
+          case g4 => exact fun l hl => Ext.nth_eq (by grows) hl
+          case g5 => simp only [List.length_append, List.length_cons, List.length_nil]; omega
+          case g6 => simp only [List.length_append, List.length_cons, List.length_nil]; omega
+          case g7 => snd
+        obtain ⟨μ2, a2, hseg, ha2, hys2, hxs2, hsame, hlo, hhi, hs2⟩ := hseg
+        obtain ⟨S2, hok2, ht2⟩ :=
+          (Steps.step (mapCFn_callv hv) hseg).preserves hok (.app hf ha)
+        have hfr2 := Framed.mark (μ2 := μ2) hfr hok (by omega) (fun l hl _ => hsame l hl)
+        rcases StepsN.past hseg rest with ⟨μ3, e3, hst⟩ | ⟨m2, hm2, h2⟩
+        · exact ⟨fun hq => hq.no_step hst, fun hv' => (hv'.no_step hst).elim⟩
+        exact mapiC_fillsOwn hR hrec hfv hfok hN63 (Nat.ne_of_lt hxlt)
+          (Int64.ofNat scs.length).toInt.toNat 0 _ μ2 a2 S2 A scs
+          (List.replicate (Int64.ofNat scs.length).toInt.toNat none)
+          ha2 hxs2 hNle (int64_eq_ofNat _ hn).symm hsw hys2 (by rw [List.length_replicate])
+          (by omega) (FilledTo.new _) hfr2 (.inr ⟨Nat.le_refl _, by omega⟩)
+          (.inr ⟨by omega, hhi⟩) (fun h => h.elim hTxs (fun h => Nat.not_le.mpr hxlt h.1))
+          (Term.Clean.or f hfc (Term.Clean.mono (fun _ h => h.1) f hfcl))
+          (fun l h => .inl h)
+          (fun l h => h.elim (fun h => by have := hμ.2 l h; omega) (fun h => h.2))
+          hs2 hok2 ht2 m2 μ' e' (by omega) h2
+      · have hrun : ∃ ef, Steps μ (.app mapiCFn
               (.argCons ".f0" (.proj v ".f0")
                 (.argCons ".f1" (.lit (.long 0))
                   (.argCons ".f2" (.anew (.alen (.proj v ".f1")))
@@ -1428,40 +1733,5 @@ theorem mapRange_FillsOwnRec (hR : ClosedFns R) : FillsOwnRec R mapRangeFn := by
       · exact key _ _ (.inl ⟨c1, rfl⟩) (.inr ⟨c2, rfl⟩)
       · exact key _ _ (.inr ⟨c1, rfl⟩) (.inl ⟨c2, rfl⟩)
       · exact key _ _ (.inr ⟨c1, rfl⟩) (.inr ⟨c2, rfl⟩)
-
-/-- The functions that are shown to fill what they allocate. -/
-def Filling (F : Term) : Prop :=
-  F = repeatFn ∨ F = rangeFn ∨ F = newBitvecFn ∨ F = reverseFn ∨ F = selectRangeFn ∨
-    F = mapFn ∨ F = mapIdxFn ∨ F = scanlFn ∨ F = selectFn ∨ F = unzipFn ∨
-    F = mapRangeFn
-
-/--
-**A program whose only allocations are by `repeat`, `range`, `newBitvec`,
-`reverse`, `selectRange`, `map`, `mapIdx`, `scanl`, `select`, `unzip` and
-`mapRange` never reads what was not written.** A closed, well-typed program
-with no `newArray` and no `newPrim` but those inside these functions, however
-long it runs, is never about to read a cell or a member that was not written.
-The functions it hands to `map`, `mapIdx`, `scanl` and `mapRange` are its own,
-and so under the same condition.
--/
-theorem filling_programs_never_unwritten {μ' : Store} {e e' : Term} {T : Ty}
-    (hs : Steps [] e μ' e') (ht : HasType [] [] e T) (he : e.Ok Filling) :
-    ¬ Fault .unwritten μ' e' := by
-  have hR : ClosedFns Filling := fun F h => by
-    rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
-      exact ⟨fun _ => rfl, fun _ => rfl⟩
-  refine ok_never_unwritten (R := Filling) hR (fillsOwn_of_rec (fun F h => ?_)) hs ht he
-  rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
-  · exact repeat_FillsOwn.rec
-  · exact range_FillsOwn.rec
-  · exact newBitvec_FillsOwn.rec
-  · exact reverse_FillsOwn.rec
-  · exact selectRange_FillsOwn.rec
-  · exact map_FillsOwnRec hR
-  · exact mapIdx_FillsOwnRec hR
-  · exact scanl_FillsOwnRec hR
-  · exact select_FillsOwn.rec
-  · exact unzip_FillsOwn.rec
-  · exact mapRange_FillsOwnRec hR
 
 end HobbesCore

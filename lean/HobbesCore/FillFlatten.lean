@@ -257,11 +257,12 @@ theorem copy_runs {μ : Store} {m ys x j : Nat} {c cs : Cells}
   adv
   apply Reaches.step copyFromFn_call
   adv
-  refine Reaches.imp (copyRange_runs hxy hcw hc63 c.length 0 j _ _ cs
-    (by sto) (by sto) (by sto) (by omega) hjk hlt hfill) ?_
+  refine Reaches.imp (copyRange_runs (R := fun _ => False) hxy hcw hc63 c.length 0 j _ _ cs
+    (by sto) (by sto) (by sto) (by omega) (by omega) hlt hfill) ?_
   intro μ' e' hq
-  obtain ⟨rfl, hcs, hfr⟩ := hq
-  exact ⟨rfl, hcs, fun l o hl h => hfr l o hl (by sto)⟩
+  rcases hq with ⟨rfl, _, hcs, hfr, _⟩ | ⟨_, hbig⟩
+  · exact ⟨rfl, hcs, fun l o hl h => hfr l o hl (by sto)⟩
+  · omega
 
 set_option maxHeartbeats 8000000 in
 /--
