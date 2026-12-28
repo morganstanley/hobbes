@@ -8,7 +8,7 @@ The boot scripts fill a record a member at a time, in a function per member:
 
 at a record of a head and a tail, and `()` at the record with no members.
 `readFromInto` (`proccodec.hob`) and `flipInto` (`flip.hob`) are the same with
-other code for the member's value. Each function writes the first member of
+other code for the member's value (`flipMembers`, at the end, for `flip`). Each function writes the first member of
 the record it is handed and hands the tail of that record, which is the same
 record from its second member on (`Term.rtail`), to the function for the
 members that are left. At a tuple it hands on the tail of the source as well.
@@ -23,8 +23,7 @@ is done, and nothing reads a member before it is written (`newInto_stops`,
 `newInto_fails_only_in_the_members`).
 
 A member that is itself a record is filled in place by a chain of its own in
-the boot scripts. That is not covered here, so `convert`, `flip` and
-`readFrom` still make the record with `newPrimZ`.
+the boot scripts. That is in `HobbesCore/FillNested.lean`.
 -/
 import HobbesCore.FillRecord
 
@@ -64,6 +63,18 @@ theorem Around.call (f : Term) [Code f] :
     fun T t h => by
       show (f.Clean T ∧ t.Clean T ∧ True)
       exact ⟨Code.clean_any f T, h, trivial⟩⟩
+
+/-- A function called with it after another argument, which is a function. -/
+theorem Around.callWith (f g : Term) [Code f] [Code g] :
+    Around (fun t => .app f (.argCons ".f0" g (.argCons ".f1" t .recNil))) :=
+  ⟨((EvalCtx.appR Code.value).comp (EvalCtx.argConsR ".f0" Code.value)).comp
+      (EvalCtx.argConsL ".f1" .recNil),
+    fun σ t => by
+      show Term.app (f.subst σ) (.argCons ".f0" (g.subst σ) (.argCons ".f1" (t.subst σ) .recNil)) = _
+      rw [Code.subst_eq, Code.subst_eq],
+    fun T t h => by
+      show (f.Clean T ∧ g.Clean T ∧ t.Clean T ∧ True)
+      exact ⟨Code.clean_any f T, Code.clean_any g T, h, trivial⟩⟩
 
 /-- The members a chain writes, each with the code for its value around the source. -/
 abbrev Members := List (String × (Term → Term))
@@ -476,5 +487,29 @@ theorem newInto_fails_only_in_the_members {tup : Bool} {ls : List String} {ms : 
     (h' : Steps μ (.app (newInto tup ls ms) (.loc a0)) μ' e') (hq : Fault q μ' e') :
     ForeignFault μ.length q :=
   (newInto_stops hall hheads hlen ha0 hsv hok ht h' hq.stuck).1 q hq
+
+/-!
+`flip` (`flip.hob`) makes a record of arrays from an array of records. Its
+chain writes each member of the result from the member of that name in the
+records: `recordHeadValue(y) <- map(\x.x.l, xs)`.
+-/
+
+/-- The member `l` of a record, as the function `map` is handed. -/
+def memberFn (l : String) : Term :=
+  .lam (.let_ (.proj (.var 0) ".f0") (.proj (.var 0) l))
+
+instance (l : String) : Code (memberFn l) :=
+  ⟨fun _ => rfl, fun _ => rfl, by simp [memberFn, Term.Clean], .lam⟩
+
+instance : Code mapFn := ⟨fun _ => rfl, fun _ => rfl, by simp [mapFn, amapFn, Term.Clean], .fixfn⟩
+
+/-- The members `flip`'s chain writes: each the array of that member of the records. -/
+def flipMembers (ls : List String) : Members :=
+  ls.map (fun l => (l, fun t => .app mapFn (.argCons ".f0" (memberFn l) (.argCons ".f1" t .recNil))))
+
+theorem flipMembers_around (ls : List String) : AllAround (flipMembers ls) := by
+  intro p hp
+  obtain ⟨l, _, rfl⟩ := List.mem_map.mp hp
+  exact Around.callWith mapFn (memberFn l)
 
 end HobbesCore

@@ -156,6 +156,7 @@ use it for the loops of the boot scripts that fill a new array:
 | `intoFn_stops` | The same of a record written through its tails, as `convertInto`, `flipInto` and `readFromInto` write one: a chain with a function for each member, `\(s, r). do { r.l <- E(s); into(s, recordTail(r)); }`, where `E` is any code around the source `s` and `l` is the first member of what the function is handed. A tuple's chain hands on the tail of the source as well. Every run of the chain that has stopped is done, with every member of the record written, or is about to fail in the code for a member's value, which could not reach the record or the arguments. |
 | `newInto_stops` | So of `\s. do { z = newPrim(); into(s, z); return z }`, which is `convert` at a record or a tuple with no record inside it: every run that has stopped is at the new record with every member written, or is about to fail in the code for a member's value. |
 | `newInto_fails_only_in_the_members` | So nothing reads a member of the record that was not written. |
+| `flipMembers_around` | `flip`'s chain is one of these: the code for a member is `map` over the array of records, with the function that takes the member of that name. |
 | `intoN_stops` | The same of a chain where a member is itself a record or a tuple. The chain does not make that record and store it: the member is part of the new record, and the chain hands a reference to it to the chain for its own members, `\(s, r). do { g(E(s), recordHeadValue(r)); into(s, recordTail(r)); }`. So it reads a member of the new record before anything was stored in it. `g` is any function that fills a record in place (`Fills`): one that, handed a record that is ready, leaves it filled and writes to nothing else that the code for the members' values cannot reach. Every run of the chain that has stopped is done, with each member filled, or is about to fail in the code for a member's value. |
 | `intoN_fills` | A chain is such a function, so the records can be inside each other to any depth. |
 | `initN_stops` | What makes a new record ready, with the records inside it there to be written to and nothing written to anything else, has only runs that end with it so. |
@@ -185,9 +186,11 @@ deep; and so is the term for `readFrom` on a connection, at a record, a tuple
 and a record with a record inside it. So both allocate with `newPrim` again.
 In the term for `readFrom`, the functions that read an `int` or a `long` from
 the connection are names from outside it, so they are variables there, and
-the theorem is about the term with any function put for each. `flip` still
-allocates with zeros: the chain is its own, and it casts its array for each
-member, which the model has nothing for. Each theorem is
+the theorem is about the term with any function put for each. `flip` takes
+each member of its result from the member of that name in the records, with
+`map`, so its chain is the same one (`flipMembers`), its term is the one
+`newInto_stops` is about, and it allocates with `newPrim` as well. It used to
+cast its array of records to an array of their tails for each member. Each theorem is
 of a call that has a type, in a store that is what a typing says, and of any
 element: a record, a variant or a fixed-length array is stored in an array by
 copying it, and `copy_blank` (`HobbesCore/Copy.lean`) says that a value of a
@@ -376,12 +379,12 @@ xss)`) is written as the function of its arguments that applies it.
 This checks the core rules on real compiler output. It does not check
 constraint resolution itself.
 
-Today the tests compile 3,410 distinct expressions:
+Today the tests compile 3,418 distinct expressions:
 
 | | Expressions |
 |---|---|
-| Agree on type and value | 563 |
-| Agree on type; the result is not a primitive value to compare | 631 |
+| Agree on type and value | 570 |
+| Agree on type; the result is not a primitive value to compare | 632 |
 | Agree on type; uses names its test binds, so there is nothing to run | 1,755 |
 | Differ | 0 |
 | Outside the model | 461 |
@@ -481,13 +484,13 @@ again, so the work goes with the square of the length.
 
 | | Changed terms |
 |---|---|
-| Caught: the model gives it no type, or another | 21,603 |
-| Caught: the model gives it another value, or none | 7,956 |
-| Not caught | 8,674 |
+| Caught: the model gives it no type, or another | 22,257 |
+| Caught: the model gives it another value, or none | 8,008 |
+| Not caught | 8,813 |
 
 So the check notices 77% of them, and `difftest.sh` fails below 70%. It
-catches nearly every wrong variable (21,523 of 22,454), under half the wrong
-constants (3,334 of 7,826) and three in five wrong operators (2,363 of 4,077).
+catches nearly every wrong variable (22,167 of 23,112), under half the wrong
+constants (3,354 of 7,905) and three in five wrong operators (2,385 of 4,132).
 The expressions it misses most in are compiled `match`es, which have a
 branch for each row of their table where one test value takes one of them,
 so a change in another branch has nothing to show it. `--mutate --verbose`
@@ -759,7 +762,7 @@ calls it is typed as one that uses the name. Over the test suite:
 
 | | Functions |
 |---|---|
-| Agree on type | 9,146 |
+| Agree on type | 9,203 |
 | Agree on type; uses names from outside it | 982 |
 | Differ | 0 |
 | Outside the model | 1,046 |
