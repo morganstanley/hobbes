@@ -113,8 +113,7 @@ def tsTail (a : Nat) : Term :=
 
 @[unfolds] theorem tsTail_rename (a : Nat) (ξ : Nat → Nat) : (tsTail a).rename ξ = tsTail a := rfl
 
-/-- What the loop does with the pair  18:16:02 up 3 days, 20:12,  1 user,  load average: 1.06, 1.55, 2.15
-USER     TTY      FROM             LOGIN@   IDLE   JCPU   PCPU  WHAT once an element of it is written. -/
+/-- What the loop does with the pair `w` once an element of it is written. -/
 def tsRest (a : Nat) (w : Term) : Term :=
   .app takeSIntoFn
     (.argCons ".f0" (.op2 (.arith .sub .int) (.proj (.loc a) ".f0") (.lit (.int 1)))

@@ -116,6 +116,7 @@ theorem boundsChecked_no_outOfBounds {q : FaultKind} {μ : Store} {e : Term} (h 
   | freadUnwritten _ _ _ => intro _; simp
   | projUnwritten _ _ _ => intro _; simp
   | newNegative _ => intro _; simp
+  | consFull _ _ _ => intro _; simp
   | op2Undefined _ => intro _; simp
   | _ => intro hc; simp [Term.boundsChecked] at hc; simp_all
 

@@ -56,3 +56,13 @@ import HobbesCore.BlockCodec
 import HobbesCore.Sound
 import HobbesCore.Programs
 import HobbesCore.Registry
+import HobbesCore.RegistryCalls
+import HobbesCore.RegistryFilter
+import HobbesCore.RegistryConcat
+import HobbesCore.RegistryZip
+import HobbesCore.RegistryClass
+import HobbesCore.RegistrySlice
+import HobbesCore.RegistryStream
+import HobbesCore.RegistryList
+import HobbesCore.RegistryFlatten
+import HobbesCore.Filling

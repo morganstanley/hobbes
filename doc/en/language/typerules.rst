@@ -757,12 +757,12 @@ The empty array is a new array with no cells.
 
 ``mkCons``
 
-Putting an element in front of an array makes a new array, with a copy of the element and of each element the array had.
+Putting an element in front of an array makes a new array, with a copy of the element and of each element the array had. An array's length is a ``long``, so there is no array of 2^63 elements to make: see ``Fault.consFull``.
 
 .. code-block:: text
 
-   v is a value     μ(#l) = array cs     μ | [_, ..unwritten(cs)] <- [v, ..cs]  ⟶  μ' | cs'
-   ----------------------------------------------------------------------------------------
+   v is a value     μ(#l) = array cs     μ | [_, ..unwritten(cs)] <- [v, ..cs]  ⟶  μ' | cs'     List.length cs + 1 < 2 ^ 63
+   ------------------------------------------------------------------------------------------------------------------------
    μ | [v, ..#l]  ⟶  μ', array cs' | #next(μ')
 
 ``newArray``
@@ -1248,6 +1248,16 @@ does then is not defined.
    n < 0
    -------------------------------
    newArray(n) stops with an error
+
+``consFull``
+
+An array of 2^63 elements cannot be made: no machine has the memory, and its length would not be a ``long``. So every array has a length that is one.
+
+.. code-block:: text
+
+   v is a value     μ(#l) = array cs     2 ^ 63 <= List.length cs + 1
+   ------------------------------------------------------------------
+   [v, ..#l] stops with an error
 
 ``op2Undefined``
 

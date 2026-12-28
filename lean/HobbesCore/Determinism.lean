@@ -515,6 +515,10 @@ theorem Fault.no_step {q : FaultKind} {μ : Store} {e : Term} (hf : Fault q μ e
   | newNegative hn => intro _ _ hs; cases hs with
     | newArray h0 => omega
     | anew _ => value_steps
+  | consFull hv hl hn => intro _ _ hs; cases hs with
+    | mkCons _ hl' _ hlt => rw [hl] at hl'; cases hl'; omega
+    | arrConsL _ => value_steps
+    | arrConsR _ _ => value_steps
   | op2Undefined h => intro _ _ hs; cases hs with
     | op2Eval h' => rw [h] at h'; cases h'
     | op2L _ => value_steps

@@ -654,7 +654,8 @@ was made with.
 -/
 inductive ObjOk (S : Ctx) : Obj → Ty → Prop
   | array {cs : Cells} {A : Ty} :
-      CellsOk S cs (List.replicate cs.length A) → ObjOk S (.array cs) (.arr A)
+      CellsOk S cs (List.replicate cs.length A) → cs.length < 2 ^ 63 →
+      ObjOk S (.array cs) (.arr A)
   | farray {cs : Cells} {A : Ty} {n : Nat} :
       cs.length = n → CellsOk S cs (List.replicate n A) → ObjOk S (.farray cs) (.farr A n)
   | record {ls : List String} {cs : Cells} {R : Ty} :
@@ -780,7 +781,7 @@ theorem CellsOk.replicate_none (S : Ctx) (A : Ty) :
 theorem ObjOk.weaken {S : Ctx} {o : Obj} {T : Ty} (h : ObjOk S o T) (X : Ctx) :
     ObjOk (S ++ X) o T := by
   cases h with
-  | array h => exact .array (h.weaken X)
+  | array h hlt => exact .array (h.weaken X) hlt
   | farray hn h => exact .farray hn (h.weaken X)
   | record hl h => exact .record hl (h.weaken X)
   | variant hv ht => exact .variant hv (ht.weakenStore X)
@@ -1390,6 +1391,14 @@ theorem StoreOk.arr {S : Ctx} {μ : Store} {l : Nat} {A : Ty} (hok : StoreOk S �
   cases hobj with
   | array h => exact ⟨_, ho, h⟩
 
+/-- An array of the store has a length that is a `long`. -/
+theorem StoreOk.arr_lt {S : Ctx} {μ : Store} {l : Nat} {cs : Cells} (hok : StoreOk S μ)
+    (hl : nth? μ l = some (.array cs)) : cs.length < 2 ^ 63 := by
+  obtain ⟨T, hT⟩ : ∃ T, lookup S l = some T := by
+    rw [lookup_eq_nth?]; exact nth?_of_lt S l (by rw [← hok.1]; exact nth?_lt _ _ _ hl)
+  cases hok.2 _ _ _ hl hT with
+  | array _ hlt => exact hlt
+
 /-- An address of fixed-length array type has one, of that length. -/
 theorem StoreOk.farr {S : Ctx} {μ : Store} {l : Nat} {A : Ty} {n : Nat} (hok : StoreOk S μ)
     (hl : lookup S l = some (.farr A n)) :
@@ -1566,7 +1575,9 @@ theorem progress_aux {S Γ : Ctx} {e : Term} {T : Ty} (ht : HasType S Γ e T) :
         obtain ⟨cs, hcs, hcok⟩ := hok.arr hl
         obtain ⟨_, _, hc⟩ := copyAll_total _ (Nat.le_refl _) hok (.unwritten hcok.blank)
           (.written hv he hcok)
-        exact .inr (.inl ⟨_, _, .mkCons hv hcs hc⟩)
+        by_cases hfull : cs.length + 1 < 2 ^ 63
+        · exact .inr (.inl ⟨_, _, .mkCons hv hcs hc hfull⟩)
+        · exact .inr (.inr ⟨_, .consFull hv hcs (by omega)⟩)
       · exact .inr (.inl ⟨_, _, .arrConsR hv hs⟩)
       · exact .inr (.inr ⟨_, .arrConsR hv hb⟩)
     · exact .inr (.inl ⟨_, _, .arrConsL hs⟩)
@@ -1893,10 +1904,10 @@ theorem preservation {μ μ' : Store} {e e' : Term} (hs : Step μ e μ' e') :
     intro S T hok ht
     cases ht with
     | @arrNil _ _ A =>
-      refine ⟨[.arr A], hok.alloc (.array .nil), ?_⟩
+      refine ⟨[.arr A], hok.alloc (.array .nil (by simp)), ?_⟩
       rw [hok.1]
       exact .locArr (lookup_append_length S _)
-  | @mkCons _ _ cs cs' _ hv hl hc =>
+  | @mkCons _ _ cs cs' _ hv hl hc hfull =>
     intro S T hok ht
     cases ht with
     | @arrCons _ _ _ _ A he ha =>
@@ -1905,7 +1916,10 @@ theorem preservation {μ μ' : Store} {e e' : Term} (hs : Step μ e μ' e') :
       obtain ⟨X, hok', hcs'⟩ := hc.typed hok (.unwritten hcs.blank) (.written hv he hcs)
       refine ⟨X ++ [.arr A], ?_, ?_⟩
       · rw [← List.append_assoc]
-        refine hok'.alloc (.array ?_)
+        have hlen' : cs'.length = cs.length + 1 := by
+          rw [hcs'.length]
+          simp
+        refine hok'.alloc (.array ?_ (by omega))
         have hlen : List.replicate cs'.length A = A :: List.replicate cs.length A := by
           rw [hcs'.length]
           simp [List.replicate_succ]
@@ -1917,8 +1931,11 @@ theorem preservation {μ μ' : Store} {e e' : Term} (hs : Step μ e μ' e') :
     intro S T hok ht
     cases ht with
     | @anew _ _ _ A _ =>
-      refine ⟨[.arr A], hok.alloc (.array ?_), ?_⟩
+      refine ⟨[.arr A], hok.alloc (.array ?_ ?_), ?_⟩
       · simpa using CellsOk.replicate_none S A n.toInt.toNat
+      · have := Int64.toInt_lt n
+        rw [List.length_replicate]
+        omega
       · rw [hok.1]
         exact .locArr (lookup_append_length S _)
   | read hcs _ hk =>
@@ -1943,8 +1960,8 @@ theorem preservation {μ μ' : Store} {e e' : Term} (hs : Step μ e μ' e') :
       refine ⟨X, hok'.setCell (lookup_append_left X hlk) ?_, .lit⟩
       intro o ho
       cases ho with
-      | array hcs' =>
-        refine .array ?_
+      | array hcs' hlt' =>
+        refine .array ?_ (by rw [length_setNth]; exact hlt')
         show CellsOk _ (setNth _ _ _) (List.replicate (setNth _ _ _).length _)
         rw [length_setNth]
         refine hcs'.set ?_

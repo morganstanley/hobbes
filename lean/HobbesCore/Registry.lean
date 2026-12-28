@@ -1,11 +1,12 @@
 /-
 The functions that are shown to fill what they allocate, in the sense of
-`HobbesCore/Programs.lean`, and the theorem of that file for them.
-
-So far: `repeat`, `range`, `newBitvec`, `reverse` and `selectRange`.
+`HobbesCore/Programs.lean`, that call nothing they were handed: `repeat`,
+`range`, `newBitvec`, `reverse`, `selectRange`, `select` and `unzip`. `map`
+and the theorem for all of them are in `HobbesCore/RegistryCalls.lean`.
 -/
 import HobbesCore.Programs
 import HobbesCore.FillBitvec
+import HobbesCore.FillStops
 
 namespace HobbesCore
 
@@ -206,16 +207,36 @@ theorem cellsOk_written : ∀ (cs : Cells), cellsOk R cs →
     | zero => exact ⟨v, rfl⟩
     | succ m => exact cellsOk_written cs h.2 m (Nat.lt_of_succ_lt_succ hm)
 
+/-- A written cell of cells that are all of one type is a value of it. -/
+theorem CellsOk.all_typed {S : Ctx} {cs : Cells} {Ts : List Ty} {A : Ty} (h : CellsOk S cs Ts) :
+    (∀ T, T ∈ Ts → T = A) →
+    ∀ {k : Nat} {v : Term}, nth? cs k = some (some v) → Value v ∧ HasType S [] v A := by
+  induction h with
+  | nil => intro _ k v hk; exact (nth?_nil hk).elim
+  | unwritten _ ih =>
+    intro hall k v hk
+    cases k with
+    | zero => cases hk
+    | succ k => exact ih (fun T h => hall T (List.mem_cons_of_mem _ h)) hk
+  | written hv ht _ ih =>
+    intro hall k v hk
+    cases k with
+    | zero => cases hk; exact ⟨hv, hall _ List.mem_cons_self ▸ ht⟩
+    | succ k => exact ih (fun T h => hall T (List.mem_cons_of_mem _ h)) hk
+
 /--
 A member of a record that is an array, in a store where everything is
-written, is read as an array there with every cell written.
+written, is read as an array there with every cell written, and
+every cell is a value of the array's element type.
 -/
 theorem proj_reads_array {S : Ctx} {μ : Store} {v : Term} {l : String} {A : Ty}
     (hok : StoreOk S μ) (hv : Value v) (ht : HasType S [] (.proj v l) (.arr A))
     (hμ : SoundM R T μ) (hfr : Framed T μ) (hcl : v.Clean T) :
     ∃ (r j : Nat) (ls : List String) (cs : Cells) (k xs : Nat) (scs : Cells),
       RecRef v r j ∧ nth? μ r = some (.record ls cs) ∧ idx? (viewLabels ls j) l = some k ∧
-      nth? cs (k + j) = some (some (.loc xs)) ∧ nth? μ xs = some (.array scs) ∧ Written scs := by
+      nth? cs (k + j) = some (some (.loc xs)) ∧ nth? μ xs = some (.array scs) ∧ Written scs ∧
+      ¬ T xs ∧ ∃ S', StoreOk S' μ ∧
+        ∀ m x, nth? scs m = some (some x) → Value x ∧ HasType S' [] x A := by
   obtain ⟨r, j, ls, cs, k, x, hr, hb, hi, hc, hx, S0, hok0, hxt⟩ := proj_reads hok hv ht hμ
   obtain ⟨xs, rfl, hl⟩ := canon_arr hx hxt
   have hlt : xs < μ.length := by
@@ -223,8 +244,9 @@ theorem proj_reads_array {S : Ctx} {μ : Store} {v : Term} {l : String} {A : Ty}
   obtain ⟨o, ho⟩ := nth?_of_lt μ xs hlt
   have hnT : ¬ T xs := hfr.clean r _ (hr.clean hcl) hb _ (nth?_mem _ _ _ hc)
   cases hok0.2 _ _ _ ho hl with
-  | array _ =>
-    exact ⟨r, j, ls, cs, k, xs, _, hr, hb, hi, hc, ho, cellsOk_written _ (hμ.ok_of ho hnT)⟩
+  | array hcells =>
+    exact ⟨r, j, ls, cs, k, xs, _, hr, hb, hi, hc, ho, cellsOk_written _ (hμ.ok_of ho hnT), hnT,
+      S0, hok0, fun m x hx => hcells.all_typed (fun _ h => List.eq_of_mem_replicate h) hx⟩
 
 /-- `reverse` fills what it allocates. -/
 theorem reverse_FillsOwn : FillsOwn R reverseFn := by
@@ -248,7 +270,8 @@ theorem reverse_FillsOwn : FillsOwn R reverseFn := by
                 cases hl
                 exact ⟨_, .proj ha hfld⟩
     obtain ⟨A0, hp⟩ := hp
-    obtain ⟨b, j, ls, cs0, k0, xs, scs, hr, hb, hi0, hc0, hxs, hsw⟩ := proj_reads_array hok hv hp hμ hfr hcl
+    obtain ⟨b, j, ls, cs0, k0, xs, scs, hr, hb, hi0, hc0, hxs, hsw, _, _⟩ :=
+      proj_reads_array hok hv hp hμ hfr hcl
     by_cases hn : 0 ≤ (Int64.ofNat scs.length).toInt
     · obtain ⟨μf, ef, hrun, r, cs, rfl, _, _, hsnd⟩ :=
         reverse_fills (R := R) hv hr hb hi0 hc0 hxs hsw hn S A hok (.app hf ha)
@@ -361,7 +384,7 @@ theorem selectRange_FillsOwn : FillsOwn R selectRangeFn := by
                                           cases hl1
                                           exact ⟨⟨_, .proj ha hfld0⟩, .proj ha hfld1, .proj ha hfld2⟩
     obtain ⟨⟨A0, hp0⟩, hp1, hp2⟩ := hp
-    obtain ⟨b, j, ls, cs0, k0, xs, scs, hr, hb, hi0, hc0, hxs, hsw⟩ :=
+    obtain ⟨b, j, ls, cs0, k0, xs, scs, hr, hb, hi0, hc0, hxs, hsw, _, _⟩ :=
       proj_reads_array hok hv hp0 hμ hfr hcl
     obtain ⟨b1, j1, ls1, cs1, k1, x1, hr1, hb1, hi1, hc1, hx1, S1, _, hx1t⟩ :=
       proj_reads hok hv hp1 hμ
@@ -379,29 +402,199 @@ theorem selectRange_FillsOwn : FillsOwn R selectRangeFn := by
       selectRange_fills (R := R) hv hr hb hi0 hc0 hi1 hc1 hi2 hc2 hxs hsw S A hok (.app hf ha)
     exact fills_of_run hrun (.inl ⟨.loc, trivial, hsnd T hμ⟩)
 
-/-- The functions that are shown here to fill what they allocate. -/
-def Filling (F : Term) : Prop :=
-  F = repeatFn ∨ F = rangeFn ∨ F = newBitvecFn ∨ F = reverseFn ∨ F = selectRangeFn
+theorem selectStep_arg {S Γ : Ctx} {A B C D E : Ty}
+    (h : HasType S Γ selectStep (.fn (.record (.rowCons ".f0" A (.rowCons ".f1" B
+      (.rowCons ".f2" C (.rowCons ".f3" D .rowNil))))) E)) :
+    (∃ X, A = .arr X) ∧ B = .arr (.prim .long) := by
+  unfold selectStep at h
+  cases h with
+  | fixfn hb =>
+    cases hb with
+    | ite _ _ he =>
+      cases he with
+      | let_ hset _ =>
+        cases hset with
+        | aset _ _ hval =>
+          cases hval with
+          | aidx hxs hidx =>
+            cases hxs with
+            | proj hv0 hf0 =>
+              cases hv0 with
+              | var hl0 =>
+                cases hl0
+                cases hidx with
+                | aidx hidxs _ =>
+                  cases hidxs with
+                  | proj hv1 hf1 =>
+                    cases hv1 with
+                    | var hl1 =>
+                      cases hl1
+                      simp [Ty.field?] at hf0 hf1
+                      exact ⟨⟨_, hf0⟩, hf1⟩
 
-/--
-**A program whose only allocations are by `repeat`, `range`, `newBitvec`,
-`reverse` and `selectRange` never reads what was not written.** A closed,
-well-typed program with no `newArray` and no `newPrim` but those inside these
-functions, however long it runs, is never about to read a cell or a member
-that was not written.
--/
-theorem filling_programs_never_unwritten {μ' : Store} {e e' : Term} {T : Ty}
-    (hs : Steps [] e μ' e') (ht : HasType [] [] e T) (he : e.Ok Filling) :
-    ¬ Fault .unwritten μ' e' :=
-  ok_never_unwritten (R := Filling)
-    (fun F h => by
-      rcases h with rfl | rfl | rfl | rfl | rfl <;> exact ⟨fun _ => rfl, fun _ => rfl⟩)
-    (fun F h => by
-      rcases h with rfl | rfl | rfl | rfl | rfl
-      · exact repeat_FillsOwn
-      · exact range_FillsOwn
-      · exact newBitvec_FillsOwn
-      · exact reverse_FillsOwn
-      · exact selectRange_FillsOwn) hs ht he
+/-- `select` fills what it allocates, or stops with an error. -/
+theorem select_FillsOwn : FillsOwn R selectFn := by
+  intro T μ v S A hμ hfr _ hcl hv hok ht
+  cases ht with
+  | app hf ha =>
+    haveI : Closed v := ha.closedTm
+    have hp : ∃ A0, HasType S [] (.proj v ".f0") (.arr A0) ∧
+        HasType S [] (.proj v ".f1") (.arr (.prim .long)) := by
+      have hf' := hf
+      unfold selectFn at hf'
+      cases hf' with
+      | fixfn hbody =>
+        cases hbody with
+        | let_ _ hrest =>
+          cases hrest with
+          | let_ happ _ =>
+            cases happ with
+            | app hstep harg =>
+              cases harg with
+              | argCons h0 hr1 =>
+                cases hr1 with
+                | argCons h1 hr2 =>
+                  cases hr2 with
+                  | argCons _ hr3 =>
+                    cases hr3 with
+                    | argCons _ hnil =>
+                      cases hnil
+                      obtain ⟨⟨X, rfl⟩, rfl⟩ := selectStep_arg hstep
+                      cases h0 with
+                      | proj hvar0 hfld0 =>
+                        cases hvar0 with
+                        | var hl0 =>
+                          cases hl0
+                          cases h1 with
+                          | proj hvar1 hfld1 =>
+                            cases hvar1 with
+                            | var hl1 =>
+                              cases hl1
+                              exact ⟨_, .proj ha hfld0, .proj ha hfld1⟩
+    obtain ⟨A0, hp0, hp1⟩ := hp
+    obtain ⟨b, j, ls, cs0, k0, xs, scs, hr, hb, hi0, hc0, hxs, hsw, _, _⟩ :=
+      proj_reads_array hok hv hp0 hμ hfr hcl
+    obtain ⟨b1, j1, ls1, cs1, k1, idxs, ics, hr1, hb1, hi1, hc1, hidx, hiw, _, S', _, hcellT⟩ :=
+      proj_reads_array hok hv hp1 hμ hfr hcl
+    obtain ⟨rfl, rfl⟩ := hr.same hr1
+    rw [hb] at hb1
+    cases hb1
+    have hil : Longs ics := fun m hm => by
+      obtain ⟨x, hx⟩ := hiw m hm
+      obtain ⟨hxv, hxt⟩ := hcellT m x hx
+      obtain ⟨n, rfl⟩ := canon_long hxv hxt
+      exact ⟨n, hx⟩
+    by_cases hn : 0 ≤ (Int64.ofNat ics.length).toInt
+    · obtain ⟨μf, ef, hrun, hq⟩ := select_fills_or_stops (R := R) hv hr hb hi0 hc0 hi1 hc1 hxs
+        hidx hsw hil hn S A hok (.app hf ha)
+      rcases hq with ⟨r, cs, rfl, _, _, hsnd⟩ | hq
+      · exact fills_of_run hrun (.inl ⟨.loc, trivial, hsnd T hμ⟩)
+      · exact fills_of_run hrun (.inr ⟨.error, hq, by simp⟩)
+    · obtain ⟨μf, ef, hrun, hq⟩ :=
+        select_negative hv hr hb hi1 hc1 hidx (by omega) S A hok (.app hf ha)
+      exact fills_of_run hrun (.inr ⟨.error, hq, by simp⟩)
+
+theorem unzipStep_arg {S Γ : Ctx} {A B C D E F : Ty}
+    (h : HasType S Γ unzipStep (.fn (.record (.rowCons ".f0" A (.rowCons ".f1" B
+      (.rowCons ".f2" C (.rowCons ".f3" D (.rowCons ".f4" E .rowNil)))))) F)) :
+    ∃ Rw A0 B0, A = .arr (.record Rw) ∧ Rw.field? ".f0" = some A0 ∧
+      Rw.field? ".f1" = some B0 := by
+  unfold unzipStep at h
+  cases h with
+  | fixfn hb =>
+    cases hb with
+    | ite _ _ he =>
+      cases he with
+      | let_ hset hrest =>
+        cases hset with
+        | aset _ _ hval =>
+          cases hval with
+          | proj haidx hfld0 =>
+            cases haidx with
+            | aidx hxs _ =>
+              cases hxs with
+              | proj hv0 hf0 =>
+                cases hv0 with
+                | var hl0 =>
+                  cases hl0
+                  cases hrest with
+                  | let_ hset2 _ =>
+                    cases hset2 with
+                    | aset _ _ hval2 =>
+                      cases hval2 with
+                      | proj haidx2 hfld1 =>
+                        cases haidx2 with
+                        | aidx hxs2 _ =>
+                          cases hxs2 with
+                          | proj hv1 hf1 =>
+                            cases hv1 with
+                            | var hl1 =>
+                              cases hl1
+                              simp [Ty.field?] at hf0 hf1
+                              subst hf0
+                              cases hf1
+                              exact ⟨_, _, _, rfl, hfld0, hfld1⟩
+
+/-- `unzip` fills what it allocates, or stops with an error. -/
+theorem unzip_FillsOwn : FillsOwn R unzipFn := by
+  intro T μ v S A hμ hfr _ hcl hv hok ht
+  cases ht with
+  | app hf ha =>
+    haveI : Closed v := ha.closedTm
+    have hp : ∃ Rw A0 B0, HasType S [] (.proj v ".f0") (.arr (.record Rw)) ∧
+        Rw.field? ".f0" = some A0 ∧ Rw.field? ".f1" = some B0 := by
+      have hf' := hf
+      unfold unzipFn at hf'
+      cases hf' with
+      | fixfn hbody =>
+        cases hbody with
+        | let_ _ hr1 =>
+          cases hr1 with
+          | let_ _ hr2 =>
+            cases hr2 with
+            | let_ _ hr3 =>
+              cases hr3 with
+              | let_ happ _ =>
+                cases happ with
+                | app hstep harg =>
+                  cases harg with
+                  | argCons h0 ha1 =>
+                    cases ha1 with
+                    | argCons _ ha2 =>
+                      cases ha2 with
+                      | argCons _ ha3 =>
+                        cases ha3 with
+                        | argCons _ ha4 =>
+                          cases ha4 with
+                          | argCons _ hnil =>
+                            cases hnil
+                            obtain ⟨Rw, A0, B0, rfl, hA, hB⟩ := unzipStep_arg hstep
+                            cases h0 with
+                            | proj hvar0 hfld0 =>
+                              cases hvar0 with
+                              | var hl0 =>
+                                cases hl0
+                                exact ⟨Rw, A0, B0, .proj ha hfld0, hA, hB⟩
+    obtain ⟨Rw, A0, B0, hp0, hA, hB⟩ := hp
+    obtain ⟨b, j, ls, cs0, k0, ps, pcs, hr, hb, hi0, hc0, hps, hpw, _, S', hok', hcellT⟩ :=
+      proj_reads_array hok hv hp0 hμ hfr hcl
+    have hP : Pairs μ pcs := fun m hm => by
+      obtain ⟨x, hx⟩ := hpw m hm
+      obtain ⟨hxv, hxt⟩ := hcellT m x hx
+      obtain ⟨p, jj, ls', cs', k, u, hrr, hpr, hi, hc, _⟩ :=
+        proj_reads hok' hxv (.proj hxt hA) hμ
+      obtain ⟨p', jj', ls'', cs'', k', w, hrr', hpr', hi', hc', _⟩ :=
+        proj_reads hok' hxv (.proj hxt hB) hμ
+      obtain ⟨rfl, rfl⟩ := hrr.same hrr'
+      rw [hpr] at hpr'
+      cases hpr'
+      exact ⟨x, p, jj, ls', cs', k, k', u, w, hx, hrr, hpr, hi, hc, hi', hc'⟩
+    by_cases hn : 0 ≤ (Int64.ofNat pcs.length).toInt
+    · obtain ⟨μf, ef, hrun, q, xs, ys, c1, c2, rfl, _, _, _, _, _, _, _, hsnd⟩ :=
+        unzip_fills (R := R) hv hr hb hi0 hc0 hps hP hn S A hok (.app hf ha)
+      exact fills_of_run hrun (.inl ⟨.loc, trivial, hsnd T hμ⟩)
+    · obtain ⟨μf, ef, hrun, hq⟩ :=
+        unzip_negative hv hr hb hi0 hc0 hps (by omega) S A hok (.app hf ha)
+      exact fills_of_run hrun (.inr ⟨.error, hq, by simp⟩)
 
 end HobbesCore

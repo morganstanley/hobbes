@@ -206,7 +206,7 @@ the marked addresses `T`, which are being filled: what is written of those is
 -/
 def SoundM (R : Term → Prop) (T : Nat → Prop) (μ : Store) : Prop :=
   (∀ (l : Nat) (o : Obj), nth? μ l = some o →
-    (¬ T l → o.ok R) ∧ (T l → ∃ cs, o = .array cs ∧ cellsOpt R cs)) ∧
+    (¬ T l → o.ok R) ∧ (T l → o.ok R ∨ ∃ cs, o = .array cs ∧ cellsOpt R cs)) ∧
   ∀ l, T l → l < μ.length
 
 /-- Every member of every object in the store is written. -/
@@ -227,25 +227,23 @@ theorem Sound.ok {μ : Store} {l : Nat} {o : Obj} (hμ : Sound R μ) (hl : nth? 
 theorem SoundM.ok_of {μ : Store} {l : Nat} {o : Obj} (hμ : SoundM R T μ)
     (hl : nth? μ l = some o) (hT : ¬ T l) : o.ok R := (hμ.1 l o hl).1 hT
 
-/-- An object that is not an array is not one being filled. -/
-theorem SoundM.unmarked {μ : Store} {l : Nat} {o : Obj} (hμ : SoundM R T μ)
-    (hl : nth? μ l = some o) (ho : ∀ cs, o ≠ .array cs) : ¬ T l := by
-  intro h
-  obtain ⟨cs, rfl, _⟩ := (hμ.1 l o hl).2 h
-  exact ho cs rfl
-
-/-- So it is written. -/
+/-- An object that is not an array is written, marked or not. -/
 theorem SoundM.ok_rec {μ : Store} {l : Nat} {o : Obj} (hμ : SoundM R T μ)
-    (hl : nth? μ l = some o) (ho : ∀ cs, o ≠ .array cs) : o.ok R :=
-  hμ.ok_of hl (hμ.unmarked hl ho)
+    (hl : nth? μ l = some o) (ho : ∀ cs, o ≠ .array cs) : o.ok R := by
+  by_cases h : T l
+  · rcases (hμ.1 l o hl).2 h with h1 | ⟨cs, rfl, _⟩
+    · exact h1
+    · exact (ho cs rfl).elim
+  · exact hμ.ok_of hl h
 
 /-- What is written of an array, being filled or not, is `Ok R`. -/
 theorem SoundM.cells {μ : Store} {l : Nat} {cs : Cells} (hμ : SoundM R T μ)
     (hl : nth? μ l = some (.array cs)) : cellsOpt R cs := by
   by_cases h : T l
-  · obtain ⟨cs', hcs', hopt⟩ := (hμ.1 l _ hl).2 h
-    cases hcs'
-    exact hopt
+  · rcases (hμ.1 l _ hl).2 h with h1 | ⟨cs', hcs', hopt⟩
+    · exact cellsOk_opt _ h1
+    · cases hcs'
+      exact hopt
   · exact cellsOk_opt _ ((hμ.1 l _ hl).1 h)
 
 theorem SoundM.cell_ok {μ : Store} {l k : Nat} {cs : Cells} {v : Term} (hμ : SoundM R T μ)
@@ -267,14 +265,14 @@ theorem SoundM.alloc {μ : Store} {o : Obj} (hμ : SoundM R T μ) (ho : o.ok R) 
     subst this
     rw [nth?_append_length] at hl
     cases hl
-    exact ⟨fun _ => ho, fun h => absurd (hμ.2 _ h) (Nat.lt_irrefl _)⟩
+    exact ⟨fun _ => ho, fun _ => .inl ho⟩
 
-theorem SoundM.set {μ : Store} {l : Nat} {o : Obj} (hμ : SoundM R T μ) (hl : ¬ T l)
+theorem SoundM.set {μ : Store} {l : Nat} {o : Obj} (hμ : SoundM R T μ)
     (ho : o.ok R) : SoundM R T (setNth μ l o) := by
   refine ⟨fun l' o' hl' => ?_, fun l' h => by rw [length_setNth]; exact hμ.2 l' h⟩
   rcases nth?_setNth _ _ _ l' o' hl' with ⟨h1, h2⟩ | hold
   · subst h2
-    exact ⟨fun _ => ho, fun h => by subst h1; exact (hl h).elim⟩
+    exact ⟨fun _ => ho, fun _ => .inl ho⟩
   · exact hμ.1 _ _ hold
 
 /-- A written value stored in a cell of an object, an array that is being filled or not. -/
@@ -283,21 +281,23 @@ theorem SoundM.setCell {μ : Store} {l k : Nat} {c : Option Term} (hμ : SoundM 
   unfold HobbesCore.setCell
   split
   · next o ho =>
-    by_cases hT : T l
-    · obtain ⟨cs, rfl, hopt⟩ := (hμ.1 l o ho).2 hT
-      refine ⟨fun l' o' hl' => ?_, fun l' h => by rw [length_setNth]; exact hμ.2 l' h⟩
-      rcases nth?_setNth _ _ _ l' o' hl' with ⟨h1, h2⟩ | hold
-      · subst h2
-        subst h1
-        exact ⟨fun h => (h hT).elim, fun _ => ⟨_, rfl, cellsOpt_setNth' _ _ _ hopt hc⟩⟩
-      · exact hμ.1 _ _ hold
-    · refine hμ.set hT ?_
-      have := hμ.ok_of ho hT
+    have hset : ∀ o : Obj, o.ok R → (o.setCell k c).ok R := by
+      intro o this
       cases o with
       | array cs => exact cellsOk_setNth cs k c this hc
       | farray cs => exact cellsOk_setNth cs k c this hc
       | record ls cs => exact cellsOk_setNth cs k c this hc
       | variant l v => exact this
+    by_cases hT : T l
+    · rcases (hμ.1 l o ho).2 hT with hok | ⟨cs, rfl, hopt⟩
+      · exact hμ.set (hset o hok)
+      · refine ⟨fun l' o' hl' => ?_, fun l' h => by rw [length_setNth]; exact hμ.2 l' h⟩
+        rcases nth?_setNth _ _ _ l' o' hl' with ⟨h1, h2⟩ | hold
+        · subst h2
+          subst h1
+          exact ⟨fun h => (h hT).elim, fun _ => .inr ⟨_, rfl, cellsOpt_setNth' _ _ _ hopt hc⟩⟩
+        · exact hμ.1 _ _ hold
+    · exact hμ.set (hset o (hμ.ok_of ho hT))
   · exact hμ
 
 /-- A new array, with nothing written to it: one more array that is being filled. -/
@@ -318,7 +318,7 @@ theorem SoundM.new {μ : Store} (hμ : SoundM R T μ) (n : Nat) :
       subst this
       rw [nth?_append_length] at hl
       cases hl
-      exact ⟨fun h => (h (.inr rfl)).elim, fun _ => ⟨_, rfl, cellsOpt_replicate n⟩⟩
+      exact ⟨fun h => (h (.inr rfl)).elim, fun _ => .inr ⟨_, rfl, cellsOpt_replicate n⟩⟩
   · rw [List.length_append]
     rcases h with h | h
     · exact Nat.lt_add_right _ (hμ.2 l h)
@@ -336,6 +336,28 @@ theorem SoundM.done {μ : Store} {r : Nat} {cs : Cells} (hμ : SoundM R (Marked 
     cases hl
     exact cellsOk_of_written _ (hμ.cells hr) hw
   · exact (hμ.1 l o hl).1 (fun hf => hf.elim hT h)
+
+/-- Objects that are written can be marked as well. -/
+theorem SoundM.grow {T' : Nat → Prop} {μ : Store} (hμ : SoundM R T μ)
+    (hsub : ∀ l, T l → T' l) (hbd : ∀ l, T' l → l < μ.length)
+    (hnew : ∀ l o, T' l → ¬ T l → nth? μ l = some o → o.ok R) : SoundM R T' μ := by
+  refine ⟨fun l o hl => ⟨fun h => (hμ.1 l o hl).1 (fun ht => h (hsub l ht)), fun h => ?_⟩, hbd⟩
+  by_cases ht : T l
+  · exact (hμ.1 l o hl).2 ht
+  · exact .inl (hnew l o h ht hl)
+
+/--
+After a run that left the marked objects as they were, what was known of them
+before is known still.
+-/
+theorem SoundM.restore {T1 : Nat → Prop} {μ μv : Store} (hv : SoundM R T μv)
+    (hμ : SoundM R T1 μ) (hsub : ∀ l, T1 l → T l)
+    (hsame : ∀ l, T l → nth? μv l = nth? μ l) : SoundM R T1 μv := by
+  refine ⟨fun l o hl => ?_, fun l h => hv.2 l (hsub l h)⟩
+  by_cases ht : T l
+  · rw [hsame l ht] at hl
+    exact hμ.1 l o hl
+  · exact ⟨fun _ => (hv.1 l o hl).1 ht, fun h => (ht (hsub l h)).elim⟩
 
 /-- Storing written values leaves such a store one. -/
 theorem CopyAll.ok {μ μ' : Store} {ds ss rs : Cells} (h : CopyAll μ ds ss μ' rs) :
@@ -356,7 +378,7 @@ theorem CopyAll.ok {μ μ' : Store} {ds ss rs : Cells} (h : CopyAll μ ds ss μ'
     intro hμ hc
     obtain ⟨h1, h2⟩ := ih1 hμ (cellsOk_drop _ _ (hμ.ok_rec hs (fun _ h => by cases h)))
     obtain ⟨h3, h4⟩ := ih2
-      (h1.set (hμ.unmarked hc0 (fun _ h => by cases h))
+      (h1.set
         (cellsOk_take_append _ _ _ (hμ.ok_rec hc0 (fun _ h => by cases h)) h2)) hc.2
     exact ⟨h3, hd.ok, h4⟩
   | farrNew hs _ _ ih1 ih2 =>
@@ -367,7 +389,7 @@ theorem CopyAll.ok {μ μ' : Store} {ds ss rs : Cells} (h : CopyAll μ ds ss μ'
   | farrInto hs hc0 _ _ ih1 ih2 =>
     intro hμ hc
     obtain ⟨h1, h2⟩ := ih1 hμ (hμ.ok_rec hs (fun _ h => by cases h))
-    obtain ⟨h3, h4⟩ := ih2 (h1.set (hμ.unmarked hc0 (fun _ h => by cases h)) h2) hc.2
+    obtain ⟨h3, h4⟩ := ih2 (h1.set h2) hc.2
     exact ⟨h3, trivial, h4⟩
   | varNew hs _ _ ih1 ih2 =>
     intro hμ hc
@@ -379,7 +401,7 @@ theorem CopyAll.ok {μ μ' : Store} {ds ss rs : Cells} (h : CopyAll μ ds ss μ'
     intro hμ hc
     have hv := hμ.ok_rec hs (fun _ h => by cases h)
     obtain ⟨h1, h2⟩ := ih1 hμ ⟨hv, trivial⟩
-    obtain ⟨h3, h4⟩ := ih2 (h1.set (hμ.unmarked hc0 (fun _ h => by cases h)) h2.1) hc.2
+    obtain ⟨h3, h4⟩ := ih2 (h1.set h2.1) hc.2
     exact ⟨h3, trivial, h4⟩
   | varOver hs _ _ _ _ ih1 ih2 =>
     intro hμ hc
