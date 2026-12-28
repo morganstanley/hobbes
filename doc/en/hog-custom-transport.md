@@ -19,6 +19,28 @@ interfaces and installs them at startup — **before** the receive server or any
 senders start. The default (unauthenticated, plaintext) transport is used whenever
 no factory is installed, so upstream hog carries no dependency on any auth library.
 
+## Choosing the transport: `--auth`
+
+The `hog` program does not send (`-p`) or receive (`-s`) until `--auth <mode>` has told
+it how its peers are authenticated; without the argument it stops with an error that
+lists the modes.
+
+- `--auth none` is the default transport above. It authenticates nobody.
+- A program that links `hog-core` adds modes of its own before it parses its arguments:
+
+```cpp
+hog::registerNetTransport("kerberos", gssServerFactory, gssConnectionFactory);
+```
+
+  and `--auth kerberos` then installs that pair. `hog::selectNetTransport(name)` is the
+  call that `hog`'s `main` makes with the argument.
+
+In a build configured with `-DHOBBES_REQUIRE_NETREPL_AUTH=ON`, or once the program has
+called `hobbes::requireNetREPLAuthentication()`, `--auth none` is refused and the default
+transport throws `std::runtime_error` if it is reached any other way. The stock `hog`
+program of such a build therefore only runs its local mode, as it registers no transport;
+the network modes are for a program that registers one.
+
 The wire format is unchanged for the default transport: a custom transport only
 changes what flows once you install it.
 

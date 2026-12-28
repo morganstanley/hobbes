@@ -92,13 +92,14 @@ On the host where the application is logging, invoke ``hog`` with the ``-p`` par
 
 ::
 
-  $ hog -g SimpleLogger -p $t $s $h:$p
+  $ hog -g SimpleLogger -p $t $s $h:$p --auth none
 
 Where:
 
   - ``$t`` is the time in seconds between sent messages
   - ``$s`` is the buffer size in *uncompressed* bytes before which a message is sent
   - ``$h:$p`` is the host and port on which the receiving instance of hog is running.
+  - ``--auth`` says how the two instances authenticate each other, and is required on both. ``none`` is the built-in plaintext transport, which authenticates nobody: use it only where every host that can reach the receiver is trusted. A build of hog can add other modes (see ``doc/en/hog-custom-transport.md``), and a build configured with ``HOBBES_REQUIRE_NETREPL_AUTH`` refuses ``none``.
 
 .. note::
 
@@ -109,7 +110,7 @@ For example:
 
 ::
 
-  myhost $ hog -g SimpleLogger -p 1 100 anotherhost:10101
+  myhost $ hog -g SimpleLogger -p 1 100 anotherhost:10101 --auth none
   [2018-09-26T15:03:12.126732]: hog running in mode : |batchsend={ dir="./$GROUP/$DATE/data", serverDir="/var/folders/pp/g8vs2j610l5fsy8lqlbh_8tm0000gn/T/", clevel=6, batchsendsize=100B, sendto=["anotherhost:10101"], groups={"SimpleLogger"} }|
   [2018-09-26T15:03:12.128300]: install a monitor for the 'SimpleLogger' group
 
@@ -122,7 +123,7 @@ The setup is simple:
 
 ::
 
-  $ hog -g SimpleLogger -s $p
+  $ hog -g SimpleLogger -s $p --auth none
 
 Where:
 
@@ -132,7 +133,7 @@ For example:
 
 ::
 
-  anotherhost $ hog -g SimpleLogger -s 10101
+  anotherhost $ hog -g SimpleLogger -s 10101 --auth none
   [2018-09-26T15:03:52.277627]: hog running in mode : |batchrecv={ dir="./$GROUP/$DATE/data", localport=10101 }|
 
 Execute the logging driver

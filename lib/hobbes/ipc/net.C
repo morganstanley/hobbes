@@ -108,6 +108,23 @@ std::string showIPv4(const sockaddr *a) {
   return b;
 }
 
+#ifdef HOBBES_REQUIRE_NETREPL_AUTH
+std::atomic<bool> netREPLAuthRequired{true};
+#else
+std::atomic<bool> netREPLAuthRequired{false};
+#endif
+
+// called by every installNetREPL overload without an authenticator, before it
+// allocates a socket or a server object
+void refuseUnauthenticatedWhereRequired() {
+  if (netREPLAuthRequired.load()) {
+    throw std::runtime_error(
+        "installNetREPL: this process requires an authenticated net REPL "
+        "listener (HOBBES_REQUIRE_NETREPL_AUTH); install it with a shared "
+        "secret or a NetREPLAuthenticator");
+  }
+}
+
 std::string unauthenticatedListenerRefusal(const std::string &address,
                                            const std::string &host) {
   return "installNetREPL: refusing an unauthenticated listener on "
@@ -2339,7 +2356,11 @@ static void registerNetREPL(int s, Server *svr, NetREPLRegistration described = 
       });
 }
 
+bool netREPLRequiresAuthentication() { return netREPLAuthRequired.load(); }
+void requireNetREPLAuthentication() { netREPLAuthRequired.store(true); }
+
 int installNetREPL(int port, Server *svr) {
+  refuseUnauthenticatedWhereRequired();
   // A netREPL can execute native code in this process. Keep the convenient
   // port-only API local to this host; callers that deliberately expose it
   // must choose a listening address through an authenticated host overload.
@@ -2355,11 +2376,13 @@ namespace {
 // reaching it takes an account on this host or something on this host that
 // relays to it.
 int allocateUnauthenticatedServer(int port, const std::string &host) {
+  refuseUnauthenticatedWhereRequired();
   return allocateServerOn(port, host, true);
 }
 
 // the file of an unauthenticated socket is for its owning account only
 int allocateUnauthenticatedFileSocketServer(const std::string &filepath) {
+  refuseUnauthenticatedWhereRequired();
   return allocateFileSocketServer(filepath, true);
 }
 
@@ -2506,6 +2529,8 @@ private:
 };
 
 int installNetREPL(int port, cc *c, ReWriteExprFn const &wrExprFn) {
+  // refused before the server object is made, so that none is left behind
+  refuseUnauthenticatedWhereRequired();
   return installNetREPL(port, new CCServer(c, wrExprFn));
 }
 int installNetREPL(const std::string &host, int port, cc *c,

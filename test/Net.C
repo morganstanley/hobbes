@@ -43,6 +43,15 @@
 #include <unwind.h>
 #include <unistd.h>
 
+// A test that installs a listener without authentication, or talks to one.
+// A build with HOBBES_REQUIRE_NETREPL_AUTH refuses such a listener, so there
+// the test is compiled but not run.
+#ifdef HOBBES_REQUIRE_NETREPL_AUTH
+#define TEST_UNAUTHENTICATED(G,N) [[maybe_unused]] static void test_##G##_##N()
+#else
+#define TEST_UNAUTHENTICATED(G,N) TEST(G,N)
+#endif
+
 using namespace hobbes;
 
 // Forward declaration so the atexit cleanup can reach all server thread sets.
@@ -390,7 +399,7 @@ int socketFileMode(const std::string &path) {
 
 } // namespace
 
-TEST(Net, netREPLBindsToLoopbackByDefault) {
+TEST_UNAUTHENTICATED(Net, netREPLBindsToLoopbackByDefault) {
   NullNetREPLServer server;
 
   RegisteredListener defaultListener(installNetREPL(0, &server));
@@ -419,7 +428,7 @@ TEST(Net, netREPLBindsToLoopbackByDefault) {
 // "localhost" is accepted where it names an IPv4 loopback address and refused
 // where it does not. Which of those a machine's resolver makes true is not
 // this test's business; that the listener agrees with the resolver is.
-TEST(Net, unauthenticatedNetREPLOnLocalhostIsALoopbackListener) {
+TEST_UNAUTHENTICATED(Net, unauthenticatedNetREPLOnLocalhostIsALoopbackListener) {
   NullNetREPLServer server;
   const std::set<int> before = socketsBoundOffLoopback();
   int fd = -1;
@@ -442,7 +451,7 @@ TEST(Net, unauthenticatedNetREPLOnLocalhostIsALoopbackListener) {
 //
 // The refusals are made through the C++ entry points, and a refusal leaves no
 // socket bound to the refused address, let alone listening on it.
-TEST(Net, refusesAnUnauthenticatedNonLoopbackNetREPL) {
+TEST_UNAUTHENTICATED(Net, refusesAnUnauthenticatedNonLoopbackNetREPL) {
   NullNetREPLServer server;
   const std::set<int> before = socketsBoundOffLoopback();
 
@@ -480,11 +489,120 @@ TEST(Net, refusesAnUnauthenticatedNonLoopbackNetREPL) {
   EXPECT_TRUE(socketsBoundOffLoopback() == before);
 }
 
+namespace {
+// Runs `body` in a child process and gives back what it returns (-1 if the
+// child could not be made, died or hung). requireNetREPLAuthentication() cannot
+// be undone, so a test of it must not make the call in the process that runs
+// the rest of the suite.
+int inAChildThatRequiresAuth(int (*body)()) {
+  std::cout.flush();
+  std::cerr.flush();
+  pid_t pid = fork();
+  if (pid == -1) {
+    return -1;
+  }
+  if (pid == 0) {
+    int r = 99;
+    try {
+      r = body();
+    } catch (...) {
+    }
+    _exit(r);
+  }
+  int ws = 0;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+  for (;;) {
+    pid_t w = waitpid(pid, &ws, WNOHANG);
+    if (w == pid) break;
+    if ((w == -1 && errno != EINTR) || std::chrono::steady_clock::now() >= deadline) {
+      kill(pid, SIGKILL);
+      while (waitpid(pid, &ws, 0) == -1 && errno == EINTR) { }
+      return -1;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  return WIFEXITED(ws) ? WEXITSTATUS(ws) : -1;
+}
+
+template <typename F>
+bool refusedForWantOfAuth(F f, const char* what) {
+  try {
+    f();
+  } catch (std::runtime_error& ex) {
+    return strstr(ex.what(), what) != nullptr;
+  } catch (...) {
+  }
+  return false;
+}
+
+hobbes::cc* authRequiredCC = nullptr;
+std::string authRequiredSocketPath;
+
+// each step that goes wrong has its own exit code, so that a failure says which
+int unauthenticatedInstallsWhereAuthIsRequired() {
+  const char* msg = "requires an authenticated net REPL listener";
+  NullNetREPLServer server;
+  const std::string path = authRequiredSocketPath;
+  hobbes::cc* cc = authRequiredCC;
+
+#ifndef HOBBES_REQUIRE_NETREPL_AUTH
+  if (netREPLRequiresAuthentication()) return 1;
+#endif
+  requireNetREPLAuthentication();
+  if (!netREPLRequiresAuthentication()) return 2;
+
+  // all six, the loopback and owner-only ones included
+  if (!refusedForWantOfAuth([&] { installNetREPL(0, &server); }, msg)) return 3;
+  if (!refusedForWantOfAuth([&] { installNetREPL("127.0.0.1", 0, &server); }, msg)) return 4;
+  if (!refusedForWantOfAuth([&] { installNetREPL(path, &server); }, msg)) return 5;
+  if (!refusedForWantOfAuth([&] { installNetREPL(0, cc); }, msg)) return 6;
+  if (!refusedForWantOfAuth([&] { installNetREPL("127.0.0.1", 0, cc); }, msg)) return 7;
+  if (!refusedForWantOfAuth([&] { installNetREPL(path, cc); }, msg)) return 8;
+
+  // and a refusal made no socket file
+  struct stat st;
+  if (::lstat(path.c_str(), &st) == 0) return 9;
+
+  // With a secret, or an authenticator, a listener is installed as before.
+  // (Not on macOS: a forked child does not inherit the kqueue of the event
+  // loop, so nothing can be registered in this process there. The refusals
+  // above come before a listener is registered.)
+#if !defined(__APPLE__)
+  const std::string secret = "netrepl-test-shared-secret";
+  if (installNetREPL(0, &server, secret) < 0) return 10;
+  if (installNetREPL("127.0.0.1", 0, &server, sharedSecretAuthenticator(secret)) < 0) return 11;
+  if (installNetREPL(path, &server, secret) < 0) return 12;
+  if (::lstat(path.c_str(), &st) != 0) return 13;
+  ::unlink(path.c_str());
+#endif
+  return 0;
+}
+}
+
+// A process that requires authentication (a build with
+// HOBBES_REQUIRE_NETREPL_AUTH starts that way) has no listener without it,
+// not on loopback and not on a socket file of its owner's either.
+TEST(Net, refusesEveryUnauthenticatedNetREPLWhereAuthIsRequired) {
+  SocketDir dir;
+  authRequiredCC = &c();
+  authRequiredSocketPath = dir.file("auth-required.sock");
+#ifdef HOBBES_REQUIRE_NETREPL_AUTH
+  // a build with the option starts that way
+  EXPECT_TRUE(netREPLRequiresAuthentication());
+  EXPECT_EQ(inAChildThatRequiresAuth(&unauthenticatedInstallsWhereAuthIsRequired), 0);
+#else
+  EXPECT_TRUE(!netREPLRequiresAuthentication());
+  EXPECT_EQ(inAChildThatRequiresAuth(&unauthenticatedInstallsWhereAuthIsRequired), 0);
+  // the child's choice was its own
+  EXPECT_TRUE(!netREPLRequiresAuthentication());
+#endif
+}
+
 // The socket file of a listener without an authenticator is for its owner
 // only. The mode is read from the file; that the operating system refuses
 // another account on the strength of it is not something a test running as
 // one account can show.
-TEST(Net, unauthenticatedUnixNetREPLIsOwnerOnly) {
+TEST_UNAUTHENTICATED(Net, unauthenticatedUnixNetREPLIsOwnerOnly) {
   NullNetREPLServer server;
   SocketDir dir;
 
@@ -510,7 +628,7 @@ TEST(Net, unauthenticatedUnixNetREPLIsOwnerOnly) {
 
 // A path that does not fit in sockaddr_un used to be bound under a truncated
 // name. It is refused before anything is created.
-TEST(Net, unauthenticatedUnixNetREPLRefusesAPathItCannotBind) {
+TEST_UNAUTHENTICATED(Net, unauthenticatedUnixNetREPLRefusesAPathItCannotBind) {
   NullNetREPLServer server;
   SocketDir dir;
   const std::string tooLong = dir.file(std::string(200, 'x'));
@@ -651,7 +769,7 @@ DEFINE_NET_CLIENT(
      "\\x.do{saelem(x.val,0L)<-255-saelem(x.val,0L);saelem(x.val,1L)<-255-"
      "saelem(x.val,1L);saelem(x.val,2L)<-255-saelem(x.val,2L); return x}"));
 
-TEST(Net, syncClientAPI) {
+TEST_UNAUTHENTICATED(Net, syncClientAPI) {
   SyncClient c("localhost", testServerPort());
   EXPECT_EQ(c.add(1, 2), 3);
   EXPECT_EQ(c.doit(), "missiles launched");
@@ -690,7 +808,7 @@ static int withReceiveTimeout(int fd) {
   return fd;
 }
 
-TEST(Net, rejectedHandshakeLeavesTheServerServing) {
+TEST_UNAUTHENTICATED(Net, rejectedHandshakeLeavesTheServerServing) {
   // a peer that opens with a protocol version the server does not speak is
   // dropped at the handshake. The drop used to fall through to register an
   // event handler on the socket it had just closed; that registration failed,
@@ -741,7 +859,7 @@ TEST(Net, authenticatedNetREPLRejectsMissingAndWrongSecrets) {
 static std::string testServerHostPort();
 static std::string testAuthenticatedServerHostPort();
 
-TEST(Net, authenticatedClientsReportARejectedSecret) {
+TEST_UNAUTHENTICATED(Net, authenticatedClientsReportARejectedSecret) {
   // without an answer from the server a wrong secret looked like a working
   // session until the first request hit the closed connection -- an EOF, or a
   // SIGPIPE that could take an embedding process down
@@ -1378,7 +1496,7 @@ TEST(Net, customAuthenticatorRejectsAPeer) {
   EXPECT_EQ(ok.add(19, 23), 42);
 }
 
-TEST(Net, aPeerStallingInACustomHandshakeDoesNotStallTheServer) {
+TEST_UNAUTHENTICATED(Net, aPeerStallingInACustomHandshakeDoesNotStallTheServer) {
   // the authenticator never sees the connection: the event loop gathers each
   // token without waiting and calls the session only when a whole one is in,
   // so a peer that stops anywhere in the handshake holds up no one else
@@ -1458,7 +1576,7 @@ TEST(Net, aPeerStallingInACustomHandshakeDoesNotStallTheServer) {
   EXPECT_EQ(c.add(4, 5), 9);
 }
 
-TEST(Net, mismatchedAuthenticatorsAreRefusedOnBothSides) {
+TEST_UNAUTHENTICATED(Net, mismatchedAuthenticatorsAreRefusedOnBothSides) {
   const int customPort = testCustomAuthServerPort();
   const int secretPort = testAuthenticatedServerPort();
   const int legacyPort = testServerPort();
@@ -1542,7 +1660,7 @@ TEST(Net, sharedSecretIsTheBuiltInAuthenticator) {
   EXPECT_EQ(session->peerIdentity(), std::string());
 }
 
-TEST(Net, syncClientAPIWithConfiguredHostName) {
+TEST_UNAUTHENTICATED(Net, syncClientAPIWithConfiguredHostName) {
   SyncClient c("localhost", testServerWithHostPort("localhost"));
   EXPECT_EQ(c.add(1, 2), 3);
   EXPECT_EQ(c.doit(), "missiles launched");
@@ -1571,7 +1689,7 @@ TEST(Net, syncClientAPIWithConfiguredHostName) {
             std::vector<int>({255, 0, 255}));
 }
 
-TEST(Net, syncClientAPIWithUnConfiguredHostName) {
+TEST_UNAUTHENTICATED(Net, syncClientAPIWithUnConfiguredHostName) {
   SyncClient c("localhost", testServerWithHostPort());
   EXPECT_EQ(c.add(1, 2), 3);
   EXPECT_EQ(c.doit(), "missiles launched");
@@ -1621,7 +1739,7 @@ void stepAsyncClient(int, void *p) {
   reinterpret_cast<AsyncClient *>(p)->step();
 }
 
-TEST(Net, asyncClientAPI) {
+TEST_UNAUTHENTICATED(Net, asyncClientAPI) {
   AsyncClient c("127.0.0.1", "127.0.0.1", testServerPort());
   c.add(1, 2, [](int r) { EXPECT_EQ(r, 3); });
   c.doit([](const std::string &r) { EXPECT_EQ(r, "missiles launched") });
@@ -1660,7 +1778,7 @@ TEST(Net, asyncClientAPI) {
   EXPECT_EQ(c.pendingRequests(), size_t(0));
 }
 
-TEST(Net, asyncClientAPIWithConfiguredHostName) {
+TEST_UNAUTHENTICATED(Net, asyncClientAPIWithConfiguredHostName) {
   AsyncClient c("127.0.0.1", "127.0.0.1", testServerWithHostPort("127.0.0.1"));
   c.add(1, 2, [](int r) { EXPECT_EQ(r, 3); });
   c.doit([](const std::string &r) { EXPECT_EQ(r, "missiles launched") });
@@ -1699,7 +1817,7 @@ TEST(Net, asyncClientAPIWithConfiguredHostName) {
   EXPECT_EQ(c.pendingRequests(), size_t(0));
 }
 
-TEST(Net, asyncClientAPIWithUnConfiguredHostName) {
+TEST_UNAUTHENTICATED(Net, asyncClientAPIWithUnConfiguredHostName) {
   AsyncClient c("127.0.0.1", "127.0.0.1", testServerWithHostPort());
   c.add(1, 2, [](int r) { EXPECT_EQ(r, 3); });
   c.doit([](const std::string &r) { EXPECT_EQ(r, "missiles launched") });
@@ -2157,7 +2275,7 @@ TEST(Net, clientReadBridgesAreDeniedInSafeMode) {
                                     var("remoteHost", la)) != nullptr);
 }
 
-TEST(Net, connectSocketReportsAResolutionFailure) {
+TEST_UNAUTHENTICATED(Net, connectSocketReportsAResolutionFailure) {
   // a host that does not resolve used to hand a null hostent straight to
   // '*(in_addr*)host->h_addr_list[0]', which faulted the process. Every
   // dotted-quad took that same path, because the digit case called
@@ -2704,7 +2822,7 @@ TEST(Net, anAsyncReplyIsRetiredBeforeItsCallbackRuns) {
 
 // the same through a client made with DEFINE_ASYNC_NET_CLIENT, whose step()
 // and queue these are
-TEST(Net, anAsyncClientSurvivesAContinuationThatThrowsOrSteps) {
+TEST_UNAUTHENTICATED(Net, anAsyncClientSurvivesAContinuationThatThrowsOrSteps) {
   AsyncClient c("127.0.0.1", "127.0.0.1", testServerPort());
   auto drain = [&](size_t* threw) {
     for (size_t i = 0; i < 100000 && c.pendingRequests() > 0; ++i) {
@@ -2924,7 +3042,7 @@ std::string prepareRequest() {
 
 }
 
-TEST(Net, aCustomServerAnsweringAPeerThatLeftIsNotSentSIGPIPE) {
+TEST_UNAUTHENTICATED(Net, aCustomServerAnsweringAPeerThatLeftIsNotSentSIGPIPE) {
   RejectingListener listening;
   const int port = listening.port;
   EXPECT_TRUE(port > 0);
@@ -2984,7 +3102,7 @@ TEST(Net, aCustomServerAnsweringAPeerThatLeftIsNotSentSIGPIPE) {
 // The name of a peer is looked up with a reentrant call (getnameinfo, not
 // gethostbyaddr, which answers out of storage every thread shares and holds a
 // process-wide lock while it waits for the resolver).
-TEST(Net, peersAreNamedFromManyThreadsAtOnce) {
+TEST_UNAUTHENTICATED(Net, peersAreNamedFromManyThreadsAtOnce) {
   const int port = testServerPort();
 
   int one = connectSocket("localhost", port);
@@ -3056,7 +3174,7 @@ struct HighDescriptors {
 };
 }
 
-TEST(Net, connectingWorksOnADescriptorPastFDSETSIZE) {
+TEST_UNAUTHENTICATED(Net, connectingWorksOnADescriptorPastFDSETSIZE) {
   const int port = testServerPort();
 
   HighDescriptors high(FD_SETSIZE + 8);
@@ -3167,7 +3285,7 @@ TEST(Net, aClientChecksTheResultTypeAServerSends) {
   }
 }
 
-TEST(Net, aPartialHandshakeDoesNotStallTheServer) {
+TEST_UNAUTHENTICATED(Net, aPartialHandshakeDoesNotStallTheServer) {
   // the version word used to be read in the accept handler with a blocking
   // read, on the shared event loop: a peer that connected and sent fewer than
   // four bytes stopped that loop until it went away, and every other listener
@@ -3203,7 +3321,7 @@ TEST(Net, aPartialHandshakeDoesNotStallTheServer) {
   ::close(fd);
 }
 
-TEST(Net, aPartialRequestDoesNotStallTheServer) {
+TEST_UNAUTHENTICATED(Net, aPartialRequestDoesNotStallTheServer) {
   // completing the handshake and then sending only part of a request used to
   // wedge the loop just as an incomplete handshake did: the request fields
   // (the command byte, then the eid / expression / type payloads) were read
@@ -3378,7 +3496,7 @@ long msToServeAnotherClient(SyncClient& other, int x) {
 }
 }
 
-TEST(Net, aPartialInvocationArgumentDoesNotStallTheServer) {
+TEST_UNAUTHENTICATED(Net, aPartialInvocationArgumentDoesNotStallTheServer) {
   // the command byte and eid of an invocation were read without blocking, but
   // its argument was then decoded by the compiled call straight off the
   // socket, on the shared event loop: a peer that sent an invocation and only
@@ -3426,7 +3544,7 @@ TEST(Net, aPartialInvocationArgumentDoesNotStallTheServer) {
   EXPECT_EQ(p.echo("again"), "again");
 }
 
-TEST(Net, aPeerLeavingMidArgumentDoesNotDisturbTheServer) {
+TEST_UNAUTHENTICATED(Net, aPeerLeavingMidArgumentDoesNotDisturbTheServer) {
   // the decode of an argument that never finishes is abandoned when its peer
   // goes, and nothing of it is left behind to run or to hold the loop
   SyncClient other(timedConnection(testServerPort()));
@@ -3466,7 +3584,7 @@ std::string echoAllWire(const std::vector<std::string>& xs, std::vector<size_t>*
 }
 }
 
-TEST(Net, anArgumentOfUnknownLengthIsDecodedAsItArrives) {
+TEST_UNAUTHENTICATED(Net, anArgumentOfUnknownLengthIsDecodedAsItArrives) {
   // with a stack to wait on, an argument whose length cannot be told ahead is
   // decoded as far as its bytes go, and the decode waits where it stopped --
   // within a string, here, a dozen times over -- to carry on when more is in
@@ -3501,7 +3619,7 @@ TEST(Net, anArgumentOfUnknownLengthIsDecodedAsItArrives) {
   EXPECT_EQ(p.echo("in step"), "in step");
 }
 
-TEST(Net, aPeerLeavingMidDecodeDoesNotDisturbTheServer) {
+TEST_UNAUTHENTICATED(Net, aPeerLeavingMidDecodeDoesNotDisturbTheServer) {
   // ... and a peer that goes while its decode waits like that has the decode
   // given up where it stopped, on its own stack, and the stack given back
   SyncClient other(timedConnection(testServerPort()));
@@ -3525,7 +3643,7 @@ TEST(Net, aPeerLeavingMidDecodeDoesNotDisturbTheServer) {
   EXPECT_EQ(p.echoAll(after), after);
 }
 
-TEST(Net, aPeerThatDoesNotReadItsRepliesDoesNotStallTheServer) {
+TEST_UNAUTHENTICATED(Net, aPeerThatDoesNotReadItsRepliesDoesNotStallTheServer) {
   // replies went out with blocking sends, bounded only by a 10s SO_SNDTIMEO
   // per send: a peer that asked for large results and never read them held
   // the shared event loop in send() that long each time (STRFR-434002).
@@ -3553,7 +3671,7 @@ TEST(Net, aPeerThatDoesNotReadItsRepliesDoesNotStallTheServer) {
   // survive trying to write
 }
 
-TEST(Net, requestsSentBeforeAPeerClosesAreStillServed) {
+TEST_UNAUTHENTICATED(Net, requestsSentBeforeAPeerClosesAreStillServed) {
   // a peer that sends invocations which return nothing and then closes has
   // done all it meant to. The end of its input used to be taken as the end of
   // the connection as soon as it was seen, with whatever requests had already
@@ -3588,7 +3706,7 @@ TEST(Net, requestsSentBeforeAPeerClosesAreStillServed) {
   EXPECT_TRUE(inOrder);
 }
 
-TEST(Net, aPeerThatHalfClosesGetsEveryReply) {
+TEST_UNAUTHENTICATED(Net, aPeerThatHalfClosesGetsEveryReply) {
   // the same, for a peer that sends its requests, shuts down its sending side
   // and then reads: every reply comes back, in order, and then the end of the
   // stream. One reply in the middle is far larger than the socket buffers, so
@@ -3630,7 +3748,7 @@ TEST(Net, aPeerThatHalfClosesGetsEveryReply) {
   EXPECT_EQ(::recv(fd, &b, 1, 0), ssize_t(0));
 }
 
-TEST(Net, manyPipelinedRequestsAreServedInOrder) {
+TEST_UNAUTHENTICATED(Net, manyPipelinedRequestsAreServedInOrder) {
   // many small requests sent in one go: each used to shift everything behind
   // it down the connection's buffer, and all of them were read into memory
   // before the first was acted on. Requests with replies are mixed in, read as
@@ -3689,7 +3807,7 @@ bool closedByServer(int fd) {
 }
 }
 
-TEST(Net, moreWaitingInvocationsThanStacks) {
+TEST_UNAUTHENTICATED(Net, moreWaitingInvocationsThanStacks) {
   // an invocation whose argument has not all arrived waits on a stack of its
   // own, and there are only so many of those. One that finds none free was
   // dropped; now none is, and each is answered once its argument is complete
@@ -3800,7 +3918,7 @@ bool droppedByServer(int fd) {
 }
 }
 
-TEST(Net, aWaitingInvocationIsGivenAStackThatComesFree) {
+TEST_UNAUTHENTICATED(Net, aWaitingInvocationIsGivenAStackThatComesFree) {
   // a connection waiting for a stack has sent all it has to say, so nothing
   // on its socket will have the loop call it again: when a stack comes free,
   // it has to be found and served by the server. (An invocation that is all
@@ -3842,7 +3960,7 @@ TEST(Net, aWaitingInvocationIsGivenAStackThatComesFree) {
   EXPECT_TRUE(msToServeAnotherClient(other, 3) < 5000);
 }
 
-TEST(Net, aWaitingInvocationInManyPiecesIsServedOnceItIsWhole) {
+TEST_UNAUTHENTICATED(Net, aWaitingInvocationInManyPiecesIsServedOnceItIsWhole) {
   // with no stack to wait on, an argument is decoded from its start again as
   // it arrives, and so not for every piece of it. That must not leave one
   // that has all arrived undecoded: a string says how long it is, and is
@@ -3905,7 +4023,7 @@ TEST(Net, aWaitingInvocationInManyPiecesIsServedOnceItIsWhole) {
   EXPECT_EQ(p.echo("in step"), "in step");
 }
 
-TEST(Net, aWaitingInvocationThatFillsItsBufferIsSettledThere) {
+TEST_UNAUTHENTICATED(Net, aWaitingInvocationThatFillsItsBufferIsSettledThere) {
   // a connection waiting for a stack reads on, as its invocation is not known
   // to be whole, up to the most that may be buffered. There it was left,
   // unread, until it had a stack: asking the loop for nothing, so that its
@@ -3949,7 +4067,7 @@ TEST(Net, aWaitingInvocationThatFillsItsBufferIsSettledThere) {
   EXPECT_TRUE(msToServeAnotherClient(other, 1) < 5000);
 }
 
-TEST(Net, aWaitingInvocationSentInSliversIsStillServed) {
+TEST_UNAUTHENTICATED(Net, aWaitingInvocationSentInSliversIsStillServed) {
   // an array of strings does not say how long it is, only how many: with no
   // stack to wait on, the work of decoding it again as its pieces arrive is
   // bounded, so it may or may not be decoded on arrival -- and is answered
@@ -3985,7 +4103,7 @@ TEST(Net, aWaitingInvocationSentInSliversIsStillServed) {
   EXPECT_EQ(n, static_cast<int64_t>(xs.size()));
 }
 
-TEST(Net, aMalformedArgumentDropsOnlyItsConnection) {
+TEST_UNAUTHENTICATED(Net, aMalformedArgumentDropsOnlyItsConnection) {
   // an array length no array can have stops the decode of an argument. It
   // did so with an exception thrown through the compiled invocation, which
   // cannot be unwound on every platform: on macOS it ended the process.
@@ -4027,7 +4145,7 @@ TEST(Net, aMalformedArgumentDropsOnlyItsConnection) {
   EXPECT_EQ(q.countOf({"a", "b", "c"}), int64_t(3));
 }
 
-TEST(Net, manyPreparesOnOneConnectionAreAllAnswered) {
+TEST_UNAUTHENTICATED(Net, manyPreparesOnOneConnectionAreAllAnswered) {
   // each prepare's reply is queued, and the type memo is compacted (under the
   // compiler lock) only once that reply has gone. Sent all at once, accepted
   // and refused alike, every one is answered in full and in order, and the
@@ -4101,7 +4219,7 @@ static std::string testAuthenticatedServerHostPort() {
       hobbes::str::from(testAuthenticatedServerPort());
 }
 
-TEST(Net, connectConstraintDeniedByDefault) {
+TEST_UNAUTHENTICATED(Net, connectConstraintDeniedByDefault) {
   hobbes::cc client;
   bool threw = false;
   try {
@@ -4113,7 +4231,7 @@ TEST(Net, connectConstraintDeniedByDefault) {
   EXPECT_TRUE(threw);
 }
 
-TEST(Net, connectConstraintAllowedWithExactAllowlist) {
+TEST_UNAUTHENTICATED(Net, connectConstraintAllowedWithExactAllowlist) {
   hobbes::cc client;
   client.enableRemoteConnections({testServerHostPort()});
   // must not throw: the exact allowlisted target is permitted to connect
@@ -4131,7 +4249,7 @@ TEST(Net, connectConstraintUsesConfiguredSharedSecret) {
       "\" p) => p) in ()")();
 }
 
-TEST(Net, invokeConstraintDeniedByDefaultEvenWhenConnectingIsAllowed) {
+TEST_UNAUTHENTICATED(Net, invokeConstraintDeniedByDefaultEvenWhenConnectingIsAllowed) {
   hobbes::cc client;
   client.enableRemoteConnections({testServerHostPort()});
   bool threw = false;
@@ -4191,7 +4309,7 @@ TEST(Net, invokeConstraintDeniedByDefaultEvenWhenConnectingIsAllowed) {
 // This used to hang the process with no error: the test below could not be
 // written at all, and a suite that reached it never finished. The wait is
 // now bounded, so the compile fails and says why.
-TEST(Net, invokingAPeerInThisProcessFailsInsteadOfHanging) {
+TEST_UNAUTHENTICATED(Net, invokingAPeerInThisProcessFailsInsteadOfHanging) {
   const long budget = 2000; // don't make the suite wait the full default
   long prev = getRemoteTypeQueryTimeoutMS();
   setRemoteTypeQueryTimeoutMS(budget);
@@ -4234,7 +4352,7 @@ TEST(Net, invokingAPeerInThisProcessFailsInsteadOfHanging) {
   EXPECT_EQ(client.compileFn<int()>("1+1")(), 2);
 }
 
-TEST(Net, aRetiredConnectionIsNotReusedForTheNextQuery) {
+TEST_UNAUTHENTICATED(Net, aRetiredConnectionIsNotReusedForTheNextQuery) {
   // A query that gives up leaves the peer's reply still to come on that
   // socket, so reusing the connection would read it as the answer to the
   // next question -- compiling the next invoke against the previous
@@ -4514,7 +4632,7 @@ TEST(Net, anInvokeCompiledBeforeItsConnectionWasRetiredWritesNothing) {
   EXPECT_EQ(peer.finish(), 0L);
 }
 
-TEST(Net, aNewConnectionCannotInvokeWhatAClosedOnePrepared) {
+TEST_UNAUTHENTICATED(Net, aNewConnectionCannotInvokeWhatAClosedOnePrepared) {
   // The server kept what a connection had prepared under the connection's
   // descriptor, and kept it after the connection had gone. The next peer to
   // be accepted is given the lowest free descriptor -- the one just closed --
@@ -4567,7 +4685,7 @@ TEST(Net, aNewConnectionCannotInvokeWhatAClosedOnePrepared) {
 // driven from here -- see above -- so this asks the server directly for the
 // type of the expression that the compiled 'case' holds, which is the
 // question that resolving its Invoke constraint would ask.)
-TEST(Net, quotedExpressionsAreSentAsWritten) {
+TEST_UNAUTHENTICATED(Net, quotedExpressionsAreSentAsWritten) {
   const int port = testServerPort();
   c().define("quotedInServerScope", "1000");
 
@@ -4589,7 +4707,7 @@ void readOrMark(int fd, char* data, size_t size);
 void writeOrMark(int fd, const char* data, size_t size);
 }
 
-TEST(Net, protectedRecordsCoverSynchronousAndAsynchronousRPCs) {
+TEST_UNAUTHENTICATED(Net, protectedRecordsCoverSynchronousAndAsynchronousRPCs) {
   startCustomAuthTestServers();
   const int port = protectedAuthServerPort;
   const TestChallengeClient auth(testAuthUser, testAuthKey, testAuthMechanism, true);
@@ -4912,7 +5030,7 @@ public:
 
 } // namespace
 
-TEST(Net, netREPLListenerHoldsOffAfterAnAcceptThatFails) {
+TEST_UNAUTHENTICATED(Net, netREPLListenerHoldsOffAfterAnAcceptThatFails) {
   // A connection that accept() can't take (the process is out of descriptors,
   // say) stays waiting, and its socket readable. The event loop called the
   // listener's handler again on every pass for as long as that lasted, and
