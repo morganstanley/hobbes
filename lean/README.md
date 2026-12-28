@@ -112,6 +112,7 @@ nothing written to it. A term with neither is safe (`Term.safe`).
 | `select_FillsOwn`, `unzip_FillsOwn` (`HobbesCore/Registry.lean`), `mapRange_FillsOwnRec` (`HobbesCore/RegistryCalls.lean`) | So are `select`, `unzip` and `mapRange`. `select` stops with an error at an index that `xs` does not have. `unzip` fills two arrays at once; that every element of its argument is a pair with both members written is got from the type, for a pair that is a record or the rest of a longer one. `mapRange` is shown for any two ends of the range, where `mapRange_stops` below is for `0 ≤ i ≤ e`: the loop counts from one end to the other and the new array has a cell for each step between them, so it cannot return before the last cell is written, and an end outside `xs` is stopped by the checked read, or by `newArray` where the count is negative. |
 | `mapC_FillsOwnRec` (`HobbesCore/RegistryCalls.lean`), `filterMap_FillsOwnRec` (`HobbesCore/RegistryFilter.lean`), `filling_programs_never_unwritten` (`HobbesCore/Filling.lean`) | And `mapC` and `filterMap`. `mapC` is `map` for a closure: the loop calls `apply`, code with no `newArray` of its own that unpacks the closure and calls its function. `filterMap` makes two arrays. The first is filled with what the function answers, as `map` fills its array, while the loop counts the answers that are values; the function cannot reach that array or the answers already in it. The second has a cell for each value, and the second pass, which calls nothing it was handed, writes them (`selectJust_fillsOwn`). So the theorem holds of the programs whose only allocations are by these and `concat`, the functions they hand to `map`, `mapIdx`, `scanl`, `mapRange`, `mapC` and `filterMap` included. |
 | `concat_FillsOwn` (`HobbesCore/RegistryConcat.lean`) | And `concat`, the fourteenth, for any array of arrays. That each row is an array with every cell written is from the type and from the store being written; that each length is read as it is, is from no array having 2^63 cells. The array is sized by the sum of the lengths as a `long`. Where that is the sum, every cell is written. Where it is not, the sum is more than the array has cells, or negative: `newArray` stops with an error, or the loop does at the first write past the end, before anything reads a cell. |
+| `zipWith_FillsOwnRec` (`HobbesCore/RegistryZip.lean`), `fmap_FillsOwnRec`, `ffilterMMap_FillsOwnRec` (`HobbesCore/RegistryClass.lean`) | And the loops that go by a class's methods: `zipWith`, `fmap` and `ffilterMMap` at arrays, the last two being what a comprehension compiles to, for any `apply` and `element` that are `Ok R`. A turn of such a loop runs one term, `apply(f, element(xs, i))` or `f(element(xs, i), element(ys, i))`, that names the function and the arguments and nothing of the loop's, so it is a program's run from a store with an array being filled, whatever the methods are. `zipWith`'s loop is a closure that holds the function; that it is a function, which the closure shares and does not copy, is from the type, through the typing of the code that unpacks the closure (`zipWithG_arg`). The theorem has them with `element` a checked read and `apply` at a function and at a closure: nineteen functions in all. |
 
 This is the theorem for a program's own code. The functions of the boot
 scripts that a safe program calls and that allocate (`map`, `concat`, a
@@ -121,11 +122,11 @@ before anything can read one. `ok_never_unwritten` joins the two for reads
 of what was not written: the subset admits a call of a function that is shown
 to be `FillsOwn`. `repeat`, `range`, `newBitvec`, `reverse`, `selectRange`,
 `map`, `mapIdx`, `scanl`, `select`, `unzip`, `mapRange`, `mapC`,
-`filterMap` and `concat` are, so far. The others are not yet: `toArray` and
-`flatten` are proved of a list that is given, and have still to get that
-from the type. The other functions that call one they are
-handed (`zipWith`, and the ones that go by a class's methods) have their
-own theorems below, and have still to be put the way `map` is here.
+`filterMap`, `concat`, `zipWith`, `fmap` and `ffilterMMap` are, so far. The
+others are not yet: `toArray` and `flatten` are proved of a list that is
+given, and have still to get that from the type, and `takeS` and the slice
+`elements` have their own theorems below and have still to be put the way
+`map` is here.
 
 What that rests on is that the compiled code makes the comparison the model
 says a checked index makes. `test/Arrays.C` tests that it does; Lean does not

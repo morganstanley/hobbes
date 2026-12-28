@@ -59,4 +59,6 @@ import HobbesCore.Registry
 import HobbesCore.RegistryCalls
 import HobbesCore.RegistryFilter
 import HobbesCore.RegistryConcat
+import HobbesCore.RegistryZip
+import HobbesCore.RegistryClass
 import HobbesCore.Filling
