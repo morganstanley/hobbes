@@ -477,6 +477,19 @@ TEST(Structs, ConvertFillsARecordInsideItsResultWhereItIs) {
   EXPECT_EQ(c().compileFn<long()>("do { r = newPrim()::{a:{x:long, y:long}, b:long}; r.a.x <- 1L; r.a.y <- 2L; r.b <- 4L; return r.a.x + r.a.y + r.b }")(), 7L);
 }
 
+TEST(Structs, FlipWritesEachMemberOfItsResult) {
+  // an array of records as a record of arrays: the result is not zeroed, and each
+  // member is written from the member of that name in the records
+  EXPECT_EQ(c().compileFn<long()>("flip([{a = 1, b = 2L}, {a = 3, b = 4L}]).b[1]")(), 4L);
+  EXPECT_EQ(c().compileFn<int()>("flip([{a = 1, b = 2L}, {a = 3, b = 4L}]).a[0]")(), 1);
+  EXPECT_EQ(c().compileFn<long()>("size(flip([{a = 1, b = 2L, c = 3S}, {a = 3, b = 4L, c = 5S}]).c)")(), 2L);
+  EXPECT_EQ(c().compileFn<long()>("size(flip([{a = 1, b = 2L}, {a = 3, b = 4L}]).b)")(), 2L);
+  EXPECT_EQ(c().compileFn<long()>("size(flip([{a = 1, b = 2L}][0:0]).b)")(), 0L);
+  EXPECT_EQ(c().compileFn<int()>("flip([{a = 1}]).a[0]")(), 1);
+  EXPECT_EQ(c().compileFn<long()>("flip([{a = 1, b = {x = 2L, y = 3L}}, {a = 4, b = {x = 5L, y = 6L}}]).b[1].y")(), 6L);
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char>*()>("flip([{a = \"x\", b = 2L}, {a = \"yz\", b = 4L}]).a[1]")()), "yz");
+}
+
 TEST(Structs, ARecordOfConstantsCanBeWrittenTo) {
   EXPECT_EQ(c().compileFn<int()>("let r = {f=1, g=2} in do { r.f <- 5; return r.f + r.g }")(), 7);
   EXPECT_EQ(c().compileFn<int()>("let r = (1, 2) in do { r.0 <- 5; return r.0 + r.1 }")(), 7);

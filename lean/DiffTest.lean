@@ -635,6 +635,15 @@ def pinnedRecords : List (String × (Term → Bool)) :=
           [("a", fun t => .op1 (.conv .s2i) (.proj t "a")),
            ("b", fun t => .op1 (.conv .i2l) (.proj t "b"))] f
       | _ => false),
+   -- `flip`, each member the array of the member of that name in the records
+   ("size(flip([{a = 1, b = 2L}, {a = 3, b = 4L}]).b)", fun t =>
+      match t with
+      | .alen (.proj (.app f _) _) => isNewInto false ["a", "b"] (flipMembers ["a", "b"]) f
+      | _ => false),
+   ("size(flip([{a = 1, b = 2L, c = 3S}, {a = 3, b = 4L, c = 5S}]).c)", fun t =>
+      match t with
+      | .alen (.proj (.app f _) _) => isNewInto false ["a", "b", "c"] (flipMembers ["a", "b", "c"]) f
+      | _ => false),
    -- and at a tuple, a member at a time in order
    ("convert((3S, 4, 5L))::(int * long * long)..f1", fun t =>
       match t with
