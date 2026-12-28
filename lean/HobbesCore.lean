@@ -53,3 +53,6 @@ import HobbesCore.RangeCut
 import HobbesCore.DfaMerge
 import HobbesCore.PreludeEq
 import HobbesCore.BlockCodec
+import HobbesCore.Sound
+import HobbesCore.Programs
+import HobbesCore.Registry

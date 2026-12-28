@@ -96,13 +96,21 @@ nothing written to it. A term with neither is safe (`Term.safe`).
 |---|---|
 | `allocFree_never_unwritten` | However long a program with no `newArray` and no `newPrim` in it runs, starting with an empty store, it is never about to read a member that was not written: every array, record and variant it makes, it makes by writing every member. This holds of every such program, typed or not. |
 | `safe_type_safety` | A closed, well-typed program of the safe subset is a value, or takes another step, or Hobbes stops it with an error. It never reads or writes outside an array and never reads what was not written, the two ways the model has for a program to touch memory that is not its own. |
+| `ok_never_unwritten` (`HobbesCore/Programs.lean`) | The same of a program that does allocate, through functions that fill what they allocate. Given a set of closed functions, each shown to be never about to read what was not written, and to leave everything in the store written when it comes back (`FillsOwn`): a closed, well-typed program whose only `newArray` and `newPrim` are inside those functions is never about to read a cell or a member that was not written, however long it runs. The theorems below are each of one function on its own; this is what joins them. The store it keeps track of (`SoundM`) may hold arrays that are still being filled, where only the cells written so far are known; `ok_run` is the same theorem from any such store, which is what a function that calls its argument while it fills an array will need. |
+| `repeat_FillsOwn`, `range_FillsOwn`, `newBitvec_FillsOwn`, `reverse_FillsOwn`, `selectRange_FillsOwn`, `filling_programs_never_unwritten` (`HobbesCore/Registry.lean`) | `repeat`, `range`, `newBitvec`, `reverse` and `selectRange` are such functions, at any record of arguments that has their members (a record, or the tail of a longer one), and whatever the arguments are: `newBitvec` of a negative size stops with an error, and `reverse` and `selectRange` are right for an array of any length, 2^63 elements or more included (the length is read as a `long`, and the functions make an array of what it is read as, or stop). So the theorem holds of the programs whose only allocations are by these five. Each of the other functions below has still to be shown to leave everything else in the store written, as the `_fills` theorems of these five now say. |
 
 This is the theorem for a program's own code. The functions of the boot
 scripts that a safe program calls and that allocate (`map`, `concat`, a
 comprehension) are not terms of the subset: they call `newArray`. Each is
 covered by its own theorem, below, that its array has every element written
-before anything can read one. Joining the two, so that the subset admits a
-call of a function that has such a theorem, is not done.
+before anything can read one. `ok_never_unwritten` joins the two for reads
+of what was not written: the subset admits a call of a function that is shown
+to be `FillsOwn`. `repeat`, `range`, `newBitvec`, `reverse` and `selectRange`
+are, so far. The others are not yet: `unzip` fills two arrays at once, and
+`toArray`, `concat` and `flatten` are proved of a list or an array of arrays
+that is given, and have still to get that from the type. A
+function that calls one it is handed (`map`) needs more than `FillsOwn` asks,
+since the function it calls runs while the array is part written.
 
 What that rests on is that the compiled code makes the comparison the model
 says a checked index makes. `test/Arrays.C` tests that it does; Lean does not

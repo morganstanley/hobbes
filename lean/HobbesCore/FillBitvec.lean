@@ -163,19 +163,19 @@ set_option maxHeartbeats 2000000 in
 `bvInit(r, i, x)` runs to the end with every cell of `r` written, when the
 cells below `i` are written already and nothing has been written to the rest.
 -/
-theorem bvInit_fills {r : Nat} {x : UInt8} :
+theorem bvInit_fills {R : Term → Prop} {r : Nat} {x : UInt8} :
     ∀ (k i : Nat) (μ : Store) (a : Nat) (cs : Cells),
       nth? μ a = some (.record [".f0", ".f1", ".f2"]
         [some (.loc r), some (.lit (.long (Int64.ofNat i))), some (.lit (.byte x))]) →
       nth? μ r = some (.array cs) → i + k = cs.length → cs.length < 2 ^ 63 → FilledTo i cs →
       Reaches μ (.app bvInitFn (.loc a)) (fun μ' e' => e' = .lit .unit ∧
-        ∃ cs', nth? μ' r = some (.array cs') ∧ Written cs')
+        ∃ cs', nth? μ' r = some (.array cs') ∧ Written cs' ∧ (∀ M, SoundM R M μ → SoundM R M μ'))
   | 0, i, μ, a, cs, ha, hr, hik, hlt, hf => by
     have hi : i = cs.length := by omega
     subst hi
     apply Reaches.step bvInitFn_call
     adv
-    exact Reaches.done ⟨rfl, cs, hr, hf.written⟩
+    exact Reaches.done ⟨rfl, cs, hr, hf.written, fun _ h => h⟩
   | k + 1, i, μ, a, cs, ha, hr, hik, hlt, hf => by
     have hi63 : i < 2 ^ 63 := by omega
     obtain ⟨hi0, hin⟩ := int64_ofNat_toInt hi63
@@ -190,7 +190,7 @@ theorem bvInit_fills {r : Nat} {x : UInt8} :
     adv
     advcall
     adv
-    refine Reaches.let_ (bvInit_fills (r := r) (x := x) k (i + 1) _ _
+    refine Reaches.let_ (bvInit_fills (R := R) (r := r) (x := x) k (i + 1) _ _
       (setNth cs (Int64.ofNat i).toInt.toNat (some (.lit (.byte x)))) ?_ ?_ ?_ ?_ ?_) ?_
     · rw [int64_ofNat_succ]; sto
     · sto
@@ -198,36 +198,38 @@ theorem bvInit_fills {r : Nat} {x : UInt8} :
     · rw [length_setNth]; exact hlt
     · rw [hin]; exact hf.set (by omega) _
     · intro μ' e' hq
-      obtain ⟨rfl, hcs⟩ := hq
+      obtain ⟨rfl, cs', hr', hw, hs⟩ := hq
       adv
-      exact Reaches.done ⟨rfl, hcs⟩
+      exact Reaches.done ⟨rfl, cs', hr', hw, fun M h => hs M (by snd)⟩
 
 /-- `bvInit_fills`, for an index that is written some other way. -/
-theorem bvInit_from {r : Nat} {x : UInt8} {i : Nat} {iv : Int64} (hi : iv = Int64.ofNat i)
+theorem bvInit_from {R : Term → Prop} {r : Nat} {x : UInt8} {i : Nat} {iv : Int64}
+    (hi : iv = Int64.ofNat i)
     (k : Nat) (μ : Store) (a : Nat) (cs : Cells)
     (ha : nth? μ a = some (.record [".f0", ".f1", ".f2"]
       [some (.loc r), some (.lit (.long iv)), some (.lit (.byte x))]))
     (hr : nth? μ r = some (.array cs)) (hik : i + k = cs.length) (hlt : cs.length < 2 ^ 63)
     (hf : FilledTo i cs) :
     Reaches μ (.app bvInitFn (.loc a)) (fun μ' e' => e' = .lit .unit ∧
-      ∃ cs', nth? μ' r = some (.array cs') ∧ Written cs') := by
+      ∃ cs', nth? μ' r = some (.array cs') ∧ Written cs' ∧ (∀ M, SoundM R M μ → SoundM R M μ')) := by
   subst hi
   exact bvInit_fills k i μ a cs ha hr hik hlt hf
 
 /-- The end of `newBitvec`: the first byte is written, `bvInit` writes the rest. -/
-theorem newBitvec_init {μ : Store} {a r : Nat} {cs : Cells}
+theorem newBitvec_init {R : Term → Prop} {μ : Store} {a r : Nat} {cs : Cells}
     (hr : nth? μ r = some (.array cs))
     (ha : nth? μ a = some (.record [".f0", ".f1", ".f2"]
       [some (.loc r), some (.lit (.long 1)), some (.lit (.byte 0))]))
     (hlen : 1 ≤ cs.length) (hlt : cs.length < 2 ^ 63) (hf : FilledTo 1 cs) :
-    Reaches μ (.let_ (.app bvInitFn (.loc a)) (.loc r)) (fun μ' e' => ∃ r cs, e' = .loc r ∧
-      nth? μ' r = some (.array cs) ∧ Written cs) := by
-  refine Reaches.let_ (bvInit_from (x := 0) (i := 1) (iv := 1) (by decide) (cs.length - 1) μ a cs
+    Reaches μ (.let_ (.app bvInitFn (.loc a)) (.loc r)) (fun μ' e' => ∃ r' cs, e' = .loc r' ∧
+      nth? μ' r' = some (.array cs) ∧ Written cs ∧
+        (∀ M, SoundM R (Marked M r) μ → SoundM R M μ')) := by
+  refine Reaches.let_ (bvInit_from (R := R) (x := 0) (i := 1) (iv := 1) (by decide) (cs.length - 1) μ a cs
     ha hr (by omega) hlt hf) ?_
   intro μ' e' hq
-  obtain ⟨rfl, cs', hr', hw'⟩ := hq
+  obtain ⟨rfl, cs', hr', hw', hs⟩ := hq
   adv
-  exact Reaches.done ⟨_, cs', rfl, hr', hw'⟩
+  exact Reaches.done ⟨_, cs', rfl, hr', hw', fun M h => (hs _ h).done hr' hw'⟩
 
 theorem bmod_small (x : Int) (h1 : -(2:Int)^63 ≤ x) (h2 : x < 2^63) : x.bmod (2^64) = x := by
   apply Int.bmod_eq_of_le <;> omega
@@ -268,28 +270,67 @@ macro "bvtail " m:term : tactic => `(tactic| (
   -- (the size and the index are numbers the proof has no need to compute)
   rw [hz]
   generalize $m = mm at *
-  refine newBitvec_init (cs := setNth (List.replicate mm none) 0
-    (some (.lit (.byte (n % Int32.toInt64 8).toInt8.toUInt8)))) ?_ ?_ ?_ ?_ ?_
+  refine (newBitvec_init (R := R) (cs := setNth (List.replicate mm none) 0
+    (some (.lit (.byte (n % Int32.toInt64 8).toInt8.toUInt8)))) ?_ ?_ ?_ ?_ ?_).imp ?_
   · repeat apply nth?_append_left
     apply nth?_setCell_array
     exact nth?_append_length _ _
   · exact nth?_append_length _ _
   · rw [length_setNth, List.length_replicate]; omega
   · rw [length_setNth, List.length_replicate]; omega
-  · exact hF.set (by rw [List.length_replicate]; omega) _))
+  · exact hF.set (by rw [List.length_replicate]; omega) _
+  · intro μ' e' hq
+    obtain ⟨r', cs', h1, h2, h3, h4⟩ := hq
+    exact ⟨r', cs', h1, h2, h3, fun M hμ => h4 M (by snd)⟩))
+
+/-- The call of `newBitvec`, of any value. -/
+theorem newBitvecFn_callv {μ : Store} {v : Term} (hv : Value v) [Closed v] :
+    Step μ (.app newBitvecFn v) μ
+  (.let_ (.app remLIFn
+      (.argCons ".f0" (.proj v ".f0")
+        (.argCons ".f1" (.lit (.int 8))
+          .recNil)))
+    (.let_ (.anew (.ite (.op2 (.cmp .lt .long) (.proj v ".f0") (.lit (.long 0)))
+          (.proj v ".f0")
+          (.app addILFn
+            (.argCons ".f0" (.lit (.int 1))
+              (.argCons ".f1" (.app addLI
+                  (.argCons ".f0" (.app divLIFn
+                      (.argCons ".f0" (.proj v ".f0")
+                        (.argCons ".f1" (.lit (.int 8))
+                          .recNil)))
+                    (.argCons ".f1" (.ite (.op2 (.cmp .gt .long) (.var 0) (.lit (.long 0)))
+                        (.lit (.int 1))
+                        (.lit (.int 0)))
+                      .recNil)))
+                .recNil)))))
+      (.let_ (.aset .checked (.var 0) (.op1 (.conv .i2l) (.lit (.int 0))) (.op1 (.conv .tl2b) (.var 1)))
+        (.let_ (.app bvInitFn
+            (.argCons ".f0" (.var 1)
+              (.argCons ".f1" (.lit (.long 1))
+                (.argCons ".f2" (.lit (.byte 0))
+                  .recNil))))
+          (.var 2))))) := by
+  have h : Step μ (.app newBitvecFn v) μ _ := Step.betaFix hv
+  simp only [unfolds] at h
+  exact h
 
 set_option maxHeartbeats 1000000 in
 /--
 `newBitvec(n)`, where it is well typed, for an `n` that is not negative, runs
-to a new array with every cell written.
+to a new array with every cell written, and leaves everything else in the
+store written. The argument is any value that is the record of `n`.
 -/
-theorem newBitvec_fills {μ : Store} {b : Nat} {n : Int64}
-    (hb : nth? μ b = some (.record [".f0"] [some (.lit (.long n))])) (hn : 0 ≤ n.toInt) :
-    Reaches μ (.app newBitvecFn (.loc b)) (fun μ' e' => ∃ r cs, e' = .loc r ∧
-      nth? μ' r = some (.array cs) ∧ Written cs) := by
+theorem newBitvec_fills {R : Term → Prop} {μ : Store} {v : Term} {b j k0 : Nat}
+    {ls : List String} {cs0 : Cells} {n : Int64} (hv : Value v) [Closed v]
+    (hr : RecRef v b j) (hb : nth? μ b = some (.record ls cs0))
+    (hi0 : idx? (viewLabels ls j) ".f0" = some k0)
+    (hc0 : nth? cs0 (k0 + j) = some (some (.lit (.long n)))) (hn : 0 ≤ n.toInt) :
+    Reaches μ (.app newBitvecFn v) (fun μ' e' => ∃ r cs, e' = .loc r ∧
+      nth? μ' r = some (.array cs) ∧ Written cs ∧ (∀ M, SoundM R M μ → SoundM R M μ')) := by
   have hlt : ¬ n < 0 := by
     rw [Int64.lt_iff_toInt_lt]; simpa using hn
-  apply Reaches.step newBitvecFn_call
+  apply Reaches.step (newBitvecFn_callv hv)
   adv
   advcall
   adv
@@ -302,12 +343,29 @@ theorem newBitvec_fills {μ : Store} {b : Nat} {n : Int64}
   · obtain ⟨hm0, hm1, hm63⟩ := bvsize n 0 hn (.inl rfl)
     bvtail (Int32.toInt64 1 + (n / Int32.toInt64 8 + Int32.toInt64 0)).toInt.toNat
 
+/-- `newBitvec(n)` for a negative `n` stops: an array has no negative length. -/
+theorem newBitvec_negative {μ : Store} {v : Term} {b j k0 : Nat}
+    {ls : List String} {cs0 : Cells} {n : Int64} (hv : Value v) [Closed v]
+    (hr : RecRef v b j) (hb : nth? μ b = some (.record ls cs0))
+    (hi0 : idx? (viewLabels ls j) ".f0" = some k0)
+    (hc0 : nth? cs0 (k0 + j) = some (some (.lit (.long n)))) (hn : n.toInt < 0) :
+    Reaches μ (.app newBitvecFn v) (fun μ' e' => Fault .error μ' e') := by
+  have hlt : n < 0 := by
+    rw [Int64.lt_iff_toInt_lt]; simpa using hn
+  apply Reaches.step (newBitvecFn_callv hv)
+  adv
+  advcall
+  adv
+  exact Reaches.done (.let_ (.newNegative hn))
+
 /-- So no run of `newBitvec(n)`, for such an `n`, is ever about to fail. -/
 theorem newBitvec_never_fails {S : Ctx} {T : Ty} {μ μ' : Store} {b : Nat} {n : Int64} {e : Term}
     {q : FaultKind} (hok : StoreOk S μ) (ht : HasType S [] (.app newBitvecFn (.loc b)) T)
     (hb : nth? μ b = some (.record [".f0"] [some (.lit (.long n))])) (hn : 0 ≤ n.toInt)
     (h : Steps μ (.app newBitvecFn (.loc b)) μ' e) : ¬ Fault q μ' e := by
-  obtain ⟨_, _, hrun, _, _, rfl, _⟩ := newBitvec_fills hb hn S T hok ht
+  haveI : Closed (.loc b) := ⟨fun _ => rfl, fun _ => rfl⟩
+  obtain ⟨_, _, hrun, _, _, rfl, _⟩ :=
+    newBitvec_fills (R := fun _ => False) .loc .loc hb (k0 := 0) rfl rfl hn S T hok ht
   exact hrun.never_fails .loc h
 
 end HobbesCore

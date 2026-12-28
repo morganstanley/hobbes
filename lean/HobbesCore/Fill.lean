@@ -9,6 +9,7 @@ script's functions (`lean/difftest/export.C`); the differential test checks
 that they still are (`DiffTest.lean`, `pinned`).
 -/
 import HobbesCore.Copy
+import HobbesCore.Sound
 
 namespace HobbesCore
 
@@ -134,8 +135,9 @@ theorem arepeatNext_steps {μ : Store} {a l j : Nat} {x : Term} (hx : Value x)
     (ha : nth? μ a = some (arepeatArgs x j l)) :
     ∃ μ' a', Steps μ (arepeatNext a) μ' (.app arepeat (.loc a')) ∧
       nth? μ' a' = some (arepeatArgs x (j + 1) l) ∧
-      (∀ p o, nth? μ p = some o → nth? μ' p = some o) ∧ (∀ v, Shared μ v → Shared μ' v) := by
-  refine ⟨?s, ?a', ?run, ?args, ?keep, ?share⟩
+      (∀ p o, nth? μ p = some o → nth? μ' p = some o) ∧ (∀ v, Shared μ v → Shared μ' v) ∧
+      (∀ (R : Term → Prop) (M : Nat → Prop), SoundM R M μ → x.Ok R → SoundM R M μ') := by
+  refine ⟨?s, ?a', ?run, ?args, ?keep, ?share, ?sound⟩
   case run =>
     unfold arepeatNext
     apply Steps.step (.appR .fixfn (.argConsL (.projRead .loc ha idx_f0 rfl)))
@@ -159,6 +161,12 @@ theorem arepeatNext_steps {μ : Store} {a l j : Nat} {x : Term} (hx : Value x)
   case share =>
     intro v h
     exact (((h.append _).append _).append _).append _
+  case sound =>
+    intro R M h hx
+    exact (((h.alloc (by simp [Obj.ok, cellsOk])).alloc
+      (by simp [Obj.ok, cellsOk, Term.Ok])).alloc
+      (by simp [Obj.ok, cellsOk, Term.Ok])).alloc
+      (by simp [arepeatArgs, Obj.ok, cellsOk, Term.Ok, hx])
 
 /--
 `arepeat(x, j, r)` runs to `r`, with every cell of `r` written, when the cells
@@ -174,11 +182,12 @@ theorem arepeat_fills {x : Term} (hx : Value x) :
       (∀ m, m < j → ∃ v, nth? cs m = some (some v)) →
       (∀ m, j ≤ m → m < cs.length → nth? cs m = some none) →
       ∃ μ' cs', Steps μ (.app arepeat (.loc a)) μ' (.loc l) ∧ nth? μ' l = some (.array cs') ∧
-        cs'.length = cs.length ∧ ∀ m, m < cs'.length → ∃ v, nth? cs' m = some (some v)
+        cs'.length = cs.length ∧ (∀ m, m < cs'.length → ∃ v, nth? cs' m = some (some v)) ∧
+        ∀ (R : Term → Prop) (M : Nat → Prop), SoundM R M μ → x.Ok R → SoundM R M μ'
   | 0, j, μ, a, l, cs, _, _, _, _, ha, hl, hjk, _, hw, _ => by
     have hj : j = cs.length := by omega
     subst hj
-    refine ⟨μ, cs, ?_, hl, rfl, fun m hm => hw m hm⟩
+    refine ⟨μ, cs, ?_, hl, rfl, fun m hm => hw m hm, fun _ _ h _ => h⟩
     apply Steps.step (.betaFix .loc)
     rw [arepeat_unfold]
     apply Steps.step (.ite (.op2L (.projRead .loc ha idx_f1 rfl)))
@@ -226,7 +235,7 @@ theorem arepeat_fills {x : Term} (hx : Value x) :
       rw [nth?_setCell_ne hal]; exact hext.nth ha
     have hl1 : nth? (setCell μ1 l j (some x')) l = some (.array (setNth cs j (some x'))) :=
       nth?_setCell_array (hext.nth hl)
-    obtain ⟨μ2, a2, hnext, ha2, hkeep, _⟩ := arepeatNext_steps hx ha1
+    obtain ⟨μ2, a2, hnext, ha2, hkeep, _, hsnd2⟩ := arepeatNext_steps hx ha1
     have hstep : Steps μ (.app arepeat (.loc a)) μ2 (.app arepeat (.loc a2)) := by
       refine hpre.trans ?_
       apply Steps.step (.let_ (.write hx hl hj0 (by rw [hjn]; exact hd) hcopy))
@@ -246,21 +255,25 @@ theorem arepeat_fills {x : Term} (hx : Value x) :
       rw [length_setNth] at hlen
       rw [nth?_setNth_ne cs j m _ (by omega)]
       exact hb m (by omega) hlen
-    obtain ⟨μ', cs', hrest, hl', hlen, hall⟩ :=
+    obtain ⟨μ', cs', hrest, hl', hlen, hall, hsnd⟩ :=
       arepeat_fills hx k (j + 1) μ2 a2 l (setNth cs j (some x')) S2 T hok2 ht2 ha2
         (hkeep _ _ hl1) (by rw [length_setNth]; omega) (by rw [length_setNth]; exact hlt) hw' hb'
-    exact ⟨μ', cs', hstep.trans hrest, hl', by rw [hlen, length_setNth], hall⟩
+    refine ⟨μ', cs', hstep.trans hrest, hl', by rw [hlen, length_setNth], hall,
+      fun R M h0 hxo => ?_⟩
+    obtain ⟨h1, h2⟩ := hcopy.ok h0 ⟨hxo, trivial⟩
+    have h3 : SoundM R M (setCell μ1 l j (some x')) := h1.setCell h2
+    exact hsnd R M (hsnd2 R M h3 hxo) hxo
 
-theorem repeat_unfold (b : Nat) :
+theorem repeat_unfold (v : Term) :
     (Term.app arepeat
       (.argCons ".f0" (.proj (.var 0) ".f0")
         (.argCons ".f1" (.lit (.long 0))
           (.argCons ".f2" (.anew (.proj (.var 0) ".f1")) .recNil)))).subst
-        (instTm2 (.loc b) repeatFn) =
+        (instTm2 v repeatFn) =
       .app arepeat
-        (.argCons ".f0" (.proj (.loc b) ".f0")
+        (.argCons ".f0" (.proj v ".f0")
           (.argCons ".f1" (.lit (.long 0))
-            (.argCons ".f2" (.anew (.proj (.loc b) ".f1")) .recNil))) := rfl
+            (.argCons ".f2" (.anew (.proj v ".f1")) .recNil))) := rfl
 
 theorem nth?_replicate_blank (n m : Nat) (hm : m < n) :
     nth? (List.replicate n (none : Option Term)) m = some none := by
@@ -271,14 +284,17 @@ theorem nth?_replicate_blank (n m : Nat) (hm : m < n) :
 `repeat(x, n)`, where it is well typed and `n` is not negative, runs to a new
 array of `n` cells with every one of them written.
 -/
-theorem repeat_fills {x : Term} (hx : Value x) {S : Ctx} {T : Ty} {μ : Store} {b : Nat}
-    {n : Int64} (hok : StoreOk S μ) (ht : HasType S [] (.app repeatFn (.loc b)) T)
-    (hb : nth? μ b = some (.record [".f0", ".f1"] [some x, some (.lit (.long n))]))
+theorem repeat_fills {x : Term} (hx : Value x) {S : Ctx} {T : Ty} {μ : Store} {v : Term}
+    {b j0 k0 k1 : Nat} {ls : List String} {cs0 : Cells}
+    {n : Int64} (hok : StoreOk S μ) (ht : HasType S [] (.app repeatFn v) T) (hvv : Value v)
+    (hr : RecRef v b j0) (hb : nth? μ b = some (.record ls cs0))
+    (hi0 : idx? (viewLabels ls j0) ".f0" = some k0) (hc0 : nth? cs0 (k0 + j0) = some (some x))
+    (hi1 : idx? (viewLabels ls j0) ".f1" = some k1)
+    (hc1 : nth? cs0 (k1 + j0) = some (some (.lit (.long n))))
     (hn : 0 ≤ n.toInt) :
-    ∃ μ' l cs, Steps μ (.app repeatFn (.loc b)) μ' (.loc l) ∧ nth? μ' l = some (.array cs) ∧
-      cs.length = n.toInt.toNat ∧ ∀ m, m < cs.length → ∃ v, nth? cs m = some (some v) := by
-  have i0 : idx? [".f0", ".f1"] ".f0" = some 0 := by simp [idx?]
-  have i1 : idx? [".f0", ".f1"] ".f1" = some 1 := by simp [idx?]
+    ∃ μ' l cs, Steps μ (.app repeatFn v) μ' (.loc l) ∧ nth? μ' l = some (.array cs) ∧
+      cs.length = n.toInt.toNat ∧ (∀ m, m < cs.length → ∃ v, nth? cs m = some (some v)) ∧
+      ∀ (R : Term → Prop) (M : Nat → Prop), SoundM R M μ → x.Ok R → SoundM R M μ' := by
   have hN : n.toInt.toNat < 2 ^ 63 := by
     have := Int64.toInt_lt n
     omega
@@ -292,14 +308,14 @@ theorem repeat_fills {x : Term} (hx : Value x) {S : Ctx} {T : Ty} {μ : Store} {
       some (Obj.array (List.replicate n.toInt.toNat none)) :=
     nth?_append_left _ _ _ _ (nth?_append_left _ _ _ _ (nth?_append_left _ _ _ _
       (nth?_append_left _ _ _ _ (nth?_append_length μ _))))
-  have hpre : Steps μ (.app repeatFn (.loc b)) (μ3 ++ [arepeatArgs x 0 μ.length])
+  have hpre : Steps μ (.app repeatFn v) (μ3 ++ [arepeatArgs x 0 μ.length])
       (.app arepeat (.loc μ3.length)) := by
-    apply Steps.step (.betaFix .loc)
-    show Steps μ ((Term.app arepeat _).subst (instTm2 (.loc b) repeatFn)) _ _
+    apply Steps.step (.betaFix hvv)
+    show Steps μ ((Term.app arepeat _).subst (instTm2 v repeatFn)) _ _
     rw [repeat_unfold]
-    apply Steps.step (.appR .fixfn (.argConsL (.projRead .loc hb i0 rfl)))
+    apply Steps.step (.appR .fixfn (.argConsL (.projRead hr hb hi0 hc0)))
     apply Steps.step (.appR .fixfn (.argConsR hx (.argConsR .lit
-      (.argConsL (.anew (.projRead .loc hb i1 rfl))))))
+      (.argConsL (.anew (.projRead hr hb hi1 hc1))))))
     apply Steps.step (.appR .fixfn (.argConsR hx (.argConsR .lit (.argConsL (.newArray hn)))))
     apply Steps.step (.appR .fixfn (.argConsR hx (.argConsR .lit (.argConsR .loc .mkRecNil))))
     apply Steps.step (.appR .fixfn (.argConsR hx (.argConsR .lit
@@ -307,24 +323,35 @@ theorem repeat_fills {x : Term} (hx : Value x) {S : Ctx} {T : Ty} {μ : Store} {
     apply Steps.step (.appR .fixfn (.argConsR hx (.mkArgCons .lit .loc (nth?_append_length _ _))))
     exact .step (.appR .fixfn (.mkArgCons hx .loc (nth?_append_length _ _))) .refl
   obtain ⟨S1, hok1, ht1⟩ := hpre.preserves hok ht
-  obtain ⟨μ', cs', hrun, hl', hlen, hall⟩ :=
+  obtain ⟨μ', cs', hrun, hl', hlen, hall, hsnd⟩ :=
     arepeat_fills hx n.toInt.toNat 0 _ _ μ.length (List.replicate n.toInt.toNat none) S1 T
       hok1 ht1 hargs harr (by simp) (by simpa using hN)
       (fun m hm => absurd hm (Nat.not_lt_zero m))
       (fun m _ hm => nth?_replicate_blank _ m (by rw [List.length_replicate] at hm; exact hm))
-  exact ⟨μ', μ.length, cs', hpre.trans hrun, hl', by simpa using hlen, hall⟩
+  refine ⟨μ', μ.length, cs', hpre.trans hrun, hl', by simpa using hlen, hall,
+    fun R M hμ hxo => ?_⟩
+  have h0 : SoundM R (Marked M μ.length) (μ3 ++ [arepeatArgs x 0 μ.length]) :=
+    ((((hμ.new n.toInt.toNat).alloc (by simp [Obj.ok, cellsOk])).alloc
+      (by simp [Obj.ok, cellsOk, Term.Ok])).alloc
+      (by simp [Obj.ok, cellsOk, Term.Ok])).alloc
+      (by simp [arepeatArgs, Obj.ok, cellsOk, Term.Ok, hxo])
+  exact (hsnd R _ h0 hxo).done hl' hall
 
 /--
 So no run of `repeat(x, n)` reads a cell that has not been written, or fails
 in any other way: wherever a run of it has got to, it is not about to fail.
 -/
-theorem repeat_never_fails {x : Term} (hx : Value x) {S : Ctx} {T : Ty} {μ μ' : Store} {b : Nat}
+theorem repeat_never_fails {x : Term} (hx : Value x) {S : Ctx} {T : Ty} {μ μ' : Store} {v : Term}
+    {b j0 k0 k1 : Nat} {ls : List String} {cs0 : Cells}
     {n : Int64} {e : Term} {q : FaultKind} (hok : StoreOk S μ)
-    (ht : HasType S [] (.app repeatFn (.loc b)) T)
-    (hb : nth? μ b = some (.record [".f0", ".f1"] [some x, some (.lit (.long n))]))
-    (hn : 0 ≤ n.toInt) (h : Steps μ (.app repeatFn (.loc b)) μ' e) :
+    (ht : HasType S [] (.app repeatFn v) T) (hvv : Value v)
+    (hr : RecRef v b j0) (hb : nth? μ b = some (.record ls cs0))
+    (hi0 : idx? (viewLabels ls j0) ".f0" = some k0) (hc0 : nth? cs0 (k0 + j0) = some (some x))
+    (hi1 : idx? (viewLabels ls j0) ".f1" = some k1)
+    (hc1 : nth? cs0 (k1 + j0) = some (some (.lit (.long n))))
+    (hn : 0 ≤ n.toInt) (h : Steps μ (.app repeatFn v) μ' e) :
     ¬ Fault q μ' e := by
-  obtain ⟨_, _, _, hrun, _⟩ := repeat_fills hx hok ht hb hn
+  obtain ⟨_, _, _, hrun, _⟩ := repeat_fills hx hok ht hvv hr hb hi0 hc0 hi1 hc1 hn
   exact hrun.never_fails .loc h
 
 end HobbesCore

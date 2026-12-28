@@ -67,17 +67,6 @@ theorem HasType.rename_fixed {S Γ : Ctx} {e : Term} {A : Ty} (h : HasType S Γ 
     rw [ih1 _ hξ, ih2 _ (upRen_fixed (by rw [length_shiftCtx]; exact hξ))]
   | _ => intro ξ hξ; simp_all [Term.rename]
 
-/-- A term the substitutions of a run leave alone: a value of a type is one. -/
-class Closed (t : Term) : Prop where
-  subst : ∀ σ : Nat → Term, t.subst σ = t
-  rename : ∀ ξ : Nat → Nat, t.rename ξ = t
-
-@[unfolds] theorem Closed.subst_eq (t : Term) [Closed t] (σ : Nat → Term) : t.subst σ = t :=
-  Closed.subst σ
-
-@[unfolds] theorem Closed.rename_eq (t : Term) [Closed t] (ξ : Nat → Nat) : t.rename ξ = t :=
-  Closed.rename ξ
-
 theorem HasType.closedTm {S : Ctx} {e : Term} {A : Ty} (h : HasType S [] e A) : Closed e :=
   ⟨fun σ => h.subst_fixed σ (fun _ hx => (Nat.not_lt_zero _ hx).elim),
     fun ξ => h.rename_fixed ξ (fun _ hx => (Nat.not_lt_zero _ hx).elim)⟩
