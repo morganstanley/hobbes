@@ -166,7 +166,7 @@ theorem arepeatNext_steps {μ : Store} {a l j : Nat} {x : Term} (hx : Value x)
     exact (((h.alloc (by simp [Obj.ok, cellsOk])).alloc
       (by simp [Obj.ok, cellsOk, Term.Ok])).alloc
       (by simp [Obj.ok, cellsOk, Term.Ok])).alloc
-      (by simp [arepeatArgs, Obj.ok, cellsOk, Term.Ok, hx])
+      (by simp [Obj.ok, cellsOk, Term.Ok, hx])
 
 /--
 `arepeat(x, j, r)` runs to `r`, with every cell of `r` written, when the cells

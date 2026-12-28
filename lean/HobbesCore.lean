@@ -56,3 +56,4 @@ import HobbesCore.BlockCodec
 import HobbesCore.Sound
 import HobbesCore.Programs
 import HobbesCore.Registry
+import HobbesCore.RegistryCalls

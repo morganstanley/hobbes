@@ -126,7 +126,9 @@ theorem Step.ok (hR : ClosedFns R) {μ μ' : Store} {e e' : Term} (hs : Step μ 
     intro hc hcl hμ
     have hcs := fun k => cellsOk_drop _ k (hμ.ok_rec hr (fun _ h => by cases h))
     exact .inl ⟨trivial, hμ.alloc ⟨hc.1, hcs _⟩⟩
-  | projRead _ hr _ hk => intro _ _ hμ; exact .inl ⟨cellsOk_nth _ _ _ (hμ.ok_rec hr (fun _ h => by cases h)) hk, hμ⟩
+  | projRead _ hr _ hk =>
+    intro _ _ hμ
+    exact .inl ⟨cellsOk_nth _ _ _ (hμ.ok_rec hr (fun _ h => by cases h)) hk, hμ⟩
   | projWrite _ _ _ _ _ hcp =>
     intro hc hcl hμ
     obtain ⟨h1, h2⟩ := hcp.ok hμ ⟨hc.2, trivial⟩
@@ -135,7 +137,9 @@ theorem Step.ok (hR : ClosedFns R) {μ μ' : Store} {e e' : Term} (hs : Step μ 
     intro hc hcl hμ
     obtain ⟨h1, h2⟩ := hcp.ok hμ ⟨hc, trivial⟩
     exact .inl ⟨trivial, h1.alloc h2.1⟩
-  | caseHere hp => intro hc hcl hμ; exact .inl ⟨Term.Ok.subst0 hR hc.2.1 (hμ.ok_rec hp (fun _ h => by cases h)), hμ⟩
+  | caseHere hp =>
+    intro hc hcl hμ
+    exact .inl ⟨Term.Ok.subst0 hR hc.2.1 (hμ.ok_rec hp (fun _ h => by cases h)), hμ⟩
   | caseThere _ _ => intro hc hcl hμ; exact .inl ⟨Term.Ok.subst0 hR hc.2.2 trivial, hμ⟩
   | mkNil => intro _ _ hμ; exact .inl ⟨trivial, hμ.alloc trivial⟩
   | mkCons _ hl hcp =>
@@ -417,6 +421,62 @@ theorem Step.ok (hR : ClosedFns R) {μ μ' : Store} {e e' : Term} (hs : Step μ 
         fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih hc hcl hμ
 
 /-!
+## Runs of a known length
+-/
+
+/-- A run of `n` steps. -/
+inductive StepsN : Nat → Store → Term → Store → Term → Prop
+  | refl {μ : Store} {e : Term} : StepsN 0 μ e μ e
+  | step {n : Nat} {μ μ' μ'' : Store} {e e' e'' : Term} :
+      Step μ e μ' e' → StepsN n μ' e' μ'' e'' → StepsN (n + 1) μ e μ'' e''
+
+theorem StepsN.steps {n : Nat} {μ μ' : Store} {e e' : Term} (h : StepsN n μ e μ' e') :
+    Steps μ e μ' e' := by
+  induction h with
+  | refl => exact .refl
+  | step hs _ ih => exact .step hs ih
+
+theorem Steps.counted {μ μ' : Store} {e e' : Term} (h : Steps μ e μ' e') :
+    ∃ n, StepsN n μ e μ' e' := by
+  induction h with
+  | refl => exact ⟨0, .refl⟩
+  | step hs _ ih =>
+    obtain ⟨n, hn⟩ := ih
+    exact ⟨n + 1, .step hs hn⟩
+
+theorem StepsN.snoc {n : Nat} {μ μ' μ'' : Store} {e e' e'' : Term} (h : StepsN n μ e μ' e')
+    (hs : Step μ' e' μ'' e'') : StepsN (n + 1) μ e μ'' e'' := by
+  induction h with
+  | refl => exact .step hs .refl
+  | step h1 _ ih => exact .step h1 (ih hs)
+
+/--
+A run of `m` steps of a term that has a run to `e1`: it has not got to `e1`,
+and so has a step to take, or it went by `e1` and on from there.
+-/
+theorem StepsN.past {μ μ1 : Store} {e e1 : Term} (h : Steps μ e μ1 e1) :
+    ∀ {m : Nat} {μ' : Store} {e' : Term}, StepsN m μ e μ' e' →
+      (∃ μ2 e2, Step μ' e' μ2 e2) ∨ (∃ m', m' ≤ m ∧ StepsN m' μ1 e1 μ' e') := by
+  induction h with
+  | refl => exact fun h' => .inr ⟨_, Nat.le_refl _, h'⟩
+  | step hs _ ih =>
+    intro m μ' e' h'
+    cases h' with
+    | refl => exact .inl ⟨_, _, hs⟩
+    | step hs' rest =>
+      obtain ⟨rfl, rfl⟩ := hs.det hs'
+      rcases ih rest with h1 | ⟨m', hm, h2⟩
+      · exact .inl h1
+      · exact .inr ⟨m', Nat.le_succ_of_le hm, h2⟩
+
+/-- A value takes no step. -/
+theorem StepsN.of_value {m : Nat} {μ μ' : Store} {v e' : Term} (hv : Value v)
+    (h : StepsN m μ v μ' e') : μ' = μ ∧ e' = v := by
+  cases h with
+  | refl => exact ⟨rfl, rfl⟩
+  | step hs _ => exact (hv.no_step hs).elim
+
+/-!
 ## A program
 -/
 
@@ -434,32 +494,71 @@ def FillsOwn (R : Term → Prop) (F : Term) : Prop :=
     ∀ (μ' : Store) (e' : Term), Steps μ (.app F v) μ' e' →
       ¬ Fault .unwritten μ' e' ∧ (Value e' → e'.Ok R ∧ SoundM R T μ')
 
+/-- The same of the runs of at most `n` steps. -/
+def FillsOwnN (R : Term → Prop) (n : Nat) (F : Term) : Prop :=
+  ∀ (T : Nat → Prop) (μ : Store) (v : Term) (S : Ctx) (A : Ty), SoundM R T μ → Framed T μ →
+    v.Ok R → v.Clean T → Value v → StoreOk S μ → HasType S [] (.app F v) A →
+    ∀ (k : Nat) (μ' : Store) (e' : Term), k ≤ n → StepsN k μ (.app F v) μ' e' →
+      ¬ Fault .unwritten μ' e' ∧ (Value e' → e'.Ok R ∧ SoundM R T μ')
+
+theorem FillsOwn.upTo {F : Term} (h : FillsOwn R F) (n : Nat) : FillsOwnN R n F :=
+  fun T μ v S A h1 h2 h3 h4 h5 h6 h7 _ μ' e' _ hs => h T μ v S A h1 h2 h3 h4 h5 h6 h7 μ' e' hs.steps
+
+theorem FillsOwnN.all {F : Term} (h : ∀ n, FillsOwnN R n F) : FillsOwn R F := by
+  intro T μ v S A h1 h2 h3 h4 h5 h6 h7 μ' e' hs
+  obtain ⟨k, hk⟩ := hs.counted
+  exact h k T μ v S A h1 h2 h3 h4 h5 h6 h7 k μ' e' (Nat.le_refl _) hk
+
+theorem FillsOwnN.mono {F : Term} {m n : Nat} (hmn : m ≤ n) (h : FillsOwnN R n F) :
+    FillsOwnN R m F :=
+  fun T μ v S A h1 h2 h3 h4 h5 h6 h7 k μ' e' hk hs =>
+    h T μ v S A h1 h2 h3 h4 h5 h6 h7 k μ' e' (Nat.le_trans hk hmn) hs
+
+/--
+What a function of the registry that calls a function it was handed has to
+be shown to do: the same, of the runs of at most `n` steps, given that it is
+so of every function of the registry for the runs of fewer. What the function
+it was handed does is part of such a run, and shorter than it.
+-/
+def FillsOwnRec (R : Term → Prop) (F : Term) : Prop :=
+  ∀ n, (∀ m, m < n → ∀ G, R G → FillsOwnN R m G) → FillsOwnN R n F
+
+theorem FillsOwn.rec {F : Term} (h : FillsOwn R F) : FillsOwnRec R F := fun n _ => h.upTo n
+
+/-- So it is enough to show each function of the registry to be `FillsOwnRec`. -/
+theorem fillsOwn_of_rec (hF : ∀ F, R F → FillsOwnRec R F) : ∀ F, R F → FillsOwn R F := by
+  have key : ∀ n F, R F → FillsOwnN R n F := by
+    intro n
+    induction n using Nat.strongRecOn with
+    | _ n ih => exact fun F h => hF F h n ih
+  exact fun F h => FillsOwnN.all (fun n => key n F h)
+
 /--
 A call of a function of the registry that has not come back: the term is what
 the call has run to, `t`, inside what was around the call, and where the call
-was made the term was `Ok R` and everything in the store was written.
+was made the term was `Ok R` and everything in the store was written. The
+call was made at most `n` steps ago.
 -/
-structure InCall (R : Term → Prop) (T : Nat → Prop) (μ : Store) (e : Term) : Prop where
+structure InCall (R : Term → Prop) (T : Nat → Prop) (n : Nat) (μ : Store) (e : Term) :
+    Prop where
   intro ::
-  run : ∃ (C : Term → Term) (F v t : Term) (μ1 : Store) (S1 : Ctx) (A1 : Ty),
+  run : ∃ (C : Term → Term) (F v t : Term) (μ1 : Store) (S1 : Ctx) (A1 : Ty) (k : Nat),
     GCtx R C ∧ R F ∧ Value v ∧ (C (.app F v)).Ok R ∧ (C (.app F v)).Clean T ∧ SoundM R T μ1 ∧
     Framed T μ1 ∧ StoreOk S1 μ1 ∧
-    HasType S1 [] (C (.app F v)) A1 ∧ Steps μ1 (.app F v) μ t ∧ e = C t ∧ ¬ Value t
+    HasType S1 [] (C (.app F v)) A1 ∧ k ≤ n ∧ StepsN k μ1 (.app F v) μ t ∧ e = C t ∧ ¬ Value t
 
-/-- Where a run of a program that is `Ok R` has got to. -/
-def Inv (R : Term → Prop) (T : Nat → Prop) (μ : Store) (e : Term) : Prop :=
-  (e.Ok R ∧ SoundM R T μ) ∨ InCall R T μ e
+/-- Where a run of a program that is `Ok R` has got to, after at most `n` steps. -/
+def Inv (R : Term → Prop) (T : Nat → Prop) (n : Nat) (μ : Store) (e : Term) : Prop :=
+  (e.Ok R ∧ SoundM R T μ) ∨ InCall R T n μ e
 
-theorem Steps.snoc {μ μ' μ'' : Store} {e e' e'' : Term} (h : Steps μ e μ' e')
-    (hs : Step μ' e' μ'' e'') : Steps μ e μ'' e'' :=
-  h.trans (.step hs .refl)
+variable {n : Nat}
 
 /-- A step of a term that is in a call. -/
-theorem InCall.step (hF : ∀ F, R F → FillsOwn R F) {μ μ' : Store} {e e' : Term} {S : Ctx} {A : Ty}
-    (h : InCall R T μ e) (hok : StoreOk S μ) (ht : HasType S [] e A) (hs : Step μ e μ' e') :
-    Inv R T μ' e' := by
-  obtain ⟨C, F, v, t, μ1, S1, A1, hC, hRF, hv, hce, hcl1, hμ1, hfr1, hok1, ht1, hrun, rfl, hnv⟩ :=
-    h.run
+theorem InCall.step (hF : ∀ F, R F → FillsOwnN R (n + 1) F) {μ μ' : Store} {e e' : Term}
+    {S : Ctx} {A : Ty} (h : InCall R T n μ e) (hok : StoreOk S μ) (ht : HasType S [] e A)
+    (hs : Step μ e μ' e') : Inv R T (n + 1) μ' e' := by
+  obtain ⟨C, F, v, t, μ1, S1, A1, k, hC, hRF, hv, hce, hcl1, hμ1, hfr1, hok1, ht1, hk, hrun, rfl,
+    hnv⟩ := h.run
   obtain ⟨B, htB⟩ := hC.ev.typed ht
   rcases progress hok htB with hval | ⟨μ2, t2, hst⟩ | ⟨q, hq⟩
   · exact (hnv hval).elim
@@ -469,32 +568,32 @@ theorem InCall.step (hF : ∀ F, R F → FillsOwn R F) {μ μ' : Store} {e e' : 
     · obtain ⟨B1, htB1⟩ := hC.ev.typed ht1
       have hcall := hC.sub _ hce
       obtain ⟨h1, h2⟩ := (hF F hRF T μ1 v S1 B1 hμ1 hfr1 hcall.2 (hC.clean T _ hcl1).2 hv hok1
-        htB1 _ _ hrun2).2 hv2
+        htB1 _ _ _ (Nat.succ_le_succ hk) hrun2).2 hv2
       exact .inl ⟨hC.ok _ _ hce h1, h2⟩
-    · exact .inr ⟨C, F, v, t2, μ1, S1, A1, hC, hRF, hv, hce, hcl1, hμ1, hfr1, hok1, ht1, hrun2,
-        rfl, hv2⟩
+    · exact .inr ⟨C, F, v, t2, μ1, S1, A1, k + 1, hC, hRF, hv, hce, hcl1, hμ1, hfr1, hok1, ht1,
+        Nat.succ_le_succ hk, hrun2, rfl, hv2⟩
   · exact ((hC.ev.fault hq).no_step hs).elim
 
 /-- A step of a run. -/
-theorem Inv.step (hR : ClosedFns R) (hF : ∀ F, R F → FillsOwn R F) {μ μ' : Store} {e e' : Term}
-    {S : Ctx} {A : Ty} (h : Inv R T μ e) (hcl : e.Clean T) (hfr : Framed T μ) (hok : StoreOk S μ)
-    (ht : HasType S [] e A) (hs : Step μ e μ' e') : Inv R T μ' e' := by
+theorem Inv.step (hR : ClosedFns R) (hF : ∀ F, R F → FillsOwnN R (n + 1) F) {μ μ' : Store}
+    {e e' : Term} {S : Ctx} {A : Ty} (h : Inv R T n μ e) (hcl : e.Clean T) (hfr : Framed T μ)
+    (hok : StoreOk S μ) (ht : HasType S [] e A) (hs : Step μ e μ' e') : Inv R T (n + 1) μ' e' := by
   rcases h with ⟨he, hμ⟩ | h
   · rcases hs.ok hR he hcl hμ with h1 | ⟨C, F, v, hC, rfl, hRF, hv⟩
     · exact .inl h1
-    · exact InCall.step hF ⟨C, F, v, _, μ, S, A, hC, hRF, hv, he, hcl, hμ, hfr, hok, ht, .refl,
-        rfl, fun h => by cases h⟩ hok ht hs
+    · exact InCall.step hF ⟨C, F, v, _, μ, S, A, 0, hC, hRF, hv, he, hcl, hμ, hfr, hok, ht,
+        Nat.zero_le _, .refl, rfl, fun h => by cases h⟩ hok ht hs
   · exact h.step hF hok ht hs
 
 /-- Where a run has got to, it is not about to read what was not written. -/
-theorem Inv.no_unwritten (hF : ∀ F, R F → FillsOwn R F) {μ : Store} {e : Term} {S : Ctx} {A : Ty}
-    (h : Inv R T μ e) (hcl : e.Clean T) (hok : StoreOk S μ) (ht : HasType S [] e A) :
+theorem Inv.no_unwritten (hF : ∀ F, R F → FillsOwnN R n F) {μ : Store} {e : Term} {S : Ctx}
+    {A : Ty} (h : Inv R T n μ e) (hcl : e.Clean T) (hok : StoreOk S μ) (ht : HasType S [] e A) :
     ¬ Fault .unwritten μ e := by
   intro hq
   rcases h with ⟨_, hμ⟩ | h
   · exact sound_no_unwritten hq hcl hμ rfl
-  · obtain ⟨C, F, v, t, μ1, S1, A1, hC, hRF, hv, hce, hcl1, hμ1, hfr1, hok1, ht1, hrun, rfl, hnv⟩ :=
-      h.run
+  · obtain ⟨C, F, v, t, μ1, S1, A1, k, hC, hRF, hv, hce, hcl1, hμ1, hfr1, hok1, ht1, hk, hrun,
+      rfl, hnv⟩ := h.run
     obtain ⟨B, htB⟩ := hC.ev.typed ht
     rcases progress hok htB with hval | ⟨μ2, t2, hst⟩ | ⟨q, hq0⟩
     · exact hnv hval
@@ -503,33 +602,117 @@ theorem Inv.no_unwritten (hF : ∀ F, R F → FillsOwn R F) {μ : Store} {e : Te
       subst this
       obtain ⟨B1, htB1⟩ := hC.ev.typed ht1
       exact (hF F hRF T μ1 v S1 B1 hμ1 hfr1 (hC.sub _ hce).2 (hC.clean T _ hcl1).2 hv hok1 htB1
-        _ _ hrun).1 hq0
+        _ _ _ hk hrun).1 hq0
 
 /-- Where a run has come to a value, the value is `Ok R` and the store is written. -/
-theorem Inv.value {μ : Store} {e : Term} {S : Ctx} {A : Ty} (h : Inv R T μ e)
+theorem Inv.value {μ : Store} {e : Term} {S : Ctx} {A : Ty} (h : Inv R T n μ e)
     (hok : StoreOk S μ) (ht : HasType S [] e A) (hv : Value e) : e.Ok R ∧ SoundM R T μ := by
   rcases h with h | h
   · exact h
-  · obtain ⟨C, F, v, t, μ1, S1, A1, hC, hRF, hv1, hce, hcl1, hμ1, hfr1, hok1, ht1, hrun, rfl, hnv⟩ :=
-      h.run
+  · obtain ⟨C, F, v, t, μ1, S1, A1, k, hC, hRF, hv1, hce, hcl1, hμ1, hfr1, hok1, ht1, hk, hrun,
+      rfl, hnv⟩ := h.run
     obtain ⟨B, htB⟩ := hC.ev.typed ht
     rcases progress hok htB with hval | ⟨μ2, t2, hst⟩ | ⟨q, hq0⟩
     · exact (hnv hval).elim
     · exact (hv.no_step (hC.ev.step hst)).elim
     · exact (hv.no_fault (hC.ev.fault hq0)).elim
 
-theorem Inv.steps (hR : ClosedFns R) (hF : ∀ F, R F → FillsOwn R F) {μ μ' : Store} {e e' : Term}
-    (hs : Steps μ e μ' e') :
-    ∀ {S : Ctx} {A : Ty}, Inv R T μ e → e.Clean T → Framed T μ → StoreOk S μ →
-      HasType S [] e A →
-      ∃ S', Inv R T μ' e' ∧ e'.Clean T ∧ Framed T μ' ∧ StoreOk S' μ' ∧ HasType S' [] e' A := by
+theorem Inv.steps (hR : ClosedFns R) (hF : ∀ F, R F → FillsOwnN R n F) {k : Nat} {μ μ' : Store}
+    {e e' : Term} (hs : StepsN k μ e μ' e') :
+    ∀ {j : Nat} {S : Ctx} {A : Ty}, j + k ≤ n → Inv R T j μ e → e.Clean T → Framed T μ →
+      StoreOk S μ → HasType S [] e A →
+      ∃ S', Inv R T (j + k) μ' e' ∧ e'.Clean T ∧ Framed T μ' ∧ StoreOk S' μ' ∧
+        HasType S' [] e' A := by
   induction hs with
-  | refl => intro S A h hcl hfr hok ht; exact ⟨S, h, hcl, hfr, hok, ht⟩
-  | step h _ ih =>
-    intro S A hi hcl hfr hok ht
+  | refl => intro j S A _ h hcl hfr hok ht; exact ⟨S, h, hcl, hfr, hok, ht⟩
+  | @step k' _ _ _ _ _ _ h _ ih =>
+    intro j S A hj hi hcl hfr hok ht
     obtain ⟨X, hok', ht'⟩ := preservation h hok ht
     obtain ⟨hcl', hfr', _⟩ := h.framed hcl hfr
-    exact ih (hi.step hR hF hcl hfr hok ht h) hcl' hfr' hok' ht'
+    have hstep := hi.step hR (fun F hRF => (hF F hRF).mono (by omega)) hcl hfr hok ht h
+    have he : j + 1 + k' = j + (k' + 1) := by omega
+    exact he ▸ ih (by omega) hstep hcl' hfr' hok' ht'
+
+/-- The theorem below, of the runs of at most `n` steps. -/
+theorem ok_runN (hR : ClosedFns R) (hF : ∀ F, R F → FillsOwnN R n F) {k : Nat} {μ μ' : Store}
+    {e e' : Term} {S : Ctx} {A : Ty} (hs : StepsN k μ e μ' e') (hk : k ≤ n) (hok : StoreOk S μ)
+    (ht : HasType S [] e A) (he : e.Ok R) (hcl : e.Clean T) (hfr : Framed T μ)
+    (hμ : SoundM R T μ) : ¬ Fault .unwritten μ' e' ∧ (Value e' → e'.Ok R ∧ SoundM R T μ') := by
+  obtain ⟨S', hi, hcl', _, hok', ht'⟩ :=
+    Inv.steps hR hF hs (j := 0) (by omega) (.inl ⟨he, hμ⟩) hcl hfr hok ht
+  rw [Nat.zero_add] at hi
+  exact ⟨(hi.no_unwritten (fun F hRF => (hF F hRF).mono hk) hcl' hok' ht'), hi.value hok' ht'⟩
+
+/--
+A run of `m` steps of `C t`: it is still in `t`, or `t` came to a value in
+`j` steps and the run went on from there for the rest.
+-/
+theorem StepsN.focus {C : Term → Term} (hC : EvalCtx C) :
+    ∀ {m : Nat} {μ μ' : Store} {t u : Term} {S : Ctx} {A : Ty}, StoreOk S μ →
+      HasType S [] (C t) A → StepsN m μ (C t) μ' u →
+      (∃ t', u = C t' ∧ StepsN m μ t μ' t' ∧ ¬ Value t') ∨
+      (∃ j μv w, j ≤ m ∧ Value w ∧ StepsN j μ t μv w ∧ StepsN (m - j) μv (C w) μ' u) := by
+  intro m
+  induction m with
+  | zero =>
+    intro μ μ' t u S A _ _ h
+    cases h
+    by_cases hv : Value t
+    · exact .inr ⟨0, μ, t, Nat.le_refl _, hv, .refl, .refl⟩
+    · exact .inl ⟨t, rfl, .refl, hv⟩
+  | succ m ih =>
+    intro μ μ' t u S A hok ht h
+    obtain ⟨B, htB⟩ := hC.typed ht
+    rcases progress hok htB with hv | ⟨μ1, t1, hst⟩ | ⟨q, hq⟩
+    · exact .inr ⟨0, μ, t, Nat.zero_le _, hv, .refl, h⟩
+    · cases h with
+      | step hs rest =>
+        obtain ⟨rfl, rfl⟩ := (hC.step hst).det hs
+        obtain ⟨S1, hok1, ht1⟩ := preservation hs hok ht
+        rcases ih hok1 ht1 rest with ⟨t', rfl, hr, hnv⟩ | ⟨j, μv, w, hj, hw, hr, hrest⟩
+        · exact .inl ⟨t', rfl, .step hst hr, hnv⟩
+        · refine .inr ⟨j + 1, μv, w, by omega, hw, .step hst hr, ?_⟩
+          have he : m + 1 - (j + 1) = m - j := by omega
+          rw [he]
+          exact hrest
+    · cases h with
+      | step hs _ => exact ((hC.fault hq).no_step hs).elim
+
+/--
+A call, inside a function that is filling an array, of a term that is `Ok R`
+and names no marked address: the function it was handed, applied. A run of
+`m` steps of the whole is in the call, not about to read what was not written
+and not at a value; or the call came back with a value that is `Ok R`, with
+everything in the store written but for what is marked, every marked object
+as it was, and the run went on from there.
+-/
+theorem ok_call (hR : ClosedFns R) {m : Nat} (hF : ∀ F, R F → FillsOwnN R m F)
+    {C : Term → Term} (hC : EvalCtx C) {μc μ' : Store} {S : Ctx} {A : Ty} {t0 u : Term}
+    (hfr : Framed T μc) (hcl : t0.Clean T) (he : t0.Ok R) (hμ : SoundM R T μc)
+    (hok : StoreOk S μc) (ht : HasType S [] (C t0) A) (h : StepsN m μc (C t0) μ' u) :
+    (¬ Fault .unwritten μ' u ∧ ¬ Value u) ∨
+    (∃ j μv w Sv, j ≤ m ∧ Value w ∧ Steps μc t0 μv w ∧ StepsN (m - j) μv (C w) μ' u ∧
+      w.Clean T ∧ w.Ok R ∧ SoundM R T μv ∧ Framed T μv ∧
+      (∀ l, T l → nth? μv l = nth? μc l) ∧ StoreOk Sv μv ∧ HasType Sv [] (C w) A) := by
+  obtain ⟨B, ht0⟩ := hC.typed ht
+  rcases StepsN.focus hC hok ht h with ⟨t', rfl, hrun, hnv⟩ | ⟨j, μv, w, hj, hw, hcb, hrest⟩
+  · left
+    have hcal := ok_runN hR hF hrun (Nat.le_refl _) hok ht0 he hcl hfr hμ
+    obtain ⟨S1, hok1, ht1⟩ := hrun.steps.preserves hok ht0
+    rcases progress hok1 ht1 with hv | ⟨μ1, t1, hst⟩ | ⟨q, hq⟩
+    · exact (hnv hv).elim
+    · exact ⟨fun hq => hq.no_step (hC.step hst), fun hv => hv.no_step (hC.step hst)⟩
+    · refine ⟨fun hq' => ?_, fun hv => hv.no_fault (hC.fault hq)⟩
+      have := (hC.fault hq).kind_unique hq'
+      subst this
+      exact hcal.1 hq
+  · right
+    have hcal := ok_runN hR (fun F hRF => (hF F hRF).mono hj) hcb (Nat.le_refl _) hok ht0 he hcl
+      hfr hμ
+    obtain ⟨hwok, hsv⟩ := hcal.2 hw
+    obtain ⟨hwc, hfrv, heq⟩ := hcb.steps.framed hcl hfr
+    obtain ⟨Sv, hokv, htv⟩ := (hC.steps hcb.steps).preserves hok ht
+    exact ⟨j, μv, w, Sv, hj, hw, hcb.steps, hrest, hwc, hwok, hsv, hfrv, heq, hokv, htv⟩
 
 /--
 The theorem below, from any store: a term that is `Ok R`, in a store where
@@ -542,8 +725,8 @@ theorem ok_run (hR : ClosedFns R) (hF : ∀ F, R F → FillsOwn R F) {μ μ' : S
     {S : Ctx} {A : Ty} (hs : Steps μ e μ' e') (hok : StoreOk S μ) (ht : HasType S [] e A)
     (he : e.Ok R) (hcl : e.Clean T) (hfr : Framed T μ) (hμ : SoundM R T μ) :
     ¬ Fault .unwritten μ' e' ∧ (Value e' → e'.Ok R ∧ SoundM R T μ') := by
-  obtain ⟨S', hi, hcl', _, hok', ht'⟩ := Inv.steps hR hF hs (.inl ⟨he, hμ⟩) hcl hfr hok ht
-  exact ⟨hi.no_unwritten hF hcl' hok' ht', hi.value hok' ht'⟩
+  obtain ⟨k, hk⟩ := hs.counted
+  exact ok_runN hR (fun F hRF => (hF F hRF).upTo k) hk (Nat.le_refl _) hok ht he hcl hfr hμ
 
 /--
 **A program that allocates only through functions that fill what they

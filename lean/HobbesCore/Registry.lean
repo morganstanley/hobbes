@@ -1,8 +1,8 @@
 /-
 The functions that are shown to fill what they allocate, in the sense of
-`HobbesCore/Programs.lean`, and the theorem of that file for them.
-
-So far: `repeat`, `range`, `newBitvec`, `reverse` and `selectRange`.
+`HobbesCore/Programs.lean`, that call nothing they were handed: `repeat`,
+`range`, `newBitvec`, `reverse` and `selectRange`. `map` and the theorem for
+all of them are in `HobbesCore/RegistryCalls.lean`.
 -/
 import HobbesCore.Programs
 import HobbesCore.FillBitvec
@@ -215,7 +215,8 @@ theorem proj_reads_array {S : Ctx} {μ : Store} {v : Term} {l : String} {A : Ty}
     (hμ : SoundM R T μ) (hfr : Framed T μ) (hcl : v.Clean T) :
     ∃ (r j : Nat) (ls : List String) (cs : Cells) (k xs : Nat) (scs : Cells),
       RecRef v r j ∧ nth? μ r = some (.record ls cs) ∧ idx? (viewLabels ls j) l = some k ∧
-      nth? cs (k + j) = some (some (.loc xs)) ∧ nth? μ xs = some (.array scs) ∧ Written scs := by
+      nth? cs (k + j) = some (some (.loc xs)) ∧ nth? μ xs = some (.array scs) ∧ Written scs ∧
+      ¬ T xs := by
   obtain ⟨r, j, ls, cs, k, x, hr, hb, hi, hc, hx, S0, hok0, hxt⟩ := proj_reads hok hv ht hμ
   obtain ⟨xs, rfl, hl⟩ := canon_arr hx hxt
   have hlt : xs < μ.length := by
@@ -224,7 +225,7 @@ theorem proj_reads_array {S : Ctx} {μ : Store} {v : Term} {l : String} {A : Ty}
   have hnT : ¬ T xs := hfr.clean r _ (hr.clean hcl) hb _ (nth?_mem _ _ _ hc)
   cases hok0.2 _ _ _ ho hl with
   | array _ =>
-    exact ⟨r, j, ls, cs, k, xs, _, hr, hb, hi, hc, ho, cellsOk_written _ (hμ.ok_of ho hnT)⟩
+    exact ⟨r, j, ls, cs, k, xs, _, hr, hb, hi, hc, ho, cellsOk_written _ (hμ.ok_of ho hnT), hnT⟩
 
 /-- `reverse` fills what it allocates. -/
 theorem reverse_FillsOwn : FillsOwn R reverseFn := by
@@ -248,7 +249,8 @@ theorem reverse_FillsOwn : FillsOwn R reverseFn := by
                 cases hl
                 exact ⟨_, .proj ha hfld⟩
     obtain ⟨A0, hp⟩ := hp
-    obtain ⟨b, j, ls, cs0, k0, xs, scs, hr, hb, hi0, hc0, hxs, hsw⟩ := proj_reads_array hok hv hp hμ hfr hcl
+    obtain ⟨b, j, ls, cs0, k0, xs, scs, hr, hb, hi0, hc0, hxs, hsw, _⟩ :=
+      proj_reads_array hok hv hp hμ hfr hcl
     by_cases hn : 0 ≤ (Int64.ofNat scs.length).toInt
     · obtain ⟨μf, ef, hrun, r, cs, rfl, _, _, hsnd⟩ :=
         reverse_fills (R := R) hv hr hb hi0 hc0 hxs hsw hn S A hok (.app hf ha)
@@ -361,7 +363,7 @@ theorem selectRange_FillsOwn : FillsOwn R selectRangeFn := by
                                           cases hl1
                                           exact ⟨⟨_, .proj ha hfld0⟩, .proj ha hfld1, .proj ha hfld2⟩
     obtain ⟨⟨A0, hp0⟩, hp1, hp2⟩ := hp
-    obtain ⟨b, j, ls, cs0, k0, xs, scs, hr, hb, hi0, hc0, hxs, hsw⟩ :=
+    obtain ⟨b, j, ls, cs0, k0, xs, scs, hr, hb, hi0, hc0, hxs, hsw, _⟩ :=
       proj_reads_array hok hv hp0 hμ hfr hcl
     obtain ⟨b1, j1, ls1, cs1, k1, x1, hr1, hb1, hi1, hc1, hx1, S1, _, hx1t⟩ :=
       proj_reads hok hv hp1 hμ
@@ -378,30 +380,5 @@ theorem selectRange_FillsOwn : FillsOwn R selectRangeFn := by
     obtain ⟨μf, ef, hrun, r, cs, rfl, _, _, hsnd⟩ :=
       selectRange_fills (R := R) hv hr hb hi0 hc0 hi1 hc1 hi2 hc2 hxs hsw S A hok (.app hf ha)
     exact fills_of_run hrun (.inl ⟨.loc, trivial, hsnd T hμ⟩)
-
-/-- The functions that are shown here to fill what they allocate. -/
-def Filling (F : Term) : Prop :=
-  F = repeatFn ∨ F = rangeFn ∨ F = newBitvecFn ∨ F = reverseFn ∨ F = selectRangeFn
-
-/--
-**A program whose only allocations are by `repeat`, `range`, `newBitvec`,
-`reverse` and `selectRange` never reads what was not written.** A closed,
-well-typed program with no `newArray` and no `newPrim` but those inside these
-functions, however long it runs, is never about to read a cell or a member
-that was not written.
--/
-theorem filling_programs_never_unwritten {μ' : Store} {e e' : Term} {T : Ty}
-    (hs : Steps [] e μ' e') (ht : HasType [] [] e T) (he : e.Ok Filling) :
-    ¬ Fault .unwritten μ' e' :=
-  ok_never_unwritten (R := Filling)
-    (fun F h => by
-      rcases h with rfl | rfl | rfl | rfl | rfl <;> exact ⟨fun _ => rfl, fun _ => rfl⟩)
-    (fun F h => by
-      rcases h with rfl | rfl | rfl | rfl | rfl
-      · exact repeat_FillsOwn
-      · exact range_FillsOwn
-      · exact newBitvec_FillsOwn
-      · exact reverse_FillsOwn
-      · exact selectRange_FillsOwn) hs ht he
 
 end HobbesCore
