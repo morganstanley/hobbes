@@ -467,6 +467,26 @@ def stepWith (cp : Store → Cells → Cells → Option (Store × Cells)) (μ : 
       if 0 ≤ k.toInt then some (μ ++ [.array (List.replicate k.toInt.toNat none)], .loc μ.length)
       else none
     | _ => inside .anew (stepWith cp μ n)
+  | .acell k ls a i =>
+    if a.isValue then
+      match i with
+      | .lit (.long n) =>
+        match a with
+        | .loc l =>
+          match nth? μ l with
+          | some (.array cs) =>
+            if 0 ≤ n.toInt then
+              match nth? cs n.toInt.toNat with
+              | some (some v) => some (μ, v)
+              | some none =>
+                some (setCell (μ ++ [.record ls (List.replicate ls.length none)]) l n.toInt.toNat
+                  (some (.loc μ.length)), .loc μ.length)
+              | none => none
+            else none
+          | _ => none
+        | _ => none
+      | _ => inside (.acell k ls a) (stepWith cp μ i)
+    else inside (fun x => .acell k ls x i) (stepWith cp μ a)
   | .aset k a i v =>
     if a.isValue then
       if i.isValue then
@@ -818,6 +838,28 @@ theorem stepWith_sound {cp : Store → Cells → Cells → Option (Store × Cell
       · cases h
     · obtain ⟨x, hx, rfl⟩ := inside_some h
       exact .anew (ih _ _ hx)
+  | acell k ls a i iha ihi =>
+    intro μ r h
+    simp only [stepWith] at h
+    split at h
+    · next hv =>
+      split at h
+      · split at h
+        · split at h
+          · next hcs =>
+            split at h
+            · next hn =>
+              split at h
+              · next hk => cases h; exact .cell hcs hn hk
+              · next hk => cases h; exact .cellNew hcs hn hk
+              · cases h
+            · cases h
+          · cases h
+        · cases h
+      · obtain ⟨x, hx, rfl⟩ := inside_some h
+        exact .acellR (isValue_sound _ hv) (ihi _ _ hx)
+    · obtain ⟨x, hx, rfl⟩ := inside_some h
+      exact .acellL (iha _ _ hx)
   | aset k a i v iha ihi ihv =>
     intro μ r h
     simp only [stepWith] at h

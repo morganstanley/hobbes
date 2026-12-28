@@ -43,6 +43,7 @@ def Term.allocFree : Term → Bool
   | .aidx _ a i => a.allocFree && i.allocFree
   | .alen a => a.allocFree
   | .anew _ => false
+  | .acell _ _ a i => a.allocFree && i.allocFree
   | .aset _ a i v => a.allocFree && i.allocFree && v.allocFree
   | .acut a n => a.allocFree && n.allocFree
   | .fnew _ => false
@@ -315,6 +316,8 @@ theorem Step.allocFree {μ μ' : Store} {e e' : Term} (hs : Step μ e μ' e') :
     obtain ⟨h1, h2⟩ := hcp.full hμ (by simpa [cellsFull, Obj.full, hc] using hcs)
     exact ⟨rfl, h1.alloc h2⟩
   | newArray _ => intro hc _; simp [Term.allocFree] at hc
+  | cell hcs _ hk => intro _ hμ; exact ⟨cellsFull_nth _ _ _ (hμ _ _ hcs) hk, hμ⟩
+  | cellNew hl _ hk => intro _ hμ; exact (cellsFull_no_blank _ _ (hμ _ _ hl) hk).elim
   | read hcs _ hk => intro _ hμ; exact ⟨cellsFull_nth _ _ _ (hμ _ _ hcs) hk, hμ⟩
   | length _ => intro _ hμ; exact ⟨rfl, hμ⟩
   | write _ _ _ _ hcp =>
@@ -366,6 +369,7 @@ theorem storeFull_no_unwritten {q : FaultKind} {μ : Store} {e : Term} (h : Faul
   | freadUnwritten hl _ hk => intro hμ; exact (cellsFull_no_blank _ _ (hμ _ _ hl) hk).elim
   | projUnwritten _ hl _ hk => intro hμ; exact (cellsFull_no_blank _ _ (hμ _ _ hl) hk).elim
   | newNegative _ => intro _; simp
+  | @cellIndex _ k _ _ _ _ _ _ => intro _; cases k <;> simp [Bounds.fault]
   | consFull _ _ _ => intro _; simp
   | op2Undefined _ => intro _; simp
   | _ => intro hμ; simp_all

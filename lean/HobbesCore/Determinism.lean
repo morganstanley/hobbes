@@ -251,6 +251,17 @@ theorem Step.det {μ μ1 : Store} {e e1 : Term} (h1 : Step μ e μ1 e1) :
   | newArray hn => intro _ _ h2; cases h2 with
     | newArray _ => exact ⟨rfl, rfl⟩
     | anew _ => value_steps
+  | cell hl hn hc => intro _ _ h2; cases h2 with
+    | cell hl' _ hc' =>
+      rw [hl] at hl'; cases hl'; rw [hc] at hc'; cases hc'; exact ⟨rfl, rfl⟩
+    | cellNew hl' _ hc' => rw [hl] at hl'; cases hl'; rw [hc] at hc'; cases hc'
+    | acellL _ => value_steps
+    | acellR _ _ => value_steps
+  | cellNew hl hn hc => intro _ _ h2; cases h2 with
+    | cell hl' _ hc' => rw [hl] at hl'; cases hl'; rw [hc] at hc'; cases hc'
+    | cellNew hl' _ hc' => exact ⟨rfl, rfl⟩
+    | acellL _ => value_steps
+    | acellR _ _ => value_steps
   | read hl hn hc => intro _ _ h2; cases h2 with
     | read hl' _ hc' =>
       rw [hl] at hl'; cases hl'
@@ -383,6 +394,16 @@ theorem Step.det {μ μ1 : Store} {e e1 : Term} (h1 : Step μ e μ1 e1) :
   | anew _ ih => intro _ _ h2; cases h2 with
     | newArray _ => value_steps
     | anew h => obtain ⟨rfl, rfl⟩ := ih h; exact ⟨rfl, rfl⟩
+  | acellL _ ih => intro _ _ h2; cases h2 with
+    | cell _ _ _ => value_steps
+    | cellNew _ _ _ => value_steps
+    | acellL h => obtain ⟨rfl, rfl⟩ := ih h; exact ⟨rfl, rfl⟩
+    | acellR _ _ => value_steps
+  | acellR _ _ ih => intro _ _ h2; cases h2 with
+    | cell _ _ _ => value_steps
+    | cellNew _ _ _ => value_steps
+    | acellL _ => value_steps
+    | acellR _ h => obtain ⟨rfl, rfl⟩ := ih h; exact ⟨rfl, rfl⟩
   | asetA hs ih => intro _ _ h2; cases h2 with
     | write _ _ _ _ _ => value_steps
     | asetA h => obtain ⟨rfl, rfl⟩ := ih h; exact ⟨rfl, rfl⟩
@@ -535,6 +556,17 @@ theorem Fault.no_step {q : FaultKind} {μ : Store} {e : Term} (hf : Fault q μ e
   | newNegative hn => intro _ _ hs; cases hs with
     | newArray h0 => omega
     | anew _ => value_steps
+  | cellIndex hl hn => intro _ _ hs; cases hs with
+    | cell hl' h0 hc =>
+      rw [hl] at hl'; cases hl'
+      have := nth?_lt _ _ _ hc
+      omega
+    | cellNew hl' h0 hc =>
+      rw [hl] at hl'; cases hl'
+      have := nth?_lt _ _ _ hc
+      omega
+    | acellL _ => value_steps
+    | acellR _ _ => value_steps
   | consFull hv hl hn => intro _ _ hs; cases hs with
     | mkCons _ hl' _ hlt => rw [hl] at hl'; cases hl'; omega
     | arrConsL _ => value_steps
@@ -629,6 +661,16 @@ theorem Fault.no_step {q : FaultKind} {μ : Store} {e : Term} (hf : Fault q μ e
   | anew _ ih => intro _ _ hs; cases hs with
     | newArray _ => value_fails
     | anew h => exact ih h
+  | acellL _ ih => intro _ _ hs; cases hs with
+    | cell _ _ _ => value_fails
+    | cellNew _ _ _ => value_fails
+    | acellL h => exact ih h
+    | acellR _ _ => value_fails
+  | acellR _ _ ih => intro _ _ hs; cases hs with
+    | cell _ _ _ => value_fails
+    | cellNew _ _ _ => value_fails
+    | acellL _ => value_fails
+    | acellR _ h => exact ih h
   | asetA hf ih => intro _ _ hs; cases hs with
     | write _ _ _ _ _ => value_fails
     | asetA h => exact ih h

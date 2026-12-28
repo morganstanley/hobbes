@@ -170,6 +170,12 @@ theorem stepIn_complete {μ μ' : Store} {e e' : Term} (h : Step μ e μ' e') :
     exact ⟨n, fun m hm => by
       simp [stepWith, isValue_complete hv, Term.isValue, hl, hfull, hn m hm]⟩
   | newArray h0 => exact ⟨0, fun m _ => by simp [stepWith, h0]⟩
+  | cell hl h0 hc =>
+    simp only [Int64.toNat_toInt] at hc
+    exact ⟨0, fun m _ => by simp [stepWith, Term.isValue, hl, h0, hc]⟩
+  | cellNew hl h0 hc =>
+    simp only [Int64.toNat_toInt] at hc
+    exact ⟨0, fun m _ => by simp [stepWith, Term.isValue, hl, h0, hc]⟩
   | read hl h0 hc =>
     simp only [Int64.toNat_toInt] at hc
     exact ⟨0, fun m _ => by simp [stepWith, Term.isValue, hl, h0, hc]⟩
@@ -245,6 +251,9 @@ theorem stepIn_complete {μ μ' : Store} {e e' : Term} (h : Step μ e μ' e') :
     obtain ⟨n, hn⟩ := ih
     exact ⟨n, fun m hm => by simp [stepWith, hs.not_isValue, hn m hm, inside]⟩
   | aidxL hs ih =>
+    obtain ⟨n, hn⟩ := ih
+    exact ⟨n, fun m hm => by simp [stepWith, hs.not_isValue, hn m hm, inside]⟩
+  | acellL hs ih =>
     obtain ⟨n, hn⟩ := ih
     exact ⟨n, fun m hm => by simp [stepWith, hs.not_isValue, hn m hm, inside]⟩
   | asetA hs ih =>
@@ -330,6 +339,15 @@ theorem stepIn_complete {μ μ' : Store} {e e' : Term} (h : Step μ e μ' e') :
     · simp [Term.isValue] at hv
     · simp [hn m hm, inside]
   | aidxR hva hs ih =>
+    obtain ⟨n, hn⟩ := ih
+    refine ⟨n, fun m hm => ?_⟩
+    have hv := hs.not_isValue
+    simp only [stepWith]
+    rw [if_pos (isValue_complete hva)]
+    split
+    · simp [Term.isValue] at hv
+    · simp [hn m hm, inside]
+  | acellR hva hs ih =>
     obtain ⟨n, hn⟩ := ih
     refine ⟨n, fun m hm => ?_⟩
     have hv := hs.not_isValue

@@ -272,6 +272,16 @@ A new array can be of any element type; nothing is in it yet.
    ---------------------
    Γ ⊢ newArray(n) : [A]
 
+``acell``
+
+An element of an array of records, as the record to write a member of.
+
+.. code-block:: text
+
+   R is a list of members     ls are the labels of R     Γ ⊢ a : [{R}]     Γ ⊢ i : long
+   ------------------------------------------------------------------------------------
+   Γ ⊢ a[i] : {R}
+
 ``aset``
 
 .. code-block:: text
@@ -785,6 +795,26 @@ A new array of ``n`` elements has ``n`` cells, none of them written.
    -----------------------------------------------------
    μ | newArray(n)  ⟶  μ, array [n unwritten] | #next(μ)
 
+``cell``
+
+The record of a cell that has been written, to write a member of.
+
+.. code-block:: text
+
+   μ(#l) = array cs     0 <= n     cs(n) = v
+   -----------------------------------------
+   #l[n]  ⟶  v
+
+``cellNew``
+
+A cell of an array of records that nothing has been written to is memory for a record all the same, and a member of it can be written. The cell is given a new record with none of its members written.
+
+.. code-block:: text
+
+   μ(#l) = array cs     0 <= n     cs(n) is unwritten
+   ------------------------------------------------------------------------------
+   μ | #l[n]  ⟶  μ, record ls [length(ls) unwritten][#l.n := #next(μ)] | #next(μ)
+
 ``read``
 
 Reading a cell that has been written gives what was written. An element that is a record or a variant is read as a reference to it.
@@ -1070,6 +1100,22 @@ Evaluation inside a term
    -------------------------------------
    μ | newArray(n)  ⟶  μ' | newArray(n')
 
+``acellL``
+
+.. code-block:: text
+
+   μ | a  ⟶  μ' | a'
+   -----------------------
+   μ | a[i]  ⟶  μ' | a'[i]
+
+``acellR``
+
+.. code-block:: text
+
+   a is a value     μ | i  ⟶  μ' | i'
+   ----------------------------------
+   μ | a[i]  ⟶  μ' | a[i']
+
 ``asetA``
 
 .. code-block:: text
@@ -1295,6 +1341,14 @@ does then is not defined.
    -------------------------------
    newArray(n) stops with an error
 
+``cellIndex``
+
+.. code-block:: text
+
+   μ(#l) = array cs     n < 0 or length(cs) <= n
+   ---------------------------------------------
+   #l[n] is outside the array
+
 ``consFull``
 
 An array of 2^63 elements cannot be made: no machine has the memory, and its length would not be a ``long``. So every array has a length that is one.
@@ -1496,6 +1550,22 @@ An array of 2^63 elements cannot be made: no machine has the memory, and its len
    n fails
    -----------------
    newArray(n) fails
+
+``acellL``
+
+.. code-block:: text
+
+   a fails
+   ----------
+   a[i] fails
+
+``acellR``
+
+.. code-block:: text
+
+   a is a value     i fails
+   ------------------------
+   a[i] fails
 
 ``asetA``
 

@@ -95,6 +95,10 @@ inductive HasType : Ctx → Ctx → Term → Ty → Prop
   /-- A new array can be of any element type; nothing is in it yet. -/
   | anew {S Γ : Ctx} {n : Term} {A : Ty} :
       HasType S Γ n (.prim .long) → HasType S Γ (.anew n) (.arr A)
+  /-- An element of an array of records, as the record to write a member of. -/
+  | acell {S Γ : Ctx} {k : Bounds} {ls : List String} {a i : Term} {R : Ty} :
+      R.isRow = true → ls = R.labels → HasType S Γ a (.arr (.record R)) →
+      HasType S Γ i (.prim .long) → HasType S Γ (.acell k ls a i) (.record R)
   | aset {S Γ : Ctx} {k : Bounds} {a i v : Term} {A : Ty} :
       HasType S Γ a (.arr A) → HasType S Γ i (.prim .long) → HasType S Γ v A →
       HasType S Γ (.aset k a i v) (.prim .unit)

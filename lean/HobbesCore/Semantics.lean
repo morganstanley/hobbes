@@ -185,6 +185,20 @@ inductive Step : Store → Term → Store → Term → Prop
       0 ≤ n.toInt →
       Step μ (.anew (.lit (.long n))) (μ ++ [.array (List.replicate n.toInt.toNat none)])
         (.loc μ.length)
+  /-- The record of a cell that has been written, to write a member of. -/
+  | cell {μ : Store} {k : Bounds} {ls : List String} {l : Nat} {cs : Cells} {n : Int64}
+      {v : Term} :
+      nth? μ l = some (.array cs) → 0 ≤ n.toInt → nth? cs n.toInt.toNat = some (some v) →
+      Step μ (.acell k ls (.loc l) (.lit (.long n))) μ v
+  /-- A cell of an array of records that nothing has been written to is memory
+  for a record all the same, and a member of it can be written. The cell is
+  given a new record with none of its members written. -/
+  | cellNew {μ : Store} {k : Bounds} {ls : List String} {l : Nat} {cs : Cells} {n : Int64} :
+      nth? μ l = some (.array cs) → 0 ≤ n.toInt → nth? cs n.toInt.toNat = some none →
+      Step μ (.acell k ls (.loc l) (.lit (.long n)))
+        (setCell (μ ++ [.record ls (List.replicate ls.length none)]) l n.toInt.toNat
+          (some (.loc μ.length)))
+        (.loc μ.length)
   /-- Reading a cell that has been written gives what was written. An element
   that is a record or a variant is read as a reference to it. -/
   | read {μ : Store} {k : Bounds} {l : Nat} {cs : Cells} {n : Int64} {v : Term} :
@@ -260,6 +274,10 @@ inductive Step : Store → Term → Store → Term → Prop
   | aidxR {μ μ' : Store} {k : Bounds} {a i i' : Term} : Value a → Step μ i μ' i' → Step μ (.aidx k a i) μ' (.aidx k a i')
   | alen {μ μ' : Store} {a a' : Term} : Step μ a μ' a' → Step μ (.alen a) μ' (.alen a')
   | anew {μ μ' : Store} {n n' : Term} : Step μ n μ' n' → Step μ (.anew n) μ' (.anew n')
+  | acellL {μ μ' : Store} {k : Bounds} {ls : List String} {a a' i : Term} :
+      Step μ a μ' a' → Step μ (.acell k ls a i) μ' (.acell k ls a' i)
+  | acellR {μ μ' : Store} {k : Bounds} {ls : List String} {a i i' : Term} :
+      Value a → Step μ i μ' i' → Step μ (.acell k ls a i) μ' (.acell k ls a i')
   | asetA {μ μ' : Store} {k : Bounds} {a a' i v : Term} :
       Step μ a μ' a' → Step μ (.aset k a i v) μ' (.aset k a' i v)
   | asetI {μ μ' : Store} {k : Bounds} {a i i' v : Term} :
@@ -364,6 +382,9 @@ inductive Fault : FaultKind → Store → Term → Prop
       Fault .unwritten μ (.proj rv l)
   | newNegative {μ : Store} {n : Int64} :
       n.toInt < 0 → Fault .error μ (.anew (.lit (.long n)))
+  | cellIndex {μ : Store} {k : Bounds} {ls : List String} {l : Nat} {cs : Cells} {n : Int64} :
+      nth? μ l = some (.array cs) → n.toInt < 0 ∨ cs.length ≤ n.toInt.toNat →
+      Fault k.fault μ (.acell k ls (.loc l) (.lit (.long n)))
   /-- An array of 2^63 elements cannot be made: no machine has the memory, and
   its length would not be a `long`. So every array has a length that is one. -/
   | consFull {μ : Store} {l : Nat} {cs : Cells} {v : Term} :
@@ -399,6 +420,10 @@ inductive Fault : FaultKind → Store → Term → Prop
   | aidxR {q : FaultKind} {μ : Store} {k : Bounds} {a i : Term} : Value a → Fault q μ i → Fault q μ (.aidx k a i)
   | alen {q : FaultKind} {μ : Store} {a : Term} : Fault q μ a → Fault q μ (.alen a)
   | anew {q : FaultKind} {μ : Store} {n : Term} : Fault q μ n → Fault q μ (.anew n)
+  | acellL {q : FaultKind} {μ : Store} {k : Bounds} {ls : List String} {a i : Term} :
+      Fault q μ a → Fault q μ (.acell k ls a i)
+  | acellR {q : FaultKind} {μ : Store} {k : Bounds} {ls : List String} {a i : Term} :
+      Value a → Fault q μ i → Fault q μ (.acell k ls a i)
   | asetA {q : FaultKind} {μ : Store} {k : Bounds} {a i v : Term} : Fault q μ a → Fault q μ (.aset k a i v)
   | asetI {q : FaultKind} {μ : Store} {k : Bounds} {a i v : Term} : Value a → Fault q μ i → Fault q μ (.aset k a i v)
   | asetV {q : FaultKind} {μ : Store} {k : Bounds} {a i v : Term} :
