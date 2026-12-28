@@ -274,4 +274,14 @@ theorem Ty.field?_subst (σ : Nat → Ty) {l : String} {A : Ty} (r : Ty)
     have h' : (none : Option Ty) = some A := h
     cases h'
 
+/-- A row is still a row after substitution, with the same labels. -/
+theorem Ty.isRow_subst (σ : Nat → Ty) (r : Ty) (h : r.isRow = true) :
+    (r.subst σ).isRow = true ∧ (r.subst σ).labels = r.labels := by
+  induction r with
+  | rowNil => exact ⟨rfl, rfl⟩
+  | rowCons l t r _ ih =>
+    obtain ⟨h1, h2⟩ := ih h
+    exact ⟨h1, by show l :: _ = l :: _; rw [h2]⟩
+  | _ => cases h
+
 end HobbesCore

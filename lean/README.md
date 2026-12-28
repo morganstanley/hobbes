@@ -151,8 +151,10 @@ use it for the loops of the boot scripts that fill a new array:
 | `defElementsWith_stops` | Every run of `elements(xs, i, e)`, the slice of `xs` from `i` to `e`, that has stopped is at a new array with every cell written, or is about to fail in the function it reads `xs` with. For any `i` and `e`: where they are not a range within `xs`, the new array is empty. |
 | `takeSFn_stops` | Every run of `takeS(n, s)`, the first `n` elements of the stream `s`, that has stopped is at a new array with every cell written, or is about to fail in the stream's code or in reading the pair it answered, neither of which can reach that array; or, for a negative `n`, with the error of a new array of a negative length. |
 | `zipWithG_stops` | The same of `zipWith(f, xs, ys)`, for arrays `xs` and `ys` and any `element`: its loop is `eachRangeC` run on a closure that `zipWith` makes, which holds the new array. |
+| `newFilled_stops` | The same of a new record that is written a member at a time, `let z = newPrim() in do { z.l1 <- t1; ...; z.ln <- tn; return z }`, where the labels are the record's members, each once, and no `t` names `z`: every run that has stopped is at the record with every member written, or is about to fail in one of the `t`, which could not reach the record. The members and what computes them can be anything. |
+| `newFilled_fails_only_in_the_members` | So nothing reads a member of the record that was not written. |
 
-These twenty-three are the boot scripts' functions that this is proved of
+The first twenty-three are the boot scripts' functions that this is proved of
 (`select` in `HobbesCore/FillStops.lean`, `map` in
 `HobbesCore/FillCalls.lean`, `mapRange` in `HobbesCore/FillMapRange.lean`, `fmap`, `mapC`, `mapIdx` and `scanl` in
 `HobbesCore/FillForeign.lean`, `zipWith` in `HobbesCore/FillZip.lean`, `filterMap` and `ffilterMMap` in
@@ -161,7 +163,11 @@ These twenty-three are the boot scripts' functions that this is proved of
 `concat` in `HobbesCore/FillConcat.lean`, `alflatten` in
 `HobbesCore/FillFlatten.lean`, `newBitvec` in `HobbesCore/FillBitvec.lean`, `fixedRange` and `fmap` over a fixed-length array in `HobbesCore/FillFixed.lean`), and so the ones that allocate with `newArray`
 again, which does not fill the memory
-with zeros ([ALLOCATIONS.md](ALLOCATIONS.md) has the rest). Each theorem is
+with zeros ([ALLOCATIONS.md](ALLOCATIONS.md) has the rest). `newFilled_stops`
+(`HobbesCore/FillRecord.lean`) is of a shape and not of one function: it is
+what `readFrom`, `convert` and `flip` do at a record, but they reach the
+members after the first through `recordTail`, which the model does not have,
+so they still allocate with zeros. Each theorem is
 of a call that has a type, in a store that is what a typing says, and of any
 element: a record, a variant or a fixed-length array is stored in an array by
 copying it, and `copy_blank` (`HobbesCore/Copy.lean`) says that a value of a
@@ -284,6 +290,7 @@ Each typing rule is the declarative reading of one case of `expTypeInfF` in
 | `anew` | `newArray(n)` | the type of the built-in `newArray` |
 | `aset` | `a[i] <- v`, checked or not | `with(Assign*)`, where the left side is an array element |
 | `fnew` | `newPrim()` at a type `[:a\|n:]` | the type of the built-in `newPrim` |
+| `rnew` | `newPrim()` at a record type | the type of the built-in `newPrim` |
 | `flen` | `salength(a)` | the type of the built-in `salength` |
 | `fidx` | `saelem(a, i)`, checked or not | the type of the built-in `saelem` |
 | `fset` | `saelem(a, i) <- v`, checked or not | `with(Assign*)`, where the left side is an element of a fixed-length array |
@@ -348,26 +355,26 @@ xss)`) is written as the function of its arguments that applies it.
 This checks the core rules on real compiler output. It does not check
 constraint resolution itself.
 
-Today the tests compile 3,317 distinct expressions:
+Today the tests compile 3,382 distinct expressions:
 
 | | Expressions |
 |---|---|
-| Agree on type and value | 478 |
-| Agree on type; the result is not a primitive value to compare | 616 |
-| Agree on type; uses names its test binds, so there is nothing to run | 841 |
+| Agree on type and value | 518 |
+| Agree on type; the result is not a primitive value to compare | 630 |
+| Agree on type; uses names its test binds, so there is nothing to run | 844 |
 | Differ | 0 |
-| Outside the model | 1,382 |
+| Outside the model | 1,390 |
 
-Of the 1,382 outside the model, 655 use a global the model has nothing for,
-329 a zeroed value (`newPrimZ`) at a type other than a record or a
-fixed-length array of primitive values, and 305 a type the model does not
-have. Most of the zeroed values are in the code that reads a value from a
-network connection. The types are mostly a storage file's. Forty pass a C++
-object as one of its base classes (see below), fifteen are at a fixed-length
-array of no elements or of elements of no size, four assign to a variable,
-and twenty stop with an error when they are run, as they are meant to.
-Four allocate more than 10,000 objects in the model, whose store is a list
-that every step walks: the comparison does not run a term that far. One
+Of the 1,390 outside the model, 987 use a global the model has nothing for
+and 305 a type the model does not have. More than half of the globals are the
+functions that read from a network connection, which the code that reads a
+record or a tuple calls on a zeroed record (`newPrimZ`). The types are mostly
+a storage file's. Forty pass a C++ object as one of its base classes (see
+below), fifteen are at a fixed-length array of no elements or of elements of
+no size, four assign to a variable, and twenty-five stop with an error when
+they are run, as they are meant to. Four allocate more than 10,000 objects in
+the model, whose store is a list that every step walks: the comparison does
+not run a term that far. One
 reads a zero that `newArrayZ` put there (see "What is left out").
 
 A type a test binds from C++ (`<std.string>`, `<char>`) is in the model as a
@@ -1667,21 +1674,31 @@ Two things are different from the compiled code:
 
 A new array of records has no records in it in the model: `newArray(n)[i]`
 is a read of an unwritten cell at any element type. Compiled code gives a
-reference to the element, whose members are what has not been written.
+reference to the element, whose members are what has not been written. The
+same goes for a member of a new record (`newPrim()` at a record type) that
+is itself a record: in the model nothing is there until a record is assigned
+to the member, and compiled code has the inner record's memory already.
 
 ## What is left out
 
 (What is to be proved next, and in what order, is in [ROADMAP.md](ROADMAP.md).)
 
 - **Assignment to anything but an array element or a record member.**
-- **`newPrim`**, which makes a value with nothing written to it. The
-  differential test writes `newPrimZ` at a record type as the record of
-  zeros, and `newArrayZ` as `newArray`: a cell of a new array is unwritten
-  in the model, where reading it is a failure, and is zero in the code
-  compiled for `newArrayZ`. An expression whose run in the model stops at
-  such a read, of a cell of an array that `newArrayZ` made, is counted as
-  outside the model; one that stops at a cell `newArray` made is a
-  difference. [ALLOCATIONS.md](ALLOCATIONS.md) lists where the
+- **`newPrim` at a type that is not a record or a fixed-length array**
+  (a variant, a number). At those two it makes a value with nothing written
+  to it, `rnew` and `fnew`, and reading a member or an element before it is
+  written is a failure. The differential test writes `newPrimZ` at a record
+  type as the record of zeros, and `newArrayZ` as `newArray`: a cell of a
+  new array is unwritten in the model, where reading it is a failure, and
+  is zero in the code compiled for `newArrayZ`. An expression whose run in
+  the model stops at such a read, of a cell of an array that `newArrayZ`
+  made, is counted as outside the model; one that stops at a cell
+  `newArray` made is a difference. A zeroed record with a member that has
+  no zero in the model is a new record with a zero written to each member
+  that has one. The others are not written: an array member of a zeroed
+  record is not an array in the compiled code either, until one is
+  assigned to it, and an expression that stops at a read of one is counted
+  as outside the model in the same way. [ALLOCATIONS.md](ALLOCATIONS.md) lists where the
   boot scripts allocate and what would show that each writes before it
   reads.
 - **Type inference.** The rules say which typings are valid, not how

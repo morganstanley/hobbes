@@ -382,6 +382,12 @@ def Ty.field? : Ty → String → Option Ty
   | .rowCons l' t r, l => if l = l' then some t else r.field? l
   | _, _ => none
 
+/-- Whether a type is a row: a list of members that ends. -/
+def Ty.isRow : Ty → Bool
+  | .rowNil => true
+  | .rowCons _ _ r => r.isRow
+  | _ => false
+
 /-- The labels of a row's members, in order. -/
 def Ty.labels : Ty → List String
   | .rowCons l _ r => l :: r.labels
@@ -467,6 +473,9 @@ inductive Term where
   /-- A new fixed-length array of `n` elements, none of them written yet
   (`newPrim` at the type `[:t|n:]`). -/
   | fnew (n : Nat)
+  /-- A new record with the members `ls`, none of them written yet
+  (`newPrim` at a record type). -/
+  | rnew (ls : List String)
   /-- The number of elements of a fixed-length array (`salength`). -/
   | flen (a : Term)
   /-- Element `i` of the fixed-length array `a` (`saelem`). `k` says whether
@@ -509,6 +518,7 @@ def Term.rename : Term → (Nat → Nat) → Term
   | .anew n, ξ => .anew (n.rename ξ)
   | .aset k a i v, ξ => .aset k (a.rename ξ) (i.rename ξ) (v.rename ξ)
   | .fnew n, _ => .fnew n
+  | .rnew ls, _ => .rnew ls
   | .flen a, ξ => .flen (a.rename ξ)
   | .fidx k a i, ξ => .fidx k (a.rename ξ) (i.rename ξ)
   | .fset k a i v, ξ => .fset k (a.rename ξ) (i.rename ξ) (v.rename ξ)
@@ -549,6 +559,7 @@ def Term.subst : Term → (Nat → Term) → Term
   | .anew n, σ => .anew (n.subst σ)
   | .aset k a i v, σ => .aset k (a.subst σ) (i.subst σ) (v.subst σ)
   | .fnew n, _ => .fnew n
+  | .rnew ls, _ => .rnew ls
   | .flen a, σ => .flen (a.subst σ)
   | .fidx k a i, σ => .fidx k (a.subst σ) (i.subst σ)
   | .fset k a i v, σ => .fset k (a.subst σ) (i.subst σ) (v.subst σ)

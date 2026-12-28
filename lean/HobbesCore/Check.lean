@@ -48,6 +48,8 @@ inductive ATerm where
   | aset (k : Bounds) (a i v : ATerm)
   /-- A new fixed-length array, with its element type. -/
   | fnew (A : Ty) (n : Nat)
+  /-- A new record, with the row of its members. -/
+  | rnew (R : Ty)
   | flen (a : ATerm)
   | fidx (k : Bounds) (a i : ATerm)
   | fset (k : Bounds) (a i v : ATerm)
@@ -84,6 +86,7 @@ def ATerm.erase : ATerm → Term
   | .anew _ n => .anew n.erase
   | .aset k a i v => .aset k a.erase i.erase v.erase
   | .fnew _ n => .fnew n
+  | .rnew R => .rnew R.labels
   | .flen a => .flen a.erase
   | .fidx k a i => .fidx k a.erase i.erase
   | .fset k a i v => .fset k a.erase i.erase v.erase
@@ -241,6 +244,7 @@ def infer : Ctx → ATerm → Option Ty
       if ti = .prim .long ∧ tv = A then some (.prim .unit) else none
     | _, _, _ => none
   | _, .fnew A n => some (.farr A n)
+  | _, .rnew R => if R.isRow then some (.record R) else none
   | Γ, .flen a =>
     match infer Γ a with
     | some (.farr _ _) => some (.prim .long)
@@ -453,6 +457,12 @@ theorem infer_sound (a : ATerm) :
       · cases h
     · cases h
   | fnew A n => intro Γ T h; simp only [infer] at h; cases h; exact .fnew
+  | rnew R =>
+    intro Γ T h
+    simp only [infer] at h
+    split at h
+    · cases h; exact .rnew (by assumption) rfl
+    · cases h
   | flen a ih =>
     intro Γ T h
     simp only [infer] at h

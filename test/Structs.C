@@ -423,6 +423,21 @@ TEST(Structs, AZeroedRecordIsARecordOfZeros) {
 // which is in memory that can't be written to. The record is a copy of it:
 // writing to a member used to be a write to the constant itself, a fault where
 // that memory is protected (#865).
+// newPrim at a record type makes a record with nothing written to it. Each
+// member can be written and then read, whatever its type; lean/HobbesCore has
+// this as the term `rnew` (FillRecord.lean)
+TEST(Structs, ANewRecordIsWrittenAMemberAtATime) {
+  EXPECT_EQ(c().compileFn<long()>("do { r = newPrim()::{a:long, b:[char]}; r.a <- 7L; r.b <- \"four\"; return r.a + length(r.b) }")(), 11L);
+  EXPECT_EQ(c().compileFn<long()>("do { r = newPrim()::{a:long, c:{x:long, y:double}}; r.c <- {x=3L, y=1.5}; r.a <- 4L; return r.a + r.c.x }")(), 7L);
+  // a tuple is a record
+  EXPECT_EQ(c().compileFn<long()>("do { p = newPrim()::(long * [long]); p.1 <- [1L, 2L, 3L]; p.0 <- 10L; return p.0 + length(p.1) }")(), 13L);
+  // written twice, a member holds the second value
+  EXPECT_EQ(c().compileFn<long()>("do { r = newPrim()::{a:long, b:long}; r.a <- 1L; r.b <- 2L; r.a <- 5L; return r.a + r.b }")(), 7L);
+  // a zeroed record with a member that is an array: the members with a zero have it,
+  // and the array is there once it is written
+  EXPECT_EQ(c().compileFn<long()>("do { r = newPrimZ()::{id:long, text:[char]}; r.text <- \"abc\"; return r.id + length(r.text) }")(), 3L);
+}
+
 TEST(Structs, ARecordOfConstantsCanBeWrittenTo) {
   EXPECT_EQ(c().compileFn<int()>("let r = {f=1, g=2} in do { r.f <- 5; return r.f + r.g }")(), 7);
   EXPECT_EQ(c().compileFn<int()>("let r = (1, 2) in do { r.0 <- 5; return r.0 + r.1 }")(), 7);

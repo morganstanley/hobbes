@@ -178,6 +178,9 @@ inductive Step : Store → Term → Store → Term → Prop
   /-- A new fixed-length array of `n` elements has `n` cells, none of them written. -/
   | newFarray {μ : Store} {n : Nat} :
       Step μ (.fnew n) (μ ++ [.farray (List.replicate n none)]) (.loc μ.length)
+  /-- A new record has a cell for each member, none of them written. -/
+  | newRecord {μ : Store} {ls : List String} :
+      Step μ (.rnew ls) (μ ++ [.record ls (List.replicate ls.length none)]) (.loc μ.length)
   /-- As for an array: an element that is a record, a variant or a
   fixed-length array is read as a reference to it. -/
   | fread {μ : Store} {k : Bounds} {l : Nat} {cs : Cells} {n : Int64} {v : Term} :

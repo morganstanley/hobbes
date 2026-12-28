@@ -410,6 +410,7 @@ def stepWith (cp : Store → Cells → Cells → Option (Store × Cells)) (μ : 
       else inside (fun i' => .aset k a i' v) (stepWith cp μ i)
     else inside (fun a' => .aset k a' i v) (stepWith cp μ a)
   | .fnew n => some (μ ++ [.farray (List.replicate n none)], .loc μ.length)
+  | .rnew ls => some (μ ++ [.record ls (List.replicate ls.length none)], .loc μ.length)
   | .fidx k a i =>
     if a.isValue then
       match i with
@@ -805,6 +806,7 @@ theorem stepWith_sound {cp : Store → Cells → Cells → Option (Store × Cell
     · obtain ⟨x, hx, rfl⟩ := inside_some h
       exact .fsetA (iha _ _ hx)
   | fnew n => intro μ r h; simp only [stepWith] at h; cases h; exact .newFarray
+  | rnew ls => intro μ r h; simp only [stepWith] at h; cases h; exact .newRecord
   | roll e ih =>
     intro μ r h
     simp only [stepWith] at h

@@ -20,6 +20,7 @@ def Term.Clean (T : Nat → Prop) : Term → Prop
   | .recNil => True
   | .arrNil => True
   | .fnew _ => True
+  | .rnew _ => True
   | .loc l => ¬ T l
   | .op1 _ a => a.Clean T
   | .lam a => a.Clean T
@@ -344,6 +345,10 @@ theorem Step.framed {μ μ' : Store} {e e' : Term} (h : Step μ e μ' e') :
   | newFarray =>
     intro _ hf
     obtain ⟨f1, n1, e1⟩ := hf.append (o := .farray _) (CellsClean.replicate _)
+    exact ⟨n1, f1, e1⟩
+  | newRecord =>
+    intro _ hf
+    obtain ⟨f1, n1, e1⟩ := hf.append (o := .record _ _) (CellsClean.replicate _)
     exact ⟨n1, f1, e1⟩
   | fread hl _ hk =>
     exact fun hc hf => ⟨hf.clean _ _ hc.1 hl _ (nth?_mem _ _ _ hk), hf, fun _ _ => rfl⟩
@@ -799,6 +804,7 @@ theorem Step.arrays {μ μ' : Store} {e e' : Term} (h : Step μ e μ' e') :
   | mkNil => exact fun l cs hl => ⟨cs, nth?_append_left _ _ _ _ hl, .refl cs⟩
   | newArray _ => exact fun l cs hl => ⟨cs, nth?_append_left _ _ _ _ hl, .refl cs⟩
   | newFarray => exact fun l cs hl => ⟨cs, nth?_append_left _ _ _ _ hl, .refl cs⟩
+  | newRecord => exact fun l cs hl => ⟨cs, nth?_append_left _ _ _ _ hl, .refl cs⟩
   | mkRecCons _ _ hcopy =>
     exact fun l cs hl => ⟨cs, nth?_append_left _ _ _ _ (hcopy.arrays l cs hl), .refl cs⟩
   | mkInj _ hcopy =>

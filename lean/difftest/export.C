@@ -606,10 +606,18 @@ std::string apply(const App* a, Scope& s) {
         // a zeroed record is the record of its members' zeros, a zeroed array has a zero
         // in each element
         if (name == "newPrimZ" && ft != nullptr && (is<Record>(ft->result()) != nullptr || is<FixedArray>(ft->result()) != nullptr)) {
+          // (a member that has no zero in the model, as an array, is one not written)
           if (!zeroable(ft->result())) {
-            throw Outside("a zeroed value of the type " + show(ft->result()));
+            if (is<Record>(ft->result()) == nullptr) {
+              throw Outside("a zeroed value of the type " + show(ft->result()));
+            }
+            return "(let " + term(args[0], s) + " (rzerou " + modelType(ft->result(), s.tenv) + "))";
           }
           return "(let " + term(args[0], s) + " (rzero " + modelType(ft->result(), s.tenv) + "))";
+        }
+        // a new record has its members, none of them written
+        if (name == "newPrim" && ft != nullptr && is<Record>(ft->result()) != nullptr) {
+          return "(let " + term(args[0], s) + " (rnew " + modelType(ft->result(), s.tenv) + "))";
         }
         throw Outside("the global " + name);
       }
@@ -1620,6 +1628,9 @@ struct Back {
     }
     if (t.isList("rzero", 2)) {
       return assume(call("newPrimZ", list(ExprPtr(new Unit(la)))), type(t.items[1]), la);
+    }
+    if (t.isList("rnew", 2)) {
+      return assume(call("newPrim", list(ExprPtr(new Unit(la)))), type(t.items[1]), la);
     }
     if (t.isList("rset", 4)) {
       ExprPtr member(new Proj(term(t.items[1]), t.items[2].text, la));

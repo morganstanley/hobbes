@@ -81,8 +81,8 @@ compiles it.
 - [ ] A switch that makes the check for a program that is being compiled
       (in CI and under the fuzzers first).
 - [ ] The model has more of the language. The largest gaps by count are
-      `.recordTail`, `newPrim` at a type other than a fixed-length array,
-      `unsafeCast`, and a storage file's type.
+      `.recordTail`, `unsafeCast`, and a storage file's type. (`newPrim`
+      at a record is in: `rnew`.)
 - [ ] The search for an instance finds one whenever there is one
       (`resolve?` is proved to find only instances that hold).
 - [x] The evaluator takes every step `Step` allows, given calls enough

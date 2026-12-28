@@ -149,6 +149,7 @@ partial def term (e : Expr) : MetaM String := do
   | Term.anew n => return s!"newArray({← term n})"
   | Term.aset _ a i v => return s!"{atom (← term a)}[{← term i}] <- {← term v}"
   | Term.fnew _ => return "newPrim()"
+  | Term.rnew _ => return "newPrim()"
   | Term.flen a => return s!"salength({← term a})"
   | Term.fidx _ a i => return s!"saelem({← term a}, {← term i})"
   | Term.fset _ a i v => return s!"saelem({← term a}, {← term i}) <- {← term v}"
@@ -243,6 +244,8 @@ partial def judgment (e : Expr) : MetaM String := do
   | LT.lt _ _ a b => return s!"{← num a} < {← num b}"
   | Or a b => return s!"{← judgment a} or {← judgment b}"
   | Eq _ lhs rhs =>
+    if let some r := (match_expr rhs with | Ty.labels r => some r | _ => none) then
+      return s!"{← fallback lhs} are the labels of {← ty r}"
     match_expr lhs with
     | nth? _ xs k =>
       match_expr rhs with
@@ -260,6 +263,7 @@ partial def judgment (e : Expr) : MetaM String := do
       match_expr rhs with
       | Option.some _ k => return s!"{← fallback l} is member {← fallback k} of {← fallback ls}"
       | _ => fallback e
+    | Ty.isRow r => return s!"{← ty r} is a list of members"
     | lookup g x =>
       match_expr rhs with
       | Option.some _ a => return s!"{← fallback g}({← fallback x}) = {← ty a}"
@@ -336,7 +340,7 @@ def computes (ctor : Name) : Bool :=
    ``Step.projRead, ``Step.projWrite, ``Step.mkInj, ``Step.caseHere, ``Step.caseThere,
    ``Step.mkNil, ``Step.mkCons,
    ``Step.newArray, ``Step.read, ``Step.length, ``Step.write,
-   ``Step.newFarray, ``Step.fread, ``Step.flength, ``Step.fwrite,
+   ``Step.newFarray, ``Step.newRecord, ``Step.fread, ``Step.flength, ``Step.fwrite,
    ``Step.unrollRoll, ``Step.unpackPack].contains ctor
 
 def page : MetaM String := do
