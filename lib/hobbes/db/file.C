@@ -237,20 +237,38 @@ size_t storedDArrayElemSize(const MonoTypePtr& ty) {
 // whoever sent the log statements), and with such a type the bytes of the
 // file would be called or followed as addresses by whoever loads them.
 namespace {
-// The C++ types that the functions bound in every compiler take or return.
-// Those functions read such a value as pointers (a std::string, a
-// std::string_view, the state of a compressed reader or writer) or read on
-// from its address for as far as they expect it to go (a char is a C string),
-// so bytes out of a file can't be given to them as one. A function bound over
-// another C++ type needs that type here (the test
+// The C++ types that can't be the type of a stored value, though a file says
+// that one is stored in place.
+//
+// A value stored in place as a C++ type is a struct, a class or a union that
+// lift<T> knows nothing more about (writer::define<T> stores any T it is
+// given). An arithmetic type is never one of those: lift<T> makes a primitive
+// of it. Its name is the name of a C++ type here only as what a pointer points
+// to, in the type of a function bound over a 'const char*', a 'double*' or a
+// 'void*', and such a function reads on from the address that it is given for
+// as far as it expects the data to go (a char is a C string).
+//
+// The others are the types that the functions bound in every compiler take
+// apart as pointers: a std::string, a std::string_view, the state of a
+// compressed reader or writer. A function bound here over another C++ type
+// needs that type in this list (the test
 // Storage/NoTypeThatTheLibraryTakesApartIsLoaded fails until it is).
+//
+// A type that an application binds its own functions over can't be known
+// here: see "Structured data files assume a trusted writer" in
+// doc/en/security.rst.
 bool takenApart(const std::string& cppType) {
   static const std::set<std::string> names = {
+    // (as a demangled name spells them)
+    "void", "bool",
+    "char", "signed char", "unsigned char", "wchar_t", "char8_t", "char16_t", "char32_t",
+    "short", "unsigned short", "int", "unsigned int", "long", "unsigned long",
+    "long long", "unsigned long long", "__int128", "unsigned __int128",
+    "float", "double", "long double", "__float128",
+    "decltype(nullptr)",
+
     "std::string",
     "std::string_view",
-    "char",
-    "unsigned char",
-    "unsigned int",
     "hobbes::UCReader",
     "hobbes::UCWriter",
     "hobbes::DynDModel0"

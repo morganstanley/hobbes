@@ -1253,6 +1253,21 @@ untrusted wherever it came from: a file, a ``hog`` producer or an RPC peer.
   The budget covers opening a file only. Reading a value is not bounded by
   it: a fixed-length array is read to the length that the file's type gives,
   for one.
+* A stored value is loaded by handing out the bytes of the file as a value
+  of the type that the file gives for it, so the typed reader refuses to
+  load a type whose values aren't held in those bytes: a function, an array
+  or a recursive type inside of a value, a file, a process. A file can also
+  say that a value is a C++ type stored in place (``writer::define<T>``
+  stores any ``T`` that way), and a function bound over that type is then
+  given the bytes of the file as a ``T``. Hobbes refuses the types that its
+  own functions take: ``std::string``, ``std::string_view``, the state of a
+  compressed reader or writer, and any arithmetic type or ``void``, which a
+  bound function knows only as what a ``const char*``, a ``double*`` or a
+  ``void*`` points to. It can't refuse the types of an application: where an
+  application binds functions over a C++ type of its own that holds
+  pointers, or lengths that the functions rely on, a file that it loads can
+  name that type, give it any size, and have those functions follow its
+  bytes. Load such files only from writers you trust.
 * ``hobbes::fregion``'s typed reader (``hobbes::reader``) and ``hog`` refuse a
   stored or sent type with an expression anywhere in it. They can only do
   that once the description is decoded, and a decoded type stays known to the

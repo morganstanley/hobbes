@@ -7300,6 +7300,45 @@ TEST(Storage, NoTypeThatTheLibraryTakesApartIsLoaded) {
   EXPECT_EQ(storable, "");
 }
 
+// what a function bound over a pointer to a number, a character or nothing in
+// particular has in its type: the name of that C++ type, as a type known only
+// by address. No value is stored as one (lift<T> makes a primitive of a number),
+// so a file that says it has one stored in place is refused, whether or not a
+// function is bound over a pointer to it yet: an application binds its own
+template <typename T>
+  std::string pointedToAs(cc& c) {
+    const OpaquePtr* p = is<OpaquePtr>(lift<const T*>::type(c));
+    return p != nullptr ? p->name() : std::string();
+  }
+template <typename... Ts>
+  std::set<std::string> pointedToAsAnyOf(cc& c) {
+    return std::set<std::string>{pointedToAs<Ts>(c)...};
+  }
+
+TEST(Storage, NoArithmeticTypeIsLoadedAsACppType) {
+  cc c;
+  std::set<std::string> names = pointedToAsAnyOf<
+    void, bool, char, signed char, unsigned char, wchar_t, char16_t, char32_t,
+    short, unsigned short, int, unsigned int, long, unsigned long, long long, unsigned long long,
+    float, double, long double
+  >(c);
+  names.erase("");
+
+  // (that pointers to them are known by these names at all)
+  EXPECT_TRUE(names.count("char") == 1);
+  EXPECT_TRUE(names.count("double") == 1);
+  EXPECT_TRUE(names.count("void") == 1);
+  EXPECT_TRUE(names.size() >= 15);
+
+  std::string storable;
+  for (const auto& n : names) {
+    if (isStorableType(tuplety(list(OpaquePtr::make(n, 8, true))))) {
+      storable += " " + n;
+    }
+  }
+  EXPECT_EQ(storable, "");
+}
+
 // a stored value is loaded by handing out the bytes of the file as a value of
 // its type, and that type is read out of the file as well: in a log written by
 // hog, it is the type that a producer declared for its statement. A function, a
@@ -7355,6 +7394,8 @@ TEST(Storage, OnlyTypesOfStoredValuesAreLoaded) {
   unstored.push_back(tuplety(list(OpaquePtr::make("char", 8, true), lng)));
   unstored.push_back(tuplety(list(OpaquePtr::make("unsigned char", 8, true))));
   unstored.push_back(tuplety(list(OpaquePtr::make("unsigned int", 8, true))));
+  unstored.push_back(tuplety(list(OpaquePtr::make("double", 8, true))));
+  unstored.push_back(tuplety(list(lng, OpaquePtr::make("void", 8, true))));
   unstored.push_back(tuplety(list(OpaquePtr::make("hobbes::UCReader", 8, true))));
   unstored.push_back(tuplety(list(OpaquePtr::make("hobbes::UCWriter", 8, true))));
   unstored.push_back(tuplety(list(OpaquePtr::make("hobbes::DynDModel0", 8, true))));
