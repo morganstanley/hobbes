@@ -1621,7 +1621,12 @@ struct expTypeInfF : public switchExprM<UnitV> {
 
       for (const ConstraintPtr& ec : eqty->constraints()) {
         ec->update(this->u);
-        if (!satisfied(this->tenv, ec, this->ds)) {
+        // (asked without recording the answer: a constraint marked as satisfied is never refined,
+        // and nothing has refined this one with what was just unified)
+        const bool isSatisfied =
+          ec->state == Constraint::Satisfied ||
+          (ec->state == Constraint::Unresolved && this->tenv->lookupUnqualifier(ec)->satisfied(this->tenv, ec, this->ds));
+        if (!isSatisfied) {
           if (ec->name() == uc->name() && unifiable(this->tenv, uc, ec)) {
             if (cec) {
               // ambiguous, do nothing
