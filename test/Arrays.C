@@ -598,6 +598,21 @@ TEST(Arrays, AnIndexOutsideAStringIsRefused) {
 #endif
 }
 
+// unsafeSetLength(a, n) writes n where the array keeps its length and compares nothing. Made
+// shorter, the array is its first n elements to everything that reads it afterwards.
+TEST(Arrays, UnsafeSetLengthShortensAnArray) {
+  EXPECT_EQ(c().compileFn<long()>("do { xs = [1, 2, 3]; unsafeSetLength(xs, 2L); return length(xs) }")(), 2L);
+  EXPECT_EQ(c().compileFn<int()>("do { xs = [1, 2, 3]; unsafeSetLength(xs, 2L); return xs[0] + xs[1] }")(), 3);
+  EXPECT_EQ(c().compileFn<long()>("do { xs = [1, 2, 3]; ys = xs; unsafeSetLength(xs, 1L); return length(ys) }")(), 1L);
+  EXPECT_EQ(c().compileFn<long()>("do { xs = [1, 2, 3]; unsafeSetLength(xs, 3L); return length(xs) }")(), 3L);
+  EXPECT_EQ(c().compileFn<long()>("do { xs = [1, 2, 3]; unsafeSetLength(xs, 0L); return length(xs ++ [4]) }")(), 1L);
+  EXPECT_EQ(c().compileFn<int()>("do { xs = newArray(4L) :: [int]; xs[0] <- 7; unsafeSetLength(xs, 1L); return sum(xs) }")(), 7);
+#if !defined(__APPLE__)
+  // an element past the new length is no longer one of the array's
+  EXPECT_EXCEPTION(c().compileFn<int()>("do { xs = [1, 2, 3]; unsafeSetLength(xs, 2L); return xs[2] }")());
+#endif
+}
+
 // an array of no size is a unit, and has no address to index from or copy to.
 // Code for arrays of any length is compiled for this one too, and the LLVM code
 // made for it was invalid (LLVM crashed on some of it).
@@ -780,6 +795,60 @@ TEST(Arrays, SelectWritesEveryElementOrStops) {
   EXPECT_EXCEPTION(c().compileFn<long()>("size(select([10L, 20L, 30L], [0L, 3L]))")());
   EXPECT_EXCEPTION(c().compileFn<long()>("size(select([10L, 20L, 30L], [-1L]))")());
 #endif
+}
+
+// selectKeys writes the pairs it finds to the front of a new array and then
+// sets the array's length to how many it wrote
+// (lean/HobbesCore/FillSelectKeys.lean); the first expression is the one the
+// proof's term is pinned to
+TEST(Arrays, SelectKeysCutsItsArrayToWhatItWrote) {
+  EXPECT_EQ(c().compileFn<long()>("size(selectKeys([(1L, 10L), (3L, 30L), (5L, 50L)], [3L, 4L, 5L]))")(), 2L);
+  EXPECT_TRUE(c().compileFn<bool()>("selectKeys([(1L, 10L), (3L, 30L), (5L, 50L)], [3L, 4L, 5L]) == [(3L, 30L), (5L, 50L)]")());
+  EXPECT_EQ(c().compileFn<long()>("size(selectKeys([(1L, 10L), (3L, 30L)], []))")(), 0L);
+  EXPECT_EQ(c().compileFn<long()>("size(selectKeys([] :: [long * long], [1L, 2L]))")(), 0L);
+  EXPECT_TRUE(c().compileFn<bool()>("selectKeys([(1L, 'a'), (2L, 'b'), (3L, 'c')], [1L, 2L, 3L]) == [(1L, 'a'), (2L, 'b'), (3L, 'c')]")());
+  EXPECT_EQ(c().compileFn<long()>("size(selectKeys([(1L, 10L), (3L, 30L)], [0L, 2L, 4L]))")(), 0L);
+  // the arrays it was handed are as long as they were
+  EXPECT_EQ(c().compileFn<long()>("do { kvs = [(1L, 10L), (3L, 30L)]; ks = [3L, 4L, 5L]; r = selectKeys(kvs, ks); return length(kvs) * 10L + length(ks) }")(), 23L);
+}
+
+// mergeWith writes what it merges to a new array as long as its two sources
+// together and sets the array's length to how many it wrote
+// (lean/HobbesCore/FillMerge.lean); the first expression is the one the
+// proof's term is pinned to
+TEST(Arrays, MergeWithCutsItsArrayToWhatItWrote) {
+  EXPECT_EQ(c().compileFn<long()>("size(mergeWith(\\x.x+1L, [1L, 3L, 5L], [2L, 3L, 6L, 7L]))")(), 6L);
+  EXPECT_TRUE(c().compileFn<bool()>("mergeWith(\\x.x+1L, [1L, 3L, 5L], [2L, 3L, 6L, 7L]) == [1L, 2L, 3L, 5L, 6L, 7L]")());
+  EXPECT_TRUE(c().compileFn<bool()>("mergeWith(\\x.x, [1L, 2L], []) == [1L, 2L]")());
+  EXPECT_TRUE(c().compileFn<bool()>("mergeWith(\\x.x, [], [1L, 2L]) == [1L, 2L]")());
+  EXPECT_EQ(c().compileFn<long()>("size(mergeWith(\\x.x, []::[long], []))")(), 0L);
+  EXPECT_TRUE(c().compileFn<bool()>("mergeWith(.0, [(1L, 'a'), (2L, 'b')], [(2L, 'c'), (3L, 'd')]) == [(1L, 'a'), (2L, 'c'), (3L, 'd')]")());
+  // the arrays it was handed are as long as they were
+  EXPECT_EQ(c().compileFn<long()>("do { xs = [1L, 2L]; ys = [2L, 3L, 4L]; r = mergeWith(\\x.x, xs, ys); return length(xs) * 10L + length(ys) }")(), 23L);
+}
+
+// cmergeWith pairs each element of one array with the last element of the
+// other that is not after it, in a new array as long as the two together,
+// and sets the array's length to how many pairs it wrote
+// (lean/HobbesCore/FillCMerge.lean)
+TEST(Arrays, CMergeWithCutsItsArrayToWhatItWrote) {
+  EXPECT_EQ(c().compileFn<long()>("size(cmergeWith(\\x.x+1L, [1L, 3L, 5L], \\x.x+1L, [2L, 3L, 6L, 7L]))")(), 6L);
+  EXPECT_EQ(c().compileFn<long()>("size(cmergeWith(\\x.x, []::[long], \\x.x, []::[long]))")(), 0L);
+  EXPECT_EQ(c().compileFn<long()>("size(cmergeWith(\\x.x, [1L, 2L], \\x.x, []::[long]))")(), 2L);
+  EXPECT_EQ(c().compileFn<long()>("size(cmergeWith(\\x.x, []::[long], \\x.x, [1L, 2L, 3L]))")(), 3L);
+  // every pair is written: (1,-) (1,2) (3,3) (5,3) (5,6) (5,7), which sum to 41
+  EXPECT_EQ(c().compileFn<long()>("sum(map(\\p.(match p.0 with | |1=x| -> x | _ -> 0L) + (match p.1 with | |1=y| -> y | _ -> 0L), cmergeWith(\\x.x, [1L, 3L, 5L], \\x.x, [2L, 3L, 6L, 7L])))")(), 41L);
+  EXPECT_EQ(c().compileFn<long()>("do { xs = [1L, 2L]; ys = [2L, 3L, 4L]; r = cmergeWith(\\x.x, xs, \\x.x, ys); return length(xs) * 10L + length(ys) }")(), 23L);
+}
+
+// mergeGroups writes a triple for each key of either array to a new array as
+// long as the two together, and sets the array's length to how many it wrote
+TEST(Arrays, MergeGroupsCutsItsArrayToWhatItWrote) {
+  EXPECT_EQ(c().compileFn<long()>("size(mergeGroups([(1L, [10L]), (3L, [30L, 31L])], [(2L, [20L]), (3L, [32L]), (7L, [70L])]))")(), 4L);
+  EXPECT_EQ(c().compileFn<long()>("size(mergeGroups([]::[long*[long]], []::[long*[long]]))")(), 0L);
+  EXPECT_EQ(c().compileFn<long()>("size(mergeGroups([(1L, [10L])], []::[long*[long]]))")(), 1L);
+  EXPECT_EQ(c().compileFn<long()>("sum(map(\\g.g.0 * 100L + size(g.1) * 10L + size(g.2), mergeGroups([(1L, [10L]), (3L, [30L, 31L])], [(2L, [20L]), (3L, [32L]), (7L, [70L])])))")(), 1333L);
+  EXPECT_TRUE(c().compileFn<bool()>("preJoinBy(id, [1,2,2,5], id, [2,3,5,5]) == [(1,[1],[]),(2,[2,2],[2]),(3,[],[3]),(5,[5],[5,5])]")());
 }
 
 // map and fmap call a function they were handed for each element; whatever

@@ -130,7 +130,8 @@ theorem amap_fillsOwn (hR : ClosedFns R) {f : Term} {xs ys N NN : Nat} {T0 : Nat
       have hav : nth? μv a = some (.record [".f0", ".f1", ".f2", ".f3"]
           [some f, some (.lit (.long (Int64.ofNat i))), some (.loc ys), some (.loc xs)]) := by
         rw [heq a hTa]; sto
-      obtain ⟨scs', hxsv, hle⟩ := hcb.arrays xs scs (by sto)
+      obtain ⟨scs', hxsv, hle⟩ := ok_kept hR hcb hw ⟨hfok, trivial⟩ hsT hok1 (EC.typed ht1).choose_spec
+        xs scs (by sto)
       obtain ⟨μ1, w', hext, hwr⟩ := write_blank hokv htv hw hysv hi0 hblank
       have hsv0 : SoundM R (Marked T0 ys) μv := hsv.restore hsc hsub heq
       have hs1 : SoundM R (Marked T0 ys)
@@ -434,7 +435,9 @@ theorem mapiC_fillsOwn (hR : ClosedFns R) {f : Term} {xs ys N NN : Nat} {T0 : Na
       have hav : nth? μv a = some (.record [".f0", ".f1", ".f2", ".f3"]
           [some f, some (.lit (.long (Int64.ofNat i))), some (.loc ys), some (.loc xs)]) := by
         rw [heq a hTa]; sto
-      obtain ⟨scs', hxsv, hle⟩ := hcb.arrays xs scs (by sto)
+      obtain ⟨scs', hxsv, hle⟩ := ok_kept hR hcb hw ⟨.inr (by simp [Term.Ok]), trivial⟩ hsT hok1
+        (EC.typed ht1).choose_spec
+        xs scs (by sto)
       obtain ⟨μ1, w', hext, hwr⟩ := write_blank hokv htv hw hysv hi0 hblank
       have hsv0 : SoundM R (Marked T0 ys) μv := hsv.restore hsc hsub heq
       have hs1 : SoundM R (Marked T0 ys)
@@ -721,7 +724,8 @@ theorem mapIdxStep_fillsOwn (hR : ClosedFns R) {f : Term} {xs ys N NN : Nat} {T0
     have hav : nth? μv a = some (.record [".f0", ".f1", ".f2", ".f3"]
         [some f, some (.loc xs), some (.lit (.long (Int64.ofNat i))), some (.loc ys)]) := by
       rw [heq a hTa]; exact hac
-    obtain ⟨scs', hxsv, hle⟩ := hcb.arrays xs scs hxsc'
+    obtain ⟨scs', hxsv, hle⟩ := ok_kept hR hcb hw ⟨hfok, trivial⟩ hsT hok1 (EC.typed ht1).choose_spec
+      xs scs hxsc'
     obtain ⟨μ1, w', hext, hwr⟩ := write_blank hokv htv hw hysv hi0 hblank
     have hsv0 : SoundM R (Marked T0 ys) μv := hsv.restore hsc hsub heq
     have hs1 : SoundM R (Marked T0 ys) (setCell μ1 ys (Int64.ofNat i).toInt.toNat (some w')) :=
@@ -1079,7 +1083,8 @@ theorem scanlStep_fillsOwn (hR : ClosedFns R) {xs ys N NN : Nat} {T0 : Nat → P
   have hav : nth? μv a = some (.record [".f0", ".f1", ".f2", ".f3", ".f4"]
       [some f, some s, some (.loc xs), some (.lit (.long (Int64.ofNat i))), some (.loc ys)]) := by
     rw [heq a (.inl hTa)]; exact hac
-  obtain ⟨scs', hxsv, hle⟩ := hcb.arrays xs scs hxsc
+  obtain ⟨scs', hxsv, hle⟩ := ok_kept hR hcb hw ⟨hfok, trivial⟩ hsT hok1 (EC.typed ht1).choose_spec
+    xs scs hxsc
   have hsv0 : SoundM R (Marked T0 ys) μv := hsv'.restore hscc hsub heq
   have hseg3 : ∃ μ2 a2, Steps μv (scanlNext a f w) μ2 (.app scanlStepFn (.loc a2)) ∧
       nth? μ2 a2 = some (.record [".f0", ".f1", ".f2", ".f3", ".f4"]
@@ -1430,7 +1435,8 @@ theorem amapRange_fillsOwn (hR : ClosedFns R) {f : Term} {xs ys N NN : Nat} {T0 
           [some f, some (.loc xs), some (.lit (.long iv)), some (.lit (.long ev)),
             some (.loc ys), some (.lit (.long (Int64.ofNat k)))]) := by
         rw [heq a hTa]; sto
-      obtain ⟨scs', hxsv, hle⟩ := hcb.arrays xs scs (by sto)
+      obtain ⟨scs', hxsv, hle⟩ := ok_kept hR hcb hw ⟨hfok, trivial⟩ hsT hok1 (EC.typed ht1).choose_spec
+        xs scs (by sto)
       obtain ⟨μ1, w', hext, hwr⟩ := write_blank hokv htv hw hysv hk0 hblank
       have hsv0 : SoundM R (Marked T0 ys) μv := hsv.restore hsc hsub heq
       have hs1 : SoundM R (Marked T0 ys)

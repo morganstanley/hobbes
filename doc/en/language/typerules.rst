@@ -280,6 +280,16 @@ A new array can be of any element type; nothing is in it yet.
    ------------------------------------------
    Γ ⊢ a[i] <- v : ()
 
+``acut``
+
+``unsafeSetLength``: an array of any element type and a ``long``.
+
+.. code-block:: text
+
+   Γ ⊢ a : [A]     Γ ⊢ n : long
+   ------------------------------
+   Γ ⊢ unsafeSetLength(a, n) : ()
+
 ``fnew``
 
 A new fixed-length array can be of any element type; nothing is in it yet.
@@ -866,6 +876,16 @@ As for an array: an element that is a record, a variant or a fixed-length array 
 Evaluation inside a term
 ------------------------
 
+``cut``
+
+``unsafeSetLength(a, n)`` for an ``n`` that is no more than the array has: the array keeps its first ``n`` cells, and every reference to it sees it that long. For any other ``n`` see ``Fault.cutLength``.
+
+.. code-block:: text
+
+   μ(#l) = array cs     0 <= n     n <= length(cs)
+   -------------------------------------------------------------
+   μ | unsafeSetLength(#l, n)  ⟶  μ[#l := array cs up to n] | ()
+
 ``op1``
 
 .. code-block:: text
@@ -1074,6 +1094,22 @@ Evaluation inside a term
    ---------------------------------------------------
    μ | a[i] <- v  ⟶  μ' | a[i] <- v'
 
+``acutA``
+
+.. code-block:: text
+
+   μ | a  ⟶  μ' | a'
+   ---------------------------------------------------------
+   μ | unsafeSetLength(a, n)  ⟶  μ' | unsafeSetLength(a', n)
+
+``acutN``
+
+.. code-block:: text
+
+   a is a value     μ | n  ⟶  μ' | n'
+   ---------------------------------------------------------
+   μ | unsafeSetLength(a, n)  ⟶  μ' | unsafeSetLength(a, n')
+
 ``fidxL``
 
 .. code-block:: text
@@ -1208,6 +1244,16 @@ does then is not defined.
    v is a value     μ(#l) = array cs     n < 0 or length(cs) <= n
    --------------------------------------------------------------
    #l[n] <- v is outside the array
+
+``cutLength``
+
+``unsafeSetLength`` to a negative length, or to more than the array has: nothing is compared, and the array then says it has elements that are not its memory.
+
+.. code-block:: text
+
+   μ(#l) = array cs     n < 0 or length(cs) < n
+   --------------------------------------------
+   unsafeSetLength(#l, n) fails
 
 ``freadIndex``
 
@@ -1474,6 +1520,22 @@ An array of 2^63 elements cannot be made: no machine has the memory, and its len
    a is a value     i is a value     v fails
    -----------------------------------------
    a[i] <- v fails
+
+``acutA``
+
+.. code-block:: text
+
+   a fails
+   ---------------------------
+   unsafeSetLength(a, n) fails
+
+``acutN``
+
+.. code-block:: text
+
+   a is a value     n fails
+   ---------------------------
+   unsafeSetLength(a, n) fails
 
 ``fidxL``
 

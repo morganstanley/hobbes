@@ -148,6 +148,7 @@ partial def term (e : Expr) : MetaM String := do
   | Term.aidx _ a i => return s!"{atom (← term a)}[{← term i}]"
   | Term.alen a => return s!"length({← term a})"
   | Term.anew n => return s!"newArray({← term n})"
+  | Term.acut a n => return s!"unsafeSetLength({← term a}, {← term n})"
   | Term.aset _ a i v => return s!"{atom (← term a)}[{← term i}] <- {← term v}"
   | Term.fnew _ => return "newPrim()"
   | Term.rnew _ => return "newPrim()"

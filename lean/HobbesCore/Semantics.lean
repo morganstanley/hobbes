@@ -199,6 +199,13 @@ inductive Step : Store → Term → Store → Term → Prop
       Value v → nth? μ l = some (.array cs) → 0 ≤ n.toInt → nth? cs n.toInt.toNat = some d →
       CopyAll μ [d] [some v] μ' [c] →
       Step μ (.aset k (.loc l) (.lit (.long n)) v) (setCell μ' l n.toInt.toNat c) (.lit .unit)
+  /-- `unsafeSetLength(a, n)` for an `n` that is no more than the array has: the
+  array keeps its first `n` cells, and every reference to it sees it that
+  long. For any other `n` see `Fault.cutLength`. -/
+  | cut {μ : Store} {l : Nat} {cs : Cells} {n : Int64} :
+      nth? μ l = some (.array cs) → 0 ≤ n.toInt → n.toInt.toNat ≤ cs.length →
+      Step μ (.acut (.loc l) (.lit (.long n))) (setNth μ l (.array (cs.take n.toInt.toNat)))
+        (.lit .unit)
   /-- A new fixed-length array of `n` elements has `n` cells, none of them written. -/
   | newFarray {μ : Store} {n : Nat} :
       Step μ (.fnew n) (μ ++ [.farray (List.replicate n none)]) (.loc μ.length)
@@ -259,6 +266,9 @@ inductive Step : Store → Term → Store → Term → Prop
       Value a → Step μ i μ' i' → Step μ (.aset k a i v) μ' (.aset k a i' v)
   | asetV {μ μ' : Store} {k : Bounds} {a i v v' : Term} :
       Value a → Value i → Step μ v μ' v' → Step μ (.aset k a i v) μ' (.aset k a i v')
+  | acutA {μ μ' : Store} {a a' n : Term} : Step μ a μ' a' → Step μ (.acut a n) μ' (.acut a' n)
+  | acutN {μ μ' : Store} {a n n' : Term} :
+      Value a → Step μ n μ' n' → Step μ (.acut a n) μ' (.acut a n')
   | fidxL {μ μ' : Store} {k : Bounds} {a a' i : Term} : Step μ a μ' a' → Step μ (.fidx k a i) μ' (.fidx k a' i)
   | fidxR {μ μ' : Store} {k : Bounds} {a i i' : Term} : Value a → Step μ i μ' i' → Step μ (.fidx k a i) μ' (.fidx k a i')
   | flen {μ μ' : Store} {a a' : Term} : Step μ a μ' a' → Step μ (.flen a) μ' (.flen a')
@@ -332,6 +342,12 @@ inductive Fault : FaultKind → Store → Term → Prop
   | writeIndex {μ : Store} {k : Bounds} {l : Nat} {cs : Cells} {n : Int64} {v : Term} :
       Value v → nth? μ l = some (.array cs) → n.toInt < 0 ∨ cs.length ≤ n.toInt.toNat →
       Fault k.fault μ (.aset k (.loc l) (.lit (.long n)) v)
+  /-- `unsafeSetLength` to a negative length, or to more than the array has:
+  nothing is compared, and the array then says it has elements that are not
+  its memory. -/
+  | cutLength {μ : Store} {l : Nat} {cs : Cells} {n : Int64} :
+      nth? μ l = some (.array cs) → n.toInt < 0 ∨ cs.length < n.toInt.toNat →
+      Fault .outOfBounds μ (.acut (.loc l) (.lit (.long n)))
   | freadIndex {μ : Store} {k : Bounds} {l : Nat} {cs : Cells} {n : Int64} :
       nth? μ l = some (.farray cs) → n.toInt < 0 ∨ cs.length ≤ n.toInt.toNat →
       Fault k.fault μ (.fidx k (.loc l) (.lit (.long n)))
@@ -387,6 +403,8 @@ inductive Fault : FaultKind → Store → Term → Prop
   | asetI {q : FaultKind} {μ : Store} {k : Bounds} {a i v : Term} : Value a → Fault q μ i → Fault q μ (.aset k a i v)
   | asetV {q : FaultKind} {μ : Store} {k : Bounds} {a i v : Term} :
       Value a → Value i → Fault q μ v → Fault q μ (.aset k a i v)
+  | acutA {q : FaultKind} {μ : Store} {a n : Term} : Fault q μ a → Fault q μ (.acut a n)
+  | acutN {q : FaultKind} {μ : Store} {a n : Term} : Value a → Fault q μ n → Fault q μ (.acut a n)
   | fidxL {q : FaultKind} {μ : Store} {k : Bounds} {a i : Term} : Fault q μ a → Fault q μ (.fidx k a i)
   | fidxR {q : FaultKind} {μ : Store} {k : Bounds} {a i : Term} : Value a → Fault q μ i → Fault q μ (.fidx k a i)
   | flen {q : FaultKind} {μ : Store} {a : Term} : Fault q μ a → Fault q μ (.flen a)

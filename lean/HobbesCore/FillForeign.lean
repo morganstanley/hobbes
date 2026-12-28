@@ -455,12 +455,12 @@ theorem mapiCFn_stops {xs ys n : Nat} (hn : n < 2 ^ 63) (hxy : xs ≠ ys) :
       nth? μ xs = some (.array scs) → scs.length = n → Written scs → 
       nth? μ ys = some (.array dcs) → dcs.length = n → i + k = n → FilledTo i dcs →
       Framed T μ → T ys → T a → ¬ T xs → f.Clean T → Value f →
-      StoreOk S μ → HasType S [] (.app mapiCFn (.loc a)) A →
+      StoreOk S μ → HasType S [] (.app mapiCFn (.loc a)) A → StoreNoCut μ →
       ∀ (μ' : Store) (e' : Term), Steps μ (.app mapiCFn (.loc a)) μ' e' → Stuck μ' e' →
         FillsOrForeign ys μ' e'
   | 0, i, T, μ, a, S, A, f, scs, dcs, ha, hxs, hsl, hsw, hys, hdl, hik, hfill, hfr, hTys, hTa,
       hTxs, hfc, hfv, hok, ht => by
-    intro μ' e' h' hstuck
+    intro hcut μ' e' h' hstuck
     have hi : Int64.ofNat i = Int64.ofNat scs.length := by
       have : i = n := by omega
       rw [hsl, this]
@@ -475,7 +475,7 @@ theorem mapiCFn_stops {xs ys n : Nat} (hn : n < 2 ^ 63) (hxy : xs ≠ ys) :
     | step hs _ => exact (Value.loc.no_step hs).elim
   | k + 1, i, T, μ, a, S, A, f, scs, dcs, ha, hxs, hsl, hsw, hys, hdl, hik, hfill, hfr, hTys, hTa,
       hTxs, hfc, hfv, hok, ht => by
-    intro μ' e' h' hstuck
+    intro hcut μ' e' h' hstuck
     have hi63 : i < 2 ^ 63 := by omega
     obtain ⟨hi0, hin⟩ := int64_ofNat_toInt hi63
     have hne : ¬ Int64.ofNat i = Int64.ofNat scs.length := by
@@ -524,7 +524,10 @@ theorem mapiCFn_stops {xs ys n : Nat} (hn : n < 2 ^ 63) (hxy : xs ≠ ys) :
     have hav : nth? μv a = some (.record [".f0", ".f1", ".f2", ".f3"]
         [some f, some (.lit (.long (Int64.ofNat i))), some (.loc ys), some (.loc xs)]) := by
       rw [heq a hTa]; exact hac
-    obtain ⟨scs', hxsv, hle⟩ := hcb.arrays xs scs hxsc'
+    have hcut1 := hseg1.noCut (by nocut) hcut
+    have hcutv := hcb.noCut (by nocut) hcut1.2
+    have hwn := hcutv.1
+    obtain ⟨scs', hxsv, hle⟩ := hcb.arrays (by nocut) hcut1.2 xs scs hxsc'
     obtain ⟨μ1, w', hext, hwr⟩ := write_blank hokv htv hw hysv hi0 hblank
     have hseg3 : ∃ μ2 a2, Steps μv (mapiCFnAt ys (Int64.ofNat i) a w) μ2 (.app mapiCFn (.loc a2)) ∧
         nth? μ2 a2 = some (.record [".f0", ".f1", ".f2", ".f3"]
@@ -560,7 +563,7 @@ theorem mapiCFn_stops {xs ys n : Nat} (hn : n < 2 ^ 63) (hxy : xs ≠ ys) :
       (setNth dcs (Int64.ofNat i).toInt.toNat (some w')) ha2 hxs2 (hle.1.trans hsl)
       (hle.written hsw) hys2 (by rw [length_setNth]; exact hdl) (by omega) ?_ hfr2 (.inl hTys)
       (.inr ⟨hale, halt⟩) ?_ (Term.Clean.or f hfc (Term.Clean.mono (fun _ h => h.1) f hfcl)) hfv
-      hok3 ht3 μ' e' (hseg3.past_stuck hrest hstuck) hstuck
+      hok3 ht3 (hseg3.noCut (by simp [Term.noCut, mapiCFnAt, hwn] <;> rfl) hcutv.2).2 μ' e' (hseg3.past_stuck hrest hstuck) hstuck
     · rw [hin]; exact hfill.set (by omega) w'
     · exact fun h => h.elim hTxs (fun h => Nat.not_le.mpr (nth?_lt _ _ _ hxsv) h.1)
 
@@ -573,7 +576,7 @@ array.
 theorem mapCFn_stops {f : Term} {μ : Store} {a xs : Nat} {scs : Cells} {S : Ctx} {A : Ty}
     (hfv : Value f) (ha : nth? μ a = some (.record [".f0", ".f1"] [some f, some (.loc xs)]))
     (hxs : nth? μ xs = some (.array scs)) (hsw : Written scs) (hlt : scs.length < 2 ^ 63)
-    (hok : StoreOk S μ) (ht : HasType S [] (.app mapCFn (.loc a)) A) :
+    (hok : StoreOk S μ) (ht : HasType S [] (.app mapCFn (.loc a)) A) (hcut : StoreNoCut μ) :
     ∀ (μ' : Store) (e' : Term), Steps μ (.app mapCFn (.loc a)) μ' e' → Stuck μ' e' →
       FillsOrForeign μ.length μ' e' := by
   intro μ' e' h' hstuck
@@ -608,7 +611,7 @@ theorem mapCFn_stops {f : Term} {μ : Store} {a xs : Nat} {scs : Cells} {S : Ctx
     (FilledTo.new _) hfr (.inr ⟨Nat.le_refl _, by omega⟩) (.inr ⟨by omega, hhi⟩)
     (fun h => h.elim id (fun h => Nat.not_le.mpr hxlt h.1))
     (Term.Clean.mono (fun _ h => h.elim False.elim (fun h => h.1)) f hfcl) hfv
-    hok2 ht2 μ' e' (hseg.past_stuck h' hstuck) hstuck
+    hok2 ht2 (hseg.noCut (by nocut) hcut).2 μ' e' (hseg.past_stuck h' hstuck) hstuck
 
 /-!
 ## `mapIdx`
@@ -710,12 +713,12 @@ theorem mapIdxStepFn_stops {xs ys n : Nat} (hn : n < 2 ^ 63) (hxy : xs ≠ ys) :
       nth? μ xs = some (.array scs) → scs.length = n → 
       nth? μ ys = some (.array dcs) → dcs.length = n → i + k = n → FilledTo i dcs →
       Framed T μ → T ys → T a → ¬ T xs → f.Clean T → Value f →
-      StoreOk S μ → HasType S [] (.app mapIdxStepFn (.loc a)) A →
+      StoreOk S μ → HasType S [] (.app mapIdxStepFn (.loc a)) A → StoreNoCut μ →
       ∀ (μ' : Store) (e' : Term), Steps μ (.app mapIdxStepFn (.loc a)) μ' e' → Stuck μ' e' →
         FillsOrForeign ys μ' e'
   | 0, i, T, μ, a, S, A, f, scs, dcs, ha, hxs, hsl, hys, hdl, hik, hfill, hfr, hTys, hTa,
       hTxs, hfc, hfv, hok, ht => by
-    intro μ' e' h' hstuck
+    intro hcut μ' e' h' hstuck
     have hi : Int64.ofNat i = Int64.ofNat scs.length := by
       have : i = n := by omega
       rw [hsl, this]
@@ -730,7 +733,7 @@ theorem mapIdxStepFn_stops {xs ys n : Nat} (hn : n < 2 ^ 63) (hxy : xs ≠ ys) :
     | step hs _ => exact (Value.loc.no_step hs).elim
   | k + 1, i, T, μ, a, S, A, f, scs, dcs, ha, hxs, hsl, hys, hdl, hik, hfill, hfr, hTys, hTa,
       hTxs, hfc, hfv, hok, ht => by
-    intro μ' e' h' hstuck
+    intro hcut μ' e' h' hstuck
     have hi63 : i < 2 ^ 63 := by omega
     obtain ⟨hi0, hin⟩ := int64_ofNat_toInt hi63
     have hne : ¬ Int64.ofNat i = Int64.ofNat scs.length := by
@@ -776,7 +779,11 @@ theorem mapIdxStepFn_stops {xs ys n : Nat} (hn : n < 2 ^ 63) (hxy : xs ≠ ys) :
     have hav : nth? μv a = some (.record [".f0", ".f1", ".f2", ".f3"]
         [some f, some (.loc xs), some (.lit (.long (Int64.ofNat i))), some (.loc ys)]) := by
       rw [heq a hTa]; exact hac
-    obtain ⟨scs', hxsv, hle⟩ := hcb.arrays xs scs hxsc'
+    have hfn : f.noCut = true := hcut.recCell ha (k := 0) rfl
+    have hcut1 := hseg1.noCut (by nocut) hcut
+    have hcutv := hcb.noCut (by simp [Term.noCut, hfn]) hcut1.2
+    have hwn := hcutv.1
+    obtain ⟨scs', hxsv, hle⟩ := hcb.arrays (by simp [Term.noCut, hfn]) hcut1.2 xs scs hxsc'
     obtain ⟨μ1, w', hext, hwr⟩ := write_blank hokv htv hw hysv hi0 hblank
     have hseg3 : ∃ μ2 a2, Steps μv (mapIdxStepFnAt ys (Int64.ofNat i) a w) μ2 (.app mapIdxStepFn (.loc a2)) ∧
         nth? μ2 a2 = some (.record [".f0", ".f1", ".f2", ".f3"]
@@ -814,7 +821,7 @@ theorem mapIdxStepFn_stops {xs ys n : Nat} (hn : n < 2 ^ 63) (hxy : xs ≠ ys) :
       (setNth dcs (Int64.ofNat i).toInt.toNat (some w')) ha2 hxs2 (hle.1.trans hsl)
       hys2 (by rw [length_setNth]; exact hdl) (by omega) ?_ hfr2 (.inl hTys)
       (.inr ⟨hale, halt⟩) ?_ (Term.Clean.or f hfc (Term.Clean.mono (fun _ h => h.1) f hfcl)) hfv
-      hok3 ht3 μ' e' (hseg3.past_stuck hrest hstuck) hstuck
+      hok3 ht3 (hseg3.noCut (by simp [Term.noCut, mapIdxStepFnAt, hwn] <;> rfl) hcutv.2).2 μ' e' (hseg3.past_stuck hrest hstuck) hstuck
     · rw [hin]; exact hfill.set (by omega) w'
     · exact fun h => h.elim hTxs (fun h => Nat.not_le.mpr (nth?_lt _ _ _ hxsv) h.1)
 
@@ -826,7 +833,7 @@ fail in a call of `f`, which cannot reach the new array.
 theorem mapIdxFn_stops {f : Term} {μ : Store} {a xs : Nat} {scs : Cells} {S : Ctx} {A : Ty}
     (hfv : Value f) (ha : nth? μ a = some (.record [".f0", ".f1"] [some f, some (.loc xs)]))
     (hxs : nth? μ xs = some (.array scs)) (hlt : scs.length < 2 ^ 63)
-    (hok : StoreOk S μ) (ht : HasType S [] (.app mapIdxFn (.loc a)) A) :
+    (hok : StoreOk S μ) (ht : HasType S [] (.app mapIdxFn (.loc a)) A) (hcut : StoreNoCut μ) :
     ∀ (μ' : Store) (e' : Term), Steps μ (.app mapIdxFn (.loc a)) μ' e' → Stuck μ' e' →
       FillsOrForeign μ.length μ' e' := by
   intro μ' e' h' hstuck
@@ -861,7 +868,7 @@ theorem mapIdxFn_stops {f : Term} {μ : Store} {a xs : Nat} {scs : Cells} {S : C
     (FilledTo.new _) hfr (.inr ⟨Nat.le_refl _, by omega⟩) (.inr ⟨by omega, hhi⟩)
     (fun h => h.elim id (fun h => Nat.not_le.mpr hxlt h.1))
     (Term.Clean.mono (fun _ h => h.elim False.elim (fun h => h.1)) f hfcl) hfv
-    hok2 ht2 μ' e' (hseg.past_stuck h' hstuck) hstuck
+    hok2 ht2 (hseg.noCut (by nocut) hcut).2 μ' e' (hseg.past_stuck h' hstuck) hstuck
 
 
 
@@ -978,7 +985,7 @@ theorem scanlStepFn_stops {xs ys n : Nat} (hn : n + 1 < 2 ^ 63) (hxy : xs ≠ ys
     (hys : nth? μ ys = some (.array dcs)) (hdl : dcs.length = n + 1) (hik : i + k = n)
     (hfill : FilledTo i dcs) (hfr : Framed T μ) (hTys : T ys) (hTa : T a) (hTxs : ¬ T xs)
     (hfc : f.Clean T) (hsc : s.Clean T) (hfv : Value f) (hsv : Value s)
-    (hok : StoreOk S μ) (ht : HasType S [] (.app scanlStepFn (.loc a)) A)
+    (hok : StoreOk S μ) (ht : HasType S [] (.app scanlStepFn (.loc a)) A) (hcut : StoreNoCut μ)
     (μ' : Store) (e' : Term) (h' : Steps μ (.app scanlStepFn (.loc a)) μ' e')
     (hstuck : Stuck μ' e') : FillsOrForeign ys μ' e' := by
   have hi63 : i < 2 ^ 63 := by omega
@@ -1077,7 +1084,11 @@ theorem scanlStepFn_stops {xs ys n : Nat} (hn : n + 1 < 2 ^ 63) (hxy : xs ≠ ys
   have hav : nth? μv a = some (.record [".f0", ".f1", ".f2", ".f3", ".f4"]
       [some f, some s, some (.loc xs), some (.lit (.long (Int64.ofNat i))), some (.loc ys)]) := by
     rw [heq a (.inl hTa)]; exact hac
-  obtain ⟨scs', hxsv, hle⟩ := hcb.arrays xs scs hxsc
+  have hfn : f.noCut = true := hcut.recCell ha (k := 0) rfl
+  have hcut1 := hfull1.noCut (by nocut) hcut
+  have hcutv := hcb.noCut (by simp [Term.noCut, hfn]) hcut1.2
+  have hwn := hcutv.1
+  obtain ⟨scs', hxsv, hle⟩ := hcb.arrays (by simp [Term.noCut, hfn]) hcut1.2 xs scs hxsc
   have hseg3 : ∃ μ2 a2, Steps μv (scanlNext a f w) μ2 (.app scanlStepFn (.loc a2)) ∧
       nth? μ2 a2 = some (.record [".f0", ".f1", ".f2", ".f3", ".f4"]
         [some f, some w, some (.loc xs), some (.lit (.long (Int64.ofNat i + 1))),
@@ -1111,7 +1122,7 @@ theorem scanlStepFn_stops {xs ys n : Nat} (hn : n + 1 < 2 ^ 63) (hxy : xs ≠ ys
       (fun h => Nat.not_le.mpr (nth?_lt _ _ _ hxsv) h.1))
     (Term.Clean.or f hfc1 (Term.Clean.mono (fun _ h => h.1) f hfcl))
     (Term.Clean.or w hwc (Term.Clean.mono (fun _ h => h.1) w hwcl)) hfv hw
-    hok3 ht3 μ' e' (hseg3.past_stuck hrest hstuck) hstuck
+    hok3 ht3 (hseg3.noCut (by simp [Term.noCut, scanlNext, hwn, hfn] <;> exact ⟨rfl, rfl⟩) hcutv.2).2 μ' e' (hseg3.past_stuck hrest hstuck) hstuck
 termination_by k
 
 /--
@@ -1123,7 +1134,7 @@ theorem scanlFn_stops {f s : Term} {μ : Store} {a xs : Nat} {scs : Cells} {S : 
     (hfv : Value f) (hsv : Value s)
     (ha : nth? μ a = some (.record [".f0", ".f1", ".f2"] [some f, some s, some (.loc xs)]))
     (hxs : nth? μ xs = some (.array scs)) (hsw : Written scs) (hlt : scs.length + 1 < 2 ^ 63)
-    (hok : StoreOk S μ) (ht : HasType S [] (.app scanlFn (.loc a)) A) :
+    (hok : StoreOk S μ) (ht : HasType S [] (.app scanlFn (.loc a)) A) (hcut : StoreNoCut μ) :
     ∀ (μ' : Store) (e' : Term), Steps μ (.app scanlFn (.loc a)) μ' e' → Stuck μ' e' →
       FillsOrForeign μ.length μ' e' := by
   intro μ' e' h' hstuck
@@ -1163,6 +1174,6 @@ theorem scanlFn_stops {f s : Term} {μ : Store} {a xs : Nat} {scs : Cells} {S : 
     (FilledTo.new _) hfr (.inr ⟨Nat.le_refl _, by omega⟩) (.inr ⟨by omega, hhi⟩)
     (fun h => h.elim id (fun h => Nat.not_le.mpr hxlt h.1))
     (mk f (hcl f List.mem_cons_self)) (mk s (hcl s (List.mem_cons_of_mem _ List.mem_cons_self)))
-    hfv hsv hok2 ht2 μ' e' (hseg.past_stuck h' hstuck) hstuck
+    hfv hsv hok2 ht2 (hseg.noCut (by nocut) hcut).2 μ' e' (hseg.past_stuck h' hstuck) hstuck
 
 end HobbesCore

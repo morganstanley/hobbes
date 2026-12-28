@@ -5,6 +5,8 @@ import HobbesCore.Typing
 import HobbesCore.Semantics
 import HobbesCore.Soundness
 import HobbesCore.BoundsChecked
+import HobbesCore.NoCut
+import HobbesCore.CutOk
 import HobbesCore.Safe
 import HobbesCore.Determinism
 import HobbesCore.Copy
@@ -55,6 +57,7 @@ import HobbesCore.PreludeEq
 import HobbesCore.BlockCodec
 import HobbesCore.Sound
 import HobbesCore.Programs
+import HobbesCore.Keeps
 import HobbesCore.Registry
 import HobbesCore.RegistryCalls
 import HobbesCore.RegistryFilter
@@ -65,4 +68,12 @@ import HobbesCore.RegistrySlice
 import HobbesCore.RegistryStream
 import HobbesCore.RegistryList
 import HobbesCore.RegistryFlatten
+import HobbesCore.FillSelectKeys
+import HobbesCore.RegistrySelectKeys
+import HobbesCore.FillMerge
+import HobbesCore.RegistryMerge
+import HobbesCore.FillCMerge
+import HobbesCore.RegistryCMerge
+import HobbesCore.FillMergeGroups
+import HobbesCore.RegistryMergeGroups
 import HobbesCore.Filling

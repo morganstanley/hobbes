@@ -168,6 +168,9 @@ theorem Step.ok (hR : ClosedFns R) {μ μ' : Store} {e e' : Term} (hs : Step μ 
   | unrollRoll _ => intro hc hcl hμ; exact .inl ⟨hc, hμ⟩
   | unpackPack _ => intro hc hcl hμ; exact .inl ⟨Term.Ok.subst0 hR hc.2 hc.1, hμ⟩
   | anew _ _ => intro hc _ _; exact hc.elim
+  | cut _ _ _ => intro hc _ _; exact hc.elim
+  | acutA _ _ => intro hc _ _; exact hc.elim
+  | acutN _ _ _ => intro hc _ _; exact hc.elim
   | @op1 _ o _ _ _ ih =>
     intro hc hcl hμ
     exact wrap (fun t => .op1 o t)

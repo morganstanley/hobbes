@@ -312,6 +312,7 @@ partial def toTerm (s : Sexp) : Except String ATerm := do
     return .aset .checked (← toTerm a) (← toTerm i) (← toTerm v)
   | .list [.atom "asetU", a, i, v] =>
     return .aset .unchecked (← toTerm a) (← toTerm i) (← toTerm v)
+  | .list [.atom "acut", a, n] => return .acut (← toTerm a) (← toTerm n)
   | .list [.atom "fnew", t, .atom n] => return .fnew (← toTy t) (← toNat n)
   | .list [.atom "flen", a] => return .flen (← toTerm a)
   | .list [.atom "fidx", a, i] => return .fidx .checked (← toTerm a) (← toTerm i)
@@ -476,6 +477,7 @@ partial def sameTerm : Term → Term → Bool
   | .alen a, .alen a' => sameTerm a a'
   | .anew n, .anew n' => sameTerm n n'
   | .aset k a i v, .aset k' a' i' v' => k == k' && sameTerm a a' && sameTerm i i' && sameTerm v v'
+  | .acut a n, .acut a' n' => sameTerm a a' && sameTerm n n'
   | .op1 o a, .op1 o' a' => o == o' && sameTerm a a'
   | .recCons l e r, .recCons l' e' r' => l == l' && sameTerm e e' && sameTerm r r'
   | .unpack e b, .unpack e' b' => sameTerm e e' && sameTerm b b'
@@ -603,6 +605,27 @@ def pinnedArrays : List (String × (Term → Bool)) :=
     fun t =>
       match t with
       | .alen (.app f _) => sameTerm f alflattenFn
+      | _ => false),
+   ("size(selectKeys([(1L, 10L), (3L, 30L), (5L, 50L)], [3L, 4L, 5L]))",
+    fun t =>
+      match t with
+      | .alen (.app f _) => sameTerm f selectKeysFn
+      | _ => false),
+   ("size(mergeWith(\\(.arg0).(let .t.rv0 = .arg0 in +(.t.rv0, 1L)), [1L, 3L, 5L], [2L, 3L, 6L, 7L]))",
+    fun t =>
+      match t with
+      | .alen (.app f _) => sameTerm f mergeWithFn
+      | _ => false),
+   ("size(cmergeWith(\\(.arg0).(let .t.rv0 = .arg0 in +(.t.rv0, 1L)), [1L, 3L, 5L], " ++
+      "\\(.arg0).(let .t.rv0 = .arg0 in +(.t.rv0, 1L)), [2L, 3L, 6L, 7L]))",
+    fun t =>
+      match t with
+      | .alen (.app f _) => sameTerm f cmergeWithFn
+      | _ => false),
+   ("size(mergeGroups([(1L, [10L]), (3L, [30L, 31L])], [(2L, [20L]), (3L, [32L]), (7L, [70L])]))",
+    fun t =>
+      match t with
+      | .alen (.app f _) => sameTerm f mergeGroupsFn
       | _ => false),
    ("bvLength(newBitvec(13L))",
     fun t =>
@@ -856,6 +879,7 @@ partial def mutants : ATerm → List (String × ATerm)
   | .alen a => sub a (.alen ·)
   | .anew A n => sub n (.anew A ·)
   | .aset k a i v => sub a (.aset k · i v) ++ sub i (.aset k a · v) ++ sub v (.aset k a i ·)
+  | .acut a n => sub a (.acut · n) ++ sub n (.acut a ·)
   | .fnew _ _ => []
   | .rnew _ => []
   | .flen a => sub a (.flen ·)
@@ -1060,6 +1084,7 @@ partial def showTerm : ATerm → String
   | .anew A n => s!"(anew {showTy A} {showTerm n})"
   | .aset k a i v =>
     s!"({if k = .checked then "aset" else "asetU"} {showTerm a} {showTerm i} {showTerm v})"
+  | .acut a n => s!"(acut {showTerm a} {showTerm n})"
   | .fnew A n => s!"(fnew {showTy A} {n})"
   | .rnew R => s!"(rnew {showTy (.record R)})"
   | .flen a => s!"(flen {showTerm a})"

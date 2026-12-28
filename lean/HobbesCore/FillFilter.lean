@@ -518,7 +518,7 @@ theorem filterMapStep_stops {f : Term} {xs mys n : Nat} (hfv : Value f) (hn : n 
     (hmys : nth? μ mys = some (.array dcs)) (hdl : dcs.length = n) (hik : i + k = n)
     (hfill : FilledTo i dcs) (htag : TaggedT T μ dcs t i) (hj : j = cnt t i)
     (hfr : Framed T μ) (hTm : T mys) (hTa : T a) (hTx : ¬ T xs) (hfc : f.Clean T)
-    (hok : StoreOk S μ) (ht : HasType S [] (.app filterMapStepFn (.loc a)) A)
+    (hok : StoreOk S μ) (ht : HasType S [] (.app filterMapStepFn (.loc a)) A) (hcut : StoreNoCut μ)
     (μ' : Store) (e' : Term) (h' : Steps μ (.app filterMapStepFn (.loc a)) μ' e')
     (hstuck : Stuck μ' e') : StepStops mys n μ' e' := by
   have hi63 : i < 2 ^ 63 := by omega
@@ -581,7 +581,10 @@ theorem filterMapStep_stops {f : Term} {xs mys n : Nat} (hfv : Value f) (hn : n 
             some (.lit (.long (Int64.ofNat j)))]) := by
     rw [heq a hTa]; sto
   have hmv : nth? μv mys = some (.array dcs) := by rw [heq mys hTm]; sto
-  obtain ⟨scs', hxsv, hle⟩ := hcb.arrays xs scs (by sto)
+  have hfn : f.noCut = true := hcut.recCell ha (k := 0) rfl
+  have hcut1 := hseg1.noCut (by nocut) hcut
+  have hcutv := hcb.noCut (by simp [Term.noCut, hfn]) hcut1.2
+  obtain ⟨scs', hxsv, hle⟩ := hcb.arrays (by simp [Term.noCut, hfn]) hcut1.2 xs scs (by sto)
   have hpm : p ≠ mys := ne_of_obj hpv hmv (fun e => by cases e)
   have hseg2 : Steps μv (.let_ (.loc p) (fmsBody a)) μv
       (.let_ (.aset .checked (.loc mys) (.lit (.long (Int64.ofNat i))) (.loc p)) (fmsRest a p)) := by
@@ -656,7 +659,8 @@ theorem filterMapStep_stops {f : Term} {xs mys n : Nat} (hfv : Value f) (hn : n 
       (.inr ⟨hale, halt⟩)
       (fun h => h.elim hTx (fun h => Nat.not_le.mpr (nth?_lt _ _ _ hxsv) h.1))
       (Term.Clean.or f hfc (Term.Clean.mono (fun _ h => h.1) f hfcl))
-      hok3 ht3 μ' e' ((hseg2.trans hseg3).past_stuck hrest hstuck) hstuck
+      hok3 ht3 ((hseg2.trans hseg3).noCut (by simp [Term.noCut] <;> rfl) hcutv.2).2 μ' e'
+      ((hseg2.trans hseg3).past_stuck hrest hstuck) hstuck
   | true =>
     have hp1 : nth? μ1 p = some (.variant ".f1" pv) := hext.nth hpv
     have hseg3 : ∃ μ2 a2, Steps μv
@@ -703,7 +707,8 @@ theorem filterMapStep_stops {f : Term} {xs mys n : Nat} (hfv : Value f) (hn : n 
       (.inr ⟨hale, halt⟩)
       (fun h => h.elim hTx (fun h => Nat.not_le.mpr (nth?_lt _ _ _ hxsv) h.1))
       (Term.Clean.or f hfc (Term.Clean.mono (fun _ h => h.1) f hfcl))
-      hok3 ht3 μ' e' ((hseg2.trans hseg3).past_stuck hrest hstuck) hstuck
+      hok3 ht3 ((hseg2.trans hseg3).noCut (by simp [Term.noCut] <;> rfl) hcutv.2).2 μ' e'
+      ((hseg2.trans hseg3).past_stuck hrest hstuck) hstuck
 termination_by k
 
 /-- `filterMap`'s second pass, as it stands while the first runs. -/
@@ -724,7 +729,7 @@ fail in a call of `f`, which cannot reach the array the loop is filling.
 theorem filterMapFn_stops {f : Term} {μ : Store} {a xs : Nat} {scs : Cells} {S : Ctx} {A : Ty}
     (hfv : Value f) (ha : nth? μ a = some (.record [".f0", ".f1"] [some f, some (.loc xs)]))
     (hxs : nth? μ xs = some (.array scs)) (hsw : Written scs) (hlt : scs.length < 2 ^ 63)
-    (hok : StoreOk S μ) (ht : HasType S [] (.app filterMapFn (.loc a)) A) :
+    (hok : StoreOk S μ) (ht : HasType S [] (.app filterMapFn (.loc a)) A) (hcut : StoreNoCut μ) :
     ∀ (μ' : Store) (e' : Term), Steps μ (.app filterMapFn (.loc a)) μ' e' → Stuck μ' e' →
       (∀ q, Fault q μ' e' → ∃ r, ForeignFault r q) ∧
       (Value e' → ∃ r cs, e' = .loc r ∧ μ.length < r ∧ nth? μ' r = some (.array cs) ∧
@@ -764,6 +769,7 @@ theorem filterMapFn_stops {f : Term} {μ : Store} {a xs : Nat} {scs : Cells} {S 
     (fun k hk => absurd hk (Nat.not_lt_zero k)) rfl hfr (.inr ⟨Nat.le_refl _, by omega⟩)
     (.inr ⟨by omega, hhi⟩) (fun h => h.elim id (fun h => Nat.not_le.mpr hxlt h.1))
     (Term.Clean.mono (fun _ h => h.elim False.elim (fun h => h.1)) f hfcl) hok2 ht0
+    (hsegA.noCut (by nocut) hcut).2
   rcases ctx_call (EvalCtx.let_ (selCall μ.length)) hok2 ht2 (hsegA.past_stuck h' hstuck) hstuck
     with ⟨q0, ts, hsteps, hq0, hqu⟩ | ⟨μv, w, hw, hsteps, hrest⟩
   · exact ⟨fun q hq => by

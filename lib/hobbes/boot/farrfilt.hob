@@ -170,7 +170,7 @@ selectKeyStep kvs i ks j r w =
 // [doc] select key:value pairs out of a sorted array of pairs for a sorted array of keys
 selectKeys :: (Ord k k) => ([k*v], [k]) -> [k*v]
 selectKeys kvs ks = do {
-  r = newArrayZ(length(ks));
+  r = newArray(length(ks));
   selectKeyStep(kvs, 0L, ks, 0L, r, 0L);
   return r
 }

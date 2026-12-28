@@ -251,7 +251,9 @@ theorem filterMapStep_fillsOwn (hR : ClosedFns R) {f : Term} {xs mys N NN : Nat}
             some (.lit (.long (Int64.ofNat j)))]) := by
     rw [heq a hTa]; sto
   have hmv : nth? μv mys = some (.array dcs) := by rw [heq mys hTm]; sto
-  obtain ⟨scs', hxsv, hle⟩ := hcb.arrays xs scs (by sto)
+  obtain ⟨scs', hxsv, hle⟩ := ok_kept hR hcb hw ⟨hfok, trivial⟩ hsT hok1
+    ((EvalCtx.let_ (fmsBody a)).typed ht1).choose_spec
+    xs scs (by sto)
   have hpm : p ≠ mys := ne_of_obj hpv hmv (fun e => by cases e)
   have hseg2 : Steps μv (.let_ (.loc p) (fmsBody a)) μv
       (.let_ (.aset .checked (.loc mys) (.lit (.long (Int64.ofNat i))) (.loc p)) (fmsRest a p)) := by

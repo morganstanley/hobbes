@@ -435,6 +435,23 @@ def stepWith (cp : Store → Cells → Cells → Option (Store × Cells)) (μ : 
         | _ => none
       | _ => inside (.aidx k a) (stepWith cp μ i)
     else inside (fun a' => .aidx k a' i) (stepWith cp μ a)
+  | .acut a n =>
+    if a.isValue then
+      match n with
+      | .lit (.long m) =>
+        match a with
+        | .loc l =>
+          match nth? μ l with
+          | some (.array cs) =>
+            if 0 ≤ m.toInt then
+              if m.toInt.toNat ≤ cs.length then
+                some (setNth μ l (.array (cs.take m.toInt.toNat)), .lit .unit)
+              else none
+            else none
+          | _ => none
+        | _ => none
+      | _ => inside (.acut a) (stepWith cp μ n)
+    else inside (fun a' => .acut a' n) (stepWith cp μ a)
   | .alen a =>
     if a.isValue then
       match a with
@@ -760,6 +777,27 @@ theorem stepWith_sound {cp : Store → Cells → Cells → Option (Store × Cell
         exact .aidxR (isValue_sound _ hv) (ihi _ _ hx)
     · obtain ⟨x, hx, rfl⟩ := inside_some h
       exact .aidxL (iha _ _ hx)
+  | acut a n iha ihn =>
+    intro μ r h
+    simp only [stepWith] at h
+    split at h
+    · next hv =>
+      split at h
+      · split at h
+        · split at h
+          · next hcs =>
+            split at h
+            · next hn =>
+              split at h
+              · next hle => cases h; exact .cut hcs hn hle
+              · cases h
+            · cases h
+          · cases h
+        · cases h
+      · obtain ⟨x, hx, rfl⟩ := inside_some h
+        exact .acutN (isValue_sound _ hv) (ihn _ _ hx)
+    · obtain ⟨x, hx, rfl⟩ := inside_some h
+      exact .acutA (iha _ _ hx)
   | alen a ih =>
     intro μ r h
     simp only [stepWith] at h
