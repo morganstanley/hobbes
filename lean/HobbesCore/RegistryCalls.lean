@@ -1,5 +1,5 @@
 /-
-`map`, `mapIdx` and `scanl` fill what they allocate, in the sense of
+`map`, `mapIdx`, `scanl` and `mapRange` fill what they allocate, in the sense of
 `HobbesCore/Programs.lean`, whatever function they are handed, as long as
 that function is itself `Ok R`: it allocates only through functions of the
 registry.
@@ -7,12 +7,13 @@ registry.
 The function runs while the loop's array is part filled. It cannot reach the
 array (`Frame.lean`), and its run is a program's run from a store with an
 array that is being filled, which `ok_call` is about. That needs the functions
-of the registry to fill what they allocate, these three among them, but only
+of the registry to fill what they allocate, these among them, but only
 for runs shorter than this one: hence `FillsOwnRec`.
 
 Then the theorem of `HobbesCore/Programs.lean` for every function shown so far.
 -/
 import HobbesCore.Registry
+import HobbesCore.FillMapRange
 
 namespace HobbesCore
 
@@ -240,7 +241,7 @@ theorem map_FillsOwnRec (hR : ClosedFns R) : FillsOwnRec R mapFn := by
                             exact ⟨_, _, .proj ha hfld0, .proj ha hfld⟩
     obtain ⟨A0, B0, hp0, hp1⟩ := hp
     obtain ⟨b, j, ls, cs0, k0, f, hr, hb, hi0, hc0, hfv, _⟩ := proj_reads hok hv hp0 hμ
-    obtain ⟨b', j', ls', cs0', k1, xs, scs, hr', hb', hi1, hc1, hxs, hsw, hTxs⟩ :=
+    obtain ⟨b', j', ls', cs0', k1, xs, scs, hr', hb', hi1, hc1, hxs, hsw, hTxs, _⟩ :=
       proj_reads_array hok hv hp1 hμ hfr hcl
     obtain ⟨rfl, rfl⟩ := hr.same hr'
     rw [hb] at hb'
@@ -527,7 +528,7 @@ theorem mapIdx_FillsOwnRec (hR : ClosedFns R) : FillsOwnRec R mapIdxFn := by
                               exact ⟨_, _, .proj ha hfld0, .proj ha hfld⟩
     obtain ⟨A0, B0, hp0, hp1⟩ := hp
     obtain ⟨b, j, ls, cs0, k0, f, hr, hb, hi0, hc0, hfv, _⟩ := proj_reads hok hv hp0 hμ
-    obtain ⟨b', j', ls', cs0', k1, xs, scs, hr', hb', hi1, hc1, hxs, hsw, hTxs⟩ :=
+    obtain ⟨b', j', ls', cs0', k1, xs, scs, hr', hb', hi1, hc1, hxs, hsw, hTxs, _⟩ :=
       proj_reads_array hok hv hp1 hμ hfr hcl
     obtain ⟨rfl, rfl⟩ := hr.same hr'
     rw [hb] at hb'
@@ -887,7 +888,7 @@ theorem scanl_FillsOwnRec (hR : ClosedFns R) : FillsOwnRec R scanlFn := by
     obtain ⟨rfl, rfl⟩ := hr.same hr1
     rw [hb] at hb1
     cases hb1
-    obtain ⟨b', j', ls', cs0', k2, xs, scs, hr', hb', hi2, hc2, hxs, hsw, hTxs⟩ :=
+    obtain ⟨b', j', ls', cs0', k2, xs, scs, hr', hb', hi2, hc2, hxs, hsw, hTxs, _⟩ :=
       proj_reads_array hok hv hp2 hμ hfr hcl
     obtain ⟨rfl, rfl⟩ := hr.same hr'
     rw [hb] at hb'
@@ -990,27 +991,467 @@ theorem scanl_FillsOwnRec (hR : ClosedFns R) : FillsOwnRec R scanlFn := by
         obtain ⟨ef, hrun, hq⟩ := hrun
         exact fills_of_run hrun (.inr ⟨.error, hq, by simp⟩) μ' e' rest.steps
 
+/-!
+## `mapRange`
+
+For any two ends of the range, and an array of any length. The loop counts up
+from the first end to the second, and the new array has a cell for each step
+between them, so the loop cannot return before the last cell is written; an
+end that is outside `xs` is stopped by the checked read.
+-/
+
+theorem int64_add_self {a x : Int64} (h : a = a + x) : x = 0 := by
+  have h2 : (a + x) - a = a - a := by rw [← h]
+  rw [Int64.add_comm, Int64.add_sub_cancel, Int64.sub_self] at h2
+  exact h2
+
+theorem int64_add_sub (a b : Int64) : a + (b - a) = b := by
+  rw [Int64.sub_eq_add_neg, Int64.add_comm b, ← Int64.add_assoc, Int64.add_right_neg,
+    Int64.zero_add]
+
+theorem int64_succ_add (a : Int64) (r : Nat) :
+    (a + 1) + Int64.ofNat r = a + Int64.ofNat (r + 1) := by
+  rw [Int64.ofNat_add, Int64.add_assoc, Int64.add_comm 1]; rfl
+
+set_option maxHeartbeats 4000000 in
+/--
+`amapRange(f, xs, i, e, ys, k)`, where `f` is `Ok R`, `ys` is the array being
+filled, its cells below `k` are written, it has as many cells left as there
+are steps from `i` to `e`, and `f` cannot reach `ys` or the loop's own
+arguments. Given that every function of the registry fills what it allocates
+on the runs of fewer than `NN` steps, a run of fewer than `NN` steps is never
+about to read what was not written, and if it has come to a value everything
+in the store is written, `ys` too.
+-/
+theorem amapRange_fillsOwn (hR : ClosedFns R) {f : Term} {xs ys N NN : Nat} {T0 : Nat → Prop}
+    {ev : Int64} (hrec : ∀ m, m < NN → ∀ G, R G → FillsOwnN R m G)
+    (hfv : Value f) (hfok : f.Ok R) (hN : N < 2 ^ 63) (hxy : xs ≠ ys) :
+    ∀ (r k : Nat) (iv : Int64) (T : Nat → Prop) (μ : Store) (a : Nat) (S : Ctx) (A : Ty)
+      (scs dcs : Cells),
+      nth? μ a = some (.record [".f0", ".f1", ".f2", ".f3", ".f4", ".f5"]
+        [some f, some (.loc xs), some (.lit (.long iv)), some (.lit (.long ev)), some (.loc ys),
+          some (.lit (.long (Int64.ofNat k)))]) →
+      nth? μ xs = some (.array scs) → Written scs →
+      nth? μ ys = some (.array dcs) → dcs.length = N → k + r = N →
+      iv + Int64.ofNat r = ev → FilledTo k dcs →
+      Framed T μ → T ys → T a → ¬ T xs → f.Clean T →
+      (∀ l, T0 l → T l) → (∀ l, T l → l < μ.length) → SoundM R (Marked T0 ys) μ →
+      StoreOk S μ → HasType S [] (.app amapRangeFn (.loc a)) A →
+      ∀ (m : Nat) (μ' : Store) (e' : Term), m < NN →
+        StepsN m μ (.app amapRangeFn (.loc a)) μ' e' →
+        ¬ Fault .unwritten μ' e' ∧ (Value e' → e'.Ok R ∧ SoundM R T0 μ')
+  | 0, k, iv, T, μ, a, S, A, scs, dcs, ha, hxs, hsw, hys, hdl, hkr, hev, hfill, hfr, hTys, hTa,
+      hTxs, hfc, hbase, hbd, hsnd, hok, ht => by
+    intro m μ' e' hm h'
+    have hi : iv = ev := hev ▸ (show iv = iv + Int64.ofNat 0 from (Int64.add_zero iv).symm)
+    clear hev
+    have hseg : Steps μ (.app amapRangeFn (.loc a)) μ (.loc ys) := by
+      apply Steps.step amapRangeFn_call
+      stps
+      exact .refl
+    rcases StepsN.past hseg h' with ⟨μ2, e2, hst⟩ | ⟨m', _, h2⟩
+    · exact ⟨fun hq => hq.no_step hst, fun hv => (hv.no_step hst).elim⟩
+    · obtain ⟨rfl, rfl⟩ := h2.of_value .loc
+      have hid : k = dcs.length := by omega
+      subst hid
+      exact ⟨fun hq => Value.loc.no_fault hq, fun _ => ⟨trivial, hsnd.done hys hfill.written⟩⟩
+  | r + 1, k, iv, T, μ, a, S, A, scs, dcs, ha, hxs, hsw, hys, hdl, hkr, hev, hfill, hfr, hTys,
+      hTa, hTxs, hfc, hbase, hbd, hsnd, hok, ht => by
+    intro m μ' e' hm h'
+    have hk63 : k < 2 ^ 63 := by omega
+    obtain ⟨hk0, hkn⟩ := int64_ofNat_toInt hk63
+    have hne : ¬ iv = ev := by
+      intro h
+      have h0 : Int64.ofNat (r + 1) = Int64.ofNat 0 := int64_add_self (h.trans hev.symm)
+      have := int64_ofNat_inj (j := r + 1) (n := 0) (by omega) (by omega) h0
+      omega
+    have hev' : (iv + 1) + Int64.ofNat r = ev := by rw [int64_succ_add]; exact hev
+    clear hev
+    have hblank : nth? dcs k = some none := hfill.2 k (Nat.le_refl _) (by omega)
+    rw [← hkn] at hblank
+    have hay : a ≠ ys := ne_of_obj ha hys (fun e => by cases e)
+    by_cases hin : 0 ≤ iv.toInt ∧ iv.toInt.toNat < scs.length
+    case neg =>
+      have hrun : ∃ ef, Steps μ (.app amapRangeFn (.loc a)) μ ef ∧ Fault .error μ ef := by
+        refine ⟨?_, ?run, ?flt⟩
+        case run =>
+          apply Steps.step amapRangeFn_call
+          stps
+          exact .refl
+        case flt =>
+          exact .let_ (.asetV .loc .lit (.appR hfv (.argConsL
+            (Fault.readIndex (k := .checked) hxs (by omega)))))
+      obtain ⟨ef, hrun, hq⟩ := hrun
+      exact fills_of_run hrun (.inr ⟨.error, hq, by simp⟩) μ' e' h'.steps
+    case pos =>
+    obtain ⟨hi0, hil⟩ := hin
+    obtain ⟨x, hcell⟩ := hsw _ hil
+    have hxok : x.Ok R := hsnd.cell_ok hxs hcell
+    obtain ⟨hxv, _, _⟩ := hok.arrCell hxs hcell
+    have hxc : x.Clean T := (hfr.clean xs _ hTxs hxs : CellsClean T scs) x (nth?_mem _ _ _ hcell)
+    -- up to the call of `f`
+    have hseg1 : Steps μ (.app amapRangeFn (.loc a))
+        (μ ++ [Obj.record [] []] ++ [Obj.record [".f0"] [some x]])
+        (amapRangeAt ys (Int64.ofNat k) a (.app f (.loc (μ ++ [Obj.record [] []]).length))) := by
+      apply Steps.step amapRangeFn_call
+      stps
+      exact .refl
+    obtain ⟨hfr1, hnar, _⟩ := Framed.append hfr (o := .record [] []) CellsClean.nil
+    obtain ⟨hfrc, hnarg, _⟩ := Framed.append hfr1 (o := .record [".f0"] [some x])
+      (CellsClean.cons_some hxc .nil)
+    have hclean : (Term.app f (.loc (μ ++ [Obj.record [] []]).length)).Clean T := ⟨hfc, hnarg⟩
+    obtain ⟨S1, hok1, ht1⟩ := hseg1.preserves hok ht
+    have EC := (EvalCtx.let_ (amapRangeRest a)).comp
+      (EvalCtx.asetV (k := .checked) (a := .loc ys) (i := .lit (.long (Int64.ofNat k))) .loc .lit)
+    have hsc : SoundM R (Marked T0 ys)
+        (μ ++ [Obj.record [] []] ++ [Obj.record [".f0"] [some x]]) := by snd
+    have hsub : ∀ l, Marked T0 ys l → T l := fun l h => h.elim (hbase l) (fun e => e ▸ hTys)
+    have hsT : SoundM R T (μ ++ [Obj.record [] []] ++ [Obj.record [".f0"] [some x]]) :=
+      hsc.grow hsub
+        (fun l h => by
+          have := hbd l h
+          simp only [List.length_append, List.length_cons, List.length_nil]
+          omega)
+        (fun l o _ hn hl => (hsc.1 l o hl).1 hn)
+    rcases StepsN.past hseg1 h' with ⟨μ2, e2, hst⟩ | ⟨m1, hm1, h1⟩
+    · exact ⟨fun hq => hq.no_step hst, fun hv => (hv.no_step hst).elim⟩
+    rcases ok_call hR (fun G hG => hrec m1 (by omega) G hG) EC hfrc
+        (t0 := .app f (.loc (μ ++ [Obj.record [] []]).length)) hclean ⟨hfok, trivial⟩ hsT hok1 ht1
+        h1 with ⟨hnf, hnv⟩ | ⟨j, μv, w, Sv, hj, hw, hcb, hrest, _, hwok, hsv, hfrv, heq, hokv,
+          htv⟩
+    · exact ⟨hnf, fun hv => (hnv hv).elim⟩
+    · have hysv : nth? μv ys = some (.array dcs) := by rw [heq ys hTys]; sto
+      have hav : nth? μv a = some (.record [".f0", ".f1", ".f2", ".f3", ".f4", ".f5"]
+          [some f, some (.loc xs), some (.lit (.long iv)), some (.lit (.long ev)),
+            some (.loc ys), some (.lit (.long (Int64.ofNat k)))]) := by
+        rw [heq a hTa]; sto
+      obtain ⟨scs', hxsv, hle⟩ := hcb.arrays xs scs (by sto)
+      obtain ⟨μ1, w', hext, hwr⟩ := write_blank hokv htv hw hysv hk0 hblank
+      have hsv0 : SoundM R (Marked T0 ys) μv := hsv.restore hsc hsub heq
+      have hs1 : SoundM R (Marked T0 ys)
+          (setCell μ1 ys (Int64.ofNat k).toInt.toNat (some w')) :=
+        aset_step_sound hw hwr hsv0 hwok
+      have hseg2 : ∃ μ2 a2, Steps μv (amapRangeAt ys (Int64.ofNat k) a w) μ2
+            (.app amapRangeFn (.loc a2)) ∧
+          nth? μ2 a2 = some (.record [".f0", ".f1", ".f2", ".f3", ".f4", ".f5"]
+            [some f, some (.loc xs), some (.lit (.long (iv + 1))), some (.lit (.long ev)),
+              some (.loc ys), some (.lit (.long (Int64.ofNat k + 1)))]) ∧
+          nth? μ2 ys = some (.array (setNth dcs (Int64.ofNat k).toInt.toNat (some w'))) ∧
+          nth? μ2 xs = some (.array scs') ∧
+          Ext (setCell μ1 ys (Int64.ofNat k).toInt.toNat (some w')) μ2 ∧
+          μv.length ≤ a2 ∧ a2 < μ2.length ∧ SoundM R (Marked T0 ys) μ2 := by
+        refine ⟨?store2, ?args2, ?run2, ?g1, ?g2, ?g3, ?g4, ?g5, ?g6, ?g7⟩
+        case run2 =>
+          apply Steps.step hwr
+          unfold amapRangeRest
+          stps
+          exact .refl
+        case g1 => sto
+        case g2 => sto
+        case g3 => sto
+        case g4 => grows
+        case g5 =>
+          have := hext.length_le
+          simp only [List.length_append, List.length_cons, List.length_nil, length_setCell]
+          omega
+        case g6 =>
+          simp only [List.length_append, List.length_cons, List.length_nil, length_setCell]
+          omega
+        case g7 => snd
+      obtain ⟨μ2, a2, hseg2, ha2, hys2, hxs2, hext2, hale, halt, hs2⟩ := hseg2
+      obtain ⟨S2, hok2, ht2⟩ := hseg2.preserves hokv htv
+      have hfr2 := Framed.mark_written hfrv hokv hTys hext hext2
+      have hfcl : f.Clean (fun l => μv.length ≤ l) :=
+        (hokv.closed hav : CellsClean _ _) f List.mem_cons_self
+      rw [← int64_ofNat_succ'] at ha2
+      have hlen2 : μv.length ≤ μ2.length := by
+        have h1 := hext.length_le
+        have h2 := hext2.length_le
+        rw [length_setCell] at h2
+        omega
+      rcases StepsN.past hseg2 hrest with ⟨μ3, e3, hst⟩ | ⟨m2, hm2, h2⟩
+      · exact ⟨fun hq => hq.no_step hst, fun hv => (hv.no_step hst).elim⟩
+      refine amapRange_fillsOwn hR hrec hfv hfok hN hxy r (k + 1) (iv + 1) _ μ2 a2 S2 A scs'
+        (setNth dcs (Int64.ofNat k).toInt.toNat (some w')) ha2 hxs2 (hle.written hsw) hys2
+        (by rw [length_setNth]; exact hdl) (by omega) hev' ?_ hfr2 (.inl hTys)
+        (.inr ⟨hale, halt⟩) ?_
+        (Term.Clean.or f hfc (Term.Clean.mono (fun _ h => h.1) f hfcl))
+        (fun l h => .inl (hbase l h)) ?_ hs2 hok2 ht2 m2 μ' e' (by omega) h2
+      · rw [hkn]; exact hfill.set (by omega) w'
+      · exact fun h => h.elim hTxs (fun h => Nat.not_le.mpr (nth?_lt _ _ _ hxsv) h.1)
+      · intro l h
+        rcases h with h | h
+        · have := hsv.2 l h
+          omega
+        · exact h.2
+
+theorem mapRangeFn_callv {μ : Store} {v : Term} (hv : Value v) [Closed v] :
+    Step μ (.app mapRangeFn v) μ
+  (.let_ (.app minLFn
+      (.argCons ".f0" (.proj v ".f1")
+        (.argCons ".f1" (.alen (.proj v ".f3"))
+          .recNil)))
+    (.let_ (.app minLFn
+        (.argCons ".f0" (.proj v ".f2")
+          (.argCons ".f1" (.alen (.proj v ".f3"))
+            .recNil)))
+      (.app amapRangeFn
+        (.argCons ".f0" (.proj v ".f0")
+          (.argCons ".f1" (.proj v ".f3")
+            (.argCons ".f2" (.var 1)
+              (.argCons ".f3" (.var 0)
+                (.argCons ".f4" (.anew (.op2 (.arith .sub .long) (.var 0) (.var 1)))
+                  (.argCons ".f5" (.lit (.long 0))
+                    .recNil))))))))) := by
+  have h : Step μ (.app mapRangeFn v) μ _ := Step.betaFix hv
+  simp only [unfolds] at h
+  exact h
+
+theorem minLFn_arg {S Γ : Ctx} {A B C : Ty}
+    (h : HasType S Γ minLFn (.fn (.record (.rowCons ".f0" A (.rowCons ".f1" B .rowNil))) C)) :
+    A = .prim .long := by
+  unfold minLFn at h
+  cases h with
+  | fixfn hb =>
+    cases hb with
+    | ite hc _ _ =>
+      cases hc with
+      | op2 hsig h1 _ =>
+        simp [Op2.sig] at hsig
+        obtain ⟨_, rfl⟩ := hsig
+        cases h1 with
+        | proj hv0 hf0 =>
+          cases hv0 with
+          | var hl0 =>
+            cases hl0
+            simp [Ty.field?] at hf0
+            exact hf0
+
+set_option maxHeartbeats 8000000 in
+/--
+`mapRange` fills what it allocates, whatever it is handed, or stops with an
+error: given that every function of the registry does on shorter runs.
+-/
+theorem mapRange_FillsOwnRec (hR : ClosedFns R) : FillsOwnRec R mapRangeFn := by
+  intro NN hrec T μ v S A hμ hfr _ hcl hv hok ht m μ' e' hm h'
+  cases ht with
+  | app hf ha =>
+    haveI : Closed v := ha.closedTm
+    have hp : ∃ A0 B0, HasType S [] (.proj v ".f0") A0 ∧
+        HasType S [] (.proj v ".f1") (.prim .long) ∧
+        HasType S [] (.proj v ".f2") (.prim .long) ∧
+        HasType S [] (.proj v ".f3") (.arr B0) := by
+      have hf' := hf
+      unfold mapRangeFn at hf'
+      cases hf' with
+      | fixfn hbody =>
+        cases hbody with
+        | let_ hmin1 hr1 =>
+          cases hmin1 with
+          | app hminf harg =>
+            cases harg with
+            | argCons h0 hrr =>
+              cases hrr with
+              | argCons hlen hnil =>
+                cases hnil
+                cases hlen with
+                | alen hpj =>
+                  have hA := minLFn_arg hminf
+                  subst hA
+                  cases hr1 with
+                  | let_ hmin2 hr2 =>
+                    cases hmin2 with
+                    | app hminf2 harg2 =>
+                      cases harg2 with
+                      | argCons h0' hrr' =>
+                        cases hrr' with
+                        | argCons _ hnil' =>
+                          cases hnil'
+                          have hA' := minLFn_arg hminf2
+                          subst hA'
+                          cases hr2 with
+                          | app _ harg3 =>
+                            cases harg3 with
+                            | argCons h00 _ =>
+                              cases h0 with
+                              | proj hvar1 hfld1 =>
+                                cases hvar1 with
+                                | var hl1 =>
+                                  cases hl1
+                                  cases hpj with
+                                  | proj hvar3 hfld3 =>
+                                    cases hvar3 with
+                                    | var hl3 =>
+                                      cases hl3
+                                      cases h0' with
+                                      | proj hvar2 hfld2 =>
+                                        cases hvar2 with
+                                        | var hl2 =>
+                                          cases hl2
+                                          cases h00 with
+                                          | proj hvar0 hfld0 =>
+                                            cases hvar0 with
+                                            | var hl0 =>
+                                              cases hl0
+                                              exact ⟨_, _, .proj ha hfld0, .proj ha hfld1,
+                                                .proj ha hfld2, .proj ha hfld3⟩
+    obtain ⟨A0, B0, hp0, hp1, hp2, hp3⟩ := hp
+    obtain ⟨b, j, ls, cs0, k0, f, hr, hb, hi0, hc0, hfv, _⟩ := proj_reads hok hv hp0 hμ
+    obtain ⟨b1, j1, ls1, cs1, k1, x1, hr1, hb1, hi1, hc1, hx1v, S1, _, hx1t⟩ :=
+      proj_reads hok hv hp1 hμ
+    obtain ⟨b2, j2, ls2, cs2, k2, x2, hr2, hb2, hi2, hc2, hx2v, S2, _, hx2t⟩ :=
+      proj_reads hok hv hp2 hμ
+    obtain ⟨b3, j3, ls3, cs3, k3, xs, scs, hr3, hb3, hi3, hc3, hxs, hsw, hTxs, _⟩ :=
+      proj_reads_array hok hv hp3 hμ hfr hcl
+    obtain ⟨rfl, rfl⟩ := hr.same hr1
+    obtain ⟨rfl, rfl⟩ := hr.same hr2
+    obtain ⟨rfl, rfl⟩ := hr.same hr3
+    rw [hb] at hb1 hb2 hb3
+    cases hb1
+    cases hb2
+    cases hb3
+    obtain ⟨iv, rfl⟩ := canon_long hx1v hx1t
+    obtain ⟨ev, rfl⟩ := canon_long hx2v hx2t
+    have hbT : ¬ T b := hr.clean hcl
+    have hfok : f.Ok R :=
+      cellsOk_nth _ _ _ (hμ.ok_rec hb (fun _ h => by cases h)) hc0
+    have hfc : f.Clean T := (hfr.clean b _ hbT hb : CellsClean T cs0) f (nth?_mem _ _ _ hc0)
+    have hfcl : f.Clean (fun l => μ.length ≤ l) :=
+      (hok.closed hb : CellsClean _ _) f (nth?_mem _ _ _ hc0)
+    have hxlt := nth?_lt _ _ _ hxs
+    cases h' with
+    | refl =>
+      exact ⟨fun hq => hq.no_step (mapRangeFn_callv hv), fun hv' => by cases hv'⟩
+    | @step m0 _ _ _ _ _ _ hs0 rest =>
+      obtain ⟨rfl, rfl⟩ := (mapRangeFn_callv hv).det hs0
+      have key : ∀ ni ne : Int64,
+          ((iv < Int64.ofNat scs.length ∧ ni = iv) ∨
+            (¬ iv < Int64.ofNat scs.length ∧ ni = Int64.ofNat scs.length)) →
+          ((ev < Int64.ofNat scs.length ∧ ne = ev) ∨
+            (¬ ev < Int64.ofNat scs.length ∧ ne = Int64.ofNat scs.length)) →
+          ¬ Fault .unwritten μ' e' ∧ (Value e' → e'.Ok R ∧ SoundM R T μ') := by
+        intro ni ne h1 h2
+        by_cases hn : 0 ≤ (ne - ni).toInt
+        · have hN63 : (ne - ni).toInt.toNat < 2 ^ 63 := by
+            have := Int64.toInt_lt (ne - ni); omega
+          have hseg : ∃ μ2 a2 ys, Steps μ (.let_ (.app minLFn
+                (.argCons ".f0" (.proj v ".f1")
+                  (.argCons ".f1" (.alen (.proj v ".f3"))
+                    .recNil)))
+              (.let_ (.app minLFn
+                  (.argCons ".f0" (.proj v ".f2")
+                    (.argCons ".f1" (.alen (.proj v ".f3"))
+                      .recNil)))
+                (.app amapRangeFn
+                  (.argCons ".f0" (.proj v ".f0")
+                    (.argCons ".f1" (.proj v ".f3")
+                      (.argCons ".f2" (.var 1)
+                        (.argCons ".f3" (.var 0)
+                          (.argCons ".f4" (.anew (.op2 (.arith .sub .long) (.var 0) (.var 1)))
+                            (.argCons ".f5" (.lit (.long 0))
+                              .recNil)))))))))
+              μ2 (.app amapRangeFn (.loc a2)) ∧
+              nth? μ2 a2 = some (.record [".f0", ".f1", ".f2", ".f3", ".f4", ".f5"]
+                [some f, some (.loc xs), some (.lit (.long ni)), some (.lit (.long ne)),
+                  some (.loc ys), some (.lit (.long (Int64.ofNat 0)))]) ∧
+              nth? μ2 ys = some (.array (List.replicate (ne - ni).toInt.toNat none)) ∧
+              nth? μ2 xs = some (.array scs) ∧
+              (∀ l, l < μ.length → nth? μ2 l = nth? μ l) ∧ μ.length ≤ ys ∧ ys < a2 ∧
+              a2 < μ2.length ∧ SoundM R (Marked T ys) μ2 := by
+            rcases h1 with ⟨h1, rfl⟩ | ⟨h1, rfl⟩ <;> rcases h2 with ⟨h2, rfl⟩ | ⟨h2, rfl⟩ <;>
+            · refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+              rotate_left 3
+              · stps
+                call
+                stps
+                call
+                stps
+                exact .refl
+              · sto
+              · sto
+              · sto
+              · exact fun l hl => Ext.nth_eq (by grows) hl
+              · simp only [List.length_append, List.length_cons, List.length_nil]; omega
+              · simp only [List.length_append, List.length_cons, List.length_nil]; omega
+              · simp only [List.length_append, List.length_cons, List.length_nil]; omega
+              · snd
+          obtain ⟨μ2, a2, ys, hseg, ha2, hys2, hxs2, hsame, hylo, hya, hhi, hs2⟩ := hseg
+          obtain ⟨S2, hok2, ht2⟩ :=
+            (Steps.step (mapRangeFn_callv hv) hseg).preserves hok (.app hf ha)
+          have hfr2 := Framed.mark (μ2 := μ2) hfr hok (by omega) (fun l hl _ => hsame l hl)
+          rcases StepsN.past hseg rest with ⟨μ3, e3, hst⟩ | ⟨m2, hm2, h2'⟩
+          · exact ⟨fun hq => hq.no_step hst, fun hv' => (hv'.no_step hst).elim⟩
+          exact amapRange_fillsOwn hR hrec hfv hfok hN63
+            (Nat.ne_of_lt (Nat.lt_of_lt_of_le hxlt hylo))
+            (ne - ni).toInt.toNat 0 ni _ μ2 a2 S2 A scs
+            (List.replicate (ne - ni).toInt.toNat none)
+            ha2 hxs2 hsw hys2 (by rw [List.length_replicate]) (by omega)
+            (by rw [int64_eq_ofNat _ hn]; exact int64_add_sub ni ne)
+            (FilledTo.new _) hfr2 (.inr ⟨hylo, by omega⟩)
+            (.inr ⟨by omega, hhi⟩) (fun h => h.elim hTxs (fun h => Nat.not_le.mpr hxlt h.1))
+            (Term.Clean.or f hfc (Term.Clean.mono (fun _ h => h.1) f hfcl))
+            (fun l h => .inl h)
+            (fun l h => h.elim (fun h => by have := hμ.2 l h; omega) (fun h => h.2))
+            hs2 hok2 ht2 m2 μ' e' (by omega) h2'
+        · have hrun : ∃ μf ef, Steps μ (.let_ (.app minLFn
+                (.argCons ".f0" (.proj v ".f1")
+                  (.argCons ".f1" (.alen (.proj v ".f3"))
+                    .recNil)))
+              (.let_ (.app minLFn
+                  (.argCons ".f0" (.proj v ".f2")
+                    (.argCons ".f1" (.alen (.proj v ".f3"))
+                      .recNil)))
+                (.app amapRangeFn
+                  (.argCons ".f0" (.proj v ".f0")
+                    (.argCons ".f1" (.proj v ".f3")
+                      (.argCons ".f2" (.var 1)
+                        (.argCons ".f3" (.var 0)
+                          (.argCons ".f4" (.anew (.op2 (.arith .sub .long) (.var 0) (.var 1)))
+                            (.argCons ".f5" (.lit (.long 0))
+                              .recNil)))))))))
+              μf ef ∧ Fault .error μf ef := by
+            rcases h1 with ⟨h1, rfl⟩ | ⟨h1, rfl⟩ <;> rcases h2 with ⟨h2, rfl⟩ | ⟨h2, rfl⟩ <;>
+            · refine ⟨?_, ?_, ?_, ?_⟩
+              rotate_left 2
+              · stps
+                call
+                stps
+                call
+                stps
+                exact .refl
+              · exact .appR .fixfn (.argConsR hfv (.argConsR .loc (.argConsR .lit
+                  (.argConsR .lit (.argConsL (.newNegative (by omega)))))))
+          obtain ⟨μf, ef, hrun, hq⟩ := hrun
+          exact fills_of_run hrun (.inr ⟨.error, hq, by simp⟩) μ' e' rest.steps
+      by_cases c1 : iv < Int64.ofNat scs.length <;> by_cases c2 : ev < Int64.ofNat scs.length
+      · exact key _ _ (.inl ⟨c1, rfl⟩) (.inl ⟨c2, rfl⟩)
+      · exact key _ _ (.inl ⟨c1, rfl⟩) (.inr ⟨c2, rfl⟩)
+      · exact key _ _ (.inr ⟨c1, rfl⟩) (.inl ⟨c2, rfl⟩)
+      · exact key _ _ (.inr ⟨c1, rfl⟩) (.inr ⟨c2, rfl⟩)
+
 /-- The functions that are shown to fill what they allocate. -/
 def Filling (F : Term) : Prop :=
   F = repeatFn ∨ F = rangeFn ∨ F = newBitvecFn ∨ F = reverseFn ∨ F = selectRangeFn ∨
-    F = mapFn ∨ F = mapIdxFn ∨ F = scanlFn
+    F = mapFn ∨ F = mapIdxFn ∨ F = scanlFn ∨ F = selectFn ∨ F = unzipFn ∨
+    F = mapRangeFn
 
 /--
 **A program whose only allocations are by `repeat`, `range`, `newBitvec`,
-`reverse`, `selectRange`, `map`, `mapIdx` and `scanl` never reads what was
-not written.** A closed, well-typed program with no `newArray` and no
-`newPrim` but those inside these functions, however long it runs, is never
-about to read a cell or a member that was not written. The functions it hands
-to `map`, `mapIdx` and `scanl` are its own, and so under the same condition.
+`reverse`, `selectRange`, `map`, `mapIdx`, `scanl`, `select`, `unzip` and
+`mapRange` never reads what was not written.** A closed, well-typed program
+with no `newArray` and no `newPrim` but those inside these functions, however
+long it runs, is never about to read a cell or a member that was not written.
+The functions it hands to `map`, `mapIdx`, `scanl` and `mapRange` are its own,
+and so under the same condition.
 -/
 theorem filling_programs_never_unwritten {μ' : Store} {e e' : Term} {T : Ty}
     (hs : Steps [] e μ' e') (ht : HasType [] [] e T) (he : e.Ok Filling) :
     ¬ Fault .unwritten μ' e' := by
   have hR : ClosedFns Filling := fun F h => by
-    rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
+    rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
       exact ⟨fun _ => rfl, fun _ => rfl⟩
   refine ok_never_unwritten (R := Filling) hR (fillsOwn_of_rec (fun F h => ?_)) hs ht he
-  rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+  rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
   · exact repeat_FillsOwn.rec
   · exact range_FillsOwn.rec
   · exact newBitvec_FillsOwn.rec
@@ -1019,5 +1460,8 @@ theorem filling_programs_never_unwritten {μ' : Store} {e e' : Term} {T : Ty}
   · exact map_FillsOwnRec hR
   · exact mapIdx_FillsOwnRec hR
   · exact scanl_FillsOwnRec hR
+  · exact select_FillsOwn.rec
+  · exact unzip_FillsOwn.rec
+  · exact mapRange_FillsOwnRec hR
 
 end HobbesCore

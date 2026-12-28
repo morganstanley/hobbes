@@ -104,22 +104,28 @@ theorem unzipFn_call {μ : Store} {a : Nat} : Step μ (.app unzipFn (.loc a)) μ
           (.recCons ".f0" (.var 2) (.recCons ".f1" (.var 1) .recNil)))))) :=
   Step.betaFix .loc
 
-/-- Every cell is written, with a pair. -/
+/--
+Every cell is written, with a pair: a record, or the rest of one, whose `.f0`
+and `.f1` are written.
+-/
 def Pairs (μ : Store) (ps : Cells) : Prop :=
-  ∀ m, m < ps.length → ∃ p u w, nth? ps m = some (some (.loc p)) ∧
-    nth? μ p = some (.record [".f0", ".f1"] [some u, some w])
+  ∀ m, m < ps.length → ∃ (x : Term) (p j : Nat) (ls : List String) (cs : Cells) (k0 k1 : Nat)
+      (u w : Term),
+    nth? ps m = some (some x) ∧ RecRef x p j ∧ nth? μ p = some (.record ls cs) ∧
+    idx? (viewLabels ls j) ".f0" = some k0 ∧ nth? cs (k0 + j) = some (some u) ∧
+    idx? (viewLabels ls j) ".f1" = some k1 ∧ nth? cs (k1 + j) = some (some w)
 
 theorem Pairs.ext {μ μ' : Store} {ps : Cells} (h : Pairs μ ps) (he : Ext μ μ') : Pairs μ' ps := by
   intro m hm
-  obtain ⟨p, u, w, h1, h2⟩ := h m hm
-  exact ⟨p, u, w, h1, he.nth h2⟩
+  obtain ⟨x, p, j, ls, cs, k0, k1, u, w, h1, hr, h2, h3⟩ := h m hm
+  exact ⟨x, p, j, ls, cs, k0, k1, u, w, h1, hr, he.nth h2, h3⟩
 
 theorem Pairs.setCell {μ : Store} {ps cs : Cells} {l k : Nat} {c : Option Term}
     (h : Pairs μ ps) (hl : nth? μ l = some (.array cs)) : Pairs (setCell μ l k c) ps := by
   intro m hm
-  obtain ⟨p, u, w, h1, h2⟩ := h m hm
+  obtain ⟨x, p, j, ls, cs', k0, k1, u, w, h1, hr, h2, h3⟩ := h m hm
   have hp : p ≠ l := ne_of_obj h2 hl (fun e => by cases e)
-  exact ⟨p, u, w, h1, by rw [nth?_setCell_ne hp]; exact h2⟩
+  exact ⟨x, p, j, ls, cs', k0, k1, u, w, h1, hr, by rw [nth?_setCell_ne hp]; exact h2, h3⟩
 
 /-- All the cells are written. -/
 def Written (cs : Cells) : Prop := ∀ m, m < cs.length → ∃ v, nth? cs m = some (some v)
@@ -146,40 +152,71 @@ theorem FilledTo.set {j : Nat} {cs : Cells} (h : FilledTo j cs) (hj : j < cs.len
 theorem FilledTo.written {cs : Cells} (h : FilledTo cs.length cs) : Written cs :=
   fun m hm => h.1 m hm
 
-set_option maxHeartbeats 1000000 in
+/-- The length an array is read to have is no more than it has. -/
+theorem int64_ofNat_le (L : Nat) (h : 0 ≤ (Int64.ofNat L).toInt) :
+    (Int64.ofNat L).toInt.toNat ≤ L := by
+  rw [Int64.toInt_ofNat'] at h ⊢
+  have hs : Int64.size = 18446744073709551616 := rfl
+  rw [hs] at h ⊢
+  simp only [Int.bmod] at h ⊢
+  split at h
+  · next hc => rw [if_pos hc]; omega
+  · next hc => rw [if_neg hc]; omega
+
+theorem unzipFn_callv {μ : Store} {v : Term} (hv : Value v) [Closed v] :
+    Step μ (.app unzipFn v) μ
+  (.let_ (.alen (.proj v ".f0"))
+    (.let_ (.anew (.var 0))
+      (.let_ (.anew (.var 1))
+        (.let_ (.app unzipStep
+            (.argCons ".f0" (.proj v ".f0")
+              (.argCons ".f1" (.var 1)
+                (.argCons ".f2" (.var 0)
+                  (.argCons ".f3" (.lit (.long 0))
+                    (.argCons ".f4" (.var 2)
+                      .recNil))))))
+          (.recCons ".f0" (.var 2) (.recCons ".f1" (.var 1) .recNil)))))) := by
+  have h : Step μ (.app unzipFn v) μ _ := Step.betaFix hv
+  simp only [unfolds] at h
+  exact h
+
+set_option maxHeartbeats 2000000 in
 /--
 `unzipStep(ps, xs, ys, j, n)` runs to the end with every cell of `xs` and of
 `ys` written, when the cells below `j` are written already and nothing has
-been written to the rest.
+been written to the rest. It leaves everything else in the store written.
 -/
-theorem unzipStep_fills {ps xs ys : Nat} {pcs : Cells} (hpx : ps ≠ xs) (hpy : ps ≠ ys)
-    (hxy : ys ≠ xs) (hlt : pcs.length < 2 ^ 63) :
+theorem unzipStep_fills {R : Term → Prop} {ps xs ys N : Nat} {pcs : Cells} (hpx : ps ≠ xs)
+    (hpy : ps ≠ ys) (hxy : ys ≠ xs) (hN : N ≤ pcs.length) (hlt : N < 2 ^ 63) :
     ∀ (k j : Nat) (μ : Store) (a : Nat) (c1 c2 : Cells),
       nth? μ a = some (.record [".f0", ".f1", ".f2", ".f3", ".f4"]
         [some (.loc ps), some (.loc xs), some (.loc ys), some (.lit (.long (Int64.ofNat j))),
-          some (.lit (.long (Int64.ofNat pcs.length)))]) →
+          some (.lit (.long (Int64.ofNat N)))]) →
       nth? μ ps = some (.array pcs) → Pairs μ pcs →
       nth? μ xs = some (.array c1) → nth? μ ys = some (.array c2) →
-      c1.length = pcs.length → c2.length = pcs.length → j + k = pcs.length →
+      c1.length = N → c2.length = N → j + k = N →
       FilledTo j c1 → FilledTo j c2 →
       Reaches μ (.app unzipStep (.loc a)) (fun μ' e' => e' = .lit .unit ∧
         ∃ c1' c2', nth? μ' xs = some (.array c1') ∧ nth? μ' ys = some (.array c2') ∧
-          c1'.length = pcs.length ∧ c2'.length = pcs.length ∧ Written c1' ∧ Written c2')
+          c1'.length = N ∧ c2'.length = N ∧ Written c1' ∧ Written c2' ∧
+          (∀ M, SoundM R M μ → SoundM R M μ'))
   | 0, j, μ, a, c1, c2, ha, hps, hP, hx, hy, hl1, hl2, hjk, hf1, hf2 => by
-    have hj : j = pcs.length := by omega
+    have hj : j = N := by omega
     subst hj
     apply Reaches.step unzipStep_call
     adv
-    exact Reaches.done ⟨rfl, c1, c2, hx, hy, hl1, hl2, (hl1 ▸ hf1).written, (hl2 ▸ hf2).written⟩
+    exact Reaches.done ⟨rfl, c1, c2, hx, hy, hl1, hl2, (hl1 ▸ hf1).written, (hl2 ▸ hf2).written,
+      fun _ h => h⟩
   | k + 1, j, μ, a, c1, c2, ha, hps, hP, hx, hy, hl1, hl2, hjk, hf1, hf2 => by
-    have hjlt : j < pcs.length := by omega
+    have hjlt : j < N := by omega
     have hj63 : j < 2 ^ 63 := by omega
     obtain ⟨hj0, hjn⟩ := int64_ofNat_toInt hj63
-    have hne : ¬ Int64.ofNat j = Int64.ofNat pcs.length := by
+    have hne : ¬ Int64.ofNat j = Int64.ofNat N := by
       intro h
       have := int64_ofNat_inj hj63 hlt h
       omega
-    obtain ⟨p, u, w, hcell, hp⟩ := hP j hjlt
+    obtain ⟨x, p, jj, ls, cs, k0, k1, u, w, hcell, hrr, hp, hi0, hc0, hi1, hc1⟩ :=
+      hP j (by omega)
     have hd1 : nth? c1 j = some none := hf1.2 j (Nat.le_refl _) (by omega)
     have hd2 : nth? c2 j = some none := hf2.2 j (Nat.le_refl _) (by omega)
     rw [← hjn] at hcell hd1 hd2
@@ -192,17 +229,17 @@ theorem unzipStep_fills {ps xs ys : Nat} {pcs : Cells} (hpx : ps ≠ xs) (hpy : 
     adv
     -- `xs[j] <- ps[j].0`
     apply Reaches.typed; intro S1 hok1
-    obtain ⟨hu, A, huA⟩ := hok1.recCell hp (k := 0) rfl
+    obtain ⟨hu, A, huA⟩ := hok1.recCell hp hc0
     obtain ⟨μ1, u', hcopy1, hext1⟩ := copy_blank hok1 hu huA
     apply Reaches.step (.let_ (.write hu hx hj0 hd1 hcopy1))
     have hy1 : nth? (setCell μ1 xs (Int64.ofNat j).toInt.toNat (some u')) ys =
         some (.array c2) := by sto
     have hp1 : nth? (setCell μ1 xs (Int64.ofNat j).toInt.toNat (some u')) p =
-        some (.record [".f0", ".f1"] [some u, some w]) := by sto
+        some (.record ls cs) := by sto
     adv
     -- `ys[j] <- ps[j].1`
     apply Reaches.typed; intro S2 hok2
-    obtain ⟨hw, B, hwB⟩ := hok2.recCell hp1 (k := 1) rfl
+    obtain ⟨hw, B, hwB⟩ := hok2.recCell hp1 hc1
     obtain ⟨μ2, w', hcopy2, hext2⟩ := copy_blank hok2 hw hwB
     apply Reaches.step (.let_ (.write hw hy1 hj0 hd2 hcopy2))
     adv
@@ -210,65 +247,111 @@ theorem unzipStep_fills {ps xs ys : Nat} {pcs : Cells} (hpx : ps ≠ xs) (hpy : 
     adv
     have hP2 : Pairs (setCell μ2 ys (Int64.ofNat j).toInt.toNat (some w')) pcs :=
       (((hP.ext hext1).setCell (hext1.nth hx)).ext hext2).setCell (hext2.nth hy1)
-    refine unzipStep_fills hpx hpy hxy hlt k (j + 1) _ _
-      (setNth c1 (Int64.ofNat j).toInt.toNat (some u'))
-      (setNth c2 (Int64.ofNat j).toInt.toNat (some w')) ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_
-    · rw [int64_ofNat_succ]; sto
-    · sto
-    · exact hP2.ext (by grows)
-    · sto
-    · sto
-    · rw [length_setNth]; exact hl1
-    · rw [length_setNth]; exact hl2
-    · omega
-    · rw [hjn]; exact hf1.set (by omega) u'
-    · rw [hjn]; exact hf2.set (by omega) w'
+    apply Reaches.imp
+    · refine unzipStep_fills (R := R) hpx hpy hxy hN hlt k (j + 1) _ _
+        (setNth c1 (Int64.ofNat j).toInt.toNat (some u'))
+        (setNth c2 (Int64.ofNat j).toInt.toNat (some w')) ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_
+      · rw [int64_ofNat_succ]; sto
+      · sto
+      · exact hP2.ext (by grows)
+      · sto
+      · sto
+      · rw [length_setNth]; exact hl1
+      · rw [length_setNth]; exact hl2
+      · omega
+      · rw [hjn]; exact hf1.set (by omega) u'
+      · rw [hjn]; exact hf2.set (by omega) w'
+    · intro μ' e' hq
+      obtain ⟨rfl, c1', c2', hx', hy', hl1', hl2', hw1, hw2, hs⟩ := hq
+      refine ⟨rfl, c1', c2', hx', hy', hl1', hl2', hw1, hw2, fun M h => hs M ?_⟩
+      have hcs : cellsOk R cs := h.ok_rec hp (fun _ e => by cases e)
+      have huok : u.Ok R := cellsOk_nth _ _ _ hcs hc0
+      have hwok : w.Ok R := cellsOk_nth _ _ _ hcs hc1
+      obtain ⟨h1, hc1'⟩ := hcopy1.ok (R := R) (T := M) h ⟨huok, trivial⟩
+      have hu'ok : u'.Ok R := hc1'.1
+      obtain ⟨h2, hc2'⟩ := hcopy2.ok (R := R) (T := M) (by snd) ⟨hwok, trivial⟩
+      have hw'ok : w'.Ok R := hc2'.1
+      snd
 
+set_option maxHeartbeats 1000000 in
 /--
 `unzip(ps)`, where it is well typed and `ps` is an array of pairs, runs to a
-pair of new arrays as long as `ps`, with every cell of both written.
+pair of new arrays with every cell of both written, leaving everything else
+in the store written. The arrays are as long as `ps` is read to be, which is
+its length unless that is 2^63 or more. The argument is any value that is the
+record of `ps`.
 -/
-theorem unzip_fills {μ : Store} {b ps : Nat} {pcs : Cells}
-    (hb : nth? μ b = some (.record [".f0"] [some (.loc ps)]))
-    (hps : nth? μ ps = some (.array pcs)) (hP : Pairs μ pcs) (hlt : pcs.length < 2 ^ 63) :
-    Reaches μ (.app unzipFn (.loc b)) (fun μ' e' => ∃ q xs ys c1 c2, e' = .loc q ∧
+theorem unzip_fills {R : Term → Prop} {μ : Store} {v : Term} {b j k0 ps : Nat}
+    {ls : List String} {cs0 pcs : Cells} (hv : Value v) [Closed v]
+    (hr : RecRef v b j) (hb : nth? μ b = some (.record ls cs0))
+    (hi0 : idx? (viewLabels ls j) ".f0" = some k0)
+    (hc0 : nth? cs0 (k0 + j) = some (some (.loc ps)))
+    (hps : nth? μ ps = some (.array pcs)) (hP : Pairs μ pcs)
+    (hn : 0 ≤ (Int64.ofNat pcs.length).toInt) :
+    Reaches μ (.app unzipFn v) (fun μ' e' => ∃ q xs ys c1 c2, e' = .loc q ∧
       nth? μ' q = some (.record [".f0", ".f1"] [some (.loc xs), some (.loc ys)]) ∧
       nth? μ' xs = some (.array c1) ∧ nth? μ' ys = some (.array c2) ∧
-      c1.length = pcs.length ∧ c2.length = pcs.length ∧ Written c1 ∧ Written c2) := by
-  obtain ⟨hn0, hnn⟩ := int64_ofNat_toInt hlt
+      c1.length = (Int64.ofNat pcs.length).toInt.toNat ∧
+      c2.length = (Int64.ofNat pcs.length).toInt.toNat ∧ Written c1 ∧ Written c2 ∧
+      (∀ M, SoundM R M μ → SoundM R M μ')) := by
+  have hNle := int64_ofNat_le pcs.length hn
+  have hN63 : (Int64.ofNat pcs.length).toInt.toNat < 2 ^ 63 := by
+    have := Int64.toInt_lt (Int64.ofNat pcs.length); omega
   have hlen := nth?_lt _ _ _ hps
-  apply Reaches.step unzipFn_call
+  apply Reaches.step (unzipFn_callv hv)
   adv
   apply Reaches.let_
-  · refine unzipStep_fills (ps := ps) (pcs := pcs) (xs := μ.length)
+  · refine unzipStep_fills (R := R) (ps := ps) (pcs := pcs) (xs := μ.length)
       (ys := (μ ++ [Obj.array (List.replicate (Int64.ofNat pcs.length).toInt.toNat none)]).length)
-      ?_ ?_ ?_ hlt pcs.length 0 _ _
+      ?_ ?_ ?_ hNle hN63 (Int64.ofNat pcs.length).toInt.toNat 0 _ _
       (List.replicate (Int64.ofNat pcs.length).toInt.toNat none)
       (List.replicate (Int64.ofNat pcs.length).toInt.toNat none) ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_
     · exact Nat.ne_of_lt hlen
     · rw [List.length_append]; simp; omega
     · simp
-    · sto
+    · rw [int64_eq_ofNat _ hn]; sto
     · sto
     · exact hP.ext (by grows)
     · sto
     · sto
-    · rw [List.length_replicate, hnn]
-    · rw [List.length_replicate, hnn]
+    · rw [List.length_replicate]
+    · rw [List.length_replicate]
     · simp
     · exact FilledTo.new _
     · exact FilledTo.new _
   · intro μ' e' hq
-    obtain ⟨rfl, c1, c2, hx, hy, hl1, hl2, hw1, hw2⟩ := hq
+    obtain ⟨rfl, c1, c2, hx, hy, hl1, hl2, hw1, hw2, hs⟩ := hq
     adv
-    exact Reaches.done ⟨_, _, _, c1, c2, rfl, by sto, by sto, by sto, hl1, hl2, hw1, hw2⟩
+    refine Reaches.done ⟨_, _, _, c1, c2, rfl, by sto, by sto, by sto, hl1, hl2, hw1, hw2,
+      fun M hμ => ?_⟩
+    have h1 : SoundM R M μ' :=
+      ((hs (Marked (Marked M μ.length)
+        (μ ++ [Obj.array (List.replicate (Int64.ofNat pcs.length).toInt.toNat none)]).length)
+        (by snd)).done hy hw2).done hx hw1
+    snd
+
+/-- `unzip(ps)` for `ps` read to have a negative length stops. -/
+theorem unzip_negative {μ : Store} {v : Term} {b j k0 ps : Nat}
+    {ls : List String} {cs0 pcs : Cells} (hv : Value v) [Closed v]
+    (hr : RecRef v b j) (hb : nth? μ b = some (.record ls cs0))
+    (hi0 : idx? (viewLabels ls j) ".f0" = some k0)
+    (hc0 : nth? cs0 (k0 + j) = some (some (.loc ps)))
+    (hps : nth? μ ps = some (.array pcs))
+    (hn : (Int64.ofNat pcs.length).toInt < 0) :
+    Reaches μ (.app unzipFn v) (fun μ' e' => Fault .error μ' e') := by
+  apply Reaches.step (unzipFn_callv hv)
+  adv
+  exact Reaches.done (.let_ (.newNegative hn))
 
 theorem unzip_never_fails {S : Ctx} {T : Ty} {μ μ' : Store} {b ps : Nat} {pcs : Cells} {e : Term}
     {q : FaultKind} (hok : StoreOk S μ) (ht : HasType S [] (.app unzipFn (.loc b)) T)
     (hb : nth? μ b = some (.record [".f0"] [some (.loc ps)]))
     (hps : nth? μ ps = some (.array pcs)) (hP : Pairs μ pcs) (hlt : pcs.length < 2 ^ 63)
     (h : Steps μ (.app unzipFn (.loc b)) μ' e) : ¬ Fault q μ' e := by
-  obtain ⟨_, _, hrun, _, _, _, _, _, rfl, _⟩ := unzip_fills hb hps hP hlt S T hok ht
+  haveI : Closed (.loc b) := ⟨fun _ => rfl, fun _ => rfl⟩
+  obtain ⟨_, _, hrun, _, _, _, _, _, rfl, _⟩ :=
+    unzip_fills (R := fun _ => False) .loc .loc hb (k0 := 0) rfl rfl hps hP
+      (int64_ofNat_toInt hlt).1 S T hok ht
   exact hrun.never_fails .loc h
 
 /-!
@@ -504,17 +587,6 @@ theorem selectRStep_fills {R : Term → Prop} {src dst en : Nat} {scs : Cells} (
       obtain ⟨h1, hc'⟩ := hcopy.ok (R := R) (T := M) h ⟨hvok, trivial⟩
       have hv'ok : v'.Ok R := hc'.1
       snd
-
-/-- The length an array is read to have is no more than it has. -/
-theorem int64_ofNat_le (L : Nat) (h : 0 ≤ (Int64.ofNat L).toInt) :
-    (Int64.ofNat L).toInt.toNat ≤ L := by
-  rw [Int64.toInt_ofNat'] at h ⊢
-  have hs : Int64.size = 18446744073709551616 := rfl
-  rw [hs] at h ⊢
-  simp only [Int.bmod] at h ⊢
-  split at h
-  · next hc => rw [if_pos hc]; omega
-  · next hc => rw [if_neg hc]; omega
 
 /-- What `selectRange` makes of its bounds. -/
 theorem selectRange_bounds (L iv ev : Int64) :
