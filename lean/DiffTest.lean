@@ -2457,6 +2457,207 @@ def layoutCheck (path : String) (minAgree : Nat) : IO UInt32 := do
     return 1
   return 0
 
+/-! ## Record and variant types taken apart -/
+
+namespace ConsCheck
+
+/-- A member's name as the model has it. `none` for a name the model has no
+notation for (`.f` and then something that is not a number). -/
+partial def name (s : String) : Option ConsRecord.Name :=
+  if s.startsWith ".p" then (name (s.drop 2)).map .p
+  else if s.startsWith ".f" then
+    let d := s.drop 2
+    if !d.isEmpty && d.all Char.isDigit && (d == "0" || !d.startsWith "0") then d.toNat?.map .f
+    else none
+  else some (.lbl s)
+
+partial def cty : Sexp → Option ConsRecord.CTy
+  | .atom "u" => some .unit
+  | .atom "void" => some .void
+  | .list [.atom "p", .str n, .atom k] => k.toNat?.map (.prim n)
+  | .list [.atom "a", e] => (cty e).map .arr
+  | .list [.atom "fx", e, .atom n] => do some (.fixed (← cty e) (← n.toNat?))
+  | .list [.atom "o", .str n, .atom sz, .atom b] => sz.toNat?.map (.opq n · (b == "1"))
+  | .list [.atom "v", .str n] => some (.var n)
+  | _ => none
+
+def mem : Sexp → Option ConsRecord.Mem
+  | .list [.atom "m", .str n, t, .atom off] => do
+    let o ← if off == "-1" then some none else off.toNat?.map some
+    some ⟨← name n, ← cty t, o⟩
+  | _ => none
+
+def ctor : Sexp → Option ConsVariant.Ctor
+  | .list [.atom "c", .str n, t, .atom id] => do some ⟨← name n, ← cty t, ← id.toNat?⟩
+  | _ => none
+
+def type : Sexp → Option ConsRecord.Ty
+  | .list (.atom "r" :: ms) => (ms.mapM mem).map .record
+  | .list [.atom "t", t] => (cty t).map .ty
+  | _ => none
+
+def vtype : Sexp → Option ConsVariant.VTy
+  | .list (.atom "vr" :: ms) => (ms.mapM ctor).map .variant
+  | .list [.atom "t", t] => (cty t).map .ty
+  | _ => none
+
+/-- A label: a name, or something that is not a name yet. -/
+def label : Sexp → Option (Option ConsRecord.Name)
+  | .list [.atom "l", .str n] => (name n).map some
+  | .list [.atom "n"] => some none
+  | _ => none
+
+inductive Verdict where
+  | agree
+  | differ (why : String)
+  | outside (why : String)
+
+def yesNo (b : Bool) : String := if b then "yes" else "no"
+
+/-- A list of members is one `Record::make` gives: the model makes the same of it. -/
+def isMade : ConsRecord.Ty → Bool
+  | .record ms => ConsRecord.make ms == some ms
+  | _ => true
+
+/-- A line of `lean/difftest/consrecord.C`, answered by the model. The second
+part says whether the line is a constraint about a type taken apart that the
+test of the members in sight accepts and the test of the whole tail does not. -/
+def check (line : String) : Verdict × Bool :=
+  match parseSexp line.toList with
+  | .error why => (.differ s!"unreadable: {why}", false)
+  | .ok (.list [.atom "skip", .str why], _) => (.outside why, false)
+  | .ok (.list [.atom "rec", .atom f, .atom tup, r, l, h, t, .atom ans, rt], _) =>
+    match type r, label l, cty h, type t with
+    | some r', some l', some h', some t' =>
+      let c : ConsRecord.RecC := ⟨f == "1", tup == "1", r', l', h', t'⟩
+      let apart := c.forward && ConsRecord.satisfiedLenient c && !ConsRecord.satisfiedStrict c
+      let mine := yesNo (ConsRecord.satisfied c)
+      if mine != ans then
+        (.differ s!"the compiler says {ans}, the model {mine} (and {yesNo (ConsRecord.satisfiedLenient c)} by the members in sight alone)", apart)
+      else if !isMade r' || !isMade t' then
+        (.differ "the model lays a type out otherwise", apart)
+      else
+        let tailOk : Bool := match r', rt with
+          | .record ms, .atom "threw" => ConsRecord.tailOf ms == none
+          | .record ms, x => (type x).isSome && ConsRecord.tailOf ms == type x
+          | _, .atom "-" => true
+          | _, _ => false
+        if tailOk then (.agree, apart) else (.differ "the model's tail of the record type is another", apart)
+    | _, _, _, _ => (.outside "a name the model has no notation for", false)
+  | .ok (.list [.atom "var", .atom f, v, l, h, t, .atom ans, vt], _) =>
+    match vtype v, label l, cty h, vtype t with
+    | some v', some l', some h', some t' =>
+      let c : ConsVariant.VarC := ⟨f == "1", v', l', h', t'⟩
+      let apart := c.forward && ConsVariant.vSatisfiedLenient c == some true &&
+        ConsVariant.vSatisfiedStrict c == some false
+      let mine := match ConsVariant.vSatisfied c with
+        | some b => yesNo b
+        | none => "threw"
+      if mine != ans then
+        let lenient := match ConsVariant.vSatisfiedLenient c with
+          | some b => yesNo b
+          | none => "threw"
+        (.differ s!"the compiler says {ans}, the model {mine} (and {lenient} by the constructors in sight alone)", apart)
+      else
+        let tailOk : Bool := match v', vt with
+          | .variant ms, .atom "threw" => ConsVariant.vTailOf ms == none
+          | .variant ms, x => (vtype x).isSome && ConsVariant.vTailOf ms == vtype x
+          | _, .atom "-" => true
+          | _, _ => false
+        if tailOk then (.agree, apart) else (.differ "the model's tail of the variant type is another", apart)
+    | _, _, _, _ => (.outside "a name the model has no notation for", false)
+  | .ok (.list [.atom "make", .list ms, made], _) =>
+    match ms.mapM mem with
+    | some ms' =>
+      let mine := ConsRecord.make ms'
+      let ok : Bool := match made with
+        | .atom "threw" => mine == none
+        | x => (type x).isSome && mine.map .record == type x
+      (if ok then .agree else .differ "the model lays the members out otherwise", false)
+    | none => (.outside "a name the model has no notation for", false)
+  | .ok (.list [.atom "cons", .atom tup, l, h, .list t, made], _) =>
+    match label l, cty h, t.mapM mem with
+    | some (some l'), some h', some t' =>
+      let mine := ConsRecord.consRec (tup == "1") l' h' t'
+      let ok : Bool := match made with
+        | .atom "threw" => mine == none
+        | x => (type x).isSome && mine.map .record == type x
+      (if ok then .agree else .differ "the model makes another record of the head and tail", false)
+    | _, _, _ => (.outside "a name the model has no notation for", false)
+  | .ok (.list [.atom "vcons", l, h, .list t, made], _) =>
+    match label l, cty h, t.mapM ctor with
+    | some (some l'), some h', some t' =>
+      let ok : Bool := (vtype made).isSome &&
+        some (ConsVariant.VTy.variant (ConsVariant.consVar l' h' t')) == vtype made
+      (if ok then .agree else .differ "the model makes another variant of the constructor and tail", false)
+    | _, _, _ => (.outside "a name the model has no notation for", false)
+  | .ok (.list [.atom "sub", .str v, to, .atom f, .atom tup, r, l, h, t, after], _) =>
+    match cty to, type r, label l, cty h, type t with
+    | some to', some r', some l', some h', some t' =>
+      let c : ConsRecord.RecC := ⟨f == "1", tup == "1", r', l', h', t'⟩
+      let mine := c.subst fun n => if n == v then to' else .var n
+      let ok : Bool := match after with
+        | .atom "threw" => mine == none
+        | .list [r2, h2, t2] =>
+          match type r2, cty h2, type t2 with
+          | some r2', some h2', some t2' =>
+            mine == some { c with record := r2', head := h2', tail := t2' }
+          | _, _, _ => false
+        | _ => false
+      (if ok then .agree else .differ "the model's substitution gives another constraint", false)
+    | _, _, _, _, _ => (.outside "a name the model has no notation for", false)
+  | .ok _ => (.differ "unreadable", false)
+
+end ConsCheck
+
+/--
+Has the model answer each line the group `LeanConsRecord` wrote
+(`lean/difftest/consrecord.C`): whether a `ConsRecord` or `ConsVariant`
+constraint holds, what the tail of a record or variant type is, how
+`Record::make` lays members out, and what record or variant is made of a
+head and a tail.
+-/
+def consRecordCheck (path : String) (minAgree : Nat) : IO UInt32 := do
+  let lines := (← IO.FS.lines path).filter (fun l => !l.trim.isEmpty)
+  let mut agree : Std.HashMap String Nat := {}
+  let mut agreed := 0
+  let mut differ := 0
+  let mut apart := 0
+  let mut outside : Std.HashMap String Nat := {}
+  let mut outsideCount := 0
+  for l in lines do
+    let kind := ((l.drop 1).splitOn " ").head!
+    let (v, a) := ConsCheck.check l
+    if a then apart := apart + 1
+    match v with
+    | .agree =>
+      agreed := agreed + 1
+      agree := agree.insert kind (agree.getD kind 0 + 1)
+    | .differ why =>
+      differ := differ + 1
+      IO.println s!"DIFFER {why}\n  {l}"
+    | .outside why =>
+      outsideCount := outsideCount + 1
+      outside := outside.insert why (outside.getD why 0 + 1)
+  let n (k : String) : Nat := agree.getD k 0
+  IO.println s!"{lines.size} cases"
+  IO.println s!"  {n "rec"} constraints on a record type answered as the compiler answers, with the same tail of the type"
+  IO.println s!"  {n "var"} constraints on a variant type likewise"
+  IO.println s!"  {n "make"} lists of members laid out, or refused, as Record::make does"
+  IO.println s!"  {n "cons"} records and {n "vcons"} variants made of a head and a tail as the compiler makes them"
+  IO.println s!"  {n "sub"} constraints the same after a substitution"
+  IO.println s!"  {differ} differ"
+  IO.println s!"  {outsideCount} outside the model{if outsideCount == 0 then "" else ":"}"
+  for (why, k) in outside.toArray.qsort (fun a b => a.2 > b.2 || (a.2 == b.2 && a.1 < b.1)) do
+    IO.println s!"    {k}  {why}"
+  IO.println s!"  ({apart} of the constraints take a type apart with a tail that has the same members in sight and is not the type's tail)"
+  if differ != 0 then return 1
+  if agreed < minAgree then
+    IO.eprintln s!"only {agreed} agree, fewer than the {minAgree} expected"
+    return 1
+  return 0
+
+
 /--
 Has the model scan each buffer the group `LeanNetFrame` wrote
 (`lean/difftest/netframe.C`), and compares what it says (a whole request and
@@ -3176,6 +3377,11 @@ def main (args : List String) : IO UInt32 := do
       | IO.eprintln "usage: difftest --layout FILE [--min-agree N]"
         return 2
     return ← layoutCheck path minAgree
+  if args.head? == some "--consrecord" then
+    let some path := args[1]?
+      | IO.eprintln "usage: difftest --consrecord FILE [--min-agree N]"
+        return 2
+    return ← consRecordCheck path minAgree
   if args.head? == some "--generate" then
     return ← generate (flagValue "--generate" args) (flagValue "--seed" args)
   let some path := args.head?
