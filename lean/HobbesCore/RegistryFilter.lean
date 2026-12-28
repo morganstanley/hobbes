@@ -1,0 +1,605 @@
+/-
+`filterMap` fills what it allocates, in the sense of `HobbesCore/Programs.lean`,
+whatever function it is handed, as long as that function is `Ok R`.
+
+It makes two arrays. The first is filled with what the function answers, as
+`map` fills its array (`HobbesCore/RegistryCalls.lean`), and the loop counts
+the answers that are values. The second has a cell for each of those, and the
+second pass, which calls nothing it was handed, writes them.
+-/
+import HobbesCore.RegistryCalls
+import HobbesCore.FillFilter
+
+namespace HobbesCore
+
+variable {R : Term → Prop} {T : Nat → Prop}
+
+/-- A term that is not about to read what was not written, where it is the part of a
+larger term that runs next: nor is the larger term, and it is not at a value. -/
+theorem ctx_not_unwritten {C : Term → Term} (hC : EvalCtx C) {S : Ctx} {μ : Store} {t : Term}
+    {B : Ty} (hok : StoreOk S μ) (ht : HasType S [] t B) (hnv : ¬ Value t)
+    (hnf : ¬ Fault .unwritten μ t) : ¬ Fault .unwritten μ (C t) ∧ ¬ Value (C t) := by
+  rcases progress hok ht with hv | ⟨μ1, t1, hst⟩ | ⟨q, hq⟩
+  · exact (hnv hv).elim
+  · exact ⟨fun hq => hq.no_step (hC.step hst), fun hv => hv.no_step (hC.step hst)⟩
+  · refine ⟨fun hq' => ?_, fun hv => hv.no_fault (hC.fault hq)⟩
+    have := (hC.fault hq).kind_unique hq'
+    subst this
+    exact hnf hq
+
+set_option maxHeartbeats 8000000 in
+/--
+`selectJust(mys, i, ys, j)`, as `selectJust_fills`, and it leaves everything
+else in the store written.
+-/
+theorem selectJust_fillsOwn {mys ys n : Nat} {t : Nat → Bool} (hn : n < 2 ^ 63) (hmy : mys ≠ ys)
+    (k i j : Nat) (μ : Store) (a : Nat) (S : Ctx) (A : Ty) (dcs rcs : Cells) (M : Nat → Prop)
+    (ha : nth? μ a = some (.record [".f0", ".f1", ".f2", ".f3"]
+      [some (.loc mys), some (.lit (.long (Int64.ofNat i))), some (.loc ys),
+        some (.lit (.long (Int64.ofNat j)))]))
+    (hmys : nth? μ mys = some (.array dcs)) (hdl : dcs.length = n) (htag : Tagged μ dcs t n)
+    (hys : nth? μ ys = some (.array rcs)) (hrl : rcs.length = cnt t n) (hj : j = cnt t i)
+    (hfill : FilledTo j rcs) (hik : i + k = n) (hs : SoundM R M μ)
+    (hok : StoreOk S μ) (ht : HasType S [] (.app selectJustFn (.loc a)) A) :
+    ∃ μ' cs', Steps μ (.app selectJustFn (.loc a)) μ' (.loc ys) ∧
+      nth? μ' ys = some (.array cs') ∧ Written cs' ∧ SoundM R M μ' := by
+  have hi63 : i < 2 ^ 63 := by omega
+  obtain ⟨hi0, hin⟩ := int64_ofNat_toInt hi63
+  by_cases hk : k = 0
+  · have hi : Int64.ofNat i = Int64.ofNat dcs.length := by
+      have : i = n := by omega
+      rw [hdl, this]
+    refine ⟨μ, rcs, ?_, hys, ?_, hs⟩
+    · apply Steps.step selectJustFn_call
+      stps
+      exact .refl
+    · have hjn : j = rcs.length := by
+        have : i = n := by omega
+        rw [hrl, hj, this]
+      subst hjn
+      exact hfill.written
+  obtain ⟨k', rfl⟩ : ∃ k', k = k' + 1 := ⟨k - 1, by omega⟩
+  have hne : ¬ Int64.ofNat i = Int64.ofNat dcs.length := by
+    intro h
+    have := int64_ofNat_inj hi63 (by omega) h
+    omega
+  have hne' : ¬ Int64.ofNat i = Int64.ofNat n := hdl ▸ hne
+  obtain ⟨c, v, hcell, hc⟩ := htag i (by omega)
+  rw [← hin] at hcell
+  have hay : a ≠ ys := ne_of_obj ha hys (fun e => by cases e)
+  have ham : a ≠ mys := ne_of_obj ha hmys (fun e => by cases e)
+  cases hb : t i with
+  | false =>
+    simp only [tagName, hb] at hc
+    have hseg : ∃ μ2 a2, Steps μ (.app selectJustFn (.loc a)) μ2 (.app selectJustFn (.loc a2)) ∧
+        nth? μ2 a2 = some (.record [".f0", ".f1", ".f2", ".f3"]
+          [some (.loc mys), some (.lit (.long (Int64.ofNat i + Int32.toInt64 1))), some (.loc ys),
+            some (.lit (.long (Int64.ofNat j)))]) ∧ Ext μ μ2 ∧ SoundM R M μ2 := by
+      refine ⟨?store, ?args, ?run, ?g1, ?g2, ?g3⟩
+      case run =>
+        apply Steps.step selectJustFn_call
+        stps
+        call
+        stps
+        exact .refl
+      case g1 => sto
+      case g2 => grows
+      case g3 => snd
+    obtain ⟨μ2, a2, hseg, ha2, hext, hs2⟩ := hseg
+    obtain ⟨S2, hok2, ht2⟩ := hseg.preserves hok ht
+    rw [← int64_ofNat_succ] at ha2
+    obtain ⟨μ', cs', hrun, hr', hw', hs'⟩ := selectJust_fillsOwn hn hmy k' (i + 1) j μ2 a2 S2 A
+      dcs rcs M ha2 (hext.nth hmys) hdl (htag.ext hext) (hext.nth hys) hrl
+      (by simp [cnt, hb, hj]) hfill (by omega) hs2 hok2 ht2
+    exact ⟨μ', cs', hseg.trans hrun, hr', hw', hs'⟩
+  | true =>
+    simp only [tagName, hb] at hc
+    obtain ⟨hvv, B, hvT⟩ := hok.varCell hc
+    have hvok : v.Ok R := hs.ok_rec hc (fun _ e => by cases e)
+    have hjlt : j < rcs.length := by rw [hrl, hj]; exact cnt_lt t (by omega) hb
+    have hj63 : j < 2 ^ 63 := by have := cnt_le t n; omega
+    obtain ⟨hj0, hjn⟩ := int64_ofNat_toInt hj63
+    have hblank : nth? rcs j = some none := hfill.2 j (Nat.le_refl _) hjlt
+    rw [← hjn] at hblank
+    have hsegA : Steps μ (.app selectJustFn (.loc a)) μ
+        (.let_ (.aset .checked (.loc ys) (.lit (.long (Int64.ofNat j))) v) (selRest a)) := by
+      apply Steps.step selectJustFn_call
+      stps
+      exact .refl
+    obtain ⟨SA, hokA, htA⟩ := hsegA.preserves hok ht
+    obtain ⟨μ1, w', hext, hwr⟩ := write_blank hokA htA hvv hys hj0 hblank
+    have hs1 : SoundM R M (setCell μ1 ys (Int64.ofNat j).toInt.toNat (some w')) :=
+      aset_step_sound hvv hwr hs hvok
+    have hsegB : ∃ μ2 a2, Steps μ
+          (.let_ (.aset .checked (.loc ys) (.lit (.long (Int64.ofNat j))) v) (selRest a)) μ2
+          (.app selectJustFn (.loc a2)) ∧
+        nth? μ2 a2 = some (.record [".f0", ".f1", ".f2", ".f3"]
+          [some (.loc mys), some (.lit (.long (Int64.ofNat i + Int32.toInt64 1))), some (.loc ys),
+            some (.lit (.long (Int64.ofNat j + Int32.toInt64 1)))]) ∧
+        nth? μ2 ys = some (.array (setNth rcs (Int64.ofNat j).toInt.toNat (some w'))) ∧
+        nth? μ2 mys = some (.array dcs) ∧
+        Ext (setCell μ1 ys (Int64.ofNat j).toInt.toNat (some w')) μ2 ∧ SoundM R M μ2 := by
+      refine ⟨?storeB, ?argsB, ?runB, ?g1B, ?g2B, ?g3B, ?g4B, ?g5B⟩
+      case runB =>
+        apply Steps.step hwr
+        unfold selRest
+        stps
+        call
+        stps
+        call
+        stps
+        exact .refl
+      case g1B => sto
+      case g2B => sto
+      case g3B => sto
+      case g4B => grows
+      case g5B => snd
+    obtain ⟨μ2, a2, hsegB, ha2, hys2, hmys2, hext2, hs2⟩ := hsegB
+    obtain ⟨S2, hok2, ht2⟩ := hsegB.preserves hokA htA
+    rw [← int64_ofNat_succ, ← int64_ofNat_succ] at ha2
+    obtain ⟨μ', cs', hrun, hr', hw', hs'⟩ := selectJust_fillsOwn hn hmy k' (i + 1) (j + 1) μ2 a2
+      S2 A dcs (setNth rcs (Int64.ofNat j).toInt.toNat (some w')) M ha2 hmys2 hdl
+      (htag.write hys hext hext2) hys2 (by rw [length_setNth]; exact hrl)
+      (by simp [cnt, hb, hj]) (by rw [hjn]; exact hfill.set hjlt w') (by omega) hs2 hok2 ht2
+    exact ⟨μ', cs', (hsegA.trans hsegB).trans hrun, hr', hw', hs'⟩
+termination_by k
+
+set_option maxHeartbeats 16000000 in
+set_option maxRecDepth 8000 in
+/--
+`filterMapStep(f, xs, i, mys, j)`, where `f` is `Ok R`, `mys` is the array
+being filled, its cells below `i` hold answers of which `j` are values, and
+`f` cannot reach `mys`, the answers in it or the loop's own arguments. Given
+that every function of the registry fills what it allocates on the runs of
+fewer than `NN` steps, a run of fewer than `NN` steps is never about to read
+what was not written, and if it has come to a value that is the count of the
+values among the answers, with an answer in every cell of `mys` and everything
+in the store written.
+-/
+theorem filterMapStep_fillsOwn (hR : ClosedFns R) {f : Term} {xs mys N NN : Nat}
+    {T0 : Nat → Prop} (hrec : ∀ m, m < NN → ∀ G, R G → FillsOwnN R m G)
+    (hfv : Value f) (hfok : f.Ok R) (hN : N < 2 ^ 63) (hxm : xs ≠ mys)
+    (k i j : Nat) (T : Nat → Prop) (μ : Store) (a : Nat) (S : Ctx) (A : Ty)
+    (scs dcs : Cells) (t : Nat → Bool)
+    (ha : nth? μ a = some (.record [".f0", ".f1", ".f2", ".f3", ".f4"]
+          [some f, some (.loc xs), some (.lit (.long (Int64.ofNat i))), some (.loc mys),
+            some (.lit (.long (Int64.ofNat j)))]))
+    (hxs : nth? μ xs = some (.array scs)) (hNle : N ≤ scs.length)
+    (hlen : Int64.ofNat scs.length = Int64.ofNat N) (hsw : Written scs)
+    (hmys : nth? μ mys = some (.array dcs)) (hdl : dcs.length = N) (hik : i + k = N)
+    (hfill : FilledTo i dcs) (htag : TaggedT T μ dcs t i) (hj : j = cnt t i)
+    (hfr : Framed T μ) (hTm : T mys) (hTa : T a) (hTx : ¬ T xs) (hfc : f.Clean T)
+    (hbase : ∀ l, T0 l → T l) (hbd : ∀ l, T l → l < μ.length)
+    (hsnd : SoundM R (Marked T0 mys) μ)
+    (hok : StoreOk S μ) (ht : HasType S [] (.app filterMapStepFn (.loc a)) A)
+    (m : Nat) (μ' : Store) (e' : Term) (hm : m < NN)
+    (h' : StepsN m μ (.app filterMapStepFn (.loc a)) μ' e') :
+    ¬ Fault .unwritten μ' e' ∧ (Value e' → ∃ t' dcs', e' = .lit (.long (Int64.ofNat (cnt t' N))) ∧
+      nth? μ' mys = some (.array dcs') ∧ dcs'.length = N ∧ Tagged μ' dcs' t' N ∧
+      SoundM R T0 μ') := by
+  have hi63 : i < 2 ^ 63 := by omega
+  obtain ⟨hi0, hin⟩ := int64_ofNat_toInt hi63
+  by_cases hk : k = 0
+  · have hi : Int64.ofNat i = Int64.ofNat scs.length := by
+      have : i = N := by omega
+      rw [hlen, this]
+    have hseg : Steps μ (.app filterMapStepFn (.loc a)) μ (.lit (.long (Int64.ofNat j))) := by
+      apply Steps.step filterMapStepFn_call
+      stps
+      exact .refl
+    have hid : i = N := by omega
+    subst hid
+    rcases StepsN.past hseg h' with ⟨μ2, e2, hst⟩ | ⟨m', _, h2⟩
+    · exact ⟨fun hq => hq.no_step hst, fun hv => (hv.no_step hst).elim⟩
+    · obtain ⟨rfl, rfl⟩ := h2.of_value .lit
+      refine ⟨fun hq => Value.lit.no_fault hq, fun _ => ⟨t, dcs, by rw [hj], hmys, hdl,
+        fun k hk => ?_, hsnd.done hmys (hdl ▸ hfill).written⟩⟩
+      obtain ⟨c, v, h1, _, h2⟩ := htag k hk
+      exact ⟨c, v, h1, h2⟩
+  obtain ⟨k', rfl⟩ : ∃ k', k = k' + 1 := ⟨k - 1, by omega⟩
+  have hne : ¬ Int64.ofNat i = Int64.ofNat scs.length := by
+    intro h
+    rw [hlen] at h
+    have := int64_ofNat_inj hi63 hN h
+    omega
+  have hne' : ¬ Int64.ofNat i = Int64.ofNat N := hlen ▸ hne
+  obtain ⟨x, hcell⟩ := hsw i (by omega)
+  have hblank : nth? dcs i = some none := hfill.2 i (Nat.le_refl _) (by omega)
+  rw [← hin] at hcell hblank
+  have hxok : x.Ok R := hsnd.cell_ok hxs hcell
+  obtain ⟨hxv, _, _⟩ := hok.arrCell hxs hcell
+  have hxc : x.Clean T := (hfr.clean xs _ hTx hxs : CellsClean T scs) x (nth?_mem _ _ _ hcell)
+  have ham : a ≠ mys := ne_of_obj ha hmys (fun e => by cases e)
+  -- up to the call of `f`
+  have hseg1 : Steps μ (.app filterMapStepFn (.loc a))
+      (μ ++ [Obj.record [] []] ++ [Obj.record [".f0"] [some x]])
+      (.let_ (.app f (.loc (μ ++ [Obj.record [] []]).length)) (fmsBody a)) := by
+    apply Steps.step filterMapStepFn_call
+    stps
+    exact .refl
+  obtain ⟨hfr1, _, _⟩ := Framed.append hfr (o := .record [] []) CellsClean.nil
+  obtain ⟨hfrc, hnarg, _⟩ := Framed.append hfr1 (o := .record [".f0"] [some x])
+    (CellsClean.cons_some hxc .nil)
+  have hclean : (Term.app f (.loc (μ ++ [Obj.record [] []]).length)).Clean T := ⟨hfc, hnarg⟩
+  obtain ⟨S1, hok1, ht1⟩ := hseg1.preserves hok ht
+  have hsc : SoundM R (Marked T0 mys)
+      (μ ++ [Obj.record [] []] ++ [Obj.record [".f0"] [some x]]) := by snd
+  have hsub : ∀ l, Marked T0 mys l → T l := fun l h => h.elim (hbase l) (fun e => e ▸ hTm)
+  have hsT : SoundM R T (μ ++ [Obj.record [] []] ++ [Obj.record [".f0"] [some x]]) :=
+    hsc.grow hsub
+      (fun l h => by
+        have := hbd l h
+        simp only [List.length_append, List.length_cons, List.length_nil]
+        omega)
+      (fun l o _ hn hl => (hsc.1 l o hl).1 hn)
+  rcases StepsN.past hseg1 h' with ⟨μ2, e2, hst⟩ | ⟨m1, hm1, h1⟩
+  · exact ⟨fun hq => hq.no_step hst, fun hv => (hv.no_step hst).elim⟩
+  rcases ok_call hR (fun G hG => hrec m1 (by omega) G hG) (EvalCtx.let_ (fmsBody a)) hfrc
+      (t0 := .app f (.loc (μ ++ [Obj.record [] []]).length)) hclean ⟨hfok, trivial⟩ hsT hok1 ht1
+      h1 with ⟨hnf, hnv⟩ | ⟨jj, μv, w, Sv, hjj, hw, hcb, hrest, _, hwok, hsv, hfrv, heq, hokv,
+        htv⟩
+  · exact ⟨hnf, fun hv => (hnv hv).elim⟩
+  -- what came back is an answer: a variant with one of the two constructors
+  have htv0 : HasType Sv [] (.let_ w (fmsBody a)) A := htv
+  have hrest0 : StepsN (m1 - jj) μv (.let_ w (fmsBody a)) μ' e' := hrest
+  cases htv0 with
+  | let_ hwB hbody =>
+  obtain ⟨A0, A1, rfl⟩ := fmsBody_variant hbody
+  obtain ⟨p, b, pv, rfl, hpv⟩ := answer_tag hokv hw hwB
+  have hav : nth? μv a = some (.record [".f0", ".f1", ".f2", ".f3", ".f4"]
+          [some f, some (.loc xs), some (.lit (.long (Int64.ofNat i))), some (.loc mys),
+            some (.lit (.long (Int64.ofNat j)))]) := by
+    rw [heq a hTa]; sto
+  have hmv : nth? μv mys = some (.array dcs) := by rw [heq mys hTm]; sto
+  obtain ⟨scs', hxsv, hle⟩ := hcb.arrays xs scs (by sto)
+  have hpm : p ≠ mys := ne_of_obj hpv hmv (fun e => by cases e)
+  have hseg2 : Steps μv (.let_ (.loc p) (fmsBody a)) μv
+      (.let_ (.aset .checked (.loc mys) (.lit (.long (Int64.ofNat i))) (.loc p)) (fmsRest a p)) := by
+    unfold fmsBody
+    stps
+    exact .refl
+  obtain ⟨S2, hok2, ht2⟩ := hseg2.preserves hokv htv
+  obtain ⟨μ1, c, v1, hext, hc1, hcle, hwr⟩ := write_blank_var hok2 ht2 hmv hi0 hblank hpv
+  have hcm : c ≠ mys := ne_of_obj hc1 (hext.nth hmv) (fun e => by cases e)
+  have hfcl : f.Clean (fun l => μv.length ≤ l) :=
+    (hokv.closed hav : CellsClean _ _) f List.mem_cons_self
+  have hsv0 : SoundM R (Marked T0 mys) μv := hsv.restore hsc hsub heq
+  have hs1 : SoundM R (Marked T0 mys)
+      (setCell μ1 mys (Int64.ofNat i).toInt.toNat (some (.loc c))) :=
+    aset_step_sound .loc hwr hsv0 trivial
+  rcases StepsN.past hseg2 hrest0 with ⟨μ3, e3, hst⟩ | ⟨m2, hm2, h2⟩
+  · exact ⟨fun hq => hq.no_step hst, fun hv => (hv.no_step hst).elim⟩
+  -- the answers in `mys`, with the new one
+  have htag' : ∀ (b' : Bool) (μ2 : Store),
+      Ext (setCell μ1 mys (Int64.ofNat i).toInt.toNat (some (.loc c))) μ2 → c < μ2.length →
+      tagName b' = tagName b →
+      TaggedT (fun l => T l ∨ (μv.length ≤ l ∧ l < μ2.length)) μ2
+        (setNth dcs (Int64.ofNat i).toInt.toNat (some (.loc c))) (setTag t i b') (i + 1) := by
+    intro b' μ2 hext2 hclt hbb k hk
+    by_cases hki : k = i
+    · subst hki
+      refine ⟨c, v1, by rw [hin]; exact nth?_setNth_eq dcs k _ (by omega), .inr ⟨hcle, hclt⟩,
+        hext2.nth ?_⟩
+      rw [nth?_setCell_ne hcm, setTag_eq, hbb]
+      exact hc1
+    · obtain ⟨c0, v0, h1, hT0, h2⟩ := htag k (by omega)
+      have h2v : nth? μv c0 = some (.variant (tagName (t k)) v0) := by rw [heq c0 hT0]; sto
+      refine ⟨c0, v0, by rw [hin, nth?_setNth_ne _ _ _ _ hki]; exact h1, .inl hT0, hext2.nth ?_⟩
+      rw [nth?_setCell_ne (ne_of_obj h2v hmv (fun e => by cases e)), setTag_ne t b' hki]
+      exact hext.nth h2v
+  have hbd' : ∀ (μ2 : Store), μv.length ≤ μ2.length →
+      ∀ l, (T l ∨ (μv.length ≤ l ∧ l < μ2.length)) → l < μ2.length := by
+    intro μ2 hl2 l h
+    rcases h with h | h
+    · have := hsv.2 l h
+      omega
+    · exact h.2
+  cases b with
+  | false =>
+    have hp1 : nth? μ1 p = some (.variant ".f0" pv) := hext.nth hpv
+    have hseg3 : ∃ μ2 a2, Steps μv
+          (.let_ (.aset .checked (.loc mys) (.lit (.long (Int64.ofNat i))) (.loc p)) (fmsRest a p))
+          μ2 (.app filterMapStepFn (.loc a2)) ∧
+        nth? μ2 a2 = some (.record [".f0", ".f1", ".f2", ".f3", ".f4"]
+          [some f, some (.loc xs), some (.lit (.long (Int64.ofNat i + Int32.toInt64 1))), some (.loc mys),
+            some (.lit (.long (Int64.ofNat j)))]) ∧
+        nth? μ2 mys = some (.array (setNth dcs (Int64.ofNat i).toInt.toNat (some (.loc c)))) ∧
+        nth? μ2 xs = some (.array scs') ∧
+        Ext (setCell μ1 mys (Int64.ofNat i).toInt.toNat (some (.loc c))) μ2 ∧
+        μv.length ≤ a2 ∧ a2 < μ2.length ∧ SoundM R (Marked T0 mys) μ2 := by
+      refine ⟨?storeF, ?argsF, ?runF, ?g1F, ?g2F, ?g3F, ?g4F, ?g5F, ?g6F, ?g7F⟩
+      case runF =>
+        apply Steps.step hwr
+        unfold fmsRest
+        stps
+        call
+        stps
+        exact .refl
+      case g1F => sto
+      case g2F => sto
+      case g3F => sto
+      case g4F => grows
+      case g5F =>
+        have := hext.length_le
+        simp only [List.length_append, List.length_cons, List.length_nil, length_setCell]
+        omega
+      case g6F =>
+        simp only [List.length_append, List.length_cons, List.length_nil, length_setCell]
+        omega
+      case g7F => snd
+    obtain ⟨μ2, a2, hseg3, ha2, hmys2, hxs2, hext2, hale, halt, hs2⟩ := hseg3
+    obtain ⟨S3, hok3, ht3⟩ := hseg3.preserves hok2 ht2
+    have hfr2 := Framed.mark_written hfrv hokv hTm hext hext2
+    rw [← int64_ofNat_succ] at ha2
+    rcases StepsN.past hseg3 h2 with ⟨μ3, e3, hst⟩ | ⟨m3, hm3, h3⟩
+    · exact ⟨fun hq => hq.no_step hst, fun hv => (hv.no_step hst).elim⟩
+    exact filterMapStep_fillsOwn hR hrec hfv hfok hN hxm k' (i + 1) (j) _ μ2 a2 S3 A scs'
+      (setNth dcs (Int64.ofNat i).toInt.toNat (some (.loc c))) (setTag t i false) ha2 hxs2
+      (by rw [hle.1]; exact hNle) (by rw [hle.1]; exact hlen) (hle.written hsw) hmys2
+      (by rw [length_setNth]; exact hdl) (by omega)
+      (by rw [hin]; exact hfill.set (by omega) _)
+      (htag' _ μ2 hext2 (nth?_lt _ _ _ (hext2.nth (by rw [nth?_setCell_ne hcm]; exact hc1))) rfl)
+      (by rw [cnt_setTag, hj]; simp) hfr2 (.inl hTm)
+      (.inr ⟨hale, halt⟩)
+      (fun h => h.elim hTx (fun h => Nat.not_le.mpr (nth?_lt _ _ _ hxsv) h.1))
+      (Term.Clean.or f hfc (Term.Clean.mono (fun _ h => h.1) f hfcl))
+      (fun l h => .inl (hbase l h)) (hbd' μ2 (by omega)) hs2
+      hok3 ht3 m3 μ' e' (by omega) h3
+  | true =>
+    have hp1 : nth? μ1 p = some (.variant ".f1" pv) := hext.nth hpv
+    have hseg3 : ∃ μ2 a2, Steps μv
+          (.let_ (.aset .checked (.loc mys) (.lit (.long (Int64.ofNat i))) (.loc p)) (fmsRest a p))
+          μ2 (.app filterMapStepFn (.loc a2)) ∧
+        nth? μ2 a2 = some (.record [".f0", ".f1", ".f2", ".f3", ".f4"]
+          [some f, some (.loc xs), some (.lit (.long (Int64.ofNat i + Int32.toInt64 1))), some (.loc mys),
+            some (.lit (.long (Int64.ofNat j + Int32.toInt64 1)))]) ∧
+        nth? μ2 mys = some (.array (setNth dcs (Int64.ofNat i).toInt.toNat (some (.loc c)))) ∧
+        nth? μ2 xs = some (.array scs') ∧
+        Ext (setCell μ1 mys (Int64.ofNat i).toInt.toNat (some (.loc c))) μ2 ∧
+        μv.length ≤ a2 ∧ a2 < μ2.length ∧ SoundM R (Marked T0 mys) μ2 := by
+      refine ⟨?storeT, ?argsT, ?runT, ?g1T, ?g2T, ?g3T, ?g4T, ?g5T, ?g6T, ?g7T⟩
+      case runT =>
+        apply Steps.step hwr
+        unfold fmsRest
+        stps
+        call
+        stps
+        call
+        stps
+        exact .refl
+      case g1T => sto
+      case g2T => sto
+      case g3T => sto
+      case g4T => grows
+      case g5T =>
+        have := hext.length_le
+        simp only [List.length_append, List.length_cons, List.length_nil, length_setCell]
+        omega
+      case g6T =>
+        simp only [List.length_append, List.length_cons, List.length_nil, length_setCell]
+        omega
+      case g7T => snd
+    obtain ⟨μ2, a2, hseg3, ha2, hmys2, hxs2, hext2, hale, halt, hs2⟩ := hseg3
+    obtain ⟨S3, hok3, ht3⟩ := hseg3.preserves hok2 ht2
+    have hfr2 := Framed.mark_written hfrv hokv hTm hext hext2
+    rw [← int64_ofNat_succ, ← int64_ofNat_succ] at ha2
+    rcases StepsN.past hseg3 h2 with ⟨μ3, e3, hst⟩ | ⟨m3, hm3, h3⟩
+    · exact ⟨fun hq => hq.no_step hst, fun hv => (hv.no_step hst).elim⟩
+    exact filterMapStep_fillsOwn hR hrec hfv hfok hN hxm k' (i + 1) (j + 1) _ μ2 a2 S3 A scs'
+      (setNth dcs (Int64.ofNat i).toInt.toNat (some (.loc c))) (setTag t i true) ha2 hxs2
+      (by rw [hle.1]; exact hNle) (by rw [hle.1]; exact hlen) (hle.written hsw) hmys2
+      (by rw [length_setNth]; exact hdl) (by omega)
+      (by rw [hin]; exact hfill.set (by omega) _)
+      (htag' _ μ2 hext2 (nth?_lt _ _ _ (hext2.nth (by rw [nth?_setCell_ne hcm]; exact hc1))) rfl)
+      (by rw [cnt_setTag, hj]; simp) hfr2 (.inl hTm)
+      (.inr ⟨hale, halt⟩)
+      (fun h => h.elim hTx (fun h => Nat.not_le.mpr (nth?_lt _ _ _ hxsv) h.1))
+      (Term.Clean.or f hfc (Term.Clean.mono (fun _ h => h.1) f hfcl))
+      (fun l h => .inl (hbase l h)) (hbd' μ2 (by omega)) hs2
+      hok3 ht3 m3 μ' e' (by omega) h3
+termination_by k
+
+theorem filterMapFn_callv {μ : Store} {v : Term} (hv : Value v) [Closed v] :
+    Step μ (.app filterMapFn v) μ
+  (.let_ (.anew (.alen (.proj v ".f1")))
+    (.let_ (.app filterMapStepFn
+        (.argCons ".f0" (.proj v ".f0")
+          (.argCons ".f1" (.proj v ".f1")
+            (.argCons ".f2" (.lit (.long 0))
+              (.argCons ".f3" (.var 0)
+                (.argCons ".f4" (.lit (.long 0))
+                  .recNil))))))
+      (.app selectJustFn
+        (.argCons ".f0" (.var 1)
+          (.argCons ".f1" (.lit (.long 0))
+            (.argCons ".f2" (.anew (.var 0))
+              (.argCons ".f3" (.lit (.long 0))
+                .recNil))))))) := by
+  have h : Step μ (.app filterMapFn v) μ _ := Step.betaFix hv
+  simp only [unfolds] at h
+  exact h
+
+set_option maxHeartbeats 8000000 in
+/--
+`filterMap` fills what it allocates, whatever it is handed, or stops with an
+error: given that every function of the registry does on shorter runs.
+-/
+theorem filterMap_FillsOwnRec (hR : ClosedFns R) : FillsOwnRec R filterMapFn := by
+  intro NN hrec T μ v S A hμ hfr _ hcl hv hok ht m μ' e' hm h'
+  cases ht with
+  | app hf ha =>
+    haveI : Closed v := ha.closedTm
+    have hp : ∃ A0 B0, HasType S [] (.proj v ".f0") A0 ∧
+        HasType S [] (.proj v ".f1") (.arr B0) := by
+      have hf' := hf
+      unfold filterMapFn at hf'
+      cases hf' with
+      | fixfn hbody =>
+        cases hbody with
+        | let_ hnew hrest =>
+          cases hnew with
+          | anew hlen =>
+            cases hlen with
+            | alen hpj =>
+              cases hrest with
+              | let_ happ _ =>
+                cases happ with
+                | app _ harg =>
+                  cases harg with
+                  | argCons h0 _ =>
+                    cases h0 with
+                    | proj hvar0 hfld0 =>
+                      cases hvar0 with
+                      | var hl0 =>
+                        cases hl0
+                        cases hpj with
+                        | proj hvar hfld =>
+                          cases hvar with
+                          | var hl =>
+                            cases hl
+                            exact ⟨_, _, .proj ha hfld0, .proj ha hfld⟩
+    obtain ⟨A0, B0, hp0, hp1⟩ := hp
+    obtain ⟨b, j, ls, cs0, k0, f, hr, hb, hi0, hc0, hfv, _⟩ := proj_reads hok hv hp0 hμ
+    obtain ⟨b', j', ls', cs0', k1, xs, scs, hr', hb', hi1, hc1, hxs, hsw, hTxs, _⟩ :=
+      proj_reads_array hok hv hp1 hμ hfr hcl
+    obtain ⟨rfl, rfl⟩ := hr.same hr'
+    rw [hb] at hb'
+    cases hb'
+    have hbT : ¬ T b := hr.clean hcl
+    have hfok : f.Ok R :=
+      cellsOk_nth _ _ _ (hμ.ok_rec hb (fun _ h => by cases h)) hc0
+    have hfc : f.Clean T := (hfr.clean b _ hbT hb : CellsClean T cs0) f (nth?_mem _ _ _ hc0)
+    have hfcl : f.Clean (fun l => μ.length ≤ l) :=
+      (hok.closed hb : CellsClean _ _) f (nth?_mem _ _ _ hc0)
+    have hxlt := nth?_lt _ _ _ hxs
+    cases h' with
+    | refl =>
+      exact ⟨fun hq => hq.no_step (filterMapFn_callv hv), fun hv' => by cases hv'⟩
+    | @step m0 _ _ _ _ _ _ hs0 rest =>
+      obtain ⟨rfl, rfl⟩ := (filterMapFn_callv hv).det hs0
+      by_cases hn : 0 ≤ (Int64.ofNat scs.length).toInt
+      · have hNle := int64_ofNat_le scs.length hn
+        have hN63 : (Int64.ofNat scs.length).toInt.toNat < 2 ^ 63 := by
+          have := Int64.toInt_lt (Int64.ofNat scs.length); omega
+        have hsegA : ∃ μ2 a2, Steps μ
+              (.let_ (.anew (.alen (.proj v ".f1")))
+                (.let_ (.app filterMapStepFn
+                    (.argCons ".f0" (.proj v ".f0")
+                      (.argCons ".f1" (.proj v ".f1")
+                        (.argCons ".f2" (.lit (.long 0))
+                          (.argCons ".f3" (.var 0)
+                            (.argCons ".f4" (.lit (.long 0))
+                              .recNil))))))
+                  (.app selectJustFn
+                    (.argCons ".f0" (.var 1)
+                      (.argCons ".f1" (.lit (.long 0))
+                        (.argCons ".f2" (.anew (.var 0))
+                          (.argCons ".f3" (.lit (.long 0))
+                            .recNil)))))))
+              μ2 (.let_ (.app filterMapStepFn (.loc a2)) (selCall μ.length)) ∧
+            nth? μ2 a2 = some (.record [".f0", ".f1", ".f2", ".f3", ".f4"]
+              [some f, some (.loc xs), some (.lit (.long (Int64.ofNat 0))), some (.loc μ.length),
+                some (.lit (.long (Int64.ofNat 0)))]) ∧
+            nth? μ2 μ.length = some (.array
+              (List.replicate (Int64.ofNat scs.length).toInt.toNat none)) ∧
+            nth? μ2 xs = some (.array scs) ∧
+            (∀ l, l < μ.length → nth? μ2 l = nth? μ l) ∧ μ.length < a2 ∧ a2 < μ2.length ∧
+            SoundM R (Marked T μ.length) μ2 := by
+          refine ⟨?store, ?args, ?run, ?g1, ?g2, ?g3, ?g4, ?g5, ?g6, ?g7⟩
+          case run =>
+            stps
+            exact .refl
+          case g1 => sto
+          case g2 => sto
+          case g3 => sto
+          case g4 => exact fun l hl => Ext.nth_eq (by grows) hl
+          case g5 => simp only [List.length_append, List.length_cons, List.length_nil]; omega
+          case g6 => simp only [List.length_append, List.length_cons, List.length_nil]; omega
+          case g7 => snd
+        obtain ⟨μ2, a2, hsegA, ha2, hmys2, hxs2, hsame, hlo, hhi, hs2⟩ := hsegA
+        obtain ⟨S2, hok2, ht2⟩ :=
+          (Steps.step (filterMapFn_callv hv) hsegA).preserves hok (.app hf ha)
+        obtain ⟨A1, ht0⟩ := (EvalCtx.let_ (selCall μ.length)).typed ht2
+        have hfr2 := Framed.mark (μ2 := μ2) hfr hok (by omega) (fun l hl _ => hsame l hl)
+        rcases StepsN.past hsegA rest with ⟨μ3, e3, hst⟩ | ⟨m2, hm2, h2⟩
+        · exact ⟨fun hq => hq.no_step hst, fun hv' => (hv'.no_step hst).elim⟩
+        have loop := fun (mm : Nat) (μq : Store) (eq : Term) (hmm : mm < NN) =>
+          filterMapStep_fillsOwn hR hrec hfv hfok hN63 (Nat.ne_of_lt hxlt)
+            (Int64.ofNat scs.length).toInt.toNat 0 0 _ μ2 a2 S2 A1 scs
+            (List.replicate (Int64.ofNat scs.length).toInt.toNat none) (fun _ => false)
+            ha2 hxs2 hNle (int64_eq_ofNat _ hn).symm hsw hmys2 (by rw [List.length_replicate])
+            (by omega) (FilledTo.new _) (fun k hk => absurd hk (Nat.not_lt_zero k)) rfl hfr2
+            (.inr ⟨Nat.le_refl _, by omega⟩) (.inr ⟨by omega, hhi⟩)
+            (fun h => h.elim hTxs (fun h => Nat.not_le.mpr hxlt h.1))
+            (Term.Clean.or f hfc (Term.Clean.mono (fun _ h => h.1) f hfcl))
+            (fun l h => .inl h)
+            (fun l h => h.elim (fun h => by have := hμ.2 l h; omega) (fun h => h.2))
+            hs2 hok2 ht0 mm μq eq hmm
+        rcases StepsN.focus (EvalCtx.let_ (selCall μ.length)) hok2 ht2 h2 with
+          ⟨t', rfl, hrun, hnv⟩ | ⟨jj, μv, w, hjj, hw, hcb, hrest⟩
+        · obtain ⟨S3, hok3, ht3⟩ := hrun.steps.preserves hok2 ht0
+          obtain ⟨h1, h2'⟩ := ctx_not_unwritten (EvalCtx.let_ (selCall μ.length)) hok3 ht3 hnv
+            (loop m2 μ' t' (by omega) hrun).1
+          exact ⟨h1, fun hv' => (h2' hv').elim⟩
+        · obtain ⟨t, dcs, rfl, hmv, hdl, htag, hsT⟩ := (loop jj μv w (by omega) hcb).2 hw
+          obtain ⟨Sv, hokv, htv⟩ :=
+            (Steps.let_ (b := selCall μ.length) hcb.steps).preserves hok2 ht2
+          have hN63' : cnt t (Int64.ofNat scs.length).toInt.toNat < 2 ^ 63 := by
+            have := cnt_le t (Int64.ofNat scs.length).toInt.toNat; omega
+          obtain ⟨hN0, hNn⟩ := int64_ofNat_toInt hN63'
+          have hmlt := nth?_lt _ _ _ hmv
+          have hsegB : ∃ μ3 a3, Steps μv
+                (.let_ (.lit (.long (Int64.ofNat (cnt t (Int64.ofNat scs.length).toInt.toNat))))
+                  (selCall μ.length)) μ3
+                (.app selectJustFn (.loc a3)) ∧
+              nth? μ3 a3 = some (.record [".f0", ".f1", ".f2", ".f3"]
+                [some (.loc μ.length), some (.lit (.long (Int64.ofNat 0))), some (.loc μv.length),
+                  some (.lit (.long (Int64.ofNat 0)))]) ∧
+              nth? μ3 μv.length = some (.array (List.replicate
+                (Int64.ofNat (cnt t (Int64.ofNat scs.length).toInt.toNat)).toInt.toNat none)) ∧
+              Ext μv μ3 ∧ SoundM R (Marked T μv.length) μ3 := by
+            refine ⟨?storeB, ?argsB, ?runB, ?g1B, ?g2B, ?g3B, ?g4B⟩
+            case runB =>
+              unfold selCall
+              stps
+              exact .refl
+            case g1B => sto
+            case g2B => sto
+            case g3B => grows
+            case g4B => snd
+          obtain ⟨μ3, a3, hsegB, ha3, hys3, hext3, hs3⟩ := hsegB
+          obtain ⟨S3, hok3, ht3⟩ := hsegB.preserves hokv htv
+          rw [hNn] at hys3
+          obtain ⟨μ4, cs', hrun, hr4, hwr, hs4⟩ := selectJust_fillsOwn (R := R)
+            (mys := μ.length) (ys := μv.length) (t := t) hN63 (Nat.ne_of_lt hmlt)
+            (Int64.ofNat scs.length).toInt.toNat 0 0 μ3 a3 S3 A dcs
+            (List.replicate (cnt t (Int64.ofNat scs.length).toInt.toNat) none)
+            (Marked T μv.length) ha3 (hext3.nth hmv) hdl (htag.ext hext3) hys3
+            List.length_replicate rfl (FilledTo.new _) (by omega) hs3 hok3 ht3
+          exact fills_of_run (hsegB.trans hrun) (.inl ⟨.loc, trivial, hs4.done hr4 hwr⟩)
+            μ' e' hrest.steps
+      · have hrun : ∃ ef, Steps μ
+              (.let_ (.anew (.alen (.proj v ".f1")))
+                (.let_ (.app filterMapStepFn
+                    (.argCons ".f0" (.proj v ".f0")
+                      (.argCons ".f1" (.proj v ".f1")
+                        (.argCons ".f2" (.lit (.long 0))
+                          (.argCons ".f3" (.var 0)
+                            (.argCons ".f4" (.lit (.long 0))
+                              .recNil))))))
+                  (.app selectJustFn
+                    (.argCons ".f0" (.var 1)
+                      (.argCons ".f1" (.lit (.long 0))
+                        (.argCons ".f2" (.anew (.var 0))
+                          (.argCons ".f3" (.lit (.long 0))
+                            .recNil)))))))
+              μ ef ∧ Fault .error μ ef := by
+          refine ⟨?_, ?run, ?flt⟩
+          case run =>
+            stps
+            exact .refl
+          case flt => exact .let_ (.newNegative (by omega))
+        obtain ⟨ef, hrun, hq⟩ := hrun
+        exact fills_of_run hrun (.inr ⟨.error, hq, by simp⟩) μ' e' rest.steps
+
+end HobbesCore

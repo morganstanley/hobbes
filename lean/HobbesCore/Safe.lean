@@ -353,6 +353,7 @@ theorem storeFull_no_unwritten {q : FaultKind} {μ : Store} {e : Term} (h : Faul
   | freadUnwritten hl _ hk => intro hμ; exact (cellsFull_no_blank _ _ (hμ _ _ hl) hk).elim
   | projUnwritten _ hl _ hk => intro hμ; exact (cellsFull_no_blank _ _ (hμ _ _ hl) hk).elim
   | newNegative _ => intro _; simp
+  | consFull _ _ _ => intro _; simp
   | op2Undefined _ => intro _; simp
   | _ => intro hμ; simp_all
 

@@ -1,0 +1,80 @@
+/-
+The theorem of `HobbesCore/Programs.lean` for every function of the boot
+scripts shown so far to fill what it allocates (`HobbesCore/Registry.lean`,
+`HobbesCore/RegistryCalls.lean`, `HobbesCore/RegistryFilter.lean`,
+`HobbesCore/RegistryConcat.lean`, `HobbesCore/RegistryZip.lean`,
+`HobbesCore/RegistryClass.lean`, `HobbesCore/RegistrySlice.lean`,
+`HobbesCore/RegistryStream.lean`, `HobbesCore/RegistryList.lean`,
+`HobbesCore/RegistryFlatten.lean`).
+-/
+import HobbesCore.RegistryFlatten
+
+namespace HobbesCore
+
+/--
+The functions that are shown to fill what they allocate. `zipWith`, `fmap` and
+`ffilterMMap` go by a class's methods: they are here at arrays, where
+`element` is a checked read, and for `apply` at a function and at a closure.
+The slice is the one of an array.
+-/
+def Filling (F : Term) : Prop :=
+  F = repeatFn ∨ F = rangeFn ∨ F = newBitvecFn ∨ F = reverseFn ∨ F = selectRangeFn ∨
+    F = mapFn ∨ F = mapIdxFn ∨ F = scanlFn ∨ F = selectFn ∨ F = unzipFn ∨
+    F = mapRangeFn ∨ F = mapCFn ∨ F = filterMapFn ∨ F = concatFn ∨
+    F = zipWithG elementFn elementFn ∨
+    F = fmapG applyFn elementFn ∨ F = fmapG applyCFn elementFn ∨
+    F = ffilterMMapG applyFn elementFn ∨ F = ffilterMMapG applyCFn elementFn ∨
+    F = sliceFn ∨ F = takeSFn ∨ F = toArrayFn ∨ F = alflattenFn
+
+/--
+**A program whose only allocations are by `repeat`, `range`, `newBitvec`,
+`reverse`, `selectRange`, `map`, `mapIdx`, `scanl`, `select`, `unzip`,
+`mapRange`, `mapC`, `filterMap`, `concat`, `zipWith` of two arrays, a
+comprehension over an array, the slice of an array, `takeS`, `toArray` and
+`flatten` never reads what was not written.** A closed,
+well-typed program with no `newArray` and no `newPrim` but those inside these
+functions, however long it runs, is never about to read a cell or a member
+that was not written. The functions it hands to them are its own, and so
+under the same condition.
+-/
+theorem filling_programs_never_unwritten {μ' : Store} {e e' : Term} {T : Ty}
+    (hs : Steps [] e μ' e') (ht : HasType [] [] e T) (he : e.Ok Filling) :
+    ¬ Fault .unwritten μ' e' := by
+  have hR : ClosedFns Filling := fun F h => by
+    rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
+      rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+    all_goals first
+      | exact ⟨fun _ => rfl, fun _ => rfl⟩
+      | exact ⟨fun σ => by simp only [zipWithG, zipClo, unfolds],
+          fun ξ => by simp only [zipWithG, zipClo, unfolds]⟩
+  have hap : applyFn.Ok Filling := .inr (by simp [Term.Ok])
+  have hapc : applyCFn.Ok Filling := .inr (by simp [Term.Ok])
+  have hel : elementFn.Ok Filling := .inr (by simp [Term.Ok])
+  refine ok_never_unwritten (R := Filling) hR (fillsOwn_of_rec (fun F h => ?_)) hs ht he
+  rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
+    rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+  · exact repeat_FillsOwn.rec
+  · exact range_FillsOwn.rec
+  · exact newBitvec_FillsOwn.rec
+  · exact reverse_FillsOwn.rec
+  · exact selectRange_FillsOwn.rec
+  · exact map_FillsOwnRec hR
+  · exact mapIdx_FillsOwnRec hR
+  · exact scanl_FillsOwnRec hR
+  · exact select_FillsOwn.rec
+  · exact unzip_FillsOwn.rec
+  · exact mapRange_FillsOwnRec hR
+  · exact mapC_FillsOwnRec hR
+  · exact filterMap_FillsOwnRec hR
+  · exact concat_FillsOwn.rec
+  · exact zipWith_FillsOwnRec hR hel hel
+  · exact fmap_FillsOwnRec hR hap hel
+  · exact fmap_FillsOwnRec hR hapc hel
+  · exact ffilterMMap_FillsOwnRec hR hap hel
+  · exact ffilterMMap_FillsOwnRec hR hapc hel
+  · exact slice_FillsOwnRec hR
+  · exact takeS_FillsOwnRec hR
+  · exact toArray_FillsOwnRec hR
+  · exact alflatten_FillsOwnRec hR
+
+end HobbesCore

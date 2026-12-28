@@ -582,7 +582,7 @@ def pinnedArrays : List (String × (Term → Bool)) :=
    ("size(elements([1L, 2L, 3L, 4L], 1L, 3L))",
     fun t =>
       match t with
-      | .alen (.app (.fixfn (.app f _)) _) => sameTerm f defElementsWithFn
+      | .alen (.app f _) => sameTerm f sliceFn
       | _ => false),
    ("size(takeS(3, iterateS(0L, \\(.arg0).(let .t.rv0 = .arg0 in +(.t.rv0, 1L)))))",
     fun t =>
