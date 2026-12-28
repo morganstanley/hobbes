@@ -310,6 +310,7 @@ many as it needs.
 | `HobbesCore/DfaMerge.lean` | Why merging states of an automaton that agree, pass after pass, leaves what it does with each text; apart from the calculus |
 | `HobbesCore/PreludeEq.lean` | What the prelude's `===` computes at a record, a variant and an array; apart from the calculus (see [What `===` computes](#what--computes)) |
 | `HobbesCore/BlockCodec.lean` | What the prelude's `writeTo` writes for a value and `readFrom` reads from bytes, and that the second undoes the first; apart from the calculus (see [What is written is read back](#what-is-written-is-read-back)) |
+| `HobbesCore/ArithRange.lean` | That the arithmetic coder of compressed series never divides by 0, in its own 32-bit arithmetic; apart from the calculus (see [The divisions of the arithmetic coder](#the-divisions-of-the-arithmetic-coder)) |
 | `docgen/Rules.lean`, `gen-doc.sh` | Generate `doc/en/language/typerules.rst` from the rules |
 | `DiffTest.lean`, `difftest/`, `difftest.sh` | Check the compiler against the model |
 
@@ -1668,6 +1669,52 @@ out again whatever it read. `difftest --blockcodec` has the model do the
 same: all 1,800 values are written as the model writes them, and of 8,514
 reads, both get the same value from the same number of bytes in 5,836 and
 both get none in 2,678.
+
+## The divisions of the arithmetic coder
+
+`HobbesCore/ArithRange.lean` is about the coder of compressed series in
+`include/hobbes/cfregion.H`. `crbitstream::svalue` divides by `r`, the width
+of the decoder's range, and `crbitstream::shift` and `cwbitstream::write`
+divide by `cinterval`, the sum of a model's symbol frequencies. Neither
+divisor is tested where it is used, and the file shows that neither needs to
+be. The state is modelled with `UInt32`, which wraps as the coder's
+`uint32_t` does, and nothing is assumed of the bits that are decoded.
+
+| Theorem | What it says |
+| --- | --- |
+| `reach_ok` | In every state that a decoder can be in (`Reach`), `low ≤ high ≤ 0xFFFF`, so `r` is from 1 to 2^16. The states are those after `reset`, after each turn of the loop of `shift`, after an exception from reading a bit in the middle of a turn, and after a writer has put more bits in the batch (`setBitsPut`, which can make `value` any 16 bits). |
+| `svalue_divisor_ne_zero`, `shift_divisors_ne_zero` | So `r` is not 0 in `svalue` or in `shift`, `cinterval` is not 0 in `shift`, and `r * chigh` does not wrap. |
+| `svalue_guard` | If `svalue` gives a point inside the interval, then `low ≤ value ≤ high`. The lookup that follows every `svalue` throws for a point outside the interval, so `shift` only runs with `value` in range, and then leaves a range with `value` in it (`narrow_valueIn`). This is why a range can't become empty even when a `shift` was cut short and left it narrower than the interval. |
+| `svalue_exact` | With `value` in range, `(value - low + 1) * cinterval - 1` does not wrap and the point is inside the interval. With `value` out of range the product can wrap, and `svalue_guard` says the lookup then throws. |
+| `shift_settled`, `settled_width` | After a `shift` that returns, the range has the middle of the code space in it and is not inside the middle half, so `r > 2^14 ≥ cinterval`. `renorm_ends`: the loop returns within 17 turns. |
+| `settled_of_check`, `enc_narrow_ok`, `encStep_ok`, `enc_exit` | The encoder, which has no `value` to check: a stored state that `checkWriteState` accepts is settled, narrowing a settled range by any symbol of a model leaves one that is not empty, every turn of the loop of `write` keeps that, and the state it stores is settled again. Where the loop counts leading 0s (`__builtin_clz`, which has no result for 0), `high` is not 0 and `low` is not `0xFFFF`. |
+| `interval_pos`, `interval_le`, `sym_of_find`, `sym_of_entry`, `sym_escape` | A table made of frequencies that `checkActiveFreqs` accepts has an interval from 1 to `fmax + 1 = 2^14`, and each of its entries is a part `clow < chigh ≤ cinterval`. An escaped symbol is coded in the count of symbols, 256 at most. |
+
+That the C++ is this model is by reading, and these are what the reading
+counts on:
+
+- `arithn::code` and `arithn::freq` are `uint32_t`, `cbits` is 16 and
+  `fbits` is 14.
+- Every table that the coder is given is made by `dmodel0::init` or
+  `DynDModel0::initWithState`, which both call `checkActiveFreqs` first, and
+  a reader makes it from its own copy of the stored frequencies. A writer
+  makes it from the frequencies in the mapped file, and reads them twice:
+  another process that changes them between the two is outside the model.
+  So is a program that calls `ucReaderRead` with a model that `ddmInit` was
+  never called for (the boot script always calls it).
+- The sort in `init` reorders the frequencies and puts those that are not 0
+  first (`weights` takes a reordering, and stops at the first 0).
+- Every `svalue` is followed by a lookup that throws unless the point is
+  inside the interval (`cumFreqState::find`, and the test of an escaped
+  symbol), and every `shift` is given what that lookup found, with nothing
+  that reads a bit in between.
+- A decoder is only used after `reset`: `value` has no initial value before
+  it.
+- `write` works on a copy of the stored state and stores it once, so an
+  exception leaves a settled state; and nothing else changes the `low` and
+  `high` stored with a batch while a writer has it.
+- The loop of `write` is modelled with any count of bits up to what
+  `__builtin_clz` gives, not with `__builtin_clz` itself.
 
 ## How the model differs from Hobbes
 
