@@ -34,7 +34,8 @@ using namespace hobbes;
 
 namespace {
 
-using ReadFn = void (*)(storage::Transaction *);
+// (false if there was no value to read, as for WriteFn in bin/hog/session.C)
+using ReadFn = bool (*)(storage::Transaction *);
 
 // One compiled reader per shape named in STRFR-433920's three flaws:
 //  - a FixedWidth element wider than a byte (the elements-vs-bytes
@@ -54,11 +55,11 @@ const std::vector<ReadFn> &readers() {
     hog::compileBootCode(c);
 
     auto compileDiscard = [&](const char *ty) {
-      // ignore both the success and failure arm -- we only care whether
+      // say whether there was a value, but drop it -- we only care whether
       // *reading* corrupts memory, not about persisting a value
-      return c.compileFn<void(storage::Transaction *)>(
+      return c.compileFn<bool(storage::Transaction *)>(
           "txn", std::string("either(hstoreRead(txn) :: (()+") + ty +
-                     "), (), \\_.())");
+                     "), false, \\_.true)");
     };
 
     return std::vector<ReadFn>{
@@ -79,27 +80,30 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
   const auto &fns = readers(); // first call pays the one-time JIT cost
 
   // The readers allocate what they read -- arrays, strings -- out of the
-  // thread-local expression pool, which hobbes reclaims by resetting at a
-  // transaction boundary rather than by freeing each value. The dispatch loop
-  // below is modelled on initStorageSession in bin/hog/session.C, and that is
-  // where session.C resets it: once per transaction, after the loop. Without
-  // the same reset here every input's allocations stay live for the rest of
-  // the process, so the harness grows without bound and is eventually killed
-  // for it -- an artifact of the harness, reported against a target whose
-  // actual subject is memory *safety*.
+  // thread-local expression pool, which hobbes reclaims by resetting it rather
+  // than by freeing each value. storeStatement in bin/hog/session.C does that
+  // after each statement, and so does the loop below: an input has room for
+  // tens of thousands of statements, and an array can be allocated for a
+  // statement before its elements turn out not to be there, so what they
+  // allocate between them has no useful bound (OSS-Fuzz 601049817).
   //
-  // Scoped rather than a call after the loop, because a reader that throws on
-  // malformed input is the common case here, not the exceptional one, and the
+  // Scoped as well, because a reader can throw on malformed input, and the
   // allocations it made before throwing need reclaiming just the same.
   scoped_pool_reset resetPool;
 
   try {
     storage::Transaction txn(data, size);
     // mirrors the dispatch loop in bin/hog/session.C's initStorageSession:
-    // read a uint32 id, run the reader picked out for it, repeat
+    // read a uint32 id, run the reader picked out for it, repeat -- until
+    // there is no value to read, since hog can't tell where the next statement
+    // starts then and ignores the rest of the transaction
     while (txn.canRead(sizeof(uint32_t))) {
       uint32_t id = txn.read<uint32_t>();
-      fns[id % fns.size()](&txn);
+      const bool read = fns[id % fns.size()](&txn);
+      resetMemoryPool();
+      if (!read) {
+        break;
+      }
     }
   } catch (const std::exception &) {
     // malformed input rejected cleanly -- expected, not a finding
