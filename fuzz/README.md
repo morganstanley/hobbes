@@ -211,7 +211,10 @@ Notes per harness:
   bytes, mirroring `bin/hog/session.C`'s own dispatch loop, with no sockets or
   files involved: the memory for a statement's value is released before the
   next statement is read, and the first statement without a value to read ends
-  the input, as it ends a transaction in `hog`.
+  the input, as it ends a transaction in `hog`. So a seed only tests what
+  comes before its first unreadable statement: `array-allocated-then-unread.bin`
+  is the case that OSS-Fuzz 601049817 has thousands of, an array that is
+  allocated before its first element turns out not to be there.
 
 Replaying a reproducer (works in both build modes):
 
