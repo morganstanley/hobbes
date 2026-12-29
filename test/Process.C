@@ -4,7 +4,13 @@
 #include <hobbes/hobbes.H>
 #include "test.H"
 
+#include <csignal>
+#include <dirent.h>
+#include <fstream>
+#include <set>
 #include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 using namespace hobbes;
 
@@ -79,3 +85,89 @@ TEST(Process, processConstraintOptInDoesNotAllowOtherCommands) {
   }
   EXPECT_TRUE(threw);
 }
+
+#if defined(__linux__)
+namespace {
+// the processes whose parent is this one
+std::set<pid_t> childProcesses() {
+  std::set<pid_t> r;
+  DIR* d = opendir("/proc");
+  if (d == nullptr) return r;
+  while (const dirent* e = readdir(d)) {
+    const pid_t pid = static_cast<pid_t>(atol(e->d_name));
+    if (pid <= 0) continue;
+    std::ifstream st("/proc/" + std::string(e->d_name) + "/stat");
+    std::string line;
+    std::getline(st, line);
+    // "pid (comm) state ppid ...", and comm may itself hold spaces and ')'
+    const size_t close = line.rfind(')');
+    if (close == std::string::npos) continue;
+    std::istringstream rest(line.substr(close + 1));
+    char state = 0;
+    long ppid = 0;
+    if ((rest >> state >> ppid) && ppid == static_cast<long>(getpid())) {
+      r.insert(pid);
+    }
+  }
+  closedir(d);
+  return r;
+}
+
+std::string hiSubProcessCmd() {
+  std::string cmd;
+  execPath([&](const std::string& ep) {
+    struct stat sb {};
+    cmd = ep + "/hi";
+    if (stat(cmd.c_str(), &sb) != 0) {
+      cmd = ep + "/hi-g";
+    }
+  });
+  return cmd + " -z";
+}
+}
+
+// A call to a spawned process whose process has gone fails. It used to return
+// a value: the bytes of the reply that never came were read as zeros.
+//
+// Linux only: the failure is an exception thrown through compiled code (which
+// ends the process on macOS, see Codec.C), and the child is found in /proc.
+TEST(Process, ACallToASubProcessThatHasGoneFails) {
+  const std::string cmd = hiSubProcessCmd();
+  const std::set<pid_t> before = childProcesses();
+
+  hobbes::cc compiler;
+  compiler.enableProcessSpawning({cmd});
+  auto f = compiler.compileFn<long(long)>(
+    "x", "(spawn() :: (Process \"" + cmd + "\" q) => q).id(x)");
+
+  // while the sub-process is there, it answers
+  EXPECT_EQ(f(42L), 42L);
+
+  // the write to a pipe nobody reads must be an error here, not a signal
+  struct sigaction ignore {};
+  struct sigaction saved {};
+  ignore.sa_handler = SIG_IGN;
+  sigaction(SIGPIPE, &ignore, &saved);
+
+  size_t ended = 0;
+  for (pid_t pid : childProcesses()) {
+    if (before.count(pid) == 0) {
+      kill(pid, SIGKILL);
+      waitpid(pid, nullptr, 0);
+      ++ended;
+    }
+  }
+  EXPECT_EQ(ended, size_t(1));
+
+  bool failed = false;
+  long r = -1;
+  try {
+    r = f(42L);
+  } catch (const std::exception&) {
+    failed = true;
+  }
+  sigaction(SIGPIPE, &saved, nullptr);
+  EXPECT_TRUE(failed);
+  EXPECT_EQ(r, -1L);
+}
+#endif

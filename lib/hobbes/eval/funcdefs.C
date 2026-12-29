@@ -12,6 +12,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <map>
+#include <mutex>
 #include <cmath>
 #include <stack>
 #include <iostream>
@@ -731,28 +733,61 @@ void dumpBytes(char* d, long len) {
 }
 
 // support fd reading/writing
-//  (mark FDs as bad if there are errors rather than raising an exception and killing the process)
-std::set<int>& badFDs() {
-  static __thread std::set<int>* bfds = nullptr;
-  if (bfds == nullptr) {
-    bfds = new std::set<int>();
-  }
-  return *bfds;
+//
+// A descriptor read or write that fails throws, so that the failure reaches
+// whoever asked for the value. The one exception is a descriptor whose owner
+// has said it will ask afterwards (deferFDFailures, codec.H): for that one the
+// failure is recorded, a failed read is filled with zeros, and the owner
+// collects the record with unmarkBadFD before it uses what was decoded.
+//
+// The record is kept per registered descriptor, for every thread, and goes
+// when the owner stops deferring. So a mark cannot outlive the descriptor it
+// was made for and be found later on another one with the same number.
+namespace {
+struct DeferredFDFailures {
+  std::mutex         mutex;
+  std::map<int,bool> failed; // descriptor -> has a failure been recorded?
+};
+
+DeferredFDFailures& deferredFDFailures() {
+  static auto* d = new DeferredFDFailures;
+  return *d;
 }
 
-void markBadFD(int fd) {
-  badFDs().insert(fd);
+// record a failure on 'fd' if its owner defers them, else say that it does not
+bool deferFDFailure(int fd) {
+  DeferredFDFailures& d = deferredFDFailures();
+  std::lock_guard<std::mutex> lock(d.mutex);
+  auto f = d.failed.find(fd);
+  if (f == d.failed.end()) {
+    return false;
+  }
+  f->second = true;
+  return true;
+}
+}
+
+void deferFDFailures(int fd) {
+  DeferredFDFailures& d = deferredFDFailures();
+  std::lock_guard<std::mutex> lock(d.mutex);
+  d.failed[fd] = false;
+}
+
+void stopDeferringFDFailures(int fd) {
+  DeferredFDFailures& d = deferredFDFailures();
+  std::lock_guard<std::mutex> lock(d.mutex);
+  d.failed.erase(fd);
 }
 
 bool unmarkBadFD(int fd) {
-  std::set<int>& bfds = badFDs();
-  auto bfd = bfds.find(fd);
-  if (bfd == bfds.end()) {
+  DeferredFDFailures& d = deferredFDFailures();
+  std::lock_guard<std::mutex> lock(d.mutex);
+  auto f = d.failed.find(fd);
+  if (f == d.failed.end() || !f->second) {
     return false;
-  } else {
-    bfds.erase(bfd);
-    return true;
   }
+  f->second = false;
+  return true;
 }
 
 // the channel installed by setFDMemoryChannel, if any (see codec.H)
@@ -807,7 +842,9 @@ void readOrMark(int fd, char* b, size_t sz) {
   try {
     if (!readProtectedNetREPLClient(fd, b, sz)) fdread(fd, b, sz);
   } catch (...) {
-    markBadFD(fd);
+    if (!deferFDFailure(fd)) {
+      throw;
+    }
     memset(b,0,sz);
   }
 }
@@ -824,7 +861,7 @@ std::atomic<size_t> blockCodecArrayByteLimit{size_t(1) << 31};
 std::atomic<size_t> decompressByteLimit{size_t(256) * 1024 * 1024};
 
 // A value read for BlockCodec that cannot be accepted: let a memory channel
-// know, or mark the descriptor bad. The channel's handler may not return (see
+// know, or record it for a descriptor whose owner defers failures. The channel's handler may not return (see
 // the note at awaitChannelBytes), so this takes no message and nothing with a
 // destructor is alive in it or, by then, in its callers. If it does return,
 // the caller throws.
@@ -834,7 +871,7 @@ void refuseBlockValue(int fd) {
       ch->malformed(ch);
     }
   } else {
-    markBadFD(fd);
+    deferFDFailure(fd);
   }
 }
 
@@ -881,7 +918,7 @@ long fdReadBlockLen(int fd, long elemBytes) {
       auto* bytes = reinterpret_cast<char*>(&n);
       if (!readProtectedNetREPLClient(fd, bytes, sizeof(n))) fdread(fd, bytes, sizeof(n));
     } catch (...) {
-      markBadFD(fd);
+      deferFDFailure(fd);
       throw std::runtime_error("BlockCodec array length is truncated");
     }
   }
@@ -932,7 +969,9 @@ void writeOrMark(int fd, const char* b, size_t sz) {
   try {
     if (!writeProtectedNetREPLClient(fd, b, sz)) fdwrite(fd, b, sz);
   } catch (...) {
-    markBadFD(fd);
+    if (!deferFDFailure(fd)) {
+      throw;
+    }
   }
 }
 

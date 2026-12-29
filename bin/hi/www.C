@@ -1,6 +1,7 @@
 
 #include <hobbes/util/os.H>
 #include <hobbes/util/time.H>
+#include <hobbes/util/codec.H>
 #include "www.H"
 #include <fstream>
 
@@ -234,8 +235,23 @@ const WWWServer::HxpFile& WWWServer::hxpFile(const WWWFile& file) {
   return page;
 }
 
+namespace {
+// A page writes its pieces to the client with fdWriteChars. A client that has
+// gone part of the way through is ordinary (see write above), so for as long
+// as a page runs its failed writes are kept rather than thrown: the page runs
+// to its end, as it always has, and what it could not send is dropped.
+struct PageWritesMayFail {
+  int fd;
+  explicit PageWritesMayFail(int fd) : fd(fd) { hobbes::deferFDFailures(fd); }
+  ~PageWritesMayFail() { hobbes::stopDeferringFDFailures(this->fd); }
+  PageWritesMayFail(const PageWritesMayFail&) = delete;
+  PageWritesMayFail& operator=(const PageWritesMayFail&) = delete;
+};
+}
+
 void WWWServer::evalHxpFile(const hobbes::HTTPRequest&, int fd, const WWWFile& file, const std::string& queryString) {
   try {
+    PageWritesMayFail pageWrites(fd);
     const HxpFile& f = hxpFile(file);
 
     // redirect stdout for this evaluation
