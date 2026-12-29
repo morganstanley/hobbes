@@ -1026,6 +1026,12 @@ standard applies to the other listeners Hobbes ships:
   authenticates a producer, so every length, count and statement id it sends
   is untrusted input.
 
+  A message starts with its length, which is refused if it is above
+  ``--max-segment-size`` (or 4KB, for the group name that a connection starts
+  with). A length within the limit doesn't reserve any memory: the buffer for a
+  message grows as its bytes arrive. The limit is for each connection, and the
+  number of connections isn't limited.
+
   A producer also declares the types of what it will send, and ``hog``
   compiles code for them, one session at a time. So the receiver estimates what
   that would take from the types (their width, their depth, the length of their

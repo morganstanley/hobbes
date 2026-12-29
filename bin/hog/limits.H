@@ -12,6 +12,11 @@ namespace hog {
 // validated, and the inflated data is also copied into a transaction buffer.
 constexpr uint64_t defaultMaxSegmentBytes = 1ull * 1024 * 1024 * 1024;
 
+// The largest group name accepted by batchrecv. It is used as one component of a
+// path, which file systems commonly limit to 255 bytes, so this refuses nothing
+// that could have been stored.
+constexpr uint64_t maxGroupNameBytes = 4096;
+
 // The most that the types declared by one network session may cost to prepare
 // for, in the units of typecost.H: very roughly a minute of compiling, and
 // some 1,500 statements storing records of eight fields (or 600 in a compressed

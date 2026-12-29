@@ -6,6 +6,7 @@
 #include <hobbes/util/str.H>
 #include <hobbes/util/os.H>
 
+#include <algorithm>
 #include <chrono>
 #include <iostream>
 #include <thread>
@@ -239,7 +240,7 @@ void runRecvConnection(SessionGroup* sg, std::unique_ptr<NetConnection> connecti
     outb.resize(1 * 1024 * 1024); // reserve 1MB for buffering
 
     // get the log group for incoming data
-    const std::string group = receiveString(*connection, maxSegmentBytes);
+    const std::string group = receiveString(*connection, std::min(maxSegmentBytes, maxGroupNameBytes));
 
     // the group name is attacker-controlled and is substituted into a filesystem
     // path; reject anything that is not a single, non-hidden path component so a
