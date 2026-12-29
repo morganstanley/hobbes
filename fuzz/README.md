@@ -204,9 +204,9 @@ Notes per harness:
   reproducer for STRFR-433920 (a negative element count read off the wire,
   which used to wrap `newArray`'s size computation to an undersized
   allocation while `hstoreReadArr` kept writing past it). Setup (compiling
-  three `HStoreRead` instances against a fresh `cc`) happens once per process
+  five `HStoreRead` instances against a fresh `cc`) happens once per process
   on the first input, not per iteration, so this harness needs the JIT to
-  actually work in the build -- unlike the other three, which never invoke
+  actually work in the build -- unlike the other four, which never invoke
   it. Each iteration is a `storage::Transaction` view over the raw input
   bytes, mirroring `bin/hog/session.C`'s own dispatch loop, with no sockets or
   files involved: the memory for a statement's value is released before the
@@ -215,6 +215,15 @@ Notes per harness:
   comes before its first unreadable statement: `array-allocated-then-unread.bin`
   is the case that OSS-Fuzz 601049817 has thousands of, an array that is
   allocated before its first element turns out not to be there.
+
+  The input is read as a session from the network is. The statement types are
+  ones that `hog` accepts from there (the harness asks `checkStatementType`
+  and `checkWireType` as it starts), and `hstoreCanMake` refuses what would
+  take the memory that a statement's values are read into past 8MB
+  (`DecodeLimit`, which `hog` sets at 256MB or more). That is more than 1MB of
+  input can take as a `[long]`, `[byte]` or `[[byte]]`, and low enough that the
+  `large-value*` seeds, of 8KB at most, get `hstoreCanMake` to each answer
+  that a transaction can get from it.
 
 Replaying a reproducer (works in both build modes):
 

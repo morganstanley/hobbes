@@ -60,7 +60,7 @@ cmake -S "$SRCDIR" -B "$BUILD" \
 
 # Only the harnesses: this pulls in libhobbes but skips hi, hog, hobbes-pic and
 # the test binary, none of which the fuzzers need. fuzz-hog-session pulls in
-# two extra hog sources directly (its CMakeLists.txt add_fuzzer call), not the
+# three extra hog sources directly (its CMakeLists.txt add_fuzzer call), not the
 # rest of bin/hog, so it needs nothing else added here.
 HARNESSES=(fuzz-type-decode fuzz-fregion-reader fuzz-parse-expr fuzz-typecheck-expr fuzz-hog-session)
 cmake --build "$BUILD" -j"$(nproc)" --target "${HARNESSES[@]}"
