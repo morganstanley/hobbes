@@ -20,6 +20,18 @@ using VarIDs = std::vector<int>;
 using FunDep = std::pair<VarIDs, int>;
 using FunDeps = std::vector<FunDep>;
 
+// Does a constraint with n arguments have every one that this dependency is
+// between? One can be written with any number of arguments, while what depends
+// on what is said for the number that its predicate takes: a dependency that
+// refers to an argument that isn't there says nothing about the constraint.
+inline bool withinArity(const FunDep& fd, size_t n) {
+  const auto has = [n](int i) { return i >= 0 && static_cast<size_t>(i) < n; };
+  for (int i : fd.first) {
+    if (!has(i)) { return false; }
+  }
+  return has(fd.second);
+}
+
 // if E :: T and R.satisfied(T), then R.unqualify(E)
 class Unqualifier {
   public:

@@ -277,6 +277,10 @@ FunDeps mergeFundeps(const FunDeps& lhs, const FunDeps& rhs) {
 }
 
 void includeFundep(const Constraint& c, const FunDep& fd, FunDeps* out) {
+  if (!withinArity(fd, c.arguments().size())) {
+    return;
+  }
+
   TGenVarSet input;
   for (auto i : fd.first) {
     input = setUnion(input, tgenVars(c.arguments()[i]));

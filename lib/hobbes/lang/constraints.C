@@ -47,6 +47,10 @@ void ConstraintSet::insert(const TEnvPtr& tenv, const ConstraintPtr& c, MonoType
   // let's apply functional dependencies from this constraint across other constraints in this set
   // that may produce unifications that can further eliminate this constraint
   for (const auto& fd : tenv->lookupUnqualifier(c)->dependencies(c)) {
+    if (!withinArity(fd, c->arguments().size())) {
+      continue;
+    }
+
     Constraints mcs;
     this->csts.find(focusOnFundep(fd.first, cpath), &mcs);
 
