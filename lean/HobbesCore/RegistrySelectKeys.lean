@@ -214,7 +214,7 @@ theorem selectKeys_reaches {S : Ctx} {μ : Store} {v : Term} {A : Ty} (hok : Sto
     · refine selectKeyStep_runs (R := R) (r := μ.length) (μ0 := μ) (kvs := kvs) (ks := ks)
         (scs := scs) (ics := ics) hkl hsl hkv hks hn _ 0 0 0 _ _
         (List.replicate (Int64.ofNat ics.length).toInt.toNat none) ?ha ?hk ?hs ?hr ?hlen ?hsame
-        ?hrl (by decide) (by decide) (by rw [h0]; exact hn) ?hf (Nat.le_refl _)
+        ?hrl (by decide) (by rw [h0]; exact hn) (fun _ _ => by decide) ?hf (Nat.le_refl _)
       case ha => sto
       case hk => sto
       case hs => sto
@@ -257,6 +257,220 @@ theorem selectKeys_Keeps : Keeps R selectKeysFn := by
   obtain ⟨μf, ef, hrun, hq⟩ := selectKeys_reaches (R := R) hok hv ht
   have hrest := hrun.past_value hs hw
   rcases hq with ⟨dcs, rfl, _, _, _, hc, hsame⟩ | hq | ⟨hq, _⟩
+  · cases hrest with
+    | refl =>
+      exact ⟨fun l cs hl => ⟨cs, by rw [hsame l (nth?_lt _ _ _ hl)]; exact hl, .refl cs⟩, rfl,
+        hc hμ⟩
+    | step h _ => exact (Value.loc.no_step h).elim
+  · cases hrest with
+    | refl => exact (hw.no_fault hq).elim
+    | step h _ => exact (hq.no_step h).elim
+  · cases hrest with
+    | refl => exact (hw.no_fault hq).elim
+    | step h _ => exact (hq.no_step h).elim
+
+theorem selectKeyStep_argJ {S Γ : Ctx} {A B C D E F G : Ty}
+    (h : HasType S Γ selectKeyStep (.fn (.record (.rowCons ".f0" A (.rowCons ".f1" B
+      (.rowCons ".f2" C (.rowCons ".f3" D (.rowCons ".f4" E (.rowCons ".f5" F .rowNil))))))) G)) :
+    D = .prim .long := by
+  unfold selectKeyStep at h
+  cases h with
+  | fixfn hb =>
+    cases hb with
+    | ite hc _ _ =>
+      cases hc with
+      | ite _ _ hc2 =>
+        cases hc2 with
+        | op2 hsig hl _ =>
+          cases hsig
+          cases hl with
+          | proj hv3 hf3 =>
+            cases hv3 with
+            | var hl3 =>
+              cases hl3
+              simp [Ty.field?] at hf3
+              exact hf3
+
+set_option maxHeartbeats 4000000 in
+/--
+`selectKeysFrom(kvs, ks, i)`, where it has a type: it runs to a pair of the
+place in `ks` it came to and a new array with every cell written, to an
+error, or to a read of what was not written, and that only from a store where
+not everything its argument reaches is written. Where it comes to the pair,
+nothing that was in the store is changed. The place `i` is any number: the
+loop stops at once at one past the keys, and with an error at one before them
+unless there are no pairs.
+-/
+theorem selectKeysFrom_reaches {S : Ctx} {μ : Store} {v : Term} {A : Ty} (hok : StoreOk S μ)
+    (hv : Value v) (ht : HasType S [] (.app selectKeysFromFn v) A) :
+    ∃ μf ef, Steps μ (.app selectKeysFromFn v) μf ef ∧
+      ((∃ a, ef = .loc a ∧
+          (∀ T, SoundM R T μ → SoundM R T μf) ∧ (StoreCutOk R μ → StoreCutOk R μf) ∧
+          (∀ l, l < μ.length → nth? μf l = nth? μ l)) ∨
+        Fault .error μf ef ∨
+        (Fault .unwritten μf ef ∧ ∀ T, SoundM R T μ → Framed T μ → v.Clean T → False)) := by
+  have ht0 := ht
+  cases ht with
+  | app hf ha =>
+    haveI : Closed v := ha.closedTm
+    obtain ⟨Rk, hRk, hp0, hp1, hp2⟩ : ∃ Rk, Rk.field? ".f0" = some (.prim .long) ∧
+        HasType S [] (.proj v ".f0") (.arr (.record Rk)) ∧
+        HasType S [] (.proj v ".f1") (.arr (.prim .long)) ∧
+        HasType S [] (.proj v ".f2") (.prim .long) := by
+      have hf' := hf
+      unfold selectKeysFromFn at hf'
+      cases hf' with
+      | fixfn hbody =>
+        cases hbody with
+        | let_ _ hrest =>
+          cases hrest with
+          | let_ happ _ =>
+            cases happ with
+            | app hstep harg =>
+              cases harg with
+              | argCons h0 hr1 =>
+                cases hr1 with
+                | argCons _ hr2 =>
+                  cases hr2 with
+                  | argCons h2 hr3 =>
+                    cases hr3 with
+                    | argCons h3 hr4 =>
+                      cases hr4 with
+                      | argCons _ hr5 =>
+                        cases hr5 with
+                        | argCons _ hnil =>
+                          cases hnil
+                          obtain ⟨⟨Rk, rfl, hRk⟩, rfl⟩ := selectKeyStep_arg hstep
+                          cases h0 with
+                          | proj hvar0 hfld0 =>
+                            cases hvar0 with
+                            | var hl0 =>
+                              cases hl0
+                              cases h2 with
+                              | proj hvar2 hfld2 =>
+                                cases hvar2 with
+                                | var hl2 =>
+                                  cases hl2
+                                  have hD := selectKeyStep_argJ hstep
+                                  subst hD
+                                  cases h3 with
+                                  | proj hvar3 hfld3 =>
+                                    cases hvar3 with
+                                    | var hl3 =>
+                                      cases hl3
+                                      exact ⟨Rk, hRk, .proj ha hfld0, .proj ha hfld2,
+                                        .proj ha hfld3⟩
+    obtain ⟨b, j, ls, cs0, k1, hr, hb, hi1, hc1⟩ := proj_shape hok hv hp1
+    obtain ⟨b', j', ls', cs0', k0, hr', hb', hi0, hc0⟩ := proj_shape hok hv hp0
+    obtain ⟨rfl, rfl⟩ := hr.same hr'
+    rw [hb] at hb'
+    cases hb'
+    refine (?_ : Reaches μ (.app selectKeysFromFn v) _) S A hok ht0
+    obtain ⟨b2, j2, ls2, cs2, k2, hr2, hb2, hi2, hc2⟩ := proj_shape hok hv hp2
+    obtain ⟨rfl, rfl⟩ := hr.same hr2
+    rw [hb] at hb2
+    cases hb2
+    apply Reaches.step (selectKeysFromFn_callv hv)
+    rcases hc1 with hc1 | ⟨x1, hc1, hx1, S1, hok1, hx1t⟩
+    · -- the array of keys was not written to the argument
+      exact Reaches.done (.inr (.inr ⟨.let_ (.anew (.alen (Fault.projUnwritten hr hb hi1 hc1))),
+        fun T hμ _ _ => cellsOk_no_blank _ _ (hμ.ok_rec hb (fun _ h => by cases h)) hc1⟩))
+    obtain ⟨ks, ics, rfl, hkss, hict⟩ := arr_shape hok1 hx1 hx1t
+    by_cases hn : 0 ≤ (Int64.ofNat ics.length).toInt
+    case neg =>
+      adv
+      exact Reaches.done (.inr (.inl (.let_ (.newNegative (by omega)))))
+    have hks : LongCells ics := by
+      intro m hm
+      obtain ⟨c, hc⟩ := nth?_of_lt ics m hm
+      cases c with
+      | none => exact .inl hc
+      | some y =>
+        obtain ⟨hy, hyt⟩ := hict m y hc
+        obtain ⟨n, rfl⟩ := canon_long hy hyt
+        exact .inr ⟨n, hc⟩
+    rcases hc0 with hc0 | ⟨x0, hc0, hx0, S0, hok0, hx0t⟩
+    · -- the array of pairs was not written to the argument
+      adv
+      exact Reaches.done (.inr (.inr ⟨.let_ (.appR .fixfn (.argConsL
+        (Fault.projUnwritten hr (by sto) hi0 hc0))),
+        fun T hμ _ _ => cellsOk_no_blank _ _ (hμ.ok_rec hb (fun _ h => by cases h)) hc0⟩))
+    obtain ⟨kvs, scs, rfl, hkvs, hsct⟩ := arr_shape hok0 hx0 hx0t
+    have hkl := nth?_lt _ _ _ hkvs
+    have hsl := nth?_lt _ _ _ hkss
+    have hkv : KeyCells μ μ.length scs := by
+      intro m x hx
+      obtain ⟨hxv, hxt⟩ := hsct m x hx
+      obtain ⟨b1, j1, ls1, cs1, k1', hr1, hb1, hi1', hc1'⟩ :=
+        proj_shape hok0 hxv (.proj hxt hRk)
+      refine ⟨b1, j1, ls1, cs1, k1', hr1, nth?_lt _ _ _ hb1, hb1, hi1', ?_⟩
+      rcases hc1' with hc1' | ⟨y, hc1', hy, S2, _, hyt⟩
+      · exact .inl hc1'
+      · obtain ⟨n, rfl⟩ := canon_long hy hyt
+        exact .inr ⟨n, hc1'⟩
+    have h0 : (0 : Int64).toInt = 0 := by decide
+    rcases hc2 with hc2 | ⟨x2, hc2, hx2, S2, hok2, hx2t⟩
+    · -- the place in the keys was not written to the argument
+      adv
+      exact Reaches.done (.inr (.inr ⟨.let_ (.appR .fixfn (.argConsR .loc (.argConsR .lit
+        (.argConsR .loc (.argConsL (Fault.projUnwritten hr (by sto) hi2 hc2)))))),
+        fun T hμ _ _ => cellsOk_no_blank _ _ (hμ.ok_rec hb (fun _ h => by cases h)) hc2⟩))
+    obtain ⟨i0, rfl⟩ := canon_long hx2 hx2t
+    adv
+    apply Reaches.let_
+    · refine selectKeyStep_runs (R := R) (r := μ.length) (μ0 := μ) (kvs := kvs) (ks := ks)
+        (scs := scs) (ics := ics) hkl hsl hkv hks hn _ 0 i0 0 _ _
+        (List.replicate (Int64.ofNat ics.length).toInt.toNat none) ?ha ?hk ?hs ?hr ?hlen ?hsame
+        ?hrl (by decide) (by rw [h0]; exact hn) (fun h _ => by rw [h0]; exact h) ?hf (Nat.le_refl _)
+      case ha => sto
+      case hk => sto
+      case hs => sto
+      case hr => sto
+      case hlen => rw [List.length_replicate]
+      case hsame => exact fun l hl => (by grows : Ext μ _).nth_eq hl
+      case hrl => exact (by grows : Ext μ _).length_le
+      case hf => rw [h0]; exact FilledTo.new _
+    · intro μ' e' hq
+      rcases hq with ⟨⟨jf, rfl⟩, ⟨dcs', hr', hw'⟩, htr⟩ | hq | ⟨hq, hnw⟩
+      · adv
+        have hs1 : ∀ T, SoundM R T μ → SoundM R T μ' := fun T hμ =>
+          (htr.1 (Marked T μ.length) (by snd)).done hr' hw'
+        have hc1 : StoreCutOk R μ → StoreCutOk R μ' := fun hc => htr.2.1 (by cok)
+        have he1 : ∀ l, l < μ.length → nth? μ' l = nth? μ l := fun l hl =>
+          (htr.2.2.1 l hl).trans ((by grows : Ext μ _).nth_eq hl)
+        have hlen1 : μ.length ≤ μ'.length :=
+          Nat.le_trans (by grows : Ext μ _).length_le htr.2.2.2
+        exact Reaches.done (.inl ⟨_, rfl, fun T hμ => by have := hs1 T hμ; snd,
+          fun hc => by have := hc1 hc; cok,
+          fun l hl => ((by grows : Ext μ' _).nth_eq (Nat.lt_of_lt_of_le hl hlen1)).trans
+            (he1 l hl)⟩)
+      · exact Reaches.done (.inr (.inl (.let_ hq)))
+      · refine Reaches.done (.inr (.inr ⟨.let_ hq, fun T hμ hfr hcl => hnw ⟨?_, ?_, ?_⟩⟩))
+        · have hnT : ¬ T kvs := hfr.clean b _ (hr.clean hcl) hb _ (nth?_mem _ _ _ hc0)
+          exact cellsOk_written _ (hμ.ok_of hkvs hnT)
+        · have hnT : ¬ T ks := hfr.clean b _ (hr.clean hcl) hb _ (nth?_mem _ _ _ hc1)
+          exact cellsOk_written _ (hμ.ok_of hkss hnT)
+        · intro m x b1 jb ls1 cs1 k hx hr1 hb1 hi hblank
+          exact cellsOk_no_blank _ _ (hμ.ok_rec hb1 (fun _ h => by cases h)) hblank
+
+/-- `selectKeysFrom` fills what it allocates. -/
+theorem selectKeysFrom_FillsOwn : FillsOwn R selectKeysFromFn := by
+  intro T μ v S A hμ hfr _ hcl hv hok ht
+  obtain ⟨μf, ef, hrun, hq⟩ := selectKeysFrom_reaches (R := R) hok hv ht
+  rcases hq with ⟨a, rfl, hs, _, _⟩ | hq | ⟨_, hno⟩
+  · exact fills_of_run hrun (.inl ⟨.loc, trivial, hs T hμ⟩)
+  · exact fills_of_run hrun (.inr ⟨_, hq, fun e => by cases e⟩)
+  · exact (hno T hμ hfr hcl).elim
+
+/--
+`selectKeysFrom` leaves every array that was in the store as long as it was:
+the array whose length it sets is the one it made.
+-/
+theorem selectKeysFrom_Keeps : Keeps R selectKeysFromFn := by
+  intro μ v S A hμ _ hv hok ht μ' w hs hw
+  obtain ⟨μf, ef, hrun, hq⟩ := selectKeysFrom_reaches (R := R) hok hv ht
+  have hrest := hrun.past_value hs hw
+  rcases hq with ⟨a, rfl, _, hc, hsame⟩ | hq | ⟨hq, _⟩
   · cases hrest with
     | refl =>
       exact ⟨fun l cs hl => ⟨cs, by rw [hsame l (nth?_lt _ _ _ hl)]; exact hl, .refl cs⟩, rfl,

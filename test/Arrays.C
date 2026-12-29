@@ -443,6 +443,37 @@ TEST(Arrays, Int128ElementsFollowTheLength) {
   EXPECT_TRUE(c().compileFn<bool(const array<int128_t>*)>("ys", "ys == [1H, 2H, 3H]")(ys));
 }
 
+// showFA(xs, i, e) shows the elements of a fixed-length array from i up to e,
+// in an array as long as what it shows: from 0 it is what it was, and from
+// further on it has no cell that nothing was written to
+TEST(Arrays, ShowOfPartOfAFixedArrayWritesWhatItShows) {
+  const std::string xs = "do { xs = newPrimZ()::[:int|3:]; saelem(xs, 0L) <- 1; saelem(xs, 1L) <- 2; saelem(xs, 2L) <- 3; ";
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char>*()>(xs + "return showFA(xs, 0L, 3L) }")()), "[:1, 2, 3:]");
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char>*()>(xs + "return showFA(xs, 0L, 2L) }")()), "[:1, 2:]");
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char>*()>(xs + "return showFA(xs, 1L, 3L) }")()), "[:2, 3:]");
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char>*()>(xs + "return showFA(xs, 2L, 3L) }")()), "[:3:]");
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char>*()>(xs + "return showFA(xs, 3L, 3L) }")()), "[::]");
+
+  const std::string bs = "do { bs = newPrimZ()::[:byte|3:]; saelem(bs, 0L) <- 0X01; saelem(bs, 1L) <- 0Xab; saelem(bs, 2L) <- 0X03; ";
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char>*()>(bs + "return showFA(bs, 0L, 3L) }")()), "0x01ab03");
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char>*()>(bs + "return show(bs) }")()), "0x01ab03");
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char>*()>(bs + "return showFA(bs, 1L, 3L) }")()), "0xab03");
+
+  const std::string cs = "do { cs = newPrimZ()::[:char|4:]; saelem(cs, 0L) <- 'a'; saelem(cs, 1L) <- 'b'; saelem(cs, 2L) <- 'c'; ";
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char>*()>(cs + "return showFA(cs, 0L, 4L) }")()), "\"abc\"");
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char>*()>(cs + "return show(cs) }")()), "\"abc\"");
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char>*()>(cs + "return showFA(cs, 0L, 2L) }")()), "\"ab\"");
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char>*()>(cs + "return showFA(cs, 1L, 4L) }")()), "\"bc\"");
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char>*()>(cs + "return showFA(cs, 1L, 2L) }")()), "\"b\"");
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char>*()>(cs + "return showFA(cs, 3L, 4L) }")()), "\"\"");
+#if !defined(__APPLE__)
+  // (on macOS an exception thrown under compiled code ends the process)
+  // an end before the start, or past the array, is refused as it was
+  EXPECT_EXCEPTION(c().compileFn<const array<char>*()>(xs + "return showFA(xs, 2L, 1L) }")());
+  EXPECT_EXCEPTION(c().compileFn<const array<char>*()>(xs + "return showFA(xs, 0L, 4L) }")());
+#endif
+}
+
 // saelem(xs, i) and saelem(xs, i) <- v compare i with the length the type of
 // xs gives, as xs[i] does with the length an array of type [a] carries
 TEST(Arrays, AnIndexOutsideAFixedLengthArrayIsRefused) {
@@ -810,6 +841,106 @@ TEST(Arrays, SelectKeysCutsItsArrayToWhatItWrote) {
   EXPECT_EQ(c().compileFn<long()>("size(selectKeys([(1L, 10L), (3L, 30L)], [0L, 2L, 4L]))")(), 0L);
   // the arrays it was handed are as long as they were
   EXPECT_EQ(c().compileFn<long()>("do { kvs = [(1L, 10L), (3L, 30L)]; ks = [3L, 4L, 5L]; r = selectKeys(kvs, ks); return length(kvs) * 10L + length(ks) }")(), 23L);
+}
+
+// selectKeysFrom is selectKeys from a place in the keys: it answers the place
+// it came to with the pairs it found, in an array cut to them. The place it
+// starts at is the caller's, and may be past the keys or before them.
+TEST(Arrays, SelectKeysFromWritesWhatItKeeps) {
+  EXPECT_EQ(c().compileFn<long()>("size(selectKeysFrom([(1L, 10L), (3L, 30L), (5L, 50L)], [1L, 3L, 4L, 5L], 1L).1)")(), 2L);
+  EXPECT_TRUE(c().compileFn<bool()>("selectKeysFrom([(1L, 10L), (3L, 30L), (5L, 50L)], [1L, 3L, 4L, 5L], 1L) == (4L, [(3L, 30L), (5L, 50L)])")());
+  EXPECT_TRUE(c().compileFn<bool()>("selectKeysFrom([(1L, 10L), (3L, 30L)], [1L, 3L], 0L) == (2L, [(1L, 10L), (3L, 30L)])")());
+  EXPECT_TRUE(c().compileFn<bool()>("selectKeysFrom([(1L, 10L), (3L, 30L)], [1L, 3L], 7L) == (7L, [] :: [long * long])")());
+  EXPECT_TRUE(c().compileFn<bool()>("selectKeysFrom([] :: [long * long], [1L, 3L], -1L) == (-1L, [] :: [long * long])")());
+#if !defined(__APPLE__)
+  // (not on macOS, where a throw from compiled code ends the process: see
+  //  newArrayRefusesALengthItCannotAllocate)
+  EXPECT_EXCEPTION(c().compileFn<long()>("size(selectKeysFrom([(1L, 10L)], [1L, 3L], -1L).1)")());
+#endif
+  // the arrays it was handed are as long as they were
+  EXPECT_EQ(c().compileFn<long()>("do { kvs = [(1L, 10L), (3L, 30L)]; ks = [3L, 4L, 5L]; r = selectKeysFrom(kvs, ks, 0L); return length(kvs) * 10L + length(ks) }")(), 23L);
+}
+
+// foldGroups keeps a group for each key in a new array as long as the
+// sequence, sorted by key, and sets the array's length to how many groups
+// it found (lean/HobbesCore/RegistryGroups.lean); the first expression is the
+// one the proof's term is pinned to
+TEST(Arrays, FoldGroupsCutsItsArrayToTheGroupsItFound) {
+  EXPECT_EQ(c().compileFn<long()>("size(foldGroups(\\x.x, \\x s.s+x, [3L, 1L, 3L, 2L], 0L))")(), 3L);
+  EXPECT_TRUE(c().compileFn<bool()>("foldGroups(\\x.x, \\x s.s+x, [3L, 1L, 3L, 2L], 0L) == [(1L, 1L), (2L, 2L), (3L, 6L)]")());
+  EXPECT_EQ(c().compileFn<long()>("size(foldGroups(\\x.x, \\x s.s+x, [] :: [long], 0L))")(), 0L);
+  EXPECT_TRUE(c().compileFn<bool()>("foldGroups(\\x.x, \\x s.s+x, [7L, 7L, 7L], 1L) == [(7L, 22L)]")());
+  EXPECT_TRUE(c().compileFn<bool()>("foldGroups(\\x.x % 3L, \\x s.s+1L, [0L..9L], 0L) == [(0L, 4L), (1L, 3L), (2L, 3L)]")());
+  // the sequence it was handed is as long as it was
+  EXPECT_EQ(c().compileFn<long()>("do { xs = [3L, 1L, 3L, 2L]; r = foldGroups(\\x.x, \\x s.s+x, xs, 0L); return length(xs) * 10L + length(r) }")(), 43L);
+}
+
+// foldGroupsC is foldGroups with a closure for the function that gives the key
+// (lean/HobbesCore/RegistryGroupsC.lean); the first expression is the one the
+// proof's term is pinned to
+TEST(Arrays, FoldGroupsCCutsItsArrayToTheGroupsItFound) {
+  EXPECT_EQ(c().compileFn<long()>("size((\\k.foldGroupsC(\\x.x+k, \\x s.s+x, [3L, 1L, 3L, 2L], 0L))(10L))")(), 3L);
+  EXPECT_TRUE(c().compileFn<bool()>("(\\k.foldGroupsC(\\x.x+k, \\x s.s+x, [3L, 1L, 3L, 2L], 0L))(10L) == [(11L, 1L), (12L, 2L), (13L, 6L)]")());
+  EXPECT_EQ(c().compileFn<long()>("size((\\k.foldGroupsC(\\x.x+k, \\x s.s+x, [] :: [long], 0L))(10L))")(), 0L);
+  EXPECT_TRUE(c().compileFn<bool()>("(\\k.foldGroupsC(\\x.x % k, \\x s.s+1L, [0L..9L], 0L))(3L) == [(0L, 4L), (1L, 3L), (2L, 3L)]")());
+  // the sequence it was handed is as long as it was
+  EXPECT_EQ(c().compileFn<long()>("(\\k.do { xs = [3L, 1L, 3L, 2L]; r = foldGroupsC(\\x.x+k, \\x s.s+x, xs, 0L); return length(xs) * 10L + length(r) })(10L)")(), 43L);
+}
+
+// a new group's value is worked out before the group's cell is written, in
+// foldGroups and in foldGroupsC, where the loops used to write the key, call f
+// and then write the value. What they answer is what the loop that did answers
+// (it is defined here as it was), for keys that come in order, out of order
+// and more than once
+TEST(Arrays, FoldGroupsAnswersTheSameWithTheValueWorkedOutFirst) {
+  compile(&c(), c().readModule(
+    "fgWasInt :: (Ord k k) => (a -> k, (a,b) -> b, [a], long, b, [k*b], long) -> [k*b]\n"
+    "fgWasInt gby f xs i z gs ge =\n"
+    "  if (i == length(xs)) then\n"
+    "    do { unsafeSetLength(gs, ge); return gs }\n"
+    "  else (\n"
+    "    let\n"
+    "      x = xs[i];\n"
+    "      g = gby(x);\n"
+    "      j = lowerBoundFi(gs, .0, g, 0L, ge)\n"
+    "    in\n"
+    "      if (j == ge) then\n"
+    "        do { gv = gs[j]; gv.0 <- g; gv.1 <- f(x, z); return fgWasInt(gby, f, xs, i+1L, z, gs, ge+1L) }\n"
+    "      else if (gs[j].0 == g) then\n"
+    "        do { gv = gs[j]; gv.1 <- f(x, gv.1); return fgWasInt(gby, f, xs, i+1L, z, gs, ge) }\n"
+    "      else\n"
+    "        do { pushDownFromTo(gs, j, ge); gv = gs[j]; gv.0 <- g; gv.1 <- f(x, z); return fgWasInt(gby, f, xs, i+1L, z, gs, ge+1L) }\n"
+    "  )\n"
+    "fgWas :: (Ord k k) => (a -> k, (a,b) -> b, [a], b) -> [k*b]\n"
+    "fgWas gby f xs z = fgWasInt(gby, f, xs, 0L, z, newArrayZ(length(xs)), 0L)\n"
+  ));
+  const char* keys[] = {
+    "[] :: [long]",                               // none
+    "[5L]",                                       // one
+    "[1L, 2L, 3L, 4L]",                           // in order
+    "[4L, 3L, 2L, 1L]",                           // in reverse
+    "[7L, 7L, 7L]",                               // one key, many times
+    "[2L, 9L, 2L, 5L, 9L, 2L, 1L]",               // out of order and repeated
+    "[3L, 1L, 2L, 3L, 1L, 0L, 4L, 4L, 0L, 2L]",
+    "[(x * 7L) % 11L | x <- [0L..40L]]"
+  };
+  for (const char* ks : keys) {
+    const std::string xs = std::string("(") + ks + ")";
+    // a sum, a count, and the elements of each group in the order they are folded in
+    EXPECT_TRUE(c().compileFn<bool()>("foldGroups(\\x.x, \\x s.s+x, " + xs + ", 0L) == fgWas(\\x.x, \\x s.s+x, " + xs + ", 0L)")());
+    EXPECT_TRUE(c().compileFn<bool()>("foldGroups(\\x.x % 3L, \\x c.c+1L, " + xs + ", 0L) == fgWas(\\x.x % 3L, \\x c.c+1L, " + xs + ", 0L)")());
+    EXPECT_TRUE(c().compileFn<bool()>("foldGroups(\\x.x % 4L, \\x s.s ++ [x], " + xs + ", [] :: [long]) == fgWas(\\x.x % 4L, \\x s.s ++ [x], " + xs + ", [] :: [long])")());
+    EXPECT_TRUE(c().compileFn<bool()>("(\\k.foldGroupsC(\\x.x % k, \\x s.s ++ [x], " + xs + ", [] :: [long]))(4L) == fgWas(\\x.x % 4L, \\x s.s ++ [x], " + xs + ", [] :: [long])")());
+    EXPECT_TRUE(c().compileFn<bool()>("countBy(id, " + xs + ") == fgWas(id, \\_ c.c+1L, " + xs + ", 0L)")());
+  }
+  // keys that are not long
+  EXPECT_TRUE(c().compileFn<bool()>("foldGroups(.0, \\x s.s ++ [x.1], [(\"b\", 1), (\"a\", 2), (\"b\", 3), (\"c\", 4), (\"a\", 5)], [] :: [int]) == [(\"a\", [2, 5]), (\"b\", [1, 3]), (\"c\", [4])]")());
+  EXPECT_TRUE(c().compileFn<bool()>("foldGroups(.0, \\x s.s ++ [x.1], [(\"b\", 1), (\"a\", 2), (\"b\", 3), (\"c\", 4), (\"a\", 5)], [] :: [int]) == fgWas(.0, \\x s.s ++ [x.1], [(\"b\", 1), (\"a\", 2), (\"b\", 3), (\"c\", 4), (\"a\", 5)], [] :: [int])")());
+  // what goes through them
+  EXPECT_TRUE(c().compileFn<bool()>("countBy(id, [2L, 9L, 2L, 5L, 9L, 2L, 1L]) == [(1L, 1L), (2L, 3L), (5L, 1L), (9L, 2L)]")());
+  EXPECT_TRUE(c().compileFn<bool()>("unique([3, 1, 2, 3, 1]) == [1, 2, 3]")());
+  EXPECT_TRUE(c().compileFn<bool()>("(\\k.countByC(\\x.x % k, [5L, 1L, 4L, 2L, 3L, 0L, 5L]))(3L) == [(0L, 2L), (1L, 2L), (2L, 3L)]")());
+  EXPECT_TRUE(c().compileFn<bool()>("(\\k.groupByC(\\x.x % k, [5L, 1L, 4L, 2L, 3L]))(2L) == [(0L, [2L, 4L]), (1L, [3L, 1L, 5L])]")());
 }
 
 // mergeWith writes what it merges to a new array as long as its two sources

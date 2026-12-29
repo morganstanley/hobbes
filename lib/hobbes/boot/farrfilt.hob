@@ -182,7 +182,7 @@ selectKeys kvs ks = do {
 // [doc] select key:value pairs out of a sorted array of pairs for a sorted array of keys from a key-set offset returning the last 'unconsumed' key
 selectKeysFrom :: (Ord k k) => ([k*v], [k], long) -> (long*[k*v])
 selectKeysFrom kvs ks i = do {
-  r = newArrayZ(length(ks));
+  r = newArray(length(ks));
   n = selectKeyStep(kvs, 0L, ks, i, r, 0L);
   return (n,r)
 }
