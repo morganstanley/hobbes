@@ -1,5 +1,6 @@
 
 #include <hobbes/hobbes.H>
+#include <hobbes/lang/preds/consrecord.H>
 #include "test.H"
 
 #include <cstddef>
@@ -536,4 +537,83 @@ TEST(Structs, AStructOfAnotherSizeThanItsRecordIsRefused) {
 
   // with the members the other way round, it is where C++ put the variant that is refused
   EXPECT_EXCEPTION((lift<StructsPlacedOtherwise, true>::type(c())));
+}
+
+// 'recordTail' as a function from 'r' to 't', where 'r' and 't' are only known once the
+// constraints in 'tys' are refined (which is after the function's own type is ascribed)
+static std::string tailAt(const std::string& tailf, const std::string& head, const std::string& tys, const std::string& rec) {
+  return "((((\\x." + tailf + "(x)) :: (ConsRecord q z r " + head + " t) => r -> t) :: (" + tys + ") => r -> t)(" + rec + "))";
+}
+
+TEST(Structs, ATailHasTheLayoutOfItsRecord) {
+  // (these are only compiled: a tail at another layout has its members at other places)
+  const std::string r0 = "Array [{a:[char], p:long}] r";
+  const std::string r1 = "Array [{a:long, p:[char]}] r";
+  const std::string r2 = "Array [{a:int, b:long, c:long}] r";
+  const std::string r3 = "Array [([char] * long * long)] r";
+
+  // where the tail's type is left to be determined by the record's, it is the record's tail
+  EXPECT_EQ(c().compileFn<long()>(tailAt("recordTail", "\"a\" [char]", r0, "{a=\"AAAAAAAA\", p=3L}") + ".p")(), 3L);
+  EXPECT_EQ(c().compileFn<long()>("length(" + tailAt("recordTail", "\"a\" long", r1, "{a=0L, p=\"abc\"}") + ".p)")(), 3L);
+  EXPECT_EQ(c().compileFn<long()>(tailAt("recordTail", "\"a\" int", r2, "{a=1, b=2L, c=3L}") + ".c")(), 3L);
+  EXPECT_EQ(c().compileFn<long()>(tailAt("tupleTail", "\".f0\" [char]", r3, "(\"A\", 2L, 3L)") + ".1")(), 3L);
+
+  // a record made of the same members on its own is laid out from its start, so it isn't the tail
+  EXPECT_EXCEPTION(c().compileFn<long()>(tailAt("recordTail", "\"a\" [char]", r0 + ", Array [{p:long}] t", "{a=\"AAAAAAAA\", p=0L}") + ".p"));
+  EXPECT_EXCEPTION(c().compileFn<long()>("length(" + tailAt("recordTail", "\"a\" long", r1 + ", Array [{p:[char]}] t", "{a=0L, p=\"abc\"}") + ".p)"));
+  EXPECT_EXCEPTION(c().compileFn<long()>(tailAt("recordTail", "\"a\" int", r2 + ", Array [{b:long, c:long}] t", "{a=1, b=2L, c=3L}") + ".c"));
+  EXPECT_EXCEPTION(c().compileFn<long()>(tailAt("tupleTail", "\".f0\" [char]", r3 + ", Array [(long * long)] t", "(\"A\", 2L, 3L)") + ".1"));
+}
+
+TEST(Structs, ConsRecordIsStrictAboutTailsOnlyWhenTakingRecordsApart) {
+  const auto pred = [](long fwd, long tup, const MonoTypePtr& r, const std::string& lbl, const MonoTypePtr& h, const MonoTypePtr& t) {
+    return std::make_shared<Constraint>(RecordDeconstructor::constraintName(), list(tlong(fwd), tlong(tup), r, tstring(lbl), h, t));
+  };
+  const auto sat = [](const ConstraintPtr& cst) {
+    return RecordDeconstructor().satisfied(c().typeEnv(), cst, nullptr);
+  };
+
+  Record::Members rms, tms;
+  rms.push_back(Record::Member("a", primty("int")));
+  rms.push_back(Record::Member("b", primty("long")));
+  tms.push_back(Record::Member("b", primty("long")));
+  const MonoTypePtr rec(Record::make(rms)), alone(Record::make(tms)), tail = is<Record>(rec)->tailType();
+
+  EXPECT_TRUE(sat(pred(1, 0, rec, "a", primty("int"), tail)));
+  EXPECT_FALSE(sat(pred(1, 0, rec, "a", primty("int"), alone)));
+  EXPECT_TRUE(sat(pred(0, 0, rec, "a", primty("int"), tail)));
+  EXPECT_TRUE(sat(pred(0, 0, rec, "a", primty("int"), alone)));
+
+  const MonoTypePtr tup(tuplety(list(primty("int"), primty("long"), primty("long"))));
+  const MonoTypePtr talone(tuplety(list(primty("long"), primty("long")))), ttail = is<Record>(tup)->tailType();
+
+  EXPECT_TRUE(sat(pred(1, 1, tup, ".f0", primty("int"), ttail)));
+  EXPECT_FALSE(sat(pred(1, 1, tup, ".f0", primty("int"), talone)));
+  EXPECT_TRUE(sat(pred(0, 1, tup, ".f0", primty("int"), ttail)));
+  EXPECT_TRUE(sat(pred(0, 1, tup, ".f0", primty("int"), talone)));
+
+  // whatever was decided of a constraint before, it is checked where 'recordTail' is resolved with it
+  const auto resolve = [&](const ConstraintPtr& cst, const char* fn, const MonoTypePtr& r, const MonoTypePtr& t) {
+    cst->state = Constraint::Satisfied;
+    ExprPtr f(var(fn, LexicalAnnotation::null()));
+    f->type(qualtype(list(cst), functy(list(r), t)));
+    return show(RecordDeconstructor().unqualify(c().typeEnv(), cst, f, nullptr));
+  };
+  EXPECT_EQ(resolve(pred(1, 0, rec, "a", primty("int"), tail), "recordTail", rec, tail), ".recordTail");
+  EXPECT_EXCEPTION(resolve(pred(1, 0, rec, "a", primty("int"), alone), "recordTail", rec, alone));
+  EXPECT_EQ(resolve(pred(1, 1, tup, ".f0", primty("int"), ttail), "tupleTail", tup, ttail), ".recordTail");
+  EXPECT_EXCEPTION(resolve(pred(1, 1, tup, ".f0", primty("int"), talone), "tupleTail", tup, talone));
+}
+
+TEST(Structs, TailsAcrossPaddingAndRecordsMadeFromTails) {
+  // members with padding between them stay where they are in the tail
+  EXPECT_EQ(c().compileFn<long()>("recordTail({a=1S, b=2L, c='x', d=4L}).d")(), 4L);
+  EXPECT_EQ(c().compileFn<double()>("recordTail(recordTail({a='x', b=2S, c=3.5, d='y'})).c")(), 3.5);
+  EXPECT_EQ(c().compileFn<long()>("tupleTail(tupleTail(('x', 2, 'y', 4L))).1")(), 4L);
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char>*()>("show(recordTail({a='x', b=2, c='y', d=4L}))")()), "{b=2, c='y', d=4}");
+
+  // a record made from a head and a tail has a layout of its own
+  EXPECT_EQ(c().compileFn<long()>("(convert({a='x', b=2, c=3L}) :: {c:long, a:char, b:int}).c")(), 3L);
+  EXPECT_EQ(c().compileFn<int()>("(convert({a='x', b=2, c=3L}) :: {c:long, a:char, b:int}).b")(), 2);
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char>*()>("show(map(\\p.p.b, [{a='x', b=2, c=3L}, {a='y', b=5, c=6L}]))")()), "[2, 5]");
 }

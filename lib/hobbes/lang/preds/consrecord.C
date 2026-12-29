@@ -88,6 +88,21 @@ struct ConsRecord {
   MonoTypePtr tailType;
 };
 
+// is the tail type of this constraint the tail of the record type 'rty'?
+//
+// going forward, the tail is the record itself seen at its tail type, so that type has to
+// put every member where the record does: the same members (hidden ones too), of the same
+// types, at the same offsets (all of which '==' on types compares)
+//
+// going backward, the record is made from a head and a tail, and is laid out on its own
+static bool hasTail(const Record* rty, const ConsRecord& cr) {
+  const MonoTypePtr tail = rty->tailType();
+  if (is<Record>(cr.tailType) == nullptr) {
+    return isUnit(cr.tailType) && isUnit(tail) && (!cr.forward || is<Record>(tail) == nullptr);
+  }
+  return cr.forward ? *tail == *cr.tailType : equalVisibleFields(tail, cr.tailType);
+}
+
 static bool dec(const ConstraintPtr& c, ConsRecord* cr) {
   if (c->name() == RecordDeconstructor::constraintName() && c->arguments().size() == 6) {
     if (const TLong* fwd = is<TLong>(c->arguments()[0])) {
@@ -195,22 +210,11 @@ bool RecordDeconstructor::satisfied(const TEnvPtr&, const ConstraintPtr& cst, De
     if (rty->headMember().field != ".f0") {
       return false;
     }
-    if (tty != nullptr) {
-      return *rty->headMember().type == *cr.headType &&
-             equalVisibleFields(rty->tailType(), cr.tailType);
-    } else {
-      return *rty->headMember().type == *cr.headType && isUnit(rty->tailType());
-    }
+    return *rty->headMember().type == *cr.headType && hasTail(rty, cr);
   } else {
-    if (tty != nullptr) {
-      return rty->headMember().field == fname->value() &&
-             *rty->headMember().type == *cr.headType &&
-             equalVisibleFields(rty->tailType(), cr.tailType);
-    } else {
-      return rty->headMember().field == fname->value() &&
-             *rty->headMember().type == *cr.headType &&
-             isUnit(rty->tailType());
-    }
+    return rty->headMember().field == fname->value() &&
+           *rty->headMember().type == *cr.headType &&
+           hasTail(rty, cr);
   }
 }
 
@@ -274,10 +278,10 @@ ExprPtr stripAssumps(const ExprPtr& e) {
 // resolve satisfied record deconstruction predicates
 struct RDUnqualify : public switchExprTyFn {
   const ConstraintPtr& constraint;
+  ConsRecord           cr;
   const Record*        rty;
 
   RDUnqualify(const ConstraintPtr& constraint) : constraint(constraint) {
-    ConsRecord cr;
     if (dec(constraint, &cr)) {
       if (const Record* rty = is<Record>(cr.recordType)) {
         this->rty = rty;
@@ -321,6 +325,10 @@ struct RDUnqualify : public switchExprTyFn {
       } else if (v->value() == REF_REC_VALUE) {
         return wrapWithTy(v->type(), new Var(".recordHeadValue", v->la()));
       } else if (v->value() == REF_REC_TAIL || v->value() == REF_TUP_TAIL) {
+        // '.recordTail' takes the tail's type on trust, so check it here whatever was decided before
+        if (!this->cr.forward || !hasTail(this->rty, this->cr)) {
+          throw annotated_error(*v, "Type '" + show(this->cr.tailType) + "' is not the tail of record type '" + show(this->cr.recordType) + "'");
+        }
         return wrapWithTy(v->type(), new Var(".recordTail", v->la()));
       } else {
         return wrapWithTy(v->type(), v->clone());
