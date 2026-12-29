@@ -169,7 +169,7 @@ theorem StoreOk.farrCell {S : Ctx} {μ : Store} {l k : Nat} {cs : Cells} {v : Te
 
 theorem EvalCtx.fsetV {k : Bounds} {a i : Term} (ha : Value a) (hi : Value i) :
     EvalCtx (fun t => .fset k a i t) :=
-  ⟨.fsetV ha hi, .fsetV ha hi, fun h => by cases h; exact ⟨_, by assumption⟩⟩
+  ⟨.fsetV ha hi, .fsetV ha hi, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩
 
 /--
 Where a loop that fills the new fixed-length array `r` has stopped: about to

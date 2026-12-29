@@ -11,6 +11,7 @@ a read of what was not written, which no store where everything is written
 has. That it fills what it allocates and that it keeps the arrays it was
 handed are both read off that run.
 -/
+import HobbesCore.InBounds
 import HobbesCore.Registry
 import HobbesCore.FillSelectKeys
 
@@ -482,5 +483,33 @@ theorem selectKeysFrom_Keeps : Keeps R selectKeysFromFn := by
   · cases hrest with
     | refl => exact (hw.no_fault hq).elim
     | step h _ => exact (hq.no_step h).elim
+
+/--
+`selectKeys` is never about to go outside an array: its run from a call is the one
+that `selectKeys_reaches` follows, to the new array, an error, or a read of what was
+not written, and the length it sets is no more than the array it made holds.
+-/
+theorem selectKeys_InBounds : InBounds R selectKeysFn :=
+  inBounds_of_reaches (fun μ v S A hok hv ht => by
+    obtain ⟨μf, ef, hrun, hq⟩ := selectKeys_reaches (R := R) hok hv ht
+    refine ⟨μf, ef, hrun, ?_⟩
+    rcases hq with ⟨_, rfl, _⟩ | hq | ⟨hq, _⟩
+    · exact .inl .loc
+    · exact .inr (.inl hq)
+    · exact .inr (.inr hq))
+
+/--
+`selectKeysFrom` is never about to go outside an array: its run from a call is the one
+that `selectKeysFrom_reaches` follows, to the new array, an error, or a read of what was
+not written, and the length it sets is no more than the array it made holds.
+-/
+theorem selectKeysFrom_InBounds : InBounds R selectKeysFromFn :=
+  inBounds_of_reaches (fun μ v S A hok hv ht => by
+    obtain ⟨μf, ef, hrun, hq⟩ := selectKeysFrom_reaches (R := R) hok hv ht
+    refine ⟨μf, ef, hrun, ?_⟩
+    rcases hq with ⟨_, rfl, _⟩ | hq | ⟨hq, _⟩
+    · exact .inl .loc
+    · exact .inr (.inl hq)
+    · exact .inr (.inr hq))
 
 end HobbesCore

@@ -6,6 +6,7 @@ import HobbesCore.Semantics
 import HobbesCore.Soundness
 import HobbesCore.BoundsChecked
 import HobbesCore.NoCut
+import HobbesCore.IndexChecked
 import HobbesCore.CutOk
 import HobbesCore.Safe
 import HobbesCore.Determinism
@@ -58,6 +59,7 @@ import HobbesCore.BlockCodec
 import HobbesCore.Sound
 import HobbesCore.Programs
 import HobbesCore.Keeps
+import HobbesCore.InBounds
 import HobbesCore.Registry
 import HobbesCore.RegistryCalls
 import HobbesCore.RegistryFilter
@@ -82,5 +84,6 @@ import HobbesCore.FillGroups
 import HobbesCore.RegistryGroups
 import HobbesCore.RegistryGroupsC
 import HobbesCore.RegistryShow
+import HobbesCore.SafeExamples
 import HobbesCore.Filling
 import HobbesCore.ArithRange

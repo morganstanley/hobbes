@@ -48,31 +48,25 @@ def Filling (F : Term) : Prop :=
     F = zipFn ∨ F = selectKeysFromFn ∨ F = foldGroupsFn ∨
     F = foldGroupsCFn ∨ F = showSAElemsFn ∨ F = fixedCAStrFn
 
+/-- The functions of the registry have no free variable. -/
+theorem filling_closedTerms : ClosedTerms Filling := fun F h => by
+  rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
+    rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
+    rfl | rfl | rfl | rfl | rfl
+  all_goals first
+    | exact ⟨fun _ => rfl, fun _ => rfl⟩
+    | exact ⟨fun σ => by simp only [zipWithG, zipClo, unfolds],
+        fun ξ => by simp only [zipWithG, zipClo, unfolds]⟩
+    | exact ⟨fun σ => by simp only [zipFn, unfolds], fun ξ => by simp only [zipFn, unfolds]⟩
+
 /--
-**A program whose only allocations are by `repeat`, `range`, `newBitvec`,
-`reverse`, `selectRange`, `map`, `mapIdx`, `scanl`, `select`, `unzip`,
-`mapRange`, `mapC`, `filterMap`, `concat`, `zipWith` of two arrays, a
-comprehension over an array, the slice of an array, `takeS`, `toArray`,
-`flatten`, `selectKeys`, `selectKeysFrom`, `mergeWith`, `cmergeWith`,
-`mergeGroups`, `foldGroups`, `foldGroupsC`, `showSAElems`, `fixedCAStr` and `zip`
-of two arrays never reads what was not written.** A closed, well-typed program with no `newArray` and no
-`newPrim` but those inside these functions, however long it runs, is never about to read a cell or a member
-that was not written. The functions it hands to them are its own, and so
-under the same condition.
+Each function of the registry leaves the arrays that were in the store as long
+as they were: the eight that set a length (`unsafeSetLength`) set the one of
+the array they made, and the others have none.
 -/
-theorem filling_programs_never_unwritten {μ' : Store} {e e' : Term} {T : Ty}
-    (hs : Steps [] e μ' e') (ht : HasType [] [] e T) (he : e.Ok Filling) :
-    ¬ Fault .unwritten μ' e' := by
-  have hT : ClosedTerms Filling := fun F h => by
-    rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-      rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-      rfl | rfl | rfl | rfl | rfl
-    all_goals first
-      | exact ⟨fun _ => rfl, fun _ => rfl⟩
-      | exact ⟨fun σ => by simp only [zipWithG, zipClo, unfolds],
-          fun ξ => by simp only [zipWithG, zipClo, unfolds]⟩
-      | exact ⟨fun σ => by simp only [zipFn, unfolds], fun ξ => by simp only [zipFn, unfolds]⟩
-  have hK : ∀ F, Filling F → Keeps Filling F := keeps_of_rec (fun F h => by
+theorem filling_keeps : ∀ F, Filling F → Keeps Filling F :=
+  have hT := filling_closedTerms
+  keeps_of_rec (fun F h => by
     rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
       rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
       rfl | rfl | rfl | rfl | rfl
@@ -88,6 +82,53 @@ theorem filling_programs_never_unwritten {μ' : Store} {e e' : Term} {T : Ty}
       | exact keepsRec_of_body hT (cutOk_of_noCut _
           (by first | rfl | decide | (simp [Term.noCut, zipWithG, zipClo, unfolds] <;> decide)
                     | exact zipFn_noCut)))
+
+/--
+Each function of the registry, wherever its run has only checked indexes, is
+never about to go outside an array. The eight that set a length never set one
+past what the array holds: `selectKeys`, `selectKeysFrom`, `mergeGroups` and
+`fixedCAStr` by the one run they have, and `mergeWith`, `cmergeWith`,
+`foldGroups` and `foldGroupsC` by their loops' invariant, through the calls of
+the functions they were handed. The other twenty-five have no
+`unsafeSetLength`.
+-/
+theorem filling_inBounds : ∀ F, Filling F → InBounds Filling F :=
+  have hT := filling_closedTerms
+  have hK := filling_keeps
+  inBounds_of_rec (fun F h => by
+    rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
+      rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
+      rfl | rfl | rfl | rfl | rfl
+    all_goals first
+      | exact fun n _ => selectKeys_InBounds.upTo n
+      | exact fun n _ => selectKeysFrom_InBounds.upTo n
+      | exact fun n _ => fixedCAStr_InBounds.upTo n
+      | exact fun n _ => mergeGroups_InBounds.upTo n
+      | exact mergeWith_InBoundsRec hT hK
+      | exact cmergeWith_InBoundsRec hT hK
+      | exact foldGroups_InBoundsRec hT hK
+      | exact foldGroupsC_InBoundsRec hT hK
+      | exact inBoundsRec_of_body hT hK (cutOk_of_noCut _
+          (by first | rfl | decide | (simp [Term.noCut, zipWithG, zipClo, unfolds] <;> decide)
+                    | exact zipFn_noCut)))
+
+/--
+**A program whose only allocations are by `repeat`, `range`, `newBitvec`,
+`reverse`, `selectRange`, `map`, `mapIdx`, `scanl`, `select`, `unzip`,
+`mapRange`, `mapC`, `filterMap`, `concat`, `zipWith` of two arrays, a
+comprehension over an array, the slice of an array, `takeS`, `toArray`,
+`flatten`, `selectKeys`, `selectKeysFrom`, `mergeWith`, `cmergeWith`,
+`mergeGroups`, `foldGroups`, `foldGroupsC`, `showSAElems`, `fixedCAStr` and `zip`
+of two arrays never reads what was not written.** A closed, well-typed program with no `newArray` and no
+`newPrim` but those inside these functions, however long it runs, is never about to read a cell or a member
+that was not written. The functions it hands to them are its own, and so
+under the same condition.
+-/
+theorem filling_programs_never_unwritten {μ' : Store} {e e' : Term} {T : Ty}
+    (hs : Steps [] e μ' e') (ht : HasType [] [] e T) (he : e.Ok Filling) :
+    ¬ Fault .unwritten μ' e' := by
+  have hT : ClosedTerms Filling := filling_closedTerms
+  have hK : ∀ F, Filling F → Keeps Filling F := filling_keeps
   have hR : ClosedFns Filling := fun F h => ⟨(hT F h).1, (hT F h).2, hK F h⟩
   have hap : applyFn.Ok Filling := .inr (by simp [Term.Ok])
   have hapc : applyCFn.Ok Filling := .inr (by simp [Term.Ok])
@@ -129,5 +170,61 @@ theorem filling_programs_never_unwritten {μ' : Store} {e e' : Term} {T : Ty}
   · exact foldGroupsC_FillsOwnRec hR
   · exact showSAElems_FillsOwnRec hR
   · exact fixedCAStr_FillsOwn.rec
+
+/-- Every index in the functions of the registry is a checked one. -/
+theorem filling_idxOk : ∀ F, Filling F → F.idxOk = true := fun F h => by
+  rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
+    rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
+    rfl | rfl | rfl | rfl | rfl
+  all_goals first
+    | rfl
+    | decide
+    | (unfold zipFn zipRClo; rfl)
+    | (simp [Term.idxOk, zipWithG, zipClo, unfolds] <;> decide)
+
+/--
+**A program with only checked indexes, whose `unsafeSetLength` are all inside
+the functions of the registry, never reads or writes outside an array.** A
+closed, well-typed program, however long it runs, is never about to read or
+write a cell outside an array, nor to set an array's length past what the
+array holds.
+-/
+theorem filling_programs_never_outOfBounds {μ' : Store} {e e' : Term} {T : Ty}
+    (hs : Steps [] e μ' e') (ht : HasType [] [] e T) (hi : e.idxOk = true)
+    (hc : e.cutOk Filling = true) : ¬ Fault .outOfBounds μ' e' :=
+  inBounds_run filling_closedTerms filling_keeps filling_inBounds hs storeOk_empty ht hc
+    storeCutOk_empty (hs.idxOk hi storeIdxOk_empty).1
+
+/--
+The safe subset with the registry: every index is checked, and the only
+`newArray`, `newPrim` and `unsafeSetLength` are inside the functions of
+`Filling`.
+-/
+def Term.SafeWith (R : Term → Prop) (e : Term) : Prop := e.idxOk = true ∧ e.Ok R
+
+/--
+**A program of the safe subset with the registry is memory safe.** A closed,
+well-typed program whose indexes are all checked, and whose only `newArray`,
+`newPrim` and `unsafeSetLength` are inside the functions of `Filling`, however
+long it runs, is a value, or takes another step, or Hobbes stops it with an
+error. It never reads or writes outside an array and never reads what was not
+written, which are the two ways the model has for a program to touch memory
+that is not its own. (`safe_type_safety` is the same of a program that
+allocates nothing unwritten at all.)
+-/
+theorem filling_safe_type_safety {μ' : Store} {e e' : Term} {T : Ty} (hs : Steps [] e μ' e')
+    (ht : HasType [] [] e T) (hsafe : e.SafeWith Filling) :
+    (Value e' ∨ (∃ μ'' e'', Step μ' e' μ'' e'') ∨ Fault .error μ' e') ∧
+      ¬ Fault .outOfBounds μ' e' ∧ ¬ Fault .unwritten μ' e' := by
+  have hb := filling_programs_never_outOfBounds hs ht hsafe.1 (Term.Ok.cutOk e hsafe.2)
+  have hu := filling_programs_never_unwritten hs ht hsafe.2
+  refine ⟨?_, hb, hu⟩
+  rcases type_safety hs ht with hv | hstep | ⟨q, hq⟩
+  · exact .inl hv
+  · exact .inr (.inl hstep)
+  · cases q with
+    | error => exact .inr (.inr hq)
+    | outOfBounds => exact (hb hq).elim
+    | unwritten => exact (hu hq).elim
 
 end HobbesCore

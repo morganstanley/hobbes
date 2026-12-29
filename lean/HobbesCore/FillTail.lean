@@ -47,11 +47,11 @@ theorem Around.comp {E F : Term → Term} (hE : Around E) (hF : Around F) :
 
 /-- A member of it. -/
 theorem Around.proj (l : String) : Around (fun t => .proj t l) :=
-  ⟨⟨.proj, .proj, fun h => by cases h; exact ⟨_, by assumption⟩⟩, fun _ _ => rfl, fun _ _ h => h⟩
+  ⟨⟨.proj, .proj, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩, fun _ _ => rfl, fun _ _ h => h⟩
 
 /-- An operator applied to it. -/
 theorem Around.op1 (o : Op1) : Around (fun t => .op1 o t) :=
-  ⟨⟨.op1, .op1, fun h => by cases h; exact ⟨_, by assumption⟩⟩, fun _ _ => rfl, fun _ _ h => h⟩
+  ⟨⟨.op1, .op1, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩, fun _ _ => rfl, fun _ _ h => h⟩
 
 /-- A function called with it. -/
 theorem Around.call (f : Term) [Code f] :

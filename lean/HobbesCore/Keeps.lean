@@ -140,235 +140,235 @@ theorem Step.cutOk (hR : ClosedTerms R) {μ μ' : Store} {e e' : Term} (hs : Ste
   | @anew _ _ _ _ ih =>
     intro hc hμ
     exact wrapK (fun t => .anew t)
-      ⟨⟨.anew, .anew, fun h => by cases h; exact ⟨_, by assumption⟩⟩,
+      ⟨⟨.anew, .anew, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
         fun _ _ h h' => by simp_all [Term.cutOk],
         fun _ h => by simp_all [Term.cutOk]⟩ ih hc hμ
   | @acellL _ k ls _ _ i _ ih =>
     intro hc hμ
     exact wrapK (fun t => .acell k ls t i)
-      ⟨⟨.acellL, .acellL, fun h => by cases h; exact ⟨_, by assumption⟩⟩,
+      ⟨⟨.acellL, .acellL, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
         fun _ _ h h' => by simp_all [Term.cutOk],
         fun _ h => by simp_all [Term.cutOk]⟩ ih hc hμ
   | @acellR _ k ls a _ _ ha _ ih =>
     intro hc hμ
     exact wrapK (fun t => .acell k ls a t)
-      ⟨⟨(.acellR ha), (.acellR ha), fun h => by cases h; exact ⟨_, by assumption⟩⟩,
+      ⟨⟨(.acellR ha), (.acellR ha), fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
         fun _ _ h h' => by simp_all [Term.cutOk],
         fun _ h => by simp_all [Term.cutOk]⟩ ih hc hμ
   | @op1 _ o _ _ _ ih =>
     intro hc hμ
     exact wrapK (fun t => .op1 o t)
-      ⟨⟨.op1, .op1, fun h => by cases h; exact ⟨_, by assumption⟩⟩,
+      ⟨⟨.op1, .op1, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
         fun _ _ h h' => by simp_all [Term.cutOk],
         fun _ h => by simp_all [Term.cutOk]⟩ ih hc hμ
   | @op2L _ o _ _ b _ ih =>
     intro hc hμ
     exact wrapK (fun t => .op2 o t b)
-      ⟨⟨.op2L, .op2L, fun h => by cases h; exact ⟨_, by assumption⟩⟩,
+      ⟨⟨.op2L, .op2L, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
         fun _ _ h h' => by simp_all [Term.cutOk],
         fun _ h => by simp_all [Term.cutOk]⟩ ih hc hμ
   | @op2R _ o a _ _ ha _ ih =>
     intro hc hμ
     exact wrapK (fun t => .op2 o a t)
-      ⟨⟨(.op2R ha), (.op2R ha), fun h => by cases h; exact ⟨_, by assumption⟩⟩,
+      ⟨⟨(.op2R ha), (.op2R ha), fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
         fun _ _ h h' => by simp_all [Term.cutOk],
         fun _ h => by simp_all [Term.cutOk]⟩ ih hc hμ
   | @ite _ _ _ t e _ ih =>
     intro hc hμ
     exact wrapK (fun x => .ite x t e)
-      ⟨⟨.ite, .ite, fun h => by cases h; exact ⟨_, by assumption⟩⟩,
+      ⟨⟨.ite, .ite, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
         fun _ _ h h' => by simp_all [Term.cutOk],
         fun _ h => by simp_all [Term.cutOk]⟩ ih hc hμ
   | @appL _ _ _ a _ ih =>
     intro hc hμ
     exact wrapK (fun t => .app t a)
-      ⟨⟨.appL, .appL, fun h => by cases h; exact ⟨_, by assumption⟩⟩,
+      ⟨⟨.appL, .appL, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
         fun _ _ h h' => by simp_all [Term.cutOk],
         fun _ h => by simp_all [Term.cutOk]⟩ ih hc hμ
   | @appR _ f _ _ hf _ ih =>
     intro hc hμ
     exact wrapK (fun t => .app f t)
-      ⟨⟨(.appR hf), (.appR hf), fun h => by cases h; exact ⟨_, by assumption⟩⟩,
+      ⟨⟨(.appR hf), (.appR hf), fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
         fun _ _ h h' => by simp_all [Term.cutOk],
         fun _ h => by simp_all [Term.cutOk]⟩ ih hc hμ
   | @let_ _ _ _ b _ ih =>
     intro hc hμ
     exact wrapK (fun t => .let_ t b)
-      ⟨⟨.let_, .let_, fun h => by cases h; exact ⟨_, by assumption⟩⟩,
+      ⟨⟨.let_, .let_, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
         fun _ _ h h' => by simp_all [Term.cutOk],
         fun _ h => by simp_all [Term.cutOk]⟩ ih hc hμ
   | @recConsL _ l _ _ r _ ih =>
     intro hc hμ
     exact wrapK (fun t => .recCons l t r)
-      ⟨⟨.recConsL, .recConsL, fun h => by cases h; exact ⟨_, by assumption⟩⟩,
+      ⟨⟨.recConsL, .recConsL, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
         fun _ _ h h' => by simp_all [Term.cutOk],
         fun _ h => by simp_all [Term.cutOk]⟩ ih hc hμ
   | @recConsR _ l e _ _ he _ ih =>
     intro hc hμ
     exact wrapK (fun t => .recCons l e t)
-      ⟨⟨(.recConsR he), (.recConsR he), fun h => by cases h; exact ⟨_, by assumption⟩⟩,
+      ⟨⟨(.recConsR he), (.recConsR he), fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
         fun _ _ h h' => by simp_all [Term.cutOk],
         fun _ h => by simp_all [Term.cutOk]⟩ ih hc hμ
   | @argConsL _ l _ _ r _ ih =>
     intro hc hμ
     exact wrapK (fun t => .argCons l t r)
-      ⟨⟨.argConsL, .argConsL, fun h => by cases h; exact ⟨_, by assumption⟩⟩,
+      ⟨⟨.argConsL, .argConsL, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
         fun _ _ h h' => by simp_all [Term.cutOk],
         fun _ h => by simp_all [Term.cutOk]⟩ ih hc hμ
   | @argConsR _ l e _ _ he _ ih =>
     intro hc hμ
     exact wrapK (fun t => .argCons l e t)
-      ⟨⟨(.argConsR he), (.argConsR he), fun h => by cases h; exact ⟨_, by assumption⟩⟩,
+      ⟨⟨(.argConsR he), (.argConsR he), fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
         fun _ _ h h' => by simp_all [Term.cutOk],
         fun _ h => by simp_all [Term.cutOk]⟩ ih hc hμ
   | @proj _ _ _ l _ ih =>
     intro hc hμ
     exact wrapK (fun t => .proj t l)
-      ⟨⟨.proj, .proj, fun h => by cases h; exact ⟨_, by assumption⟩⟩,
+      ⟨⟨.proj, .proj, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
         fun _ _ h h' => by simp_all [Term.cutOk],
         fun _ h => by simp_all [Term.cutOk]⟩ ih hc hμ
   | @rsetE _ _ _ l v _ ih =>
     intro hc hμ
     exact wrapK (fun t => .rset t l v)
-      ⟨⟨.rsetE, .rsetE, fun h => by cases h; exact ⟨_, by assumption⟩⟩,
+      ⟨⟨.rsetE, .rsetE, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
         fun _ _ h h' => by simp_all [Term.cutOk],
         fun _ h => by simp_all [Term.cutOk]⟩ ih hc hμ
   | @rsetV _ e l _ _ he _ ih =>
     intro hc hμ
     exact wrapK (fun t => .rset e l t)
-      ⟨⟨(.rsetV he), (.rsetV he), fun h => by cases h; exact ⟨_, by assumption⟩⟩,
+      ⟨⟨(.rsetV he), (.rsetV he), fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
         fun _ _ h h' => by simp_all [Term.cutOk],
         fun _ h => by simp_all [Term.cutOk]⟩ ih hc hμ
   | @inj _ l _ _ _ ih =>
     intro hc hμ
     exact wrapK (fun t => .inj l t)
-      ⟨⟨.inj, .inj, fun h => by cases h; exact ⟨_, by assumption⟩⟩,
+      ⟨⟨.inj, .inj, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
         fun _ _ h h' => by simp_all [Term.cutOk],
         fun _ h => by simp_all [Term.cutOk]⟩ ih hc hμ
   | @vcase _ _ _ l b r _ ih =>
     intro hc hμ
     exact wrapK (fun t => .vcase t l b r)
-      ⟨⟨.vcase, .vcase, fun h => by cases h; exact ⟨_, by assumption⟩⟩,
+      ⟨⟨.vcase, .vcase, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
         fun _ _ h h' => by simp_all [Term.cutOk],
         fun _ h => by simp_all [Term.cutOk]⟩ ih hc hμ
   | @absurd _ _ _ _ ih =>
     intro hc hμ
     exact wrapK (fun t => .absurd t)
-      ⟨⟨.absurd, .absurd, fun h => by cases h; exact ⟨_, by assumption⟩⟩,
+      ⟨⟨.absurd, .absurd, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
         fun _ _ h h' => by simp_all [Term.cutOk],
         fun _ h => by simp_all [Term.cutOk]⟩ ih hc hμ
   | @arrConsL _ _ _ a _ ih =>
     intro hc hμ
     exact wrapK (fun t => .arrCons t a)
-      ⟨⟨.arrConsL, .arrConsL, fun h => by cases h; exact ⟨_, by assumption⟩⟩,
+      ⟨⟨.arrConsL, .arrConsL, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
         fun _ _ h h' => by simp_all [Term.cutOk],
         fun _ h => by simp_all [Term.cutOk]⟩ ih hc hμ
   | @arrConsR _ e _ _ he _ ih =>
     intro hc hμ
     exact wrapK (fun t => .arrCons e t)
-      ⟨⟨(.arrConsR he), (.arrConsR he), fun h => by cases h; exact ⟨_, by assumption⟩⟩,
+      ⟨⟨(.arrConsR he), (.arrConsR he), fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
         fun _ _ h h' => by simp_all [Term.cutOk],
         fun _ h => by simp_all [Term.cutOk]⟩ ih hc hμ
   | @aidxL _ k _ _ i _ ih =>
     intro hc hμ
     exact wrapK (fun t => .aidx k t i)
-      ⟨⟨.aidxL, .aidxL, fun h => by cases h; exact ⟨_, by assumption⟩⟩,
+      ⟨⟨.aidxL, .aidxL, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
         fun _ _ h h' => by simp_all [Term.cutOk],
         fun _ h => by simp_all [Term.cutOk]⟩ ih hc hμ
   | @aidxR _ k a _ _ ha _ ih =>
     intro hc hμ
     exact wrapK (fun t => .aidx k a t)
-      ⟨⟨(.aidxR ha), (.aidxR ha), fun h => by cases h; exact ⟨_, by assumption⟩⟩,
+      ⟨⟨(.aidxR ha), (.aidxR ha), fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
         fun _ _ h h' => by simp_all [Term.cutOk],
         fun _ h => by simp_all [Term.cutOk]⟩ ih hc hμ
   | @alen _ _ _ _ ih =>
     intro hc hμ
     exact wrapK (fun t => .alen t)
-      ⟨⟨.alen, .alen, fun h => by cases h; exact ⟨_, by assumption⟩⟩,
+      ⟨⟨.alen, .alen, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
         fun _ _ h h' => by simp_all [Term.cutOk],
         fun _ h => by simp_all [Term.cutOk]⟩ ih hc hμ
   | @asetA _ k _ _ i v _ ih =>
     intro hc hμ
     exact wrapK (fun t => .aset k t i v)
-      ⟨⟨.asetA, .asetA, fun h => by cases h; exact ⟨_, by assumption⟩⟩,
+      ⟨⟨.asetA, .asetA, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
         fun _ _ h h' => by simp_all [Term.cutOk],
         fun _ h => by simp_all [Term.cutOk]⟩ ih hc hμ
   | @asetI _ k a _ _ v ha _ ih =>
     intro hc hμ
     exact wrapK (fun t => .aset k a t v)
-      ⟨⟨(.asetI ha), (.asetI ha), fun h => by cases h; exact ⟨_, by assumption⟩⟩,
+      ⟨⟨(.asetI ha), (.asetI ha), fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
         fun _ _ h h' => by simp_all [Term.cutOk],
         fun _ h => by simp_all [Term.cutOk]⟩ ih hc hμ
   | @asetV _ k a i _ _ ha hi _ ih =>
     intro hc hμ
     exact wrapK (fun t => .aset k a i t)
-      ⟨⟨(.asetV ha hi), (.asetV ha hi), fun h => by cases h; exact ⟨_, by assumption⟩⟩,
+      ⟨⟨(.asetV ha hi), (.asetV ha hi), fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
         fun _ _ h h' => by simp_all [Term.cutOk],
         fun _ h => by simp_all [Term.cutOk]⟩ ih hc hμ
   | @fidxL _ k _ _ i _ ih =>
     intro hc hμ
     exact wrapK (fun t => .fidx k t i)
-      ⟨⟨.fidxL, .fidxL, fun h => by cases h; exact ⟨_, by assumption⟩⟩,
+      ⟨⟨.fidxL, .fidxL, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
         fun _ _ h h' => by simp_all [Term.cutOk],
         fun _ h => by simp_all [Term.cutOk]⟩ ih hc hμ
   | @fidxR _ k a _ _ ha _ ih =>
     intro hc hμ
     exact wrapK (fun t => .fidx k a t)
-      ⟨⟨(.fidxR ha), (.fidxR ha), fun h => by cases h; exact ⟨_, by assumption⟩⟩,
+      ⟨⟨(.fidxR ha), (.fidxR ha), fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
         fun _ _ h h' => by simp_all [Term.cutOk],
         fun _ h => by simp_all [Term.cutOk]⟩ ih hc hμ
   | @flen _ _ _ _ ih =>
     intro hc hμ
     exact wrapK (fun t => .flen t)
-      ⟨⟨.flen, .flen, fun h => by cases h; exact ⟨_, by assumption⟩⟩,
+      ⟨⟨.flen, .flen, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
         fun _ _ h h' => by simp_all [Term.cutOk],
         fun _ h => by simp_all [Term.cutOk]⟩ ih hc hμ
   | @fsetA _ k _ _ i v _ ih =>
     intro hc hμ
     exact wrapK (fun t => .fset k t i v)
-      ⟨⟨.fsetA, .fsetA, fun h => by cases h; exact ⟨_, by assumption⟩⟩,
+      ⟨⟨.fsetA, .fsetA, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
         fun _ _ h h' => by simp_all [Term.cutOk],
         fun _ h => by simp_all [Term.cutOk]⟩ ih hc hμ
   | @fsetI _ k a _ _ v ha _ ih =>
     intro hc hμ
     exact wrapK (fun t => .fset k a t v)
-      ⟨⟨(.fsetI ha), (.fsetI ha), fun h => by cases h; exact ⟨_, by assumption⟩⟩,
+      ⟨⟨(.fsetI ha), (.fsetI ha), fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
         fun _ _ h h' => by simp_all [Term.cutOk],
         fun _ h => by simp_all [Term.cutOk]⟩ ih hc hμ
   | @fsetV _ k a i _ _ ha hi _ ih =>
     intro hc hμ
     exact wrapK (fun t => .fset k a i t)
-      ⟨⟨(.fsetV ha hi), (.fsetV ha hi), fun h => by cases h; exact ⟨_, by assumption⟩⟩,
+      ⟨⟨(.fsetV ha hi), (.fsetV ha hi), fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
         fun _ _ h h' => by simp_all [Term.cutOk],
         fun _ h => by simp_all [Term.cutOk]⟩ ih hc hμ
   | @roll _ _ _ _ ih =>
     intro hc hμ
     exact wrapK (fun t => .roll t)
-      ⟨⟨.roll, .roll, fun h => by cases h; exact ⟨_, by assumption⟩⟩,
+      ⟨⟨.roll, .roll, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
         fun _ _ h h' => by simp_all [Term.cutOk],
         fun _ h => by simp_all [Term.cutOk]⟩ ih hc hμ
   | @unroll _ _ _ _ ih =>
     intro hc hμ
     exact wrapK (fun t => .unroll t)
-      ⟨⟨.unroll, .unroll, fun h => by cases h; exact ⟨_, by assumption⟩⟩,
+      ⟨⟨.unroll, .unroll, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
         fun _ _ h h' => by simp_all [Term.cutOk],
         fun _ h => by simp_all [Term.cutOk]⟩ ih hc hμ
   | @rtail _ _ _ _ ih =>
     intro hc hμ
     exact wrapK (fun t => .rtail t)
-      ⟨⟨.rtail, .rtail, fun h => by cases h; exact ⟨_, by assumption⟩⟩,
+      ⟨⟨.rtail, .rtail, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
         fun _ _ h h' => by simp_all [Term.cutOk],
         fun _ h => by simp_all [Term.cutOk]⟩ ih hc hμ
   | @pack _ _ _ _ ih =>
     intro hc hμ
     exact wrapK (fun t => .pack t)
-      ⟨⟨.pack, .pack, fun h => by cases h; exact ⟨_, by assumption⟩⟩,
+      ⟨⟨.pack, .pack, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
         fun _ _ h h' => by simp_all [Term.cutOk],
         fun _ h => by simp_all [Term.cutOk]⟩ ih hc hμ
   | @unpack _ _ _ b _ ih =>
     intro hc hμ
     exact wrapK (fun t => .unpack t b)
-      ⟨⟨.unpack, .unpack, fun h => by cases h; exact ⟨_, by assumption⟩⟩,
+      ⟨⟨.unpack, .unpack, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
         fun _ _ h h' => by simp_all [Term.cutOk],
         fun _ h => by simp_all [Term.cutOk]⟩ ih hc hμ
 

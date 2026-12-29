@@ -398,7 +398,7 @@ def CmNext (R : Term → Prop) (r : Nat) (f g : Term) (xs ys : Nat) (C : Nat →
     (∀ l o, l ≠ r → nth? μ2 l = some o → nth? μ' l = some o) ∧ μ2.length ≤ a' ∧
     a' < μ'.length ∧ Ext μ2 μw ∧ Ext (setCell μw r ri (some v')) μ' ∧
     C xi' yi' ∧ ri < dcs.length) ∨
-  (∃ q, Fault q μ' e' ∧ q ≠ .unwritten)
+  (∃ q, Fault q μ' e' ∧ q = .error)
 
 /-- A run to where one thing holds, and from there to where another does. -/
 theorem Reaches.bind {μ : Store} {e : Term} {Q1 Q : Store → Term → Prop} (h : Reaches μ e Q1)
@@ -436,7 +436,7 @@ def CmPair (R : Term → Prop) (r ri : Nat) (dcs : Cells) (μ0 μ : Store) (body
     Store → Term → Prop := fun μ' e' =>
   (∃ μ4 v', μ' = setCell μ4 r ri (some v') ∧ e' = .let_ (.lit .unit) body ∧ Ext μ μ4 ∧
     Tr R r μ0 μ' ∧ ri < dcs.length) ∨
-  (∃ q, Fault q μ' e' ∧ q ≠ .unwritten)
+  (∃ q, Fault q μ' e' ∧ q = .error)
 
 set_option maxHeartbeats 8000000 in
 /--
@@ -479,7 +479,7 @@ theorem cm_pair {μ0 μp : Store} {va vb body : Term} {ri : Nat} {dcs : Cells}
   by_cases hrlt : ri < dcs.length
   case neg =>
     exact Reaches.done (.inr ⟨_, by flt (Fault.writeIndex (k := .checked) .loc hr4
-      (.inr (by rw [hrn]; omega))), fun e => by cases e⟩)
+      (.inr (by rw [hrn]; omega))), rfl⟩)
   have hblank : nth? dcs (Int64.ofNat ri).toInt.toNat = some none := by
     rw [hrn]; exact hf.2 ri (Nat.le_refl _) hrlt
   apply Reaches.step (.let_ (.write .loc hr4 hr0 hblank hcp4))

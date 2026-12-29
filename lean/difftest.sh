@@ -79,6 +79,9 @@ echo "== test expressions"
 # the floor is below the number that agree today; raise it as the model grows
 lake exe difftest "$out/tests.sexp" --min-agree 900 --pinned
 
+echo "== the safe subset with the registry (a count: nothing fails on it)"
+lake exe difftest "$out/tests.sexp" --safe-subset
+
 echo "== changed terms"
 # how many one-place changes to the exported terms the check notices, which is
 # what an agreement is worth: see "--mutate" in lean/README.md

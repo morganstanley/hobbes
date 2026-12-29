@@ -15,6 +15,7 @@ This file has what the proofs of those loops share:
 - `ForeignFault`, `FillsOrForeign`: what the theorems of the loops conclude.
 -/
 import HobbesCore.FillCalls
+import HobbesCore.IndexChecked
 
 namespace HobbesCore
 
@@ -101,31 +102,34 @@ structure EvalCtx (C : Term → Term) : Prop where
   step : ∀ {μ μ' : Store} {a a' : Term}, Step μ a μ' a' → Step μ (C a) μ' (C a')
   fault : ∀ {q : FaultKind} {μ : Store} {a : Term}, Fault q μ a → Fault q μ (C a)
   typed : ∀ {S : Ctx} {a : Term} {A : Ty}, HasType S [] (C a) A → ∃ B, HasType S [] a B
+  /-- Where the whole has only checked indexes, so has the part. -/
+  idx : ∀ a : Term, (C a).idxOk = true → a.idxOk = true
 
-theorem EvalCtx.id : EvalCtx (fun t => t) := ⟨fun h => h, fun h => h, fun h => ⟨_, h⟩⟩
+theorem EvalCtx.id : EvalCtx (fun t => t) :=
+  ⟨fun h => h, fun h => h, fun h => ⟨_, h⟩, fun _ h => h⟩
 
 theorem EvalCtx.comp {C D : Term → Term} (hC : EvalCtx C) (hD : EvalCtx D) :
     EvalCtx (fun t => C (D t)) :=
   ⟨fun h => hC.step (hD.step h), fun h => hC.fault (hD.fault h), fun h => by
     obtain ⟨_, h1⟩ := hC.typed h
-    exact hD.typed h1⟩
+    exact hD.typed h1, fun a h => hD.idx a (hC.idx _ h)⟩
 
 theorem EvalCtx.let_ (b : Term) : EvalCtx (fun t => .let_ t b) :=
-  ⟨.let_, .let_, fun h => by cases h; exact ⟨_, by assumption⟩⟩
+  ⟨.let_, .let_, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩
 
 theorem EvalCtx.asetV {k : Bounds} {a i : Term} (ha : Value a) (hi : Value i) :
     EvalCtx (fun t => .aset k a i t) :=
-  ⟨.asetV ha hi, .asetV ha hi, fun h => by cases h; exact ⟨_, by assumption⟩⟩
+  ⟨.asetV ha hi, .asetV ha hi, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩
 
 theorem EvalCtx.appR {f : Term} (hf : Value f) : EvalCtx (fun t => .app f t) :=
-  ⟨.appR hf, .appR hf, fun h => by cases h; exact ⟨_, by assumption⟩⟩
+  ⟨.appR hf, .appR hf, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩
 
 theorem EvalCtx.argConsL (l : String) (r : Term) : EvalCtx (fun t => .argCons l t r) :=
-  ⟨.argConsL, .argConsL, fun h => by cases h; exact ⟨_, by assumption⟩⟩
+  ⟨.argConsL, .argConsL, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩
 
 theorem EvalCtx.argConsR (l : String) {e : Term} (he : Value e) :
     EvalCtx (fun t => .argCons l e t) :=
-  ⟨.argConsR he, .argConsR he, fun h => by cases h; exact ⟨_, by assumption⟩⟩
+  ⟨.argConsR he, .argConsR he, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩
 
 theorem EvalCtx.steps {C : Term → Term} (hC : EvalCtx C) {μ μ' : Store} {a a' : Term}
     (h : Steps μ a μ' a') : Steps μ (C a) μ' (C a') := Steps.lift hC.step h

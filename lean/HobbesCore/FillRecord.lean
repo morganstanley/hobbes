@@ -214,7 +214,7 @@ def MembersOrForeign (r : Nat) (μ' : Store) (u : Term) : Prop :=
 
 theorem EvalCtx.rsetV {e : Term} (l : String) (he : Value e) :
     EvalCtx (fun t => .rset e l t) :=
-  ⟨.rsetV he, .rsetV he, fun h => by cases h; exact ⟨_, by assumption⟩⟩
+  ⟨.rsetV he, .rsetV he, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩
 
 /--
 The writes to the record `r`, where nothing has been written to the members

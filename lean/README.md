@@ -252,6 +252,36 @@ and so each step's new objects can be marked as they are made. The function
 may write to the array it is mapped over; an array keeps its length and the
 cells that have been written, which is all a loop needs of it.
 
+About the safe subset with those functions (`HobbesCore/IndexChecked.lean`,
+`HobbesCore/InBounds.lean`, `HobbesCore/Filling.lean`). Eight of the
+functions above make an array longer than they need and set its length when
+they are done (`unsafeSetLength`), so a program that calls one is not a term
+with no `unsafeSetLength` in it, and `checked_never_outOfBounds` says nothing
+of it. `Term.idxOk` is a term whose indexes are all checked, whatever
+`unsafeSetLength` it has, and `Term.SafeWith Filling` is such a term whose
+only `newArray`, `newPrim` and `unsafeSetLength` are inside the functions of
+`Filling`.
+
+| Theorem | Statement |
+|---|---|
+| `Steps.idxOk`, `idxOk_outOfBounds_cut` (`HobbesCore/IndexChecked.lean`) | A run of a term whose indexes are all checked, in a store that holds only such terms, keeps to such terms. One that is about to go outside an array is about to set a length. |
+| `cutOk_idxOk_not_outOfBounds`, `inBounds_run` (`HobbesCore/InBounds.lean`) | A term with only checked indexes and no `unsafeSetLength` outside the functions of `R` is not about to go outside an array. What has to be shown of each function of `R` is `InBounds`: called on a value, from a store with no `unsafeSetLength` outside those functions, wherever its run has got to with only checked indexes, it is not about to read or write outside an array, nor to set a length past what the array holds. Given that and `Keeps` of every function of `R`, no run of such a term is ever about to. As with `Keeps`, a function may be shown to be so on runs of `n` steps given that every function of `R` is on shorter ones (`InBoundsRec`, `inBounds_of_rec`), which is what one that calls a function it was handed needs: the handed function's run is a run of such a term (`inBounds_runN`). |
+| `inBoundsRec_of_body`, `inBounds_of_reaches` | Two ways to show it. A function with no `unsafeSetLength` in its own code is `InBounds` given that the functions of `R` are. And a function whose run from a call always comes to a value, an error or a read of what was not written is `InBounds`, since that run is the only one there is. |
+| `selectKeys_InBounds`, `selectKeysFrom_InBounds` (`HobbesCore/RegistrySelectKeys.lean`), `mergeGroups_InBounds` (`HobbesCore/RegistryMergeGroups.lean`), `fixedCAStr_InBounds` (`HobbesCore/RegistryShow.lean`) | The four functions that set a length and call nothing they were handed, by the second way, from the theorems that follow their runs (`selectKeys_reaches` and the others). |
+| `mergeWith_InBoundsRec` (`HobbesCore/RegistryMerge.lean`), `cmergeWith_InBoundsRec` (`HobbesCore/RegistryCMerge.lean`), `foldGroups_InBoundsRec` (`HobbesCore/RegistryGroups.lean`), `foldGroupsC_InBoundsRec` (`HobbesCore/RegistryGroupsC.lean`) | The four that set a length and call a function they were handed. Each loop's proof is one proof for what is asked of the run (`MwSpec`, `FgSpec`), and this is a third thing asked of it, after filling the array and keeping the others: the loop's own steps are followed to the end, where the length set is the count of cells written, and a call of the handed function is a run of code with no `unsafeSetLength` outside the registry (`mwSpec_inBounds`, `fgSpec_inBounds`). |
+| `filling_inBounds` (`HobbesCore/Filling.lean`) | Every one of the 33 functions of `Filling` is `InBounds`: those eight, and the other 25 by the first way, having no `unsafeSetLength`. Every index in all 33 is a checked one (`filling_idxOk`). |
+| `filling_programs_never_outOfBounds` | A closed, well-typed program whose indexes are all checked and whose `unsafeSetLength` are all inside the functions of `Filling` is never about to read or write outside an array, nor to set an array's length past what the array holds, however long it runs. |
+| `filling_safe_type_safety` | **A closed, well-typed program of `Term.SafeWith Filling` is a value, or takes another step, or Hobbes stops it with an error. It never reads or writes outside an array and never reads what was not written.** This is `safe_type_safety` for programs that allocate through the functions proved to fill what they allocate, with `filling_programs_never_unwritten` for the other half. |
+| `repeatEx_runs`, `selectKeysEx_runs`, `mergeWithEx_runs` (`HobbesCore/SafeExamples.lean`) | Three programs the theorem is about, so that it is not about nothing: `size(repeat(7L, 5L))`, whose function has no `unsafeSetLength`; `size(selectKeys([(1L, 10L), (3L, 30L), (5L, 50L)], [3L, 4L, 5L]))`, whose function sets a length; and `size(mergeWith(\x.x+1, [1L, 3L, 5L], [2L, 3L, 6L, 7L]))`, whose function sets a length and calls the function it was handed. Each is the whole term the compiler compiles the test expression to (the differential test holds the exported term to it, `pinnedSafe`), typed by the model's checker (`infer_sound`) and shown to be in the subset. |
+
+To state `InBounds` of a run that is inside a call, what is around the call
+has to keep the property of having only checked indexes, so an `EvalCtx` now
+also says that where the whole has only checked indexes, so has the part
+(`EvalCtx.idx`). And the loops' lemmas that said a run ends at a fault that
+is not a read of what was not written (`q ≠ .unwritten`) now say which fault
+it is, an error (`q = .error`): of the two faults that are not such a read,
+they never came to the other, and this is where that is needed.
+
 `HobbesCore/Foreign.lean` has what those proofs share. The same holds of a
 class's method that a loop calls at whatever instance it is used with, so
 `fmap` is proved once for every `apply` and `element`: the proof takes each
@@ -542,6 +572,32 @@ lists each one. This measures the check and
 not the exporter: a translation that is wrong the same way everywhere, or
 wrong about a form the tests do not use, is not something it can show. Nor
 does it cover the expressions that are checked for their type alone.
+
+### How many test expressions are in the safe subset
+
+`lake exe difftest <file> --safe-subset` counts the closed test expressions
+that the model types as the compiler does and that are programs of
+`Term.SafeWith Filling`, the ones `filling_safe_type_safety` is about, and
+says what keeps the others out, by kind. `difftest.sh` prints the count and
+nothing fails on it:
+
+```
+3553 expressions
+  1191 are in the safe subset with the registry
+  91 are not, for having (an expression can have several):
+    39  a newArray outside the functions proved to fill theirs
+    31  a new record (newPrim) outside the functions proved to fill theirs
+    23  an unsafeSetLength outside the functions proved to set theirs
+    16  a new fixed-length array (newPrim) outside the functions proved to fill theirs
+    2  an unchecked write to a fixed-length array
+    1  an unchecked read of a fixed-length array
+    1  an unchecked read of an array
+    1  an unchecked write to an array
+  2271 are outside the model, or use names their test binds
+```
+
+The count is of every exported expression, whether or not the compiler takes
+it under `option Safe`: the export does not say which those are.
 
 ### Terms the model makes
 

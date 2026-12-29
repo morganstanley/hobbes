@@ -16,6 +16,7 @@ is a call of code of the registry's kind with the closure and the element,
 and what is known of it is what is known of a call of a function the loop
 was handed.
 -/
+import HobbesCore.InBounds
 import HobbesCore.RegistryGroups
 
 namespace HobbesCore
@@ -213,7 +214,7 @@ theorem foldGroupsC_enter {S : Ctx} {μ : Store} {v : Term} {A : Ty} (hok : Stor
           (∀ l, l < μ.length → nth? μf l = nth? μ l) ∧ μ.length < a ∧ a < μf.length ∧
           (∀ M, SoundM R M μ → SoundM R (Marked M μ.length) μf) ∧
           (StoreCutOk R μ → StoreCutOk R μf)) ∨
-        (∃ q, Fault q μf ef ∧ q ≠ .unwritten) ∨
+        (∃ q, Fault q μf ef ∧ q = .error) ∨
         (Fault .unwritten μf ef ∧ ∀ M, ¬ SoundM R M μ)) := by
   have ht0 := ht
   cases ht with
@@ -346,7 +347,7 @@ theorem foldGroupsC_FillsOwnRec (hR : ClosedFns R) : FillsOwnRec R foldGroupsCFn
     obtain ⟨X, hokX, htX⟩ := preservation (foldGroupsCFn_callv hv) hok ht
     obtain ⟨μf, ef, hrun, hq⟩ := foldGroupsC_enter (R := R) hok hv ht
     rcases hq with ⟨b, j, ls, cs0, gby, f, z, xs, a, i0, i1, i2, i3, scs, hr, hb, hc0, hc1, hc2,
-      hc3, hgv, hfv, hzv, hxs, rfl, ha, hnew, hsame, hlo, hhi, hsnd, _⟩ | ⟨q, hq, hne⟩ | ⟨_, hno⟩
+      hc3, hgv, hfv, hzv, hxs, rfl, ha, hnew, hsame, hlo, hhi, hsnd, _⟩ | ⟨q, hq, rfl⟩ | ⟨_, hno⟩
     · have hcc : CellsClean T cs0 := hfr.clean b _ (hr.clean hcl) hb
       have hrec0 := hμ.ok_rec hb (fun _ h => by cases h)
       have hgok : gby.Ok R := cellsOk_nth _ _ _ hrec0 hc0
@@ -377,7 +378,7 @@ theorem foldGroupsC_FillsOwnRec (hR : ClosedFns R) : FillsOwnRec R foldGroupsCFn
         (fun l h => h.elim .inl (fun e => e ▸ .inr ⟨Nat.le_refl _, by omega⟩))
         (hsnd T hμ) (fun l cs hl h0 => ⟨cs, by rw [hsame l hl]; exact h0, .refl cs⟩)
         hok2 ht2 m2 μ' e' (Nat.le_refl _) h2
-    · exact fills_of_run hrun (.inr ⟨q, hq, hne⟩) μ' e' rest.steps
+    · exact fills_of_run hrun (.inr ⟨_, hq, fun e => by cases e⟩) μ' e' rest.steps
     · exact (hno T hμ).elim
 
 set_option maxHeartbeats 8000000 in
@@ -398,7 +399,7 @@ theorem foldGroupsC_KeepsRec (hT : ClosedTerms R) : KeepsRec R foldGroupsCFn := 
     obtain ⟨X, hokX, htX⟩ := preservation (foldGroupsCFn_callv hv) hok ht
     obtain ⟨μf, ef, hrun, hq⟩ := foldGroupsC_enter (R := R) hok hv ht
     rcases hq with ⟨b, j, ls, cs0, gby, f, z, xs, a, i0, i1, i2, i3, scs, hr, hb, hc0, hc1, hc2,
-      hc3, hgv, hfv, hzv, hxs, rfl, ha, hnew, hsame, hlo, hhi, _, hcut⟩ | ⟨q, hq, hne⟩ | ⟨hq, _⟩
+      hc3, hgv, hfv, hzv, hxs, rfl, ha, hnew, hsame, hlo, hhi, _, hcut⟩ | ⟨q, hq, rfl⟩ | ⟨hq, _⟩
     · have hgcut : gby.cutOk R = true := cellsCutOk_nth cs0 _ gby (hμ b _ hb) hc0
       have hfcut : f.cutOk R = true := cellsCutOk_nth cs0 _ f (hμ b _ hb) hc1
       have hzcut : z.cutOk R = true := cellsCutOk_nth cs0 _ z (hμ b _ hb) hc3
@@ -438,6 +439,67 @@ theorem foldGroupsC_KeepsRec (hT : ClosedTerms R) : KeepsRec R foldGroupsCFn := 
       · exact (hw.no_step hst).elim
       · cases h2 with
         | refl => exact (hw.no_fault hq).elim
+        | step hs1 _ => exact (hq.no_step hs1).elim
+
+set_option maxHeartbeats 8000000 in
+/--
+`foldGroupsC` is never about to go outside an array, whatever it is handed, where its
+run has only checked indexes: the length it sets is no more than the array it
+made holds, and the functions it calls stay inside their arrays, given that every function of the registry does on shorter
+runs.
+-/
+theorem foldGroupsC_InBoundsRec (hT : ClosedTerms R) (hK : ∀ F, R F → Keeps R F) :
+    InBoundsRec R foldGroupsCFn := by
+  intro n ih μ v S A hμ _ hv hok ht k μ' w hk hs hw hq'
+  haveI : Closed v := by
+    cases ht with
+    | app _ ha => exact ha.closedTm
+  cases hs with
+  | refl => exact hq'.no_step (foldGroupsCFn_callv hv)
+  | @step k0 _ _ _ _ _ _ hs0 rest =>
+    obtain ⟨rfl, rfl⟩ := (foldGroupsCFn_callv hv).det hs0
+    obtain ⟨X, hokX, htX⟩ := preservation (foldGroupsCFn_callv hv) hok ht
+    obtain ⟨μf, ef, hrun, hq⟩ := foldGroupsC_enter (R := R) hok hv ht
+    rcases hq with ⟨b, j, ls, cs0, gby, f, z, xs, a, i0, i1, i2, i3, scs, hr, hb, hc0, hc1, hc2,
+      hc3, hgv, hfv, hzv, hxs, rfl, ha, hnew, hsame, hlo, hhi, _, hcut⟩ | ⟨q, hq, rfl⟩ | ⟨hq, _⟩
+    · have hgcut : gby.cutOk R = true := cellsCutOk_nth cs0 _ gby (hμ b _ hb) hc0
+      have hfcut : f.cutOk R = true := cellsCutOk_nth cs0 _ f (hμ b _ hb) hc1
+      have hzcut : z.cutOk R = true := cellsCutOk_nth cs0 _ z (hμ b _ hb) hc3
+      have hcl0 : CellsClean (fun l => μ.length ≤ l) cs0 := hok.closed hb
+      have hxlt := nth?_lt _ _ _ hxs
+      rcases StepsN.past hrun rest with ⟨μ2, e2, hst⟩ | ⟨m2, hm2, h2⟩
+      · exact (hq'.no_step hst).elim
+      obtain ⟨S2, hok2, ht2⟩ := hrun.preserves hokX htX
+      have hfr0 : Framed (fun _ => False) μ :=
+        ⟨fun l o _ h => Obj.Clean.mono (fun _ h => h.elim) (hok.closed h), fun _ h => h.elim⟩
+      have hfr2 := Framed.mark (μ2 := μf) hfr0 hok (by omega) (fun l hl _ => hsame l hl)
+      have hapc : applyCFn.cutOk R = true := by simp [applyCFn, Term.cutOk]
+      have spec := fgSpec_inBounds (r := μ.length) (μ := μ) hT hK (NN := k0 + 1) ih hk hapc hfcut
+      have hcln : ∀ (t : Term), t.Clean (fun l => μ.length ≤ l) →
+          t.Clean (fun l => False ∨ (μ.length ≤ l ∧ l < μf.length)) := fun t h =>
+        Term.Clean.or t (Term.Clean.mono (fun _ h => h.elim) t h)
+          (Term.Clean.mono (fun _ h => h.1) t h)
+      exact fgc_loop spec hgv hfv hzv hgcut hfcut hzcut (Nat.ne_of_lt hxlt) (Nat.ne_of_lt hxlt)
+        (m := m2) (by omega) scs.length 0 0 _ μf a S2 A scs (List.replicate scs.length none) ha
+        (by rw [hsame xs hxlt]; exact hxs) hnew (by omega) (Nat.zero_le _) (Nat.zero_le _)
+        (by rw [List.length_replicate]; omega) (FilledTo.new _) hfr2
+        (.inr ⟨Nat.le_refl _, by omega⟩) (.inr ⟨by omega, hhi⟩)
+        (fun h => h.elim id (fun h => Nat.not_le.mpr hxlt h.1))
+        (hcln gby (hcl0 gby (nth?_mem _ _ _ hc0))) (hcln f (hcl0 f (nth?_mem _ _ _ hc1)))
+        (hcln z (hcl0 z (nth?_mem _ _ _ hc3)))
+        (fun u hu => by simp [List.mem_replicate] at hu)
+        (fun l e => e ▸ .inr ⟨Nat.le_refl _, by omega⟩) (hcut hμ)
+        (fun l cs hl h0 => ⟨cs, by rw [hsame l hl]; exact h0, .refl cs⟩)
+        hok2 ht2 m2 μ' w (Nat.le_refl _) h2 hw hq'
+    · rcases StepsN.past hrun rest with ⟨μ2, e2, hst⟩ | ⟨m2, _, h2⟩
+      · exact (hq'.no_step hst).elim
+      · cases h2 with
+        | refl => cases hq.kind_unique hq'
+        | step hs1 _ => exact (hq.no_step hs1).elim
+    · rcases StepsN.past hrun rest with ⟨μ2, e2, hst⟩ | ⟨m2, _, h2⟩
+      · exact (hq'.no_step hst).elim
+      · cases h2 with
+        | refl => cases hq.kind_unique hq'
         | step hs1 _ => exact (hq.no_step hs1).elim
 
 end HobbesCore
