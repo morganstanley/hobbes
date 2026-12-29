@@ -1498,6 +1498,60 @@ TEST(HTTP, APageRunsToItsEndWhenItsClientHasGone) {
   EXPECT_TRUE(next.find("<title>hi process</title>") != std::string::npos);
 }
 
+#if !defined(__APPLE__) // (an exception can't pass through compiled code there)
+namespace {
+int throwsInAReply() { throw std::runtime_error("this reply has failed"); }
+}
+
+// A page or a query that throws while its output goes to its client: standard
+// output is put back where it was, and nothing is left open, as when it returns.
+TEST(HTTP, AReplyThatThrowsPutsStdoutBack) {
+  ScratchDir s;
+  EXPECT_EQ(mkdir((s / "www").c_str(), 0700), 0);
+  EXPECT_EQ(mkdir((s / "www/htdocs").c_str(), 0700), 0);
+  writeFile(s / "www/htdocs/fails.hxp", "before <%= show(throwsInAReply()) %> after");
+
+  struct stat outBefore {};
+  fstat(STDOUT_FILENO, &outBefore);
+  const auto stdoutIsBack = [&outBefore]() {
+    struct stat out {};
+    return fstat(STDOUT_FILENO, &out) == 0 && out.st_dev == outBefore.st_dev && out.st_ino == outBefore.st_ino;
+  };
+  // (whatever happens, the rest of the tests have their output)
+  struct PutBack {
+    hi::FileDescriptor out{dup(STDOUT_FILENO)};
+    ~PutBack() { dup2(this->out.get(), STDOUT_FILENO); }
+  } putBack;
+
+  WorkingDirectory in(s.path());
+  cc c;
+  c.bind("throwsInAReply", &throwsInAReply);
+  hi::WWWServer www(0, &c, {"Safe"}, true, "s3cret");
+  const auto ask = [&www](const std::string& what) {
+    return wholeAnswerTo(www.listener(), "GET " + what + " HTTP/1.0\r\nX-Hobbes-Proxy-Secret: s3cret\r\n\r\n");
+  };
+
+  for (const std::string& what : {std::string("/?throwsInAReply()"), std::string("/fails.hxp")}) {
+    int open = 0;
+    for (int i = 0; i < 4; ++i) {
+      const std::string reply = ask(what);
+      EXPECT_TRUE(stdoutIsBack());
+      EXPECT_TRUE(reply.find("this reply has failed") != std::string::npos);
+      if (i == 0) {
+        open = openDescriptors();
+      }
+    }
+    EXPECT_EQ(openDescriptors(), open);
+
+    // and one that doesn't throw is as it was
+    EXPECT_TRUE(ask("/?6*7").find("42") != std::string::npos);
+    EXPECT_TRUE(stdoutIsBack());
+    EXPECT_EQ(openDescriptors(), open);
+  }
+  in.restore();
+}
+#endif
+
 namespace {
 
 // accept() as the listeners of the tests below call it (see
