@@ -69,6 +69,23 @@ void setMaxBlockCodecArrayBytes(size_t);
 size_t maxDecompressBytes();
 void setMaxDecompressBytes(size_t);
 
+// How deeply unifying two types, and substituting into one, may recurse: about
+// once for each level that the type nests. A type past it is refused with a
+// std::runtime_error, where it would otherwise go on until the native stack ran
+// out, which ends the process and can't be caught. Like the limits above it is
+// process-wide and can be set at any time, from any thread; inference already
+// under way is held to the new value from its next step.
+//   - the default, 2000, is far above the nesting of types in ordinary use;
+//   - it isn't checked against the stack there is. A value set too high for the
+//     smallest stack that types are inferred on brings back the crash: raise it
+//     only with the stack size of every such thread in mind;
+//   - 0 refuses every type, so that nothing compiles (it isn't "no limit").
+// Types read by 'decode' have a nesting limit of their own (maxDecodeNesting in
+// hobbes/util/codec.H), which this doesn't change: a lower limit here can refuse
+// a type that was decoded, and a higher one doesn't let a deeper one be decoded.
+size_t maxInferenceRecursionDepth();
+void setMaxInferenceRecursionDepth(size_t);
+
 // string representations, I/O
 const array<char> *makeString(const std::string &x);
 std::string makeStdString(const array<char> *x);

@@ -277,6 +277,52 @@ TEST(TypeInf, DeeplyNestedTypesAreRejectedNotCrashed) {
   }
 }
 
+namespace {
+// sets the inference depth limit for one test and restores it after
+struct InferenceDepthLimit {
+  size_t saved;
+  explicit InferenceDepthLimit(size_t n) : saved(maxInferenceRecursionDepth()) { setMaxInferenceRecursionDepth(n); }
+  ~InferenceDepthLimit() { setMaxInferenceRecursionDepth(this->saved); }
+};
+}
+
+TEST(TypeInf, InferenceDepthLimitCanBeSet) {
+  EXPECT_EQ(maxInferenceRecursionDepth(), size_t(2000));
+
+  DeepType deepVar(tvar("a"), 500), deepInt(primty("int"), 500);
+  const auto infer = [&]() {
+    MonoTypeUnifier u(std::make_shared<TEnv>());
+    mgu(deepVar.outer(), deepInt.outer(), &u);
+    return substitute(&u, deepVar.outer());
+  };
+
+  EXPECT_TRUE(infer() != nullptr);
+  {
+    InferenceDepthLimit lower(100);
+    EXPECT_EXCEPTION_MSG(infer(), std::runtime_error, "limit of 100 levels");
+    {
+      MonoTypeUnifier u(std::make_shared<TEnv>());
+      EXPECT_EXCEPTION_MSG(substitute(&u, deepVar.outer()), std::runtime_error, "limit of 100 levels");
+    }
+    // (0 is a limit like any other, and not the lack of one)
+    setMaxInferenceRecursionDepth(0);
+    MonoTypeUnifier u(std::make_shared<TEnv>());
+    EXPECT_EXCEPTION_MSG(substitute(&u, tvar("a")), std::runtime_error, "limit of 0 levels");
+  }
+  EXPECT_EQ(maxInferenceRecursionDepth(), size_t(2000));
+  EXPECT_TRUE(infer() != nullptr);
+
+  // and it goes up as well
+  DeepType deeper(tvar("a"), 2500);
+  {
+    MonoTypeUnifier u(std::make_shared<TEnv>());
+    EXPECT_EXCEPTION_MSG(substitute(&u, deeper.outer()), std::runtime_error, "limit of 2000 levels");
+  }
+  InferenceDepthLimit higher(3000);
+  MonoTypeUnifier u(std::make_shared<TEnv>());
+  EXPECT_TRUE(substitute(&u, deeper.outer()) != nullptr);
+}
+
 TEST(TypeInf, ModeratelyDeepTypesStillResolve) {
   // the guard sits well above any legitimate type's nesting, so a type
   // comfortably under the limit still substitutes without being refused

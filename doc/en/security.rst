@@ -370,6 +370,16 @@ files only: a string given to ``cc::readModule`` or ``cc::readExpr`` is cut
 at its first NUL, as before. A file of 2GB or more is refused, and a path
 that cannot be read (a directory) is an error and no longer ends the process.
 
+The nesting of a type is limited as well when it is unified with another or
+substituted into, wherever the type came from (an annotation, a decoded
+description, what a chain of bindings infers). The limit is 2,000 levels and is
+set for the process from C++ (``setMaxInferenceRecursionDepth`` in
+``hobbes/hobbes.H``). A type past it is a ``std::runtime_error``. The limit is
+not checked against the stack there is: set too high for a thread's stack, it
+lets a deep type end the process, which cannot be caught. ``0`` refuses every
+type. The nesting limit of ``hobbes::decode``, below, is separate and stays as
+it is.
+
 Two more limits apply to data rather than source text. They are process-wide
 and set from C++ (``hobbes/hobbes.H``):
 

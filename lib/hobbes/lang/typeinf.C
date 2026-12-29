@@ -1,3 +1,4 @@
+#include <hobbes/hobbes.H>
 #include <hobbes/lang/constraints.H>
 #include <hobbes/lang/typeinf.H>
 #include <hobbes/lang/typepreds.H>
@@ -259,16 +260,17 @@ namespace {
 // sits well above any legitimate type's nesting (and matches the wire-decode
 // nesting cap, so a decoded type that was accepted still substitutes) and well
 // below the tens of thousands of these frames the finding measured exhausting
-// the stack.
-const unsigned int maxInferenceRecursionDepth = 2000;
+// the stack. It can be changed: see maxInferenceRecursionDepth in hobbes.H.
+std::atomic<size_t> inferenceRecursionLimit{2000};
 thread_local unsigned int inferenceDepth = 0;
 
 struct inferenceDepthGuard {
   inferenceDepthGuard(const char* what) {
-    if (inferenceDepth >= maxInferenceRecursionDepth) {
+    const size_t limit = maxInferenceRecursionDepth();
+    if (inferenceDepth >= limit) {
       throw std::runtime_error(
         std::string("Type ") + what + " recurses past the limit of " +
-        std::to_string(maxInferenceRecursionDepth) + " levels");
+        std::to_string(limit) + " levels");
     }
     ++inferenceDepth;
   }
@@ -294,6 +296,9 @@ struct markVisited {
 };
 
 }
+
+size_t maxInferenceRecursionDepth() { return inferenceRecursionLimit.load(std::memory_order_relaxed); }
+void setMaxInferenceRecursionDepth(size_t n) { inferenceRecursionLimit.store(n, std::memory_order_relaxed); }
 
 // what a unify_type_mismatch and its copies share: the types to render, then
 // the rendered message
