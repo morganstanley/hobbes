@@ -175,6 +175,20 @@ if(USE_ASAN_AND_UBSAN)
   message(STATUS "address and undefined sanitizers enabled")
 endif()
 
+# A build with this on has no net REPL listener, and no hog network transport,
+# that anybody who can reach it can use: an installNetREPL overload without a
+# shared secret or a NetREPLAuthenticator throws, on loopback and on a unix
+# socket too, and hog refuses to listen or send over its built-in transport
+# (install one with setNetServerFactory / setNetConnectionFactory). A program
+# can ask for the same at run time with hobbes::requireNetREPLAuthentication().
+# The tests of the Net group that need an unauthenticated listener are compiled
+# but not run in a build with it on (TEST_UNAUTHENTICATED in test/Net.C).
+option(HOBBES_REQUIRE_NETREPL_AUTH "Refuse a net REPL listener, and hog's network transport, without authentication" OFF)
+if(HOBBES_REQUIRE_NETREPL_AUTH)
+  add_compile_definitions(HOBBES_REQUIRE_NETREPL_AUTH)
+  message(STATUS "net REPL listeners and hog's network transport require authentication")
+endif()
+
 # off for a build that only wants the libraries, hi and hog (a package of
 # hobbes, say): the test suite is about a quarter of the build
 option(BUILD_TESTING "Build the test suite (hobbes-test and mock-proc)" ON)

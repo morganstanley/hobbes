@@ -35,6 +35,10 @@ struct RunMode {
   long batchsendtime;
   std::vector<std::string> sendto;
 
+  // batchsend / batchrecv: the --auth mode, a transport of network.H ("" if
+  // the argument was not given, which hog refuses in either mode)
+  std::string auth;
+
   // batchrecv
   std::string localport;
   uint64_t maxSegmentBytes;

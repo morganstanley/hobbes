@@ -123,10 +123,14 @@ struct RunMode {
       for (const auto & d : sendto) {
         args.push_back(d.c_str());
       }
+      args.push_back("--auth");
+      args.push_back("none");
       break;
     case batchrecv:
       args.push_back("-s");
       args.push_back(port.c_str());
+      args.push_back("--auth");
+      args.push_back("none");
       if (consolidate) {
         args.push_back("-c");
       }

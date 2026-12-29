@@ -15,10 +15,10 @@ std::ostream& operator<<(std::ostream& o, const RunMode& m) {
     o << "|local={ dir=\"" << m.dir << "\", serverDir=\"" << m.groupServerDir << "\", groups=" << m.groups << " }|";
     break;
   case RunMode::batchsend:
-    o << "|batchsend={ dir=\"" << m.dir << "\", serverDir=\"" << m.groupServerDir << "\", clevel=" << m.clevel << ", batchsendsize=" << m.batchsendsize << "B, batchsendtime=" << m.batchsendtime << "microsec, sendto=" << m.sendto << ", groups=" << m.groups << " }|";
+    o << "|batchsend={ dir=\"" << m.dir << "\", serverDir=\"" << m.groupServerDir << "\", clevel=" << m.clevel << ", batchsendsize=" << m.batchsendsize << "B, batchsendtime=" << m.batchsendtime << "microsec, sendto=" << m.sendto << ", auth=\"" << m.auth << "\", groups=" << m.groups << " }|";
     break;
   case RunMode::batchrecv:
-    o << "|batchrecv={ dir=\"" << m.dir << "\", localport=" << m.localport << ", maxsegmentbytes=" << m.maxSegmentBytes << "B, maxsessioncost=" << m.maxSessionCost << " }|";
+    o << "|batchrecv={ dir=\"" << m.dir << "\", localport=" << m.localport << ", auth=\"" << m.auth << "\", maxsegmentbytes=" << m.maxSegmentBytes << "B, maxsessioncost=" << m.maxSessionCost << " }|";
     break;
   default:
     o << "|unknown={ }|";
@@ -53,12 +53,14 @@ void showUsage() {
   <<
     "hog : record structured data locally or to a remote process\n"
     "\n"
-    "  usage: hog [-d <dir>] [-g group+] [-p t s host:port+] [-s port] [--max-segment-size size] [--max-session-cost n] [-c] [-m <dir>] [-z]\n"
+    "  usage: hog [-d <dir>] [-g group+] [-p t s host:port+] [-s port] [--auth mode] [--max-segment-size size] [--max-session-cost n] [-c] [-m <dir>] [-z]\n"
     "where\n"
     "  -d <dir>          : decides where structured data (or temporary data) is stored\n"
     "  -g group+         : decides which data to record from memory on this machine\n"
     "  -p t s host:port+ : decides to send data to remote process(es) every t time units or every s uncompressed bytes written\n"
     "  -s port           : decides to receive data on the given port\n"
+    "  --auth mode       : decides how the peers of -p and -s are authenticated; required with either.\n"
+    "                      'none' is the built-in plaintext transport, which authenticates nobody\n"
     "  --max-segment-size size\n"
     "                    : maximum compressed or inflated segment size accepted by a receiver (default: 1GB)\n"
     "  --max-session-cost n\n"
@@ -149,6 +151,15 @@ RunMode config(int argc, const char** argv) {
         throw std::runtime_error("need port to receive remote data");
       }
       r.t = RunMode::batchrecv;
+    } else if (arg == "--auth") {
+      ++i;
+      if (i >= argc) {
+        throw std::runtime_error("no authentication mode specified");
+      }
+      r.auth = argv[i];
+      if (r.auth.empty()) {
+        throw std::runtime_error("no authentication mode specified");
+      }
     } else if (arg == "--max-segment-size") {
       ++i;
       if (i >= argc) {

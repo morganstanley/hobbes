@@ -16,6 +16,7 @@
 #include "../bin/hog/typecost.H"
 
 #include <hobbes/eval/hlock.H>
+#include <hobbes/ipc/net.H>
 #include <hobbes/events/events.H>
 
 #include <algorithm>
@@ -48,6 +49,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #include <zlib.h>
 
@@ -3495,4 +3497,156 @@ TEST(Hog, GroupHostHoldsOffAfterAnAcceptThatFails) {
   // each time that a socket was watched again, it had been left for a failure
   EXPECT_TRUE(watchedAgain() <= heldOff);
   EXPECT_EQ(count("can't "), size_t{0});
+}
+
+namespace {
+// Runs `body` in a child process and gives back what it returns (-1 if the
+// child could not be made, died or hung). requireNetREPLAuthentication() cannot
+// be undone, so a test of it must not make the call in the process that runs
+// the rest of the suite.
+int inAChildThatRequiresAuth(int (*body)()) {
+  std::cout.flush();
+  std::cerr.flush();
+  pid_t pid = fork();
+  if (pid == -1) {
+    return -1;
+  }
+  if (pid == 0) {
+    int r = 99;
+    try {
+      r = body();
+    } catch (...) {
+    }
+    _exit(r);
+  }
+  int ws = 0;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+  for (;;) {
+    pid_t w = waitpid(pid, &ws, WNOHANG);
+    if (w == pid) break;
+    if ((w == -1 && errno != EINTR) || std::chrono::steady_clock::now() >= deadline) {
+      kill(pid, SIGKILL);
+      while (waitpid(pid, &ws, 0) == -1 && errno == EINTR) { }
+      return -1;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  return WIFEXITED(ws) ? WEXITSTATUS(ws) : -1;
+}
+
+template <typename F>
+bool refusedForWantOfAuth(F f, const char* what) {
+  try {
+    f();
+  } catch (std::runtime_error& ex) {
+    return strstr(ex.what(), what) != nullptr;
+  } catch (...) {
+  }
+  return false;
+}
+
+int builtInHogTransportWhereAuthIsRequired() {
+  const char* msg = "requires an authenticated transport";
+  hobbes::requireNetREPLAuthentication();
+
+  if (!refusedForWantOfAuth([] { hog::createNetServer("127.0.0.1:0"); }, msg)) return 1;
+  if (!refusedForWantOfAuth([] { hog::createNetConnection("127.0.0.1:1"); }, msg)) return 2;
+
+  // a transport that the program installs is the program's business
+  static bool listened = false, connected = false;
+  hog::setNetServerFactory([](const std::string&) { listened = true; return std::unique_ptr<hog::NetServer>(); });
+  hog::setNetConnectionFactory([](const std::string&) { connected = true; return std::unique_ptr<hog::NetConnection>(); });
+  hog::createNetServer("127.0.0.1:0");
+  hog::createNetConnection("127.0.0.1:1");
+  if (!listened) return 3;
+  if (!connected) return 4;
+
+  // and without one the built-in transport is refused again
+  hog::setNetServerFactory(hog::NetServerFactory());
+  hog::setNetConnectionFactory(hog::NetConnectionFactory());
+  if (!refusedForWantOfAuth([] { hog::createNetServer("127.0.0.1:0"); }, msg)) return 5;
+  if (!refusedForWantOfAuth([] { hog::createNetConnection("127.0.0.1:1"); }, msg)) return 6;
+  return 0;
+}
+}
+
+// hog's built-in transport authenticates nobody, so a process that requires
+// authentication neither listens nor sends with it.
+TEST(Hog, BuiltInTransportIsRefusedWhereAuthIsRequired) {
+#ifndef HOBBES_REQUIRE_NETREPL_AUTH
+  EXPECT_TRUE(!hobbes::netREPLRequiresAuthentication());
+  EXPECT_EQ(inAChildThatRequiresAuth(&builtInHogTransportWhereAuthIsRequired), 0);
+  EXPECT_TRUE(!hobbes::netREPLRequiresAuthentication());
+#else
+  // a build with the option starts that way
+  EXPECT_TRUE(hobbes::netREPLRequiresAuthentication());
+  EXPECT_EQ(inAChildThatRequiresAuth(&builtInHogTransportWhereAuthIsRequired), 0);
+#endif
+}
+
+namespace {
+bool hasTransport(const std::string& n) {
+  const auto ts = hog::netTransports();
+  return std::find(ts.begin(), ts.end(), n) != ts.end();
+}
+
+// in a child, because a registered transport stays registered and a
+// requirement for authentication stays required
+int namedHogTransports() {
+  static bool listened = false, connected = false;
+  const auto server     = [](const std::string&) { listened = true; return std::unique_ptr<hog::NetServer>(); };
+  const auto connection = [](const std::string&) { connected = true; return std::unique_ptr<hog::NetConnection>(); };
+
+  // --auth was not given, or names nothing
+  if (!refusedForWantOfAuth([] { hog::selectNetTransport(""); }, "needs --auth <mode>")) return 1;
+  if (!refusedForWantOfAuth([] { hog::selectNetTransport("kerberos"); }, "--auth kerberos is not a transport of this program")) return 2;
+
+  // "none" is the built-in one and no other
+  if (!refusedForWantOfAuth([&] { hog::registerNetTransport("none", server, connection); }, "cannot be registered")) return 3;
+  if (!refusedForWantOfAuth([&] { hog::registerNetTransport("", server, connection); }, "cannot be registered")) return 4;
+  if (!refusedForWantOfAuth([&] { hog::registerNetTransport("kerberos", hog::NetServerFactory(), connection); }, "needs a server factory")) return 5;
+
+  hog::registerNetTransport("kerberos", server, connection);
+  if (!hasTransport("kerberos")) return 6;
+  hog::selectNetTransport("kerberos");
+  hog::createNetServer("127.0.0.1:0");
+  hog::createNetConnection("127.0.0.1:1");
+  if (!listened || !connected) return 7;
+
+#ifndef HOBBES_REQUIRE_NETREPL_AUTH
+  // without a requirement, "none" is there to be asked for, and puts the
+  // built-in transport back (this server binds a port of the kernel's choosing)
+  if (!hasTransport("none")) return 8;
+  hog::selectNetTransport("none");
+  listened = false;
+  if (hog::createNetServer("0") == nullptr || listened) return 9;
+#endif
+
+  hobbes::requireNetREPLAuthentication();
+  if (hasTransport("none")) return 10;
+  if (!refusedForWantOfAuth([] { hog::selectNetTransport("none"); }, "--auth none is refused")) return 11;
+  if (!refusedForWantOfAuth([] { hog::selectNetTransport(""); }, "one of: kerberos")) return 12;
+  listened = connected = false;
+  hog::selectNetTransport("kerberos");
+  hog::createNetServer("127.0.0.1:0");
+  hog::createNetConnection("127.0.0.1:1");
+  if (!listened || !connected) return 13;
+  return 0;
+}
+}
+
+// hog is told with --auth how its network peers are authenticated: "none" for
+// the built-in transport, unless authentication is required, or a transport
+// that the program registered.
+TEST(Hog, AuthArgumentNamesTheTransport) {
+  const char* recv[] = {"hog", "-s", "1234", "--auth", "none"};
+  EXPECT_EQ(hog::config(5, recv).auth, std::string("none"));
+  const char* send[] = {"hog", "-g", "G", "-p", "1", "100", "localhost:1234", "--auth", "kerberos"};
+  EXPECT_EQ(hog::config(9, send).auth, std::string("kerberos"));
+  const char* unset[] = {"hog", "-s", "1234"};
+  EXPECT_EQ(hog::config(3, unset).auth, std::string(""));
+  const char* missing[] = {"hog", "-s", "1234", "--auth"};
+  EXPECT_EXCEPTION_MSG(hog::config(4, missing), std::runtime_error, "no authentication mode specified");
+
+  EXPECT_EQ(inAChildThatRequiresAuth(&namedHogTransports), 0);
 }

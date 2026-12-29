@@ -15,6 +15,7 @@
 #include "local.H"
 #include "batchsend.H"
 #include "batchrecv.H"
+#include "network.H"
 #include "recovery.H"
 #include "grouphost.H"
 #include "session.H"
@@ -70,6 +71,11 @@ int main(int argc, const char** argv) {
   signal(SIGPIPE, SIG_IGN);
   try {
     auto m = hog::config(argc, argv);
+    // nothing is sent or received before the transport has been chosen (and
+    // recovery sends)
+    if (m.t == hog::RunMode::batchrecv || m.t == hog::RunMode::batchsend) {
+      hog::selectNetTransport(m.auth);
+    }
     // Presumably we don't want to automatically recover and perform batchsend
     // when someone is trying to run local/batchrecv on a machine
     if (!m.skipRecovery && m.t == hog::RunMode::batchsend) {

@@ -59,6 +59,17 @@ struct Server {
   virtual void        authenticated(int /*conn*/, const std::string& /*mechanism*/, const std::string& /*identity*/) {}
 };
 
+// Whether this process refuses a net REPL listener without authentication:
+// every installNetREPL overload below that takes neither a shared secret nor
+// a NetREPLAuthenticator then throws std::runtime_error, on loopback and on a
+// unix socket as well, and hog refuses its built-in network transport. It is
+// so from the start in a build made with HOBBES_REQUIRE_NETREPL_AUTH (a CMake
+// option), and from the call of requireNetREPLAuthentication() in any other.
+// There is no way to turn it off again. Listeners installed before the call
+// are left as they are.
+bool netREPLRequiresAuthentication();
+void requireNetREPLAuthentication();
+
 // These three install a listener WITHOUT authentication: whoever can connect
 // can have the Server compile and run what they send. They are therefore kept
 // to this host, and throw std::runtime_error rather than listen more widely:
@@ -71,6 +82,9 @@ struct Server {
 //  * The unix-socket overload makes its socket file mode 0600, so that only
 //    the owning account (and root) can connect, and refuses a path too long
 //    for sockaddr_un. Create it in a directory other accounts cannot write to.
+//
+// Where netREPLRequiresAuthentication() they throw instead, whatever the
+// address.
 //
 // To listen on another interface, or to let another account use a unix
 // socket, use an authenticated overload below. Loopback is not an

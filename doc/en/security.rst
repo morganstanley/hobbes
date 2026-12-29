@@ -919,6 +919,27 @@ The unauthenticated listener is meant for local development; prefer an
 authenticated overload whenever other local accounts or a fronting proxy are
 part of the trust boundary.
 
+A deployment that never wants one can build it out. Configured with
+``-DHOBBES_REQUIRE_NETREPL_AUTH=ON`` (off by default), every
+``installNetREPL`` overload without a shared secret or a
+``NetREPLAuthenticator`` throws ``std::runtime_error`` before it makes a
+socket, on loopback and on a unix socket too, so a call site that was left
+unauthenticated fails when the program starts its listener rather than
+running open. ``hog -p`` and ``hog -s`` take a required ``--auth <mode>``
+in every build; ``none`` is the built-in transport, which authenticates
+nobody, and such a build refuses it on both the receiving and the sending
+side. A program registers an authenticated transport with
+``hog::registerNetTransport`` (``doc/en/hog-custom-transport.md``). A
+program built without the option gets the same from a call of
+``hobbes::requireNetREPLAuthentication()``, which holds for the rest of the
+process and leaves listeners already installed alone;
+``hobbes::netREPLRequiresAuthentication()`` reports it. The option changes
+neither ``installHTTPD`` nor outbound net REPL clients, and it does not judge
+the authenticator it is given. The definition has to be the same for the
+library and the programs linked with it, which the CMake option sees to; the
+tests that need an unauthenticated listener are compiled but not run in a
+build with it on.
+
 The port-only ``installHTTPD`` overload and ``hi -w`` therefore bind to IPv4
 loopback (``127.0.0.1``) by default. An ``installHTTPD`` listener without an
 authenticator only ever binds IPv4 loopback (``127.0.0.0/8``): the
