@@ -46,7 +46,9 @@ else
 fi
 
 # (hi and mock-proc are what some of the tests launch)
-cmake --build "$build" --target hobbes-lean-export hi mock-proc --parallel "$(getconf _NPROCESSORS_ONLN)"
+# (set HOBBES_LEAN_JOBS to build with that many compilers at once, where one
+#  for every processor would take more memory than the machine has)
+cmake --build "$build" --target hobbes-lean-export hi mock-proc --parallel "${HOBBES_LEAN_JOBS:-$(getconf _NPROCESSORS_ONLN)}"
 
 # the tests leave files where they run. Whether they pass is the test suite's
 # business and not this script's: what is checked here is what they compiled
