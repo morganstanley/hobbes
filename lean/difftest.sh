@@ -165,12 +165,13 @@ lake exe difftest --layout "$out/layout.txt" --min-agree 4012
 
 echo "== network requests"
 # what scanRequestFrame makes of requests, of parts of them and of requests
-# with a byte or a length changed, and the room recvSized makes for a length
-# it was told; the model has to say the same of each
+# with a byte or a length changed, the room recvSized makes for a length it
+# was told, and the sizes hog gives its buffer as it reads a frame; the model
+# has to say the same of each
 (cd "$out" && HOBBES_LEAN_NETFRAME="$out/netframe.txt" \
   "$build/hobbes-lean-export" --tests LeanNetFrame > "$out/netframe.log" 2>&1) ||
   { tail -5 "$out/netframe.log"; exit 1; }
-lake exe difftest --netframe "$out/netframe.txt" --min-agree 33000
+lake exe difftest --netframe "$out/netframe.txt" --min-agree 35000
 
 echo "== network handshakes"
 # connections to listeners with no authenticator, with a shared secret and

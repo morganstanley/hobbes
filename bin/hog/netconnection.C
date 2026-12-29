@@ -1,4 +1,5 @@
 #include <hobbes/ipc/net.H> // connectSocket
+#include <hobbes/net.H> // claimedLengthStep
 #include <hobbes/util/os.H> // BUILD_LINUX, BUILD_OSX
 
 #include <sys/socket.h>
@@ -161,7 +162,8 @@ void sendString(NetConnection& c, const std::string& str) {
 // size that it will never send. A claim past the limit is refused outright, and
 // one within it is trusted no further than the data that follows: 'dst' grows a
 // piece at a time as that data arrives, so what a connection holds is in
-// proportion to what was sent on it (as in readSized in batchrecv.C).
+// proportion to what was sent on it. (That is proved of a model of this loop,
+// frameSizes in lean/HobbesCore/NetFrame.lean, which is checked against it.)
 template <typename C>
 static void receiveFrame(NetConnection& c, C* dst, uint64_t maxFrameBytes) {
   uint64_t size = 0;
@@ -173,8 +175,8 @@ static void receiveFrame(NetConnection& c, C* dst, uint64_t maxFrameBytes) {
   }
 
   dst->clear();
-  for (uint64_t k = 0; k < size; ) {
-    const size_t j = static_cast<size_t>(std::min<uint64_t>(size - k, 64 * 1024));
+  for (size_t k = 0; k < size; ) {
+    const size_t j = hobbes::net::claimedLengthStep<uint8_t>(k, size);
     dst->resize(k + j);
     if (!c.receive(&(*dst)[k], j)) {
       throw std::runtime_error("failed to receive frame body: " + receiveError());

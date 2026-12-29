@@ -1,6 +1,7 @@
 #define ZLIB_CONST
 
 #include <hobbes/hobbes.H>
+#include <hobbes/net.H> // claimedLengthStep
 #include <hobbes/eval/hlock.H>
 #include <hobbes/storage.H>
 #include <hobbes/util/str.H>
@@ -151,7 +152,7 @@ void readSized(gzbuffer* in, C* x) {
 
   x->clear();
   for (size_t k = 0; k < n; ) {
-    size_t j = std::min<size_t>(n - k, 64 * 1024);
+    size_t j = hobbes::net::claimedLengthStep<uint8_t>(k, n);
     x->resize(k + j);
     read(in, reinterpret_cast<uint8_t*>(&(*x)[0]) + k, j);
     k += j;
@@ -313,8 +314,8 @@ void runRecvConnection(SessionGroup* sg, std::unique_ptr<NetConnection> connecti
         // read that runs out, rather than sizing the buffer first (where an
         // absurd length would wrap the sum, and the copy would run off the end)
         size_t off = txn.size();
-        for (uint64_t k = 0; k < n; ) {
-          size_t j = static_cast<size_t>(std::min<uint64_t>(n - k, 64 * 1024));
+        for (size_t k = 0; k < n; ) {
+          size_t j = hobbes::net::claimedLengthStep<uint8_t>(k, n);
           txn.resize(off + k + j);
           read(&zb, txn.data() + off + k, j);
           k += j;

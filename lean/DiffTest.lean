@@ -2774,7 +2774,9 @@ def layoutCheck (path : String) (minAgree : Nat) : IO UInt32 := do
 Has the model scan each buffer the group `LeanNetFrame` wrote
 (`lean/difftest/netframe.C`), and compares what it says (a whole request and
 its length, how many more bytes to read, or no request) with what
-`scanRequestFrame` said; and takes each step of `claimedLengthStep` it wrote.
+`scanRequestFrame` said; takes each step of `claimedLengthStep` it wrote; and
+reads each frame that `hog`'s `receiveFrame` was sent, giving its buffer the same
+sizes.
 -/
 def netframeCheck (path : String) (minAgree : Nat) : IO UInt32 := do
   let lines := (← IO.FS.lines path).filter (fun l => !l.trim.isEmpty)
@@ -2782,9 +2784,17 @@ def netframeCheck (path : String) (minAgree : Nat) : IO UInt32 := do
   let mut need := 0
   let mut invalid := 0
   let mut steps := 0
+  let mut frames := 0
   let mut differ := 0
   for l in lines do
     let ws := l.splitOn " "
+    if let "frame" :: limit :: n :: sent :: theirs := ws then
+      let mine := match NetFrame.frame limit.toNat! sent.toNat! n.toNat! with
+        | none => ["refused"]
+        | some ss => ss.map toString
+      if mine == theirs then frames := frames + 1
+      else differ := differ + 1; IO.println s!"DIFFER {l.take 200}\n  the model: {(" ".intercalate mine).take 200}"
+      continue
     if let ["step", elem, got, n, theirs] := ws then
       let mine := NetFrame.claimedLengthStep elem.toNat! got.toNat! n.toNat!
       if toString mine == theirs then steps := steps + 1
@@ -2810,10 +2820,10 @@ def netframeCheck (path : String) (minAgree : Nat) : IO UInt32 := do
         | _, _ => differ := differ + 1; IO.println s!"DIFFER the cursor fails: {l.take 100}"
       else if mine.startsWith "need" then need := need + 1
       else invalid := invalid + 1
-  IO.println s!"{lines.size - steps} buffers: {whole} whole requests of the same length, {need} short by the same number of bytes, {invalid} no request to either; {steps} steps the same; {differ} differ"
+  IO.println s!"{lines.size - steps - frames} buffers: {whole} whole requests of the same length, {need} short by the same number of bytes, {invalid} no request to either; {steps} steps the same; {frames} frames read the same; {differ} differ"
   if differ != 0 then return 1
-  if whole + need + invalid + steps < minAgree then
-    IO.eprintln s!"only {whole + need + invalid + steps} agree, fewer than the {minAgree} expected"
+  if whole + need + invalid + steps + frames < minAgree then
+    IO.eprintln s!"only {whole + need + invalid + steps + frames} agree, fewer than the {minAgree} expected"
     return 1
   return 0
 
