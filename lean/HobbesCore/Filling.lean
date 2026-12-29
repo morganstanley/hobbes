@@ -7,7 +7,8 @@ scripts shown so far to fill what it allocates (`HobbesCore/Registry.lean`,
 `HobbesCore/RegistryStream.lean`, `HobbesCore/RegistryList.lean`,
 `HobbesCore/RegistryFlatten.lean`, `HobbesCore/RegistrySelectKeys.lean`,
 `HobbesCore/RegistryMerge.lean`, `HobbesCore/RegistryCMerge.lean`,
-`HobbesCore/RegistryMergeGroups.lean`, `HobbesCore/RegistryMembers.lean`).
+`HobbesCore/RegistryMergeGroups.lean`, `HobbesCore/RegistryMembers.lean`,
+`HobbesCore/RegistryGroups.lean`, `HobbesCore/RegistryGroupsC.lean`).
 -/
 import HobbesCore.RegistryFlatten
 import HobbesCore.RegistrySelectKeys
@@ -15,6 +16,8 @@ import HobbesCore.RegistryMerge
 import HobbesCore.RegistryCMerge
 import HobbesCore.RegistryMergeGroups
 import HobbesCore.RegistryMembers
+import HobbesCore.RegistryGroups
+import HobbesCore.RegistryGroupsC
 
 namespace HobbesCore
 
@@ -22,10 +25,12 @@ namespace HobbesCore
 The functions that are shown to fill what they allocate. `zipWith`, `fmap` and
 `ffilterMMap` go by a class's methods: they are here at arrays, where
 `element` is a checked read, and for `apply` at a function and at a closure.
-The slice is the one of an array. `selectKeys`, `mergeWith`, `cmergeWith` and
+The slice is the one of an array. `selectKeys`, `selectKeysFrom`, `mergeWith`, `cmergeWith` and
 `mergeGroups` are the ones that cut their array to what they wrote (`unsafeSetLength`), at
 keys that are `long`. `zip` is the one of two arrays; its array is one of
-pairs, and it writes each cell a member at a time.
+pairs, and it writes each cell a member at a time. `foldGroups` and `foldGroupsC`
+(the one whose key function is a closure) are at keys that are `long`; they write their pairs a
+member at a time and cut their array to the groups they found.
 -/
 def Filling (F : Term) : Prop :=
   F = repeatFn ∨ F = rangeFn ∨ F = newBitvecFn ∨ F = reverseFn ∨ F = selectRangeFn ∨
@@ -36,17 +41,18 @@ def Filling (F : Term) : Prop :=
     F = ffilterMMapG applyFn elementFn ∨ F = ffilterMMapG applyCFn elementFn ∨
     F = sliceFn ∨ F = takeSFn ∨ F = toArrayFn ∨ F = alflattenFn ∨
     F = selectKeysFn ∨ F = mergeWithFn ∨ F = cmergeWithFn ∨ F = mergeGroupsFn ∨
-    F = zipFn
+    F = zipFn ∨ F = selectKeysFromFn ∨ F = foldGroupsFn ∨
+    F = foldGroupsCFn
 
 /--
 **A program whose only allocations are by `repeat`, `range`, `newBitvec`,
 `reverse`, `selectRange`, `map`, `mapIdx`, `scanl`, `select`, `unzip`,
 `mapRange`, `mapC`, `filterMap`, `concat`, `zipWith` of two arrays, a
 comprehension over an array, the slice of an array, `takeS`, `toArray`,
-`flatten`, `selectKeys`, `mergeWith`, `cmergeWith`, `mergeGroups` and `zip`
-of two arrays never reads what was not written.** A closed,
-well-typed program with no `newArray` and no `newPrim` but those inside these
-functions, however long it runs, is never about to read a cell or a member
+`flatten`, `selectKeys`, `selectKeysFrom`, `mergeWith`, `cmergeWith`,
+`mergeGroups`, `foldGroups`, `foldGroupsC` and `zip` of two arrays never reads
+what was not written.** A closed, well-typed program with no `newArray` and no
+`newPrim` but those inside these functions, however long it runs, is never about to read a cell or a member
 that was not written. The functions it hands to them are its own, and so
 under the same condition.
 -/
@@ -54,21 +60,26 @@ theorem filling_programs_never_unwritten {μ' : Store} {e e' : Term} {T : Ty}
     (hs : Steps [] e μ' e') (ht : HasType [] [] e T) (he : e.Ok Filling) :
     ¬ Fault .unwritten μ' e' := by
   have hT : ClosedTerms Filling := fun F h => by
-    rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-      rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+    rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
+      rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
+      rfl | rfl | rfl
     all_goals first
       | exact ⟨fun _ => rfl, fun _ => rfl⟩
       | exact ⟨fun σ => by simp only [zipWithG, zipClo, unfolds],
           fun ξ => by simp only [zipWithG, zipClo, unfolds]⟩
       | exact ⟨fun σ => by simp only [zipFn, unfolds], fun ξ => by simp only [zipFn, unfolds]⟩
   have hK : ∀ F, Filling F → Keeps Filling F := keeps_of_rec (fun F h => by
-    rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-      rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+    rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
+      rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
+      rfl | rfl | rfl
     all_goals first
       | exact fun n _ => selectKeys_Keeps.upTo n
+      | exact fun n _ => selectKeysFrom_Keeps.upTo n
       | exact fun n _ => mergeGroups_Keeps.upTo n
       | exact mergeWith_KeepsRec hT
       | exact cmergeWith_KeepsRec hT
+      | exact foldGroups_KeepsRec hT
+      | exact foldGroupsC_KeepsRec hT
       | exact keepsRec_of_body hT (cutOk_of_noCut _
           (by first | rfl | decide | (simp [Term.noCut, zipWithG, zipClo, unfolds] <;> decide)
                     | exact zipFn_noCut)))
@@ -78,7 +89,8 @@ theorem filling_programs_never_unwritten {μ' : Store} {e e' : Term} {T : Ty}
   have hel : elementFn.Ok Filling := .inr (by simp [Term.Ok])
   refine ok_never_unwritten (R := Filling) hR (fillsOwn_of_rec (fun F h => ?_)) hs ht he
   rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-    rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+    rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
+      rfl | rfl
   · exact repeat_FillsOwn.rec
   · exact range_FillsOwn.rec
   · exact newBitvec_FillsOwn.rec
@@ -107,5 +119,8 @@ theorem filling_programs_never_unwritten {μ' : Store} {e e' : Term} {T : Ty}
   · exact cmergeWith_FillsOwnRec hR
   · exact mergeGroups_FillsOwn.rec
   · exact zip_FillsOwn.rec
+  · exact selectKeysFrom_FillsOwn.rec
+  · exact foldGroups_FillsOwnRec hR
+  · exact foldGroupsC_FillsOwnRec hR
 
 end HobbesCore

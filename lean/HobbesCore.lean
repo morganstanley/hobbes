@@ -78,4 +78,7 @@ import HobbesCore.FillMergeGroups
 import HobbesCore.RegistryMergeGroups
 import HobbesCore.FillMembers
 import HobbesCore.RegistryMembers
+import HobbesCore.FillGroups
+import HobbesCore.RegistryGroups
+import HobbesCore.RegistryGroupsC
 import HobbesCore.Filling

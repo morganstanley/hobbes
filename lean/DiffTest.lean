@@ -620,6 +620,11 @@ def pinnedArrays : List (String × (Term → Bool)) :=
       match t with
       | .alen (.app f _) => sameTerm f selectKeysFn
       | _ => false),
+   ("size(selectKeysFrom([(1L, 10L), (3L, 30L), (5L, 50L)], [1L, 3L, 4L, 5L], 1L)..f1)",
+    fun t =>
+      match t with
+      | .alen (.proj (.app f _) _) => sameTerm f selectKeysFromFn
+      | _ => false),
    ("size(mergeWith(\\(.arg0).(let .t.rv0 = .arg0 in +(.t.rv0, 1L)), [1L, 3L, 5L], [2L, 3L, 6L, 7L]))",
     fun t =>
       match t with
@@ -747,7 +752,28 @@ def pinnedRecords : List (String × (Term → Bool)) :=
            .val "b" (readWith (.var 10))] f
       | _ => false)]
 
-def pinned : List (String × (Term → Bool)) := pinnedArrays ++ pinnedRecords
+/--
+The loops that fold a sequence into groups. (A list of their own: one list of
+all the loops is longer than Lean will take the type of each member from.)
+-/
+def pinnedGroups : List (String × (Term → Bool)) :=
+  [("size(foldGroups(\\(.arg0).(let .t.rv0 = .arg0 in .t.rv0), " ++
+      "\\(.arg0, .arg1).(let .t.rv0 = .arg0 in let .t.rv1 = .arg1 in +(.t.rv1, .t.rv0)), " ++
+      "[3L, 1L, 3L, 2L], 0L))",
+    fun t =>
+      match t with
+      | .alen (.app f _) => sameTerm f foldGroupsFn
+      | _ => false),
+   ("size((\\(.arg0).(let .t.rv0 = .arg0 in foldGroupsC(" ++
+      "\\(.arg0).(let .t.rv0 = .arg0 in +(.t.rv0, .t.rv0)), " ++
+      "\\(.arg0, .arg1).(let .t.rv0 = .arg0 in let .t.rv1 = .arg1 in +(.t.rv1, .t.rv0)), " ++
+      "[3L, 1L, 3L, 2L], 0L)))(10L))",
+    fun t =>
+      match t with
+      | .alen (.app (.lam (.let_ _ (.app f _))) _) => sameTerm f foldGroupsCFn
+      | _ => false)]
+
+def pinned : List (String × (Term → Bool)) := pinnedArrays ++ pinnedGroups ++ pinnedRecords
 
 /--
 An exported expression with the numbers taken out of the names the compiler

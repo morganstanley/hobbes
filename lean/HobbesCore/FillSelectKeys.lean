@@ -174,6 +174,28 @@ theorem selectKeysFn_callv {μ : Store} {v : Term} (hv : Value v) [Closed v] :
   simp only [unfolds] at h
   exact h
 
+/--
+`selectKeysFrom`: `selectKeys` from a place in the keys, which answers the
+place the loop came to with the array.
+
+    selectKeysFrom kvs ks i = do { r = newArray(length(ks)); n = selectKeyStep(kvs, 0L, ks, i, r, 0L); return (n,r) }
+-/
+def selectKeysFromFn : Term :=
+  .fixfn (.let_ (.anew (.alen (.proj (.var 0) ".f1"))) (.let_ (.app selectKeyStep (.argCons ".f0" (.proj (.var 1) ".f0") (.argCons ".f1" (.lit (.long 0)) (.argCons ".f2" (.proj (.var 1) ".f1") (.argCons ".f3" (.proj (.var 1) ".f2") (.argCons ".f4" (.var 0) (.argCons ".f5" (.lit (.long 0)) .recNil))))))) (.recCons ".f0" (.var 0) (.recCons ".f1" (.var 1) .recNil))))
+
+@[unfolds] theorem selectKeysFromFn_subst (σ : Nat → Term) :
+    selectKeysFromFn.subst σ = selectKeysFromFn := rfl
+
+@[unfolds] theorem selectKeysFromFn_rename (ξ : Nat → Nat) :
+    selectKeysFromFn.rename ξ = selectKeysFromFn := rfl
+
+theorem selectKeysFromFn_callv {μ : Store} {v : Term} (hv : Value v) [Closed v] :
+    Step μ (.app selectKeysFromFn v) μ
+    (.let_ (.anew (.alen (.proj v ".f1"))) (.let_ (.app selectKeyStep (.argCons ".f0" (.proj v ".f0") (.argCons ".f1" (.lit (.long 0)) (.argCons ".f2" (.proj v ".f1") (.argCons ".f3" (.proj v ".f2") (.argCons ".f4" (.var 0) (.argCons ".f5" (.lit (.long 0)) .recNil))))))) (.recCons ".f0" (.var 0) (.recCons ".f1" (.var 1) .recNil)))) := by
+  have h : Step μ (.app selectKeysFromFn v) μ _ := Step.betaFix hv
+  simp only [unfolds] at h
+  exact h
+
 /-- `unsafeSetLength`, where its arguments are evaluated. -/
 macro_rules | `(tactic| step1) => `(tactic| first
   | (apply Step.acutA; step1) | (apply Step.acutN; val; step1))
@@ -224,7 +246,7 @@ set_option maxHeartbeats 4000000 in
 /--
 `selectKeyStep(kvs, i, ks, j, r, w)`, where `r` is as long as `ks` is read to
 be, its cells below `w` are written and nothing is written to the rest, and
-`w` is no more than `j`: it runs to the end with `r` made its first cells,
+`w` is no more than `j` where `j` is a place in `ks`: it runs to the end with `r` made its first cells,
 every one written, or to an error, or to a read of a cell or a key that was
 not written. Nothing below `r` in the store is changed.
 -/
@@ -238,7 +260,8 @@ theorem selectKeyStep_runs {kvs ks : Nat} {scs ics : Cells} {μ0 : Store}
       nth? μ kvs = some (.array scs) → nth? μ ks = some (.array ics) →
       nth? μ r = some (.array dcs) → dcs.length = (Int64.ofNat ics.length).toInt.toNat →
       (∀ l, l < r → nth? μ l = nth? μ0 l) → r ≤ μ.length →
-      0 ≤ wv.toInt → wv.toInt ≤ jv.toInt → jv.toInt ≤ (Int64.ofNat ics.length).toInt →
+      0 ≤ wv.toInt → wv.toInt ≤ (Int64.ofNat ics.length).toInt →
+      (0 ≤ jv.toInt → jv.toInt < (Int64.ofNat ics.length).toInt → wv.toInt ≤ jv.toInt) →
       FilledTo wv.toInt.toNat dcs →
       ((Int64.ofNat scs.length).toInt - iv.toInt).toNat +
         ((Int64.ofNat ics.length).toInt - jv.toInt).toNat ≤ k →
@@ -249,7 +272,7 @@ theorem selectKeyStep_runs {kvs ks : Nat} {scs ics : Cells} {μ0 : Store}
   intro k
   induction k using Nat.strongRecOn with
   | _ k ih =>
-    intro iv jv wv μ a dcs ha hkvs hkss hr hlen hsame hrl hw0 hwj hjK hf hm
+    intro iv jv wv μ a dcs ha hkvs hkss hr hlen hsame hrl hw0 hwle himp hf hm
     have har : a ≠ r := ne_of_obj ha hr (fun e => by cases e)
     have hwl : wv.toInt.toNat ≤ dcs.length := by omega
     have hkr : kvs ≠ r := Nat.ne_of_lt hkl
@@ -265,9 +288,6 @@ theorem selectKeyStep_runs {kvs ks : Nat} {scs ics : Cells} {μ0 : Store}
       · obtain ⟨hc2a, hc2b⟩ := not_or.mp hc2
         have hiL := int64_gte_false hc1a hc1b
         have hjK' := int64_gte_false hc2a hc2b
-        have hj0 : 0 ≤ jv.toInt := by omega
-        have hjN : jv.toInt.toNat < ics.length := by
-          have := int64_ofNat_le ics.length hK0; omega
         by_cases hin : 0 ≤ iv.toInt ∧ iv.toInt.toNat < scs.length
         case neg =>
           adv
@@ -290,7 +310,16 @@ theorem selectKeyStep_runs {kvs ks : Nat} {scs ics : Cells} {μ0 : Store}
           · adv
             exact Reaches.done (.inr (.inr ⟨.ite (.op2L (Fault.projUnwritten hrr hb hidx hkey)),
               fun hW => hW.2.2 _ _ _ _ _ _ _ hcell hrr hb0 hidx hkey⟩))
-          · rcases hks _ hjN with hkj | ⟨m, hkj⟩
+          · by_cases hj0 : 0 ≤ jv.toInt
+            case neg =>
+              -- the place in the keys is before them
+              adv
+              exact Reaches.done (.inr (.inl (.ite (.op2R .lit
+                (Fault.readIndex (k := .checked) hkss (by omega))))))
+            have hwj := himp hj0 hjK'
+            have hjN : jv.toInt.toNat < ics.length := by
+              have := int64_ofNat_le ics.length hK0; omega
+            rcases hks _ hjN with hkj | ⟨m, hkj⟩
             · adv
               refine Reaches.done (.inr (.inr ⟨.ite (.op2R .lit
                 (Fault.readUnwritten hkss hj0 hkj)), fun hW => ?_⟩))
@@ -303,7 +332,7 @@ theorem selectKeyStep_runs {kvs ks : Nat} {scs ics : Cells} {μ0 : Store}
               · -- the pair's key is less: the next pair
                 adv
                 refine (ih (k - 1) (by omega) (iv + 1) jv wv _ _ dcs ?ha ?hk ?hs ?hr hlen ?hsame
-                  ?hrl hw0 hwj hjK hf (by omega)).imp ?post
+                  ?hrl hw0 hwle himp hf (by omega)).imp ?post
                 case ha => sto
                 case hk => sto
                 case hs => sto
@@ -322,7 +351,7 @@ theorem selectKeyStep_runs {kvs ks : Nat} {scs ics : Cells} {μ0 : Store}
                 · -- the key asked for is less: the next key
                   adv
                   refine (ih (k - 1) (by omega) iv (jv + 1) wv _ _ dcs ?ha ?hk ?hs ?hr hlen ?hsame
-                    ?hrl hw0 (by omega) (by omega) hf (by omega)).imp ?post
+                    ?hrl hw0 hwle (fun _ _ => by omega) hf (by omega)).imp ?post
                   case ha => sto
                   case hk => sto
                   case hs => sto
@@ -355,7 +384,7 @@ theorem selectKeyStep_runs {kvs ks : Nat} {scs ics : Cells} {μ0 : Store}
                   adv
                   refine (ih (k - 1) (by omega) (iv + 1) (jv + 1) (wv + 1) _ _
                     (setNth dcs wv.toInt.toNat (some x')) ?ha ?hk ?hs ?hr ?hlen ?hsame
-                    ?hrl (by omega) (by omega) (by omega) ?hf (by omega)).imp ?post
+                    ?hrl (by omega) (by omega) (fun _ _ => by omega) ?hf (by omega)).imp ?post
                   case ha => sto
                   case hk => sto
                   case hs => sto

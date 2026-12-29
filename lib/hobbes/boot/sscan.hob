@@ -14,6 +14,8 @@ pushDownFromTo xs i e =
 {-# UNSAFE pushDownFromTo #-}
 
 // find the unique groups across a set of values
+// (the value of a new group is worked out before its cell is written, so that f is
+//  never called while a cell of gs has a key and no value)
 foldGroupsInt :: (Ord k k) => (a -> k, (a,b) -> b, [a], long, b, [k*b], long) -> [k*b]
 foldGroupsInt gby f xs i z gs ge =
   if (i == length(xs)) then
@@ -25,16 +27,16 @@ foldGroupsInt gby f xs i z gs ge =
       j = lowerBoundFi(gs, .0, g, 0L, ge)
     in
       if (j == ge) then
-        do { gv = gs[j]; gv.0 <- g; gv.1 <- f(x, z); return foldGroupsInt(gby, f, xs, i+1L, z, gs, ge+1L) }
+        do { v = f(x, z); gs[j].0 <- g; gs[j].1 <- v; return foldGroupsInt(gby, f, xs, i+1L, z, gs, ge+1L) }
       else if (gs[j].0 == g) then
-        do { gv = gs[j]; gv.1 <- f(x, gv.1); return foldGroupsInt(gby, f, xs, i+1L, z, gs, ge) }
+        do { gs[j].1 <- f(x, gs[j].1); return foldGroupsInt(gby, f, xs, i+1L, z, gs, ge) }
       else
-        do { pushDownFromTo(gs, j, ge); gv = gs[j]; gv.0 <- g; gv.1 <- f(x, z); return foldGroupsInt(gby, f, xs, i+1L, z, gs, ge+1L) }
+        do { v = f(x, z); pushDownFromTo(gs, j, ge); gs[j].0 <- g; gs[j].1 <- v; return foldGroupsInt(gby, f, xs, i+1L, z, gs, ge+1L) }
   )
 {-# UNSAFE foldGroupsInt #-}
 
 foldGroups :: (Ord k k) => (a -> k, (a,b) -> b, [a], b) -> [k*b]
-foldGroups gby f xs z = foldGroupsInt(gby, f, xs, 0L, z, newArrayZ(length(xs)), 0L)
+foldGroups gby f xs z = foldGroupsInt(gby, f, xs, 0L, z, newArray(length(xs)), 0L)
 {-# SAFE foldGroups #-}
 
 foldGroupsCInt :: (Ord k k) => (exists E.(((E,a)->k)*E), (a,b) -> b, [a], long, b, [k*b], long) -> [k*b]
@@ -48,16 +50,16 @@ foldGroupsCInt gby f xs i z gs ge =
       j = lowerBoundFi(gs, .0, g, 0L, ge)
     in
       if (j == ge) then
-        do { gv = gs[j]; gv.0 <- g; gv.1 <- f(x, z); return foldGroupsCInt(gby, f, xs, i+1L, z, gs, ge+1L) }
+        do { v = f(x, z); gs[j].0 <- g; gs[j].1 <- v; return foldGroupsCInt(gby, f, xs, i+1L, z, gs, ge+1L) }
       else if (gs[j].0 == g) then
-        do { gv = gs[j]; gv.1 <- f(x, gv.1); return foldGroupsCInt(gby, f, xs, i+1L, z, gs, ge) }
+        do { gs[j].1 <- f(x, gs[j].1); return foldGroupsCInt(gby, f, xs, i+1L, z, gs, ge) }
       else
-        do { pushDownFromTo(gs, j, ge); gv = gs[j]; gv.0 <- g; gv.1 <- f(x, z); return foldGroupsCInt(gby, f, xs, i+1L, z, gs, ge+1L) }
+        do { v = f(x, z); pushDownFromTo(gs, j, ge); gs[j].0 <- g; gs[j].1 <- v; return foldGroupsCInt(gby, f, xs, i+1L, z, gs, ge+1L) }
   )
 {-# UNSAFE foldGroupsCInt #-}
 
 foldGroupsC :: (Ord k k) => (exists E.(((E,a)->k)*E), (a,b) -> b, [a], b) -> [k*b]
-foldGroupsC gby f xs z = foldGroupsCInt(gby, f, xs, 0L, z, newArrayZ(length(xs)), 0L)
+foldGroupsC gby f xs z = foldGroupsCInt(gby, f, xs, 0L, z, newArray(length(xs)), 0L)
 {-# SAFE foldGroupsC #-}
 
 // group a sequence according to some group projection
