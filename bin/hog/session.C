@@ -178,7 +178,7 @@ static size_t statementBatchLength(writer* f, cc* c, const std::string& name, co
 //   auto-commit   -- 'log', with an entry for each statement logged
 //   manual-commit -- 'transactions', with a record for each transaction and the entries logged in it
 static std::string indexSeriesName(storage::CommitMethod cm) {
-  return cm == storage::AutoCommit ? "log" : "transactions";
+  return cm == storage::AutoCommit ? autoCommitIndexName : manualCommitIndexName;
 }
 static MonoTypePtr indexSeriesType(cc* c, storage::CommitMethod cm, const Variant::Members& txnEntries) {
   if (cm == storage::AutoCommit) {
@@ -337,7 +337,7 @@ private:
     // find the log space variant
     if (cm == storage::AutoCommit) {
       // must be written as a log sequence
-      auto lgdefn = f->fileData()->bindings.find("log");
+      auto lgdefn = f->fileData()->bindings.find(autoCommitIndexName);
 
       if (lgdefn != f->fileData()->bindings.end()) {
 	if (auto bty = fregion::maybeStoredBatchType(lgdefn->second.type)) {
@@ -349,7 +349,7 @@ private:
       }
     } else {
       // must be written as transactions
-      auto txndefn = f->fileData()->bindings.find("transactions");
+      auto txndefn = f->fileData()->bindings.find(manualCommitIndexName);
 
       if (txndefn != f->fileData()->bindings.end()) {
         // match txnty with | {time:_, entries:[t]} -> t
@@ -536,6 +536,16 @@ void checkWireType(const std::string& name, const MonoTypePtr& t) {
   }
 }
 
+void checkStatementName(const std::string& name) {
+  // (a name that isn't an identifier can have anything in it, so it isn't shown)
+  if (!isValidStatementName(name)) {
+    throw std::runtime_error("rejected log session: statement name is not an identifier");
+  }
+  if (name == autoCommitIndexName || name == manualCommitIndexName || name == statementTableName) {
+    throw std::runtime_error("rejected log session: statement name '" + name + "' is reserved for what hog stores in a log file itself");
+  }
+}
+
 // Validate every untrusted field of an init message up front, before any
 // storage file is created, so a rejected session leaves nothing behind.
 //
@@ -572,9 +582,8 @@ static void checkStatements(const storage::statements& stmts) {
     // here too, because local sessions reach initStorageSession by another
     // path. Checked in this pre-allocation pass rather than in the loop below
     // so a rejected session leaves no partial storage file behind.
-    if (!isValidStatementName(stmt.name)) {
-      throw std::runtime_error("rejected log session: statement name is not an identifier");
-    }
+    // The same goes for the names of what hog stores beside the statements.
+    checkStatementName(stmt.name);
 
     // Each statement gets a series of its own, bound in the storage file
     // under the statement's name, so the names have to be distinct as well
@@ -695,8 +704,8 @@ ProcessTxnF initStorageSession(const std::shared_ptr<Session>& s, const std::str
   }
 
   // store extra statement 'metadata'
-  if (!s->db->isDefined("statements")) {
-    array<Stmt>* slss = s->db->define<Stmt>("statements", stmts.size());
+  if (!s->db->isDefined(statementTableName)) {
+    array<Stmt>* slss = s->db->define<Stmt>(statementTableName, stmts.size());
     for (size_t i = 0; i < stmts.size(); ++i) {
       Stmt& sstmt   = slss->data[i];
       sstmt.name    = s->db->store(stmts[i].name);
