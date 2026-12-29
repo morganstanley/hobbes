@@ -56,6 +56,7 @@ theorem sound_no_unwritten {q : FaultKind} {μ : Store} {e : Term} (h : Fault q 
   | projUnwritten _ hl _ hk =>
     intro _ hμ; exact (cellsOk_no_blank _ _ (hμ.ok_rec hl (fun _ h => by cases h)) hk).elim
   | newNegative _ => intro _ _; simp
+  | @cellIndex _ k _ _ _ _ _ _ => intro _ _; cases k <;> simp [Bounds.fault]
   | consFull _ _ _ => intro _ _; simp
   | op2Undefined _ => intro _ _; simp
   | _ => intro hc hμ; simp only [Term.Clean] at hc; simp_all
@@ -149,6 +150,9 @@ theorem Step.ok (hR : ClosedFns R) {μ μ' : Store} {e e' : Term} (hs : Step μ 
     obtain ⟨h1, h2⟩ := hcp.ok hμ ⟨hc.1, hcs⟩
     exact .inl ⟨trivial, h1.alloc h2⟩
   | newArray _ => intro hc _ _; exact hc.elim
+  | cell hcs _ hk => intro _ _ hμ; exact .inl ⟨hμ.cell_ok hcs hk, hμ⟩
+  | cellNew hl _ hk =>
+    intro _ hcl hμ; exact (cellsOk_no_blank _ _ (hμ.ok_of hl hcl.1) hk).elim
   | read hcs _ hk => intro _ _ hμ; exact .inl ⟨hμ.cell_ok hcs hk, hμ⟩
   | length _ => intro _ _ hμ; exact .inl ⟨trivial, hμ⟩
   | write _ _ _ _ hcp =>
@@ -315,6 +319,20 @@ theorem Step.ok (hR : ClosedFns R) {μ μ' : Store} {e e' : Term} (hs : Step μ 
     intro hc hcl hμ
     exact wrap (fun t => .aidx k a t)
       ⟨⟨(.aidxR ha), (.aidxR ha), fun h => by cases h; exact ⟨_, by assumption⟩⟩,
+        fun _ _ h h' => by simp only [Term.Ok] at h ⊢; simp_all,
+        fun _ h => by simp only [Term.Ok] at h; simp_all,
+        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih hc hcl hμ
+  | @acellL _ k ls _ _ i _ ih =>
+    intro hc hcl hμ
+    exact wrap (fun t => .acell k ls t i)
+      ⟨⟨.acellL, .acellL, fun h => by cases h; exact ⟨_, by assumption⟩⟩,
+        fun _ _ h h' => by simp only [Term.Ok] at h ⊢; simp_all,
+        fun _ h => by simp only [Term.Ok] at h; simp_all,
+        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih hc hcl hμ
+  | @acellR _ k ls a _ _ ha _ ih =>
+    intro hc hcl hμ
+    exact wrap (fun t => .acell k ls a t)
+      ⟨⟨(.acellR ha), (.acellR ha), fun h => by cases h; exact ⟨_, by assumption⟩⟩,
         fun _ _ h h' => by simp only [Term.Ok] at h ⊢; simp_all,
         fun _ h => by simp only [Term.Ok] at h; simp_all,
         fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih hc hcl hμ

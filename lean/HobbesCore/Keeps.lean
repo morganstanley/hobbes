@@ -113,6 +113,9 @@ theorem Step.cutOk (hR : ClosedTerms R) {μ μ' : Store} {e e' : Term} (hs : Ste
     obtain ⟨h1, h2⟩ := hcp.cutOk hμ (by simpa [cellsCutOk, Obj.cutOk, hc] using hcs)
     exact .inl ⟨rfl, h1.alloc h2⟩
   | newArray _ => intro _ hμ; exact .inl ⟨rfl, hμ.alloc (cellsCutOk_replicate _)⟩
+  | cell hcs _ hk => intro _ hμ; exact .inl ⟨cellsCutOk_nth _ _ _ (hμ _ _ hcs) hk, hμ⟩
+  | cellNew _ _ _ =>
+    intro _ hμ; exact .inl ⟨rfl, (hμ.alloc (o := .record _ _) (cellsCutOk_replicate _)).setCell rfl⟩
   | read hcs _ hk => intro _ hμ; exact .inl ⟨cellsCutOk_nth _ _ _ (hμ _ _ hcs) hk, hμ⟩
   | length _ => intro _ hμ; exact .inl ⟨rfl, hμ⟩
   | write _ _ _ _ hcp =>
@@ -138,6 +141,18 @@ theorem Step.cutOk (hR : ClosedTerms R) {μ μ' : Store} {e e' : Term} (hs : Ste
     intro hc hμ
     exact wrapK (fun t => .anew t)
       ⟨⟨.anew, .anew, fun h => by cases h; exact ⟨_, by assumption⟩⟩,
+        fun _ _ h h' => by simp_all [Term.cutOk],
+        fun _ h => by simp_all [Term.cutOk]⟩ ih hc hμ
+  | @acellL _ k ls _ _ i _ ih =>
+    intro hc hμ
+    exact wrapK (fun t => .acell k ls t i)
+      ⟨⟨.acellL, .acellL, fun h => by cases h; exact ⟨_, by assumption⟩⟩,
+        fun _ _ h h' => by simp_all [Term.cutOk],
+        fun _ h => by simp_all [Term.cutOk]⟩ ih hc hμ
+  | @acellR _ k ls a _ _ ha _ ih =>
+    intro hc hμ
+    exact wrapK (fun t => .acell k ls a t)
+      ⟨⟨(.acellR ha), (.acellR ha), fun h => by cases h; exact ⟨_, by assumption⟩⟩,
         fun _ _ h h' => by simp_all [Term.cutOk],
         fun _ h => by simp_all [Term.cutOk]⟩ ih hc hμ
   | @op1 _ o _ _ _ ih =>

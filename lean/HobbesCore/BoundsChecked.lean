@@ -30,6 +30,7 @@ def Term.boundsChecked : Term → Bool
   | .aidx k a i => k = .checked && a.boundsChecked && i.boundsChecked
   | .alen a => a.boundsChecked
   | .anew n => n.boundsChecked
+  | .acell k _ a i => k = .checked && a.boundsChecked && i.boundsChecked
   | .aset k a i v => k = .checked && a.boundsChecked && i.boundsChecked && v.boundsChecked
   | .acut _ _ => false
   | .fnew _ => true
@@ -120,6 +121,10 @@ theorem boundsChecked_no_outOfBounds {q : FaultKind} {μ : Store} {e : Term} (h 
   | freadUnwritten _ _ _ => intro _; simp
   | projUnwritten _ _ _ => intro _; simp
   | newNegative _ => intro _; simp
+  | @cellIndex _ k _ _ _ _ _ _ =>
+    intro hc; cases k
+    · simp [Bounds.fault]
+    · simp [Term.boundsChecked] at hc
   | consFull _ _ _ => intro _; simp
   | op2Undefined _ => intro _; simp
   | _ => intro hc; simp [Term.boundsChecked] at hc; simp_all
@@ -322,6 +327,9 @@ theorem Step.boundsChecked {μ μ' : Store} {e e' : Term} (hs : Step μ e μ' e'
     obtain ⟨h1, h2⟩ := hcp.checked hμ (by simpa [cellsChecked, Obj.checked, hc] using hcs)
     exact ⟨rfl, h1.alloc h2⟩
   | newArray _ => intro _ hμ; exact ⟨rfl, hμ.alloc (cellsChecked_replicate _)⟩
+  | cell hcs _ hk => intro _ hμ; exact ⟨cellsChecked_nth _ _ _ (hμ _ _ hcs) hk, hμ⟩
+  | cellNew _ _ _ =>
+    intro _ hμ; exact ⟨rfl, (hμ.alloc (o := .record _ _) (cellsChecked_replicate _)).setCell rfl⟩
   | read hcs _ hk => intro _ hμ; exact ⟨cellsChecked_nth _ _ _ (hμ _ _ hcs) hk, hμ⟩
   | length _ => intro _ hμ; exact ⟨rfl, hμ⟩
   | write _ _ _ _ hcp =>

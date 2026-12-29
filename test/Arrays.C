@@ -851,6 +851,21 @@ TEST(Arrays, MergeGroupsCutsItsArrayToWhatItWrote) {
   EXPECT_TRUE(c().compileFn<bool()>("preJoinBy(id, [1,2,2,5], id, [2,3,5,5]) == [(1,[1],[]),(2,[2,2],[2]),(3,[],[3]),(5,[5],[5,5])]")());
 }
 
+// zip writes the two members of each cell of its new array one at a time, and
+// writes both of every cell before it returns the array
+// (lean/HobbesCore/RegistryMembers.lean). The first expression is the one its
+// proof's term is pinned to
+TEST(Arrays, ZipWritesBothMembersOfEveryCell) {
+  EXPECT_EQ(c().compileFn<long()>("size(zip([1L, 2L], [3L, 4L, 5L]))")(), 2L);
+  EXPECT_TRUE(c().compileFn<bool()>("zip([1L, 2L], [3L, 4L, 5L]) == [(1L, 3L), (2L, 4L)]")());
+  EXPECT_TRUE(c().compileFn<bool()>("zip([1L, 2L, 3L], \"ab\") == [(1L, 'a'), (2L, 'b')]")());
+  EXPECT_EQ(c().compileFn<long()>("size(zip([]::[long], [1L, 2L]))")(), 0L);
+  EXPECT_EQ(c().compileFn<long()>("sum(map(\\p.p.0 * 10L + p.1, zip([1L, 2L, 3L], [4L, 5L, 6L])))")(), 75L);
+  // (members that are arrays and records, which a cell holds a reference to or a copy of)
+  EXPECT_TRUE(c().compileFn<bool()>("zip([[1L], [2L, 3L]], [(4L, 'x'), (5L, 'y')]) == [([1L], (4L, 'x')), ([2L, 3L], (5L, 'y'))]")());
+  EXPECT_TRUE(c().compileFn<bool()>("unzip(zip([1L, 2L, 3L], \"abc\")) == ([1L, 2L, 3L], \"abc\")")());
+}
+
 // map and fmap call a function they were handed for each element; whatever
 // it does, it cannot reach the new array (lean/HobbesCore/FillCalls.lean).
 // The first expression of each is the one its proof's term is pinned to

@@ -123,6 +123,7 @@ written to it. A term with none of them is safe (`Term.safe`).
 | `mergeWith_FillsOwnRec`, `mergeWith_KeepsRec` (`HobbesCore/RegistryMerge.lean`) | The two accounts: a call of `p` is a program's run from a store with an array being filled (`ok_call`), so `mergeWith` fills what it allocates; and it is a run that leaves every array that was there as long as it was, with what was written still written (`keeps_run`), so `mergeWith` keeps them too. Both are for runs of `n` steps, given every function of the set on shorter runs, as for `map`. `mergeWith` is the twenty-fifth, and the first that both calls a function it was handed and cuts its array. |
 | `cm_pair`, `cm_turn` (`HobbesCore/FillCMerge.lean`), `cmergeWith_FillsOwnRec`, `cmergeWith_KeepsRec` (`HobbesCore/RegistryCMerge.lean`) | And `cmergeWith(ak, as, bk, bs)`, the twenty-sixth, at keys that are `long`: the merge that pairs each element of one array with the last of the other. It is handed two functions and calls each once a turn. Each cell it writes is a record of two variants: a turn makes `just` of a cell, a record of the two members, and a copy of that in the next cell of the new array (`cm_pair`), and none of those can fail. A turn where one array is at its end calls neither function and still goes round, so the loop is counted by the cells left in both arrays. The two accounts of a call are the ones `mergeWith` uses (`mwSpec_fills`, `mwSpec_keeps`), once for each function. |
 | `mergeGroupsStep_runs` (`HobbesCore/FillMergeGroups.lean`), `mergeGroups_reaches`, `mergeGroups_FillsOwn`, `mergeGroups_Keeps` (`HobbesCore/RegistryMergeGroups.lean`) | And `mergeGroups(gxs, gys)`, the twenty-seventh, at keys that are `long`: the merge of two sequences of groups that `preJoinBy` ends with. Each turn writes one cell of a new array as long as both sequences together, a record of a key and two arrays (the group of each side, or a new empty array where a side has no group with that key), and the last turn cuts the array to the cells written. A cell is written whole, so no cell and no member of one is read before it is written. That each group has a `long` for a key and an array for its members is got from the type of the loop (`mergeGroupsStep_arg`). The run has the three ends `selectKeys` has: the new array with every cell written and nothing else changed, an error (the sum of the lengths is not a length an array can have), or a read of what was not written, only where a cell, a key or a group of `gxs` or `gys` was not. |
+| `RecFill`, `RecFill.sound`, `CopyAll.okOut` (`HobbesCore/FillMembers.lean`), `zipLoop_runs`, `zip_reaches`, `zip_FillsOwn` (`HobbesCore/RegistryMembers.lean`) | And `zip(xs, ys)` of two arrays, the twenty-eighth, and the first whose loop does not write a cell whole: its array is one of pairs, and each turn writes `r[i].0` and then `r[i].1`. The first of the two writes is to a cell that nothing was written to, and gives it a record with neither member written (`acell`, [below](#a-member-of-a-cell-that-was-not-written)); so between the two writes a record of the store has a member that is not written, which `SoundM` does not allow of any object. The proof does not change `SoundM`; it says what the store is while the loop runs with a statement of its own, `RecFill`: the store the call began with is as it was, the cells below `i` are written, and whatever else was allocated since is written, but for the record of the cell being written. `CopyAll.okOut` is `CopyAll.ok` for a store that is written everywhere but at a set of addresses that nothing outside it refers to. Nothing in the loop is code `zip` was handed (`element` at an array is a checked read), so there is one run, it is followed to its end, and there every cell is written and `RecFill.sound` gives `SoundM` back. `zip` does not cut its array, so `Keeps` is by `keepsRec_of_body`. |
 
 This is the theorem for a program's own code. The functions of the boot
 scripts that a safe program calls and that allocate (`map`, `concat`, a
@@ -134,7 +135,7 @@ to be `FillsOwn`. `repeat`, `range`, `newBitvec`, `reverse`, `selectRange`,
 `map`, `mapIdx`, `scanl`, `select`, `unzip`, `mapRange`, `mapC`,
 `filterMap`, `concat`, `zipWith`, `fmap`, `ffilterMMap`, the slice of an
 array, `takeS`, `toArray`, `flatten` of a list of arrays, `selectKeys`,
-`mergeWith`, `cmergeWith` and `mergeGroups` are, so far.
+`mergeWith`, `cmergeWith`, `mergeGroups` and `zip` of two arrays are, so far.
 
 What that rests on is that the compiled code makes the comparison the model
 says a checked index makes. `test/Arrays.C` tests that it does; Lean does not
@@ -204,7 +205,7 @@ The rows above `newFilled_stops` are of the boot scripts' functions that this is
 `HobbesCore/FillFilter.lean`, `elements` in `HobbesCore/FillSlice.lean`, `takeS` in
 `HobbesCore/FillStream.lean`, `toArray` in `HobbesCore/FillList.lean`,
 `concat` in `HobbesCore/FillConcat.lean`, `alflatten` in
-`HobbesCore/FillFlatten.lean`, `newBitvec` in `HobbesCore/FillBitvec.lean`, `fixedRange` and `fmap` over a fixed-length array in `HobbesCore/FillFixed.lean`, `selectKeys` in `HobbesCore/FillSelectKeys.lean`, `mergeWith` in `HobbesCore/FillMerge.lean`, `cmergeWith` in `HobbesCore/FillCMerge.lean`, `mergeGroups` in `HobbesCore/FillMergeGroups.lean`), and so the ones that allocate with `newArray`
+`HobbesCore/FillFlatten.lean`, `newBitvec` in `HobbesCore/FillBitvec.lean`, `fixedRange` and `fmap` over a fixed-length array in `HobbesCore/FillFixed.lean`, `selectKeys` in `HobbesCore/FillSelectKeys.lean`, `mergeWith` in `HobbesCore/FillMerge.lean`, `cmergeWith` in `HobbesCore/FillCMerge.lean`, `mergeGroups` in `HobbesCore/FillMergeGroups.lean`, `zip` in `HobbesCore/RegistryMembers.lean`), and so the ones that allocate with `newArray`
 again, which does not fill the memory
 with zeros ([ALLOCATIONS.md](ALLOCATIONS.md) has the rest). `newFilled_stops`
 (`HobbesCore/FillRecord.lean`) is of a shape and not of one function: it is
@@ -346,6 +347,7 @@ Each typing rule is the declarative reading of one case of `expTypeInfF` in
 | `aidx` | `a[i]`, checked or not | `with(AIndex*)` |
 | `alen` | `length(a)` | the type of the built-in `length` |
 | `anew` | `newArray(n)` | the type of the built-in `newArray` |
+| `acell` | `a[i]` in `a[i].f <- v`: the element as the record to write a member of, which is there to be written to whether or not anything was written to the cell ([below](#a-member-of-a-cell-that-was-not-written)) | an `Assign` to a `Proj` of an `AIndex` (`eval/cexpr.C`) |
 | `aset` | `a[i] <- v`, checked or not | `with(Assign*)`, where the left side is an array element |
 | `fnew` | `newPrim()` at a type `[:a\|n:]` | the type of the built-in `newPrim` |
 | `rnew` | `newPrim()` at a record type | the type of the built-in `newPrim` |
@@ -1785,6 +1787,46 @@ reference to the element, whose members are what has not been written. The
 same goes for a member of a new record (`newPrim()` at a record type) that
 is itself a record: in the model nothing is there until a record is assigned
 to the member, and compiled code has the inner record's memory already.
+
+### A member of a cell that was not written
+
+One use of that reference is in the model: `a[i].f <- v`, the write of a
+member of an array's element. In compiled code the element is the array's own
+memory, so the write goes ahead whether or not anything was written to the
+cell before. The differential test's exporter writes the `a[i]` of such an
+assignment as `acell`, with the element's type, and the model has two rules
+for it:
+
+- where the cell holds a record, `acell` is that record (`Step.cell`), as a
+  read of the cell is, and the member is written to it;
+- where nothing was written to the cell, the cell is given a new record with
+  the element's members, none of them written, and `acell` is that record
+  (`Step.cellNew`). Reading a member of it before that member is written is
+  the failure (`Fault.unwritten`).
+
+Its type is the element's (`HasType.acell`), and progress, preservation and
+determinism have it. Nothing else about a new array changes: there is one
+term for `newArray` at every element type, a read of a cell that nothing was
+written to (`a[i]` anywhere but on the left of such an assignment) is the
+failure it was, and a program that writes its cells whole never takes the
+second rule, so its run is step for step what it was. The proofs of the
+functions that write a cell whole are of the terms the compiler exports, as
+before, and the pinned terms are compared constructor for constructor
+(`sameTerm`).
+
+`SoundM`, the statement that everything in the store is written, does not
+allow a record with a member that is not written, so it does not hold of a
+store between the first write to a member of a new cell and the last. In a
+program's own code (`Term.Ok`) `acell` is allowed all the same: such code can
+reach only arrays with every cell written, where `acell` takes the first
+rule (`Step.ok`). A function of the boot scripts that writes a new array a
+member at a time says what the store is in between with a statement of its
+own (`RecFill`, for `zip`). That is enough where nothing the function was
+handed runs in between. Where something does (`foldGroups` calls `gby` and
+`f` with a group part written), the callee's theorem needs `SoundM` of a
+store that does not have it; and `foldGroups` takes the reference first
+(`gv = gs[j]; gv.0 <- g`), which in the model is a read of the cell. See
+[ALLOCATIONS.md](ALLOCATIONS.md).
 
 ## What is left out
 

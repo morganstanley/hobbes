@@ -45,6 +45,9 @@ inductive ATerm where
   | alen (a : ATerm)
   /-- A new array, with its element type. -/
   | anew (A : Ty) (n : ATerm)
+  /-- An element of an array of records as the record to write a member of,
+  with the row of the record's members. -/
+  | acell (k : Bounds) (R : Ty) (a i : ATerm)
   | aset (k : Bounds) (a i v : ATerm)
   | acut (a n : ATerm)
   /-- A new fixed-length array, with its element type. -/
@@ -86,6 +89,7 @@ def ATerm.erase : ATerm → Term
   | .aidx k a i => .aidx k a.erase i.erase
   | .alen a => .alen a.erase
   | .anew _ n => .anew n.erase
+  | .acell k R a i => .acell k R.labels a.erase i.erase
   | .aset k a i v => .aset k a.erase i.erase v.erase
   | .acut a n => .acut a.erase n.erase
   | .fnew _ n => .fnew n
@@ -242,6 +246,11 @@ def infer : Ctx → ATerm → Option Ty
     match infer Γ n with
     | some tn => if tn = .prim .long then some (.arr A) else none
     | none => none
+  | Γ, .acell _ R a i =>
+    match infer Γ a, infer Γ i with
+    | some ta, some ti =>
+      if R.isRow ∧ ta = .arr (.record R) ∧ ti = .prim .long then some (.record R) else none
+    | _, _ => none
   | Γ, .aset _ a i v =>
     match infer Γ a, infer Γ i, infer Γ v with
     | some (.arr A), some ti, some tv =>
@@ -453,6 +462,20 @@ theorem infer_sound (a : ATerm) :
     · next tn hn =>
       split at h
       · next htn => cases h; subst htn; exact .anew (ih _ _ hn)
+      · cases h
+    · cases h
+  | acell k R a i iha ihi =>
+    intro Γ T h
+    simp only [infer] at h
+    split at h
+    · next ta ti ha hi =>
+      split at h
+      · next hc =>
+        cases h
+        obtain ⟨hr, hta, hti⟩ := hc
+        subst hta
+        subst hti
+        exact .acell hr rfl (iha _ _ ha) (ihi _ _ hi)
       · cases h
     · cases h
   | aset k a i v iha ihi ihv =>

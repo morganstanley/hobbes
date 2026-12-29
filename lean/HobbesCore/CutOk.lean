@@ -60,6 +60,7 @@ noncomputable def Term.cutOk (R : Term → Prop) : Term → Bool
   | .aidx _ a i => a.cutOk R && i.cutOk R
   | .alen a => a.cutOk R
   | .anew n => n.cutOk R
+  | .acell _ _ a i => a.cutOk R && i.cutOk R
   | .aset _ a i v => a.cutOk R && i.cutOk R && v.cutOk R
   | .acut _ _ => false
   | .fnew _ => true

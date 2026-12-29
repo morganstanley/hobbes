@@ -76,5 +76,7 @@ import HobbesCore.FillCMerge
 import HobbesCore.RegistryCMerge
 import HobbesCore.FillMergeGroups
 import HobbesCore.RegistryMergeGroups
+import HobbesCore.FillMembers
+import HobbesCore.RegistryMembers
 import HobbesCore.Filling
 import HobbesCore.ArithRange

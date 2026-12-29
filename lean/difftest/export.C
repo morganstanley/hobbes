@@ -942,6 +942,16 @@ std::string term(const ExprPtr& ae, Scope& s) {
   if (const Assign* as = is<Assign>(e)) {
     ExprPtr left = stripAssumptions(as->left());
     if (const Proj* member = is<Proj>(left)) {
+      // (a member of an array's element, xs[i].f <- v: the element is the array's own memory,
+      // there to be written to whether or not anything was written to it before; acell says
+      // so, with the element's type)
+      ExprPtr rec = stripAssumptions(member->record());
+      if (const AIndex* cell = is<AIndex>(rec)) {
+        if (is<Record>(typeOf(rec)) != nullptr) {
+          return std::string("(rset (") + (indexIsChecked() ? "acell " : "acellU ") + modelType(typeOf(rec), s.tenv) + " " +
+                 term(cell->array(), s) + " " + term(cell->index(), s) + ") " + quote(member->field()) + " " + term(as->right(), s) + ")";
+        }
+      }
       return "(rset " + term(member->record(), s) + " " + quote(member->field()) + " " + term(as->right(), s) + ")";
     }
     if (const App* elem = is<App>(left)) {
@@ -1690,6 +1700,9 @@ struct Back {
     }
     if (t.isList("aidx", 3) || t.isList("aidxU", 3)) {
       return ExprPtr(new AIndex(term(t.items[1]), term(t.items[2]), la));
+    }
+    if (t.isList("acell", 4) || t.isList("acellU", 4)) {
+      return ExprPtr(new AIndex(term(t.items[2]), term(t.items[3]), la));
     }
     if (t.isList("alen", 2)) {
       return call("length", list(term(t.items[1])));

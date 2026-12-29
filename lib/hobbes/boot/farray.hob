@@ -447,7 +447,7 @@ cdelim ss d =
 zip :: (Array xs x, Array ys y) => (xs, ys) -> [x*y]
 zip xs ys = do {
   n = min(size(xs), size(ys));
-  r = newArrayZ(n);
+  r = newArray(n);
   eachRangeC(\i.do{r[i].0 <- element(xs, i); r[i].1 <- element(ys, i);}, 0L, n);
   return r
 }

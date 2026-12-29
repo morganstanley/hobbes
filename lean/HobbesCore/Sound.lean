@@ -35,6 +35,7 @@ def Term.Ok (R : Term → Prop) : Term → Prop
   | .aidx _ a i => a.Ok R ∧ i.Ok R
   | .alen a => a.Ok R
   | .anew _ => False
+  | .acell _ _ a i => a.Ok R ∧ i.Ok R
   | .aset _ a i v => a.Ok R ∧ i.Ok R ∧ v.Ok R
   | .acut _ _ => False
   | .fnew _ => False

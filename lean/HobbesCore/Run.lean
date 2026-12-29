@@ -97,6 +97,7 @@ macro_rules | `(tactic| step1) => `(tactic| first
   | (apply Step.mkRecCons; val; exact .loc; sto; cpy)
   | (apply Step.length; sto)
   | (apply Step.newArray; assumption)
+  | (apply Step.cell; sto; assumption; assumption)
   | (apply Step.read; sto; assumption; assumption)
   | (apply Step.write; val; sto; assumption; assumption; cpy)
   | exact Step.op2Eval (o := .arith _ _) rfl
@@ -113,7 +114,8 @@ macro_rules | `(tactic| step1) => `(tactic| first
   | (apply Step.asetV; val; val; step1)
   | (apply Step.aidxL; step1) | (apply Step.aidxR; val; step1)
   | (apply Step.unpack; step1) | (apply Step.pack; step1) | (apply Step.vcase; step1)
-  | (apply Step.inj; step1))
+  | (apply Step.inj; step1)
+  | (apply Step.acellL; step1) | (apply Step.acellR; val; step1) | (apply Step.rsetE; step1) | (apply Step.rsetV; val; step1))
 
 /-- The step that calls a function, wherever in the term it is the next one. -/
 syntax "stepb" : tactic
@@ -129,7 +131,8 @@ macro_rules | `(tactic| stepb) => `(tactic| first
   | (apply Step.asetV; val; val; stepb)
   | (apply Step.aidxL; stepb) | (apply Step.aidxR; val; stepb)
   | (apply Step.unpack; stepb) | (apply Step.pack; stepb) | (apply Step.vcase; stepb)
-  | (apply Step.inj; stepb))
+  | (apply Step.inj; stepb)
+  | (apply Step.acellL; stepb) | (apply Step.acellR; val; stepb) | (apply Step.rsetE; stepb) | (apply Step.rsetV; val; stepb))
 
 /-- The step that puts the value of a `let` in its body. -/
 syntax "stepl" : tactic
@@ -149,7 +152,8 @@ macro_rules | `(tactic| stepl) => `(tactic| first
   | (apply Step.asetV; val; val; stepl)
   | (apply Step.aidxL; stepl) | (apply Step.aidxR; val; stepl)
   | (apply Step.unpack; stepl) | (apply Step.pack; stepl) | (apply Step.vcase; stepl)
-  | (apply Step.inj; stepl))
+  | (apply Step.inj; stepl)
+  | (apply Step.acellL; stepl) | (apply Step.acellR; val; stepl) | (apply Step.rsetE; stepl) | (apply Step.rsetV; val; stepl))
 
 /-- Every step up to the next call of a function. -/
 macro "stps" : tactic => `(tactic| repeat (first

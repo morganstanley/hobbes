@@ -31,6 +31,7 @@ def Term.Clean (T : Nat → Prop) : Term → Prop
   | .absurd a => a.Clean T
   | .alen a => a.Clean T
   | .anew a => a.Clean T
+  | .acell _ _ a i => a.Clean T ∧ i.Clean T
   | .flen a => a.Clean T
   | .roll a => a.Clean T
   | .unroll a => a.Clean T
@@ -97,11 +98,6 @@ theorem Term.Clean.subst2 {b v f : Term} (hb : b.Clean T) (hv : v.Clean T) (hf :
     | 1 => exact hf
     | n + 2 => trivial) hb
 
-theorem nth?_mem {α : Type} : ∀ (xs : List α) (n : Nat) (a : α), nth? xs n = some a → a ∈ xs
-  | [], _, _, h => (nth?_nil h).elim
-  | _ :: _, 0, _, h => by cases h; exact List.mem_cons_self
-  | _ :: xs, n + 1, a, h => List.mem_cons_of_mem _ (nth?_mem xs n a h)
-
 theorem mem_setNth {α : Type} : ∀ (xs : List α) (n : Nat) (a b : α), b ∈ setNth xs n a →
     b = a ∨ b ∈ xs
   | [], _, _, _, h => by cases h
@@ -126,11 +122,6 @@ theorem nth?_append_cases {α : Type} : ∀ (xs : List α) (y : α) (n : Nat) (a
     cases nth?_append_cases xs y n a h with
     | inl h => exact .inl h
     | inr h => exact .inr ⟨congrArg Nat.succ h.1, h.2⟩
-
-theorem nth?_append_lt {α : Type} (xs ys : List α) {n : Nat} (h : n < xs.length) :
-    nth? (xs ++ ys) n = nth? xs n := by
-  obtain ⟨a, ha⟩ := nth?_of_lt xs n h
-  rw [ha, nth?_append_left xs ys n a ha]
 
 theorem CellsClean.nil : CellsClean T [] := fun _ h => by cases h
 
@@ -193,7 +184,6 @@ theorem Framed.append {μ : Store} {o : Obj} (hf : Framed T μ) (ho : o.Clean T)
     | inr h => rw [h.2]; exact ho
   · rw [List.length_append]; exact Nat.lt_succ_of_lt (hf.bound l hl)
 
-/-- An object outside the marked addresses replaced by one that names none of them. -/
 theorem Framed.setNth {μ : Store} {c : Nat} {o : Obj} (hf : Framed T μ) (hc : ¬ T c)
     (ho : o.Clean T) :
     Framed T (setNth μ c o) ∧ ∀ l, T l → nth? (setNth μ c o) l = nth? μ l := by
@@ -482,6 +472,26 @@ theorem Step.framed {μ μ' : Store} {e e' : Term} (h : Step μ e μ' e') :
     intro hc hf
     obtain ⟨h1, h2, h3⟩ := ih hc hf
     exact ⟨h1, h2, h3⟩
+  | acellL _ ih =>
+    intro hc hf
+    obtain ⟨h1, h2, h3⟩ := ih hc.1 hf
+    exact ⟨⟨h1, hc.2⟩, h2, h3⟩
+  | acellR _ _ ih =>
+    intro hc hf
+    obtain ⟨h1, h2, h3⟩ := ih hc.2 hf
+    exact ⟨⟨hc.1, h1⟩, h2, h3⟩
+  | cell hl _ hk =>
+    exact fun hc hf => ⟨hf.clean _ _ hc.1 hl _ (nth?_mem _ _ _ hk), hf, fun _ _ => rfl⟩
+  | @cellNew _ ls _ _ n _ _ _ =>
+    intro hc hf
+    obtain ⟨f1, n1, e1⟩ := hf.append (o := .record ls (List.replicate ls.length none))
+      (CellsClean.replicate _)
+    obtain ⟨f2, e2⟩ := f1.setCell (k := n.toInt.toNat) (c := some (.loc μ.length)) hc.1
+      (fun v hv => by
+        have hv' : Term.loc μ.length = v := Option.some.inj hv
+        subst hv'
+        exact n1)
+    exact ⟨n1, f2, fun l hl => by rw [e2 l hl, e1 l hl]⟩
   | asetA _ ih =>
     intro hc hf
     obtain ⟨h1, h2, h3⟩ := ih hc.1 hf
@@ -832,6 +842,14 @@ theorem Step.kept_or_cut (R : Term → Prop) {μ μ' : Store} {e e' : Term} (h :
   | mkArgCons _ _ _ => exact .inl fun l cs hl => ⟨cs, nth?_append_left _ _ _ _ hl, .refl cs⟩
   | mkNil => exact .inl fun l cs hl => ⟨cs, nth?_append_left _ _ _ _ hl, .refl cs⟩
   | newArray _ => exact .inl fun l cs hl => ⟨cs, nth?_append_left _ _ _ _ hl, .refl cs⟩
+  | cell _ _ _ => exact .inl fun l cs hl => ⟨cs, hl, .refl cs⟩
+  | @cellNew _ _ l0 cs0 _ hl0 _ _ =>
+    refine .inl fun l cs hl => ?_
+    by_cases hne : l = l0
+    · subst hne
+      rw [hl0] at hl; cases hl
+      exact ⟨_, nth?_setCell_array (nth?_append_left _ _ _ _ hl0), ArrLe.setNth⟩
+    · exact ⟨cs, by rw [nth?_setCell_ne hne]; exact nth?_append_left _ _ _ _ hl, .refl cs⟩
   | newFarray => exact .inl fun l cs hl => ⟨cs, nth?_append_left _ _ _ _ hl, .refl cs⟩
   | newRecord => exact .inl fun l cs hl => ⟨cs, nth?_append_left _ _ _ _ hl, .refl cs⟩
   | mkRecCons _ _ _ hcopy =>
@@ -872,6 +890,8 @@ theorem Step.kept_or_cut (R : Term → Prop) {μ μ' : Store} {e e' : Term} (h :
   | aidxL _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
   | alen _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
   | anew _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
+  | acellL _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
+  | acellR _ _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
   | asetA _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
   | fidxL _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
   | flen _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])

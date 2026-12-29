@@ -148,6 +148,7 @@ partial def term (e : Expr) : MetaM String := do
   | Term.aidx _ a i => return s!"{atom (← term a)}[{← term i}]"
   | Term.alen a => return s!"length({← term a})"
   | Term.anew n => return s!"newArray({← term n})"
+  | Term.acell _ _ a i => return s!"{atom (← term a)}[{← term i}]"
   | Term.acut a n => return s!"unsafeSetLength({← term a}, {← term n})"
   | Term.aset _ a i v => return s!"{atom (← term a)}[{← term i}] <- {← term v}"
   | Term.fnew _ => return "newPrim()"
@@ -347,7 +348,7 @@ def computes (ctor : Name) : Bool :=
   [``Step.op1Eval, ``Step.op2Eval, ``Step.iteTrue, ``Step.iteFalse, ``Step.beta, ``Step.betaFix, ``Step.letV, ``Step.mkRecNil, ``Step.mkRecCons, ``Step.mkArgCons,
    ``Step.projRead, ``Step.projWrite, ``Step.mkInj, ``Step.caseHere, ``Step.caseThere,
    ``Step.mkNil, ``Step.mkCons,
-   ``Step.newArray, ``Step.read, ``Step.length, ``Step.write,
+   ``Step.newArray, ``Step.read, ``Step.cell, ``Step.cellNew, ``Step.length, ``Step.write,
    ``Step.newFarray, ``Step.newRecord, ``Step.fread, ``Step.flength, ``Step.fwrite,
    ``Step.unrollRoll, ``Step.unpackPack].contains ctor
 

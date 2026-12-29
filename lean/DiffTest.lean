@@ -305,6 +305,14 @@ partial def toTerm (s : Sexp) : Except String ATerm := do
   | .list [.atom "acons", e, a] => return .arrCons (← toTerm e) (← toTerm a)
   | .list [.atom "aidx", a, i] => return .aidx .checked (← toTerm a) (← toTerm i)
   | .list [.atom "aidxU", a, i] => return .aidx .unchecked (← toTerm a) (← toTerm i)
+  | .list [.atom "acell", t, a, i] =>
+    match ← toTy t with
+    | .record R => return .acell .checked R (← toTerm a) (← toTerm i)
+    | _ => .error "a member of an array's element that is not a record"
+  | .list [.atom "acellU", t, a, i] =>
+    match ← toTy t with
+    | .record R => return .acell .unchecked R (← toTerm a) (← toTerm i)
+    | _ => .error "a member of an array's element that is not a record"
   | .list [.atom "alen", a] => return .alen (← toTerm a)
   | .list [.atom "anew", t, n] => return .anew (← toTy t) (← toTerm n)
   | .list [.atom "anewz", t, n] => return .anew (← toTy t) (← toTerm n)
@@ -476,6 +484,7 @@ partial def sameTerm : Term → Term → Bool
   | .aidx k a i, .aidx k' a' i' => k == k' && sameTerm a a' && sameTerm i i'
   | .alen a, .alen a' => sameTerm a a'
   | .anew n, .anew n' => sameTerm n n'
+  | .acell k ls a i, .acell k' ls' a' i' => k == k' && ls == ls' && sameTerm a a' && sameTerm i i'
   | .aset k a i v, .aset k' a' i' v' => k == k' && sameTerm a a' && sameTerm i i' && sameTerm v v'
   | .acut a n, .acut a' n' => sameTerm a a' && sameTerm n n'
   | .op1 o a, .op1 o' a' => o == o' && sameTerm a a'
@@ -626,6 +635,11 @@ def pinnedArrays : List (String × (Term → Bool)) :=
     fun t =>
       match t with
       | .alen (.app f _) => sameTerm f mergeGroupsFn
+      | _ => false),
+   ("size(zip([1L, 2L], [3L, 4L, 5L]))",
+    fun t =>
+      match t with
+      | .alen (.app f _) => sameTerm f zipFn
       | _ => false),
    ("bvLength(newBitvec(13L))",
     fun t =>
@@ -878,6 +892,7 @@ partial def mutants : ATerm → List (String × ATerm)
   | .aidx k a i => sub a (.aidx k · i) ++ sub i (.aidx k a ·)
   | .alen a => sub a (.alen ·)
   | .anew A n => sub n (.anew A ·)
+  | .acell k R a i => sub a (.acell k R · i) ++ sub i (.acell k R a ·)
   | .aset k a i v => sub a (.aset k · i v) ++ sub i (.aset k a · v) ++ sub v (.aset k a i ·)
   | .acut a n => sub a (.acut · n) ++ sub n (.acut a ·)
   | .fnew _ _ => []
@@ -1082,6 +1097,8 @@ partial def showTerm : ATerm → String
   | .aidx k a i => s!"({if k = .checked then "aidx" else "aidxU"} {showTerm a} {showTerm i})"
   | .alen a => s!"(alen {showTerm a})"
   | .anew A n => s!"(anew {showTy A} {showTerm n})"
+  | .acell k R a i =>
+    s!"({if k = .checked then "acell" else "acellU"} {showTy (.record R)} {showTerm a} {showTerm i})"
   | .aset k a i v =>
     s!"({if k = .checked then "aset" else "asetU"} {showTerm a} {showTerm i} {showTerm v})"
   | .acut a n => s!"(acut {showTerm a} {showTerm n})"

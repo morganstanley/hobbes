@@ -32,6 +32,7 @@ def Term.noCut : Term → Bool
   | .aidx _ a i => a.noCut && i.noCut
   | .alen a => a.noCut
   | .anew n => n.noCut
+  | .acell _ _ a i => a.noCut && i.noCut
   | .aset _ a i v => a.noCut && i.noCut && v.noCut
   | .acut _ _ => false
   | .fnew _ => true
@@ -290,6 +291,9 @@ theorem Step.noCut {μ μ' : Store} {e e' : Term} (hs : Step μ e μ' e') :
     obtain ⟨h1, h2⟩ := hcp.noCut hμ (by simpa [cellsNoCut, Obj.noCut, hc] using hcs)
     exact ⟨rfl, h1.alloc h2⟩
   | newArray _ => intro _ hμ; exact ⟨rfl, hμ.alloc (cellsNoCut_replicate _)⟩
+  | cell hcs _ hk => intro _ hμ; exact ⟨cellsNoCut_nth _ _ _ (hμ _ _ hcs) hk, hμ⟩
+  | cellNew _ _ _ =>
+    intro _ hμ; exact ⟨rfl, (hμ.alloc (o := .record _ _) (cellsNoCut_replicate _)).setCell rfl⟩
   | read hcs _ hk => intro _ hμ; exact ⟨cellsNoCut_nth _ _ _ (hμ _ _ hcs) hk, hμ⟩
   | length _ => intro _ hμ; exact ⟨rfl, hμ⟩
   | write _ _ _ _ hcp =>

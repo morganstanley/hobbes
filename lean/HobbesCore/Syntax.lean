@@ -500,6 +500,10 @@ inductive Term where
   | alen (a : Term)
   /-- A new array of `n` elements, none of them written yet. -/
   | anew (n : Term)
+  /-- Element `i` of the array `a` as the record whose member is about to be
+  written, `a[i].f <- v`: where nothing has been written to the cell yet, it
+  is given a new record with the members `ls`, none of them written. -/
+  | acell (k : Bounds) (ls : List String) (a i : Term)
   /-- Write `v` as element `i` of the array `a`. `k` says whether `i` is
   compared with the length of `a` first. -/
   | aset (k : Bounds) (a i v : Term)
@@ -556,6 +560,7 @@ def Term.rename : Term → (Nat → Nat) → Term
   | .aidx k a i, ξ => .aidx k (a.rename ξ) (i.rename ξ)
   | .alen a, ξ => .alen (a.rename ξ)
   | .anew n, ξ => .anew (n.rename ξ)
+  | .acell k ls a i, ξ => .acell k ls (a.rename ξ) (i.rename ξ)
   | .aset k a i v, ξ => .aset k (a.rename ξ) (i.rename ξ) (v.rename ξ)
   | .acut a n, ξ => .acut (a.rename ξ) (n.rename ξ)
   | .fnew n, _ => .fnew n
@@ -599,6 +604,7 @@ def Term.subst : Term → (Nat → Term) → Term
   | .aidx k a i, σ => .aidx k (a.subst σ) (i.subst σ)
   | .alen a, σ => .alen (a.subst σ)
   | .anew n, σ => .anew (n.subst σ)
+  | .acell k ls a i, σ => .acell k ls (a.subst σ) (i.subst σ)
   | .aset k a i v, σ => .aset k (a.subst σ) (i.subst σ) (v.subst σ)
   | .acut a n, σ => .acut (a.subst σ) (n.subst σ)
   | .fnew n, _ => .fnew n

@@ -126,6 +126,10 @@ theorem HasType.tsubst {S Γ : Ctx} {e : Term} {T : Ty} (h : HasType S Γ e T) :
   | alen _ ih => intro σ; exact .alen (ih σ)
   | flen _ ih => intro σ; exact .flen (ih σ)
   | anew _ ih => intro σ; exact .anew (ih σ)
+  | acell hr hl _ _ iha ihi =>
+    intro σ
+    obtain ⟨h1, h2⟩ := Ty.isRow_subst σ _ hr
+    exact .acell h1 (hl.trans h2.symm) (iha σ) (ihi σ)
   | fnew => intro σ; exact .fnew
   | @rtail _ _ _ l A R hr _ ih =>
     intro σ
@@ -208,6 +212,7 @@ theorem HasType.weakenStore {S Γ : Ctx} {e : Term} {T : Ty} (h : HasType S Γ e
   | alen _ ih => intro X; exact .alen (ih X)
   | flen _ ih => intro X; exact .flen (ih X)
   | anew _ ih => intro X; exact .anew (ih X)
+  | acell hr hl _ _ iha ihi => intro X; exact .acell hr hl (iha X) (ihi X)
   | fnew => intro X; exact .fnew
   | rnew hr hl => intro X; exact .rnew hr hl
   | aset _ _ _ iha ihi ihv => intro X; exact .aset (iha X) (ihi X) (ihv X)
@@ -278,6 +283,7 @@ theorem HasType.rename {S Γ : Ctx} {e : Term} {T : Ty} (h : HasType S Γ e T) :
   | alen _ ih => intro Δ ξ hξ; exact .alen (ih ξ hξ)
   | flen _ ih => intro Δ ξ hξ; exact .flen (ih ξ hξ)
   | anew _ ih => intro Δ ξ hξ; exact .anew (ih ξ hξ)
+  | acell hr hl _ _ iha ihi => intro Δ ξ hξ; exact .acell hr hl (iha ξ hξ) (ihi ξ hξ)
   | fnew => intro Δ ξ hξ; exact .fnew
   | rnew hr hl => intro Δ ξ hξ; exact .rnew hr hl
   | aset _ _ _ iha ihi ihv => intro Δ ξ hξ; exact .aset (iha ξ hξ) (ihi ξ hξ) (ihv ξ hξ)
@@ -349,6 +355,7 @@ theorem HasType.subst {S Γ : Ctx} {e : Term} {T : Ty} (h : HasType S Γ e T) :
   | alen _ ih => intro Δ σ hσ; exact .alen (ih σ hσ)
   | flen _ ih => intro Δ σ hσ; exact .flen (ih σ hσ)
   | anew _ ih => intro Δ σ hσ; exact .anew (ih σ hσ)
+  | acell hr hl _ _ iha ihi => intro Δ σ hσ; exact .acell hr hl (iha σ hσ) (ihi σ hσ)
   | fnew => intro Δ σ hσ; exact .fnew
   | rnew hr hl => intro Δ σ hσ; exact .rnew hr hl
   | aset _ _ _ iha ihi ihv => intro Δ σ hσ; exact .aset (iha σ hσ) (ihi σ hσ) (ihv σ hσ)
@@ -1692,6 +1699,25 @@ theorem progress_aux {S Γ : Ctx} {e : Term} {T : Ty} (ht : HasType S Γ e T) :
       · exact .inr (.inl ⟨_, _, .newArray (by omega)⟩)
     · exact .inr (.inl ⟨_, _, .anew hs⟩)
     · exact .inr (.inr ⟨_, .anew hb⟩)
+  | acell _ _ ha hi iha ihi =>
+    intro μ hΓ hok
+    rcases iha μ hΓ hok with hva | ⟨_, _, hs⟩ | ⟨_, hb⟩
+    · rcases ihi μ hΓ hok with hvi | ⟨_, _, hs⟩ | ⟨_, hb⟩
+      · obtain ⟨l, rfl, hl⟩ := canon_arr hva ha
+        obtain ⟨n, rfl⟩ := canon_long hvi hi
+        obtain ⟨cs, hcs, hcok⟩ := hok.arr hl
+        by_cases hneg : n.toInt < 0
+        · exact .inr (.inr ⟨_, .cellIndex hcs (.inl hneg)⟩)
+        · by_cases hlt : n.toInt.toNat < cs.length
+          · obtain ⟨c, hc⟩ := nth?_of_lt cs _ hlt
+            cases c with
+            | none => exact .inr (.inl ⟨_, _, .cellNew hcs (by omega) hc⟩)
+            | some v => exact .inr (.inl ⟨_, _, .cell hcs (by omega) hc⟩)
+          · exact .inr (.inr ⟨_, .cellIndex hcs (.inr (by omega))⟩)
+      · exact .inr (.inl ⟨_, _, .acellR hva hs⟩)
+      · exact .inr (.inr ⟨_, .acellR hva hb⟩)
+    · exact .inr (.inl ⟨_, _, .acellL hs⟩)
+    · exact .inr (.inr ⟨_, .acellL hb⟩)
   | aset ha hi hvt iha ihi ihv =>
     intro μ hΓ hok
     subst hΓ
@@ -1971,6 +1997,37 @@ theorem preservation {μ μ' : Store} {e e' : Term} (hs : Step μ e μ' e') :
         omega
       · rw [hok.1]
         exact .locArr (lookup_append_length S _)
+  | cell hcs _ hk =>
+    intro S T hok ht
+    cases ht with
+    | acell _ _ ha _ =>
+      obtain ⟨A', hA', _, hcok⟩ := hok.arrAt hcs ha
+      cases hA'
+      exact pres_same hok (hcok.nth_replicate hk).2
+  | cellNew hl _ hc =>
+    intro S T hok ht
+    cases ht with
+    | @acell _ _ _ _ _ _ R hr hls ha _ =>
+      obtain ⟨A', hA', hlk, hcok⟩ := hok.arrAt hl ha
+      cases hA'
+      subst hls
+      have hrec : lookup (S ++ [Ty.record R]) S.length = some (.record R) :=
+        lookup_append_length S _
+      have hok1 := hok.alloc (T := .record R) (.record rfl (CellsOk.blank_row _ R))
+      refine ⟨[.record R], hok1.setCell (lookup_append_left _ hlk) ?_, ?_⟩
+      · intro o ho
+        cases ho with
+        | array hcs' hlt' =>
+          refine .array ?_ (by rw [length_setNth]; exact hlt')
+          show CellsOk _ (setNth _ _ _) (List.replicate (setNth _ _ _).length _)
+          rw [length_setNth]
+          refine hcs'.set ?_
+          intro T' hT'
+          rw [nth?_replicate _ _ _ _ hT']
+          rw [hok.1]
+          exact .written .loc (.locRec hrec) .nil
+      · rw [hok.1]
+        exact .locRec hrec
   | read hcs _ hk =>
     intro S T hok ht
     cases ht with
@@ -2245,6 +2302,18 @@ theorem preservation {μ μ' : Store} {e e' : Term} (hs : Step μ e μ' e') :
     | anew hn =>
       obtain ⟨X, hok', h'⟩ := ih hok hn
       exact ⟨X, hok', .anew h'⟩
+  | acellL _ ih =>
+    intro S T hok ht
+    cases ht with
+    | acell hr hl ha hi =>
+      obtain ⟨X, hok', h'⟩ := ih hok ha
+      exact ⟨X, hok', .acell hr hl h' (hi.weakenStore X)⟩
+  | acellR _ _ ih =>
+    intro S T hok ht
+    cases ht with
+    | acell hr hl ha hi =>
+      obtain ⟨X, hok', h'⟩ := ih hok hi
+      exact ⟨X, hok', .acell hr hl (ha.weakenStore X) h'⟩
   | asetA _ ih =>
     intro S T hok ht
     cases ht with

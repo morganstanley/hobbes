@@ -8,6 +8,12 @@ label for each. A cell holds a value once one has been written to it; a new
 array's cells start out unwritten. A variant is a constructor and its
 payload.
 
+In compiled code the records of an array's cells are the array's own memory,
+so a member of `a[i]` can be written before anything else was written to the
+cell. Here a cell holds the address of a record, and the first such write to
+a cell nothing was written to gives it a new record with none of its members
+written (`Term.acell`, `Step.cellNew`).
+
 A record, variant or fixed-length array that is a member of another object is
 stored inside it in compiled code. Here it is an object of its own that the
 member's cell holds the address of, and that no other cell holds.
@@ -78,6 +84,13 @@ theorem nth?_append_left {α : Type} :
   | _ :: _, _, 0, _, h => h
   | _ :: xs, ys, n + 1, a, h => nth?_append_left xs ys n a h
 
+theorem nth?_append_right {α : Type} :
+    ∀ (xs ys : List α) (n : Nat), nth? (xs ++ ys) (xs.length + n) = nth? ys n
+  | [], _, n => by simp
+  | _ :: xs, ys, n => by
+    rw [List.length_cons, Nat.add_right_comm]
+    exact nth?_append_right xs ys n
+
 theorem nth?_append_length {α : Type} :
     ∀ (xs : List α) (y : α), nth? (xs ++ [y]) xs.length = some y
   | [], _ => rfl
@@ -113,6 +126,32 @@ theorem nth?_setNth {α : Type} :
     match nth?_setNth xs n a m b h with
     | .inl ⟨h1, h2⟩ => .inl ⟨congrArg Nat.succ h1, h2⟩
     | .inr h' => .inr h'
+
+theorem nth?_append_lt {α : Type} (xs ys : List α) {n : Nat} (h : n < xs.length) :
+    nth? (xs ++ ys) n = nth? xs n := by
+  obtain ⟨a, ha⟩ := nth?_of_lt xs n h
+  rw [ha, nth?_append_left xs ys n a ha]
+
+theorem nth?_mem {α : Type} : ∀ (xs : List α) (n : Nat) (a : α), nth? xs n = some a → a ∈ xs
+  | [], _, _, h => (nth?_nil h).elim
+  | _ :: _, 0, _, h => by cases h; exact List.mem_cons_self
+  | _ :: xs, n + 1, a, h => List.mem_cons_of_mem _ (nth?_mem xs n a h)
+
+/-- What is in a store with objects added was in it, or is one of those. -/
+theorem nth?_append_mem {α : Type} (xs ys : List α) {n : Nat} {a : α}
+    (h : nth? (xs ++ ys) n = some a) : nth? xs n = some a ∨ (xs.length ≤ n ∧ a ∈ ys) := by
+  by_cases hlt : n < xs.length
+  · rw [nth?_append_lt _ _ hlt] at h
+    exact .inl h
+  · obtain ⟨i, rfl⟩ : ∃ i, n = xs.length + i := ⟨n - xs.length, by omega⟩
+    rw [nth?_append_right] at h
+    exact .inr ⟨Nat.le_add_right _ _, nth?_mem _ _ _ h⟩
+
+theorem nth?_replicate_lt {α : Type} (a : α) :
+    ∀ (k i : Nat), i < k → nth? (List.replicate k a) i = some a
+  | 0, _, h => absurd h (Nat.not_lt_zero _)
+  | _ + 1, 0, _ => rfl
+  | k + 1, i + 1, h => nth?_replicate_lt a k i (Nat.lt_of_succ_lt_succ h)
 
 /-- Nothing has been written to a new array. -/
 theorem nth?_replicate_none {α : Type} :
