@@ -940,3 +940,17 @@ TEST(Arrays, FillLoopsCopyRecords) {
     "selectRange([(1L, 'a'), (2L, 'b'), (3L, 'c')], 1L, 3L) == [(2L, 'b'), (3L, 'c')]")());
   EXPECT_TRUE(c().compileFn<bool()>("unzip([((1L, 2L), 'a'), ((3L, 4L), 'b')]) == ([(1L, 2L), (3L, 4L)], \"ab\")")());
 }
+
+// whereB and selectB make an array with a place for every bit set in the
+// vector's bytes and write one for each bit set below its length; what they
+// return is as long as what they wrote
+TEST(Arrays, WhereBAndSelectBReturnWhatTheyWrote) {
+  EXPECT_TRUE(c().compileFn<bool()>("whereB(whereP(\\x.x > 1L, [1L, 2L, 3L])) == [1L, 2L]")());
+  EXPECT_TRUE(c().compileFn<bool()>("selectB([\"a\", \"b\", \"c\"], whereP(\\x.x > 1L, [1L, 2L, 3L])) == [\"b\", \"c\"]")());
+  EXPECT_TRUE(c().compileFn<bool()>("size(whereB(whereP(\\x.x > 9L, [1L, 2L, 3L]))) == 0L")());
+
+  // a vector of three bits whose last byte has bits set past the third
+  EXPECT_TRUE(c().compileFn<bool()>("whereB(convert([0X03, 0Xff]) :: bitvec) == [0L, 1L, 2L]")());
+  EXPECT_TRUE(c().compileFn<bool()>("selectB([\"a\", \"b\", \"c\"], convert([0X03, 0Xff]) :: bitvec) == [\"a\", \"b\", \"c\"]")());
+  EXPECT_TRUE(c().compileFn<bool()>("selectB([1L, 2L, 3L], convert([0X03, 0Xfd]) :: bitvec) == [1L, 3L]")());
+}

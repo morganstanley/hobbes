@@ -87,7 +87,9 @@ bvCount8 b =
 whereBs :: (bitvec, long, long, [long], long) -> [long]
 whereBs bv i e ns j =
   if (i == e) then
-    ns
+    // (the array has a place for every bit that is set in the vector's bytes, and the bits past its length
+    //  are not among those written: the array is cut to the places that were)
+    do { unsafeSetLength(ns, j); return ns }
   else if (bvIsSet(bv, i)) then
     do{ns[j] <- i; return whereBs(bv, i+1, e, ns, j+1)}
   else
@@ -119,7 +121,8 @@ select xs idxs =
 selectBStep :: (Array as a) => (as, bitvec, long, long, [a], long) -> [a]
 selectBStep xs idxs i e r j =
   if (i == e) then
-    r
+    // (cut to what was written, as whereBs is)
+    do { unsafeSetLength(r, j); return r }
   else if (bvIsSet(idxs, i)) then
     do{r[j] <- element(xs,i); return selectBStep(xs, idxs, i+1, e, r, j+1)}
   else
