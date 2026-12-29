@@ -133,6 +133,8 @@ in the subset ([below](#zeroed-allocations)).
 | `fgc_loop`, `foldGroupsC_FillsOwnRec`, `foldGroupsC_KeepsRec` (`HobbesCore/RegistryGroupsC.lean`) | And `foldGroupsC`, the thirty-first: `foldGroups` where the function that gives the key is a closure, as `countByC`, `groupByC` and `partitionC` call it. A turn differs only in how the key is come by, a call of `apply` with the closure and the element, and what is known of that call is what is known of a call of a function the loop was handed. The rest of a turn is one proof for both loops (`fg_keyed`, from where the key is known). |
 | `showSARange_fillsOwn`, `showSAElems_FillsOwnRec` (`HobbesCore/RegistryShow.lean`) | And `showSAElems(showf, xs, i, e)`, the thirty-second: the array of what `showf` answers for each element of the fixed-length array `xs` from `i` up to `e`, which is what `showFA(xs, i, e)` is made of at `byte` (with the function that shows a byte as two digits) and at any other type that has a `show` (with `show` at the element type). It is `mapRange` over a fixed-length array, with its own place `j` in the array it fills: the array is `e - i` long, a turn writes cell `j` with `showf(saelem(xs, i))` and goes on to `i + 1` and `j + 1`. The ends are the caller's and are any two numbers. An `e` before `i` is an array of negative length, which `newArray` refuses; an `i` that `xs` does not have is refused by the checked read. `showf` is handed code: what is known of its call is what is known of a call of a function of the set on a shorter run, and `xs`, which it could write to, is read again from the typing each turn. The function has no `unsafeSetLength`. |
 | `fixedCAToStr_runs`, `fixedCAStr_reaches`, `fixedCAStr_FillsOwn`, `fixedCAStr_Keeps` (`HobbesCore/RegistryShow.lean`) | And `fixedCAStr(cs, i, e)`, the thirty-third: `showFA` at `char`, the characters of `cs` from `i` up to `e` or up to the first `'\0'`. It calls nothing it was handed, so it has a run from any store in which it is typed to one of three ends, as `selectKeysFrom` has: a new array with every cell written and every other array as it was; an error (an `e` before `i`, or an `i` that `cs` does not have); or a read of a cell of `cs` that was not written, and that only from a store where not everything the argument reaches is written. At a `'\0'` the array is cut to the cells written (`unsafeSetLength(r, j)`, where `j` is the count of them), so the function is one of those that keep the arrays that were there (`Keeps`) and not one with no `unsafeSetLength`. That the cells of `cs` are `char`s comes from the type the loop has (`fixedCAToStr_arg`, `farr_chars`). |
+| `whereBs_runs`, `whereB_reaches`, `whereBFn_FillsOwn`, `whereBFn_Keeps` (`HobbesCore/FillWhereLoop.lean`, `HobbesCore/RegistryWhere.lean`) | And `whereB(bv)`, the thirty-fourth: the places of the bits that are set in a bit vector. The array is made with as many cells as `counts` of `bvCount8` over the bytes says, which is a sum of what a table of 128 bytes (`nybBCounts`) holds, and the loop writes the next cell for each bit that is set below the vector's length, then cuts the array to the cells written (`unsafeSetLength(ns, j)`). Nothing in the proof is about what the table holds or what the count comes to: every write is a checked one to the cell after the last one written, so a count that is too small stops the run with an error, and the array answered is the cells that were written whatever the count was. It has a run from any store in which it is typed to one of three ends, as `selectKeysFrom` has. The loop stops when its place is equal to the end and not when it is past it, so the measure of the induction is how far the place is below the end around the 64 bits of a `long` (`gap`). The table is a constant of the boot scripts and not a function: the exporter writes it where it is named (`constantTable` in `lean/difftest/export.C`), and the model's term has it there as an array of constants (`byteLit nybBCounts`), which it makes again at each use where the compiled code reads the one table. The theorems of the loops are for any term in that place that runs to an array of constants (`whereBG t`). |
+| `selectBStep_runs`, `selectB_reaches`, `selectBFn_FillsOwn`, `selectBFn_Keeps` (`HobbesCore/FillWhereLoop.lean`, `HobbesCore/RegistryWhere.lean`) | And `selectB(xs, idxs)`, the thirty-fifth, which `filter` ends with: the elements of `xs` at the places of the bits set in `idxs`. The same count, the same cut and the same three ends; a turn that finds a bit set writes `element(xs, i)` to the next cell, and the read is a checked one, so a bit set past the end of `xs` stops the run with an error. It is proved at `xs` an array. |
 
 This is the theorem for a program's own code. The functions of the boot
 scripts that a safe program calls and that allocate (`map`, `concat`, a
@@ -145,8 +147,8 @@ to be `FillsOwn`. `repeat`, `range`, `newBitvec`, `reverse`, `selectRange`,
 `filterMap`, `concat`, `zipWith`, `fmap`, `ffilterMMap`, the slice of an
 array, `takeS`, `toArray`, `flatten` of a list of arrays, `selectKeys`,
 `selectKeysFrom`, `mergeWith`, `cmergeWith`, `mergeGroups`, `zip` of two arrays,
-`foldGroups`, `foldGroupsC` and the two loops of `showFA` (`showSAElems`,
-`fixedCAStr`) are, so far.
+`foldGroups`, `foldGroupsC`, the two loops of `showFA` (`showSAElems`,
+`fixedCAStr`), `whereB` and `selectB` are, so far.
 
 What that rests on is that the compiled code makes the comparison the model
 says a checked index makes. `test/Arrays.C` tests that it does; Lean does not
@@ -216,7 +218,7 @@ The rows above `newFilled_stops` are of the boot scripts' functions that this is
 `HobbesCore/FillFilter.lean`, `elements` in `HobbesCore/FillSlice.lean`, `takeS` in
 `HobbesCore/FillStream.lean`, `toArray` in `HobbesCore/FillList.lean`,
 `concat` in `HobbesCore/FillConcat.lean`, `alflatten` in
-`HobbesCore/FillFlatten.lean`, `newBitvec` in `HobbesCore/FillBitvec.lean`, `fixedRange` and `fmap` over a fixed-length array in `HobbesCore/FillFixed.lean`, `selectKeys` in `HobbesCore/FillSelectKeys.lean`, `mergeWith` in `HobbesCore/FillMerge.lean`, `cmergeWith` in `HobbesCore/FillCMerge.lean`, `mergeGroups` in `HobbesCore/FillMergeGroups.lean`, `zip` in `HobbesCore/RegistryMembers.lean`, `foldGroups` in `HobbesCore/RegistryGroups.lean`, `foldGroupsC` in `HobbesCore/RegistryGroupsC.lean`, `showSAElems` and `fixedCAStr` in `HobbesCore/RegistryShow.lean`), and so the ones that allocate with `newArray`
+`HobbesCore/FillFlatten.lean`, `newBitvec` in `HobbesCore/FillBitvec.lean`, `fixedRange` and `fmap` over a fixed-length array in `HobbesCore/FillFixed.lean`, `selectKeys` in `HobbesCore/FillSelectKeys.lean`, `mergeWith` in `HobbesCore/FillMerge.lean`, `cmergeWith` in `HobbesCore/FillCMerge.lean`, `mergeGroups` in `HobbesCore/FillMergeGroups.lean`, `zip` in `HobbesCore/RegistryMembers.lean`, `foldGroups` in `HobbesCore/RegistryGroups.lean`, `foldGroupsC` in `HobbesCore/RegistryGroupsC.lean`, `showSAElems` and `fixedCAStr` in `HobbesCore/RegistryShow.lean`, `whereB` and `selectB` in `HobbesCore/RegistryWhere.lean`), and so the ones that allocate with `newArray`
 again, which does not fill the memory
 with zeros ([ALLOCATIONS.md](ALLOCATIONS.md) has the rest). `newFilled_stops`
 (`HobbesCore/FillRecord.lean`) is of a shape and not of one function: it is
@@ -271,13 +273,15 @@ only `newArray`, `newPrim` and `unsafeSetLength` are inside the functions of
 | `Steps.idxOk`, `idxOk_outOfBounds_cut` (`HobbesCore/IndexChecked.lean`) | A run of a term whose indexes are all checked, in a store that holds only such terms, keeps to such terms. One that is about to go outside an array is about to set a length. |
 | `cutOk_idxOk_not_outOfBounds`, `inBounds_run` (`HobbesCore/InBounds.lean`) | A term with only checked indexes and no `unsafeSetLength` outside the functions of `R` is not about to go outside an array. What has to be shown of each function of `R` is `InBounds`: called on a value, from a store with no `unsafeSetLength` outside those functions, wherever its run has got to with only checked indexes, it is not about to read or write outside an array, nor to set a length past what the array holds. Given that and `Keeps` of every function of `R`, no run of such a term is ever about to. As with `Keeps`, a function may be shown to be so on runs of `n` steps given that every function of `R` is on shorter ones (`InBoundsRec`, `inBounds_of_rec`), which is what one that calls a function it was handed needs: the handed function's run is a run of such a term (`inBounds_runN`). |
 | `inBoundsRec_of_body`, `inBounds_of_reaches` | Two ways to show it. A function with no `unsafeSetLength` in its own code is `InBounds` given that the functions of `R` are. And a function whose run from a call always comes to a value, an error or a read of what was not written is `InBounds`, since that run is the only one there is. |
-| `selectKeys_InBounds`, `selectKeysFrom_InBounds` (`HobbesCore/RegistrySelectKeys.lean`), `mergeGroups_InBounds` (`HobbesCore/RegistryMergeGroups.lean`), `fixedCAStr_InBounds` (`HobbesCore/RegistryShow.lean`) | The four functions that set a length and call nothing they were handed, by the second way, from the theorems that follow their runs (`selectKeys_reaches` and the others). |
+| `selectKeys_InBounds`, `selectKeysFrom_InBounds` (`HobbesCore/RegistrySelectKeys.lean`), `mergeGroups_InBounds` (`HobbesCore/RegistryMergeGroups.lean`), `fixedCAStr_InBounds` (`HobbesCore/RegistryShow.lean`), `whereBFn_InBounds`, `selectBFn_InBounds` (`HobbesCore/RegistryWhere.lean`) | The six functions that set a length and call nothing they were handed, by the second way, from the theorems that follow their runs (`selectKeys_reaches` and the others). |
 | `mergeWith_InBoundsRec` (`HobbesCore/RegistryMerge.lean`), `cmergeWith_InBoundsRec` (`HobbesCore/RegistryCMerge.lean`), `foldGroups_InBoundsRec` (`HobbesCore/RegistryGroups.lean`), `foldGroupsC_InBoundsRec` (`HobbesCore/RegistryGroupsC.lean`) | The four that set a length and call a function they were handed. Each loop's proof is one proof for what is asked of the run (`MwSpec`, `FgSpec`), and this is a third thing asked of it, after filling the array and keeping the others: the loop's own steps are followed to the end, where the length set is the count of cells written, and a call of the handed function is a run of code with no `unsafeSetLength` outside the registry (`mwSpec_inBounds`, `fgSpec_inBounds`). |
-| `filling_inBounds` (`HobbesCore/Filling.lean`) | Every one of the 33 functions of `Filling` is `InBounds`: those eight, and the other 25 by the first way, having no `unsafeSetLength`. Every index in all 33 is a checked one (`filling_idxOk`). |
+| `filling_inBounds` (`HobbesCore/Filling.lean`) | Every one of the 35 functions of `Filling` is `InBounds`: those ten, and the other 25 by the first way, having no `unsafeSetLength`. Every index in all 35 is a checked one (`filling_idxOk`). |
 | `filling_programs_never_outOfBounds` | A closed, well-typed program whose indexes are all checked and whose `unsafeSetLength` are all inside the functions of `Filling` is never about to read or write outside an array, nor to set an array's length past what the array holds, however long it runs. |
 | `filling_safe_type_safety` | **A closed, well-typed program of `Term.SafeWith Filling` is a value, or takes another step, or Hobbes stops it with an error. It never reads or writes outside an array and never reads what was not written.** This is `safe_type_safety` for programs that allocate through the functions proved to fill what they allocate, with `filling_programs_never_unwritten` for the other half. |
 | `zeroedEx_safe`, `zeroedEx_runs`, `zeroedEx_value` (`HobbesCore/SafeExamples.lean`) | A program that allocates in its own code: `do { xs = newArrayZ(3L)::[int]; xs[1] <- 7; return xs[0] + xs[1] + xs[2] }` is in the safe subset as it stands (`Term.safe`, with no function of the registry, and `Term.SafeWith Filling` too), and runs to 7: the two cells it did not write read as zero. |
 | `repeatEx_runs`, `selectKeysEx_runs`, `mergeWithEx_runs` (`HobbesCore/SafeExamples.lean`) | Three programs the theorem is about, so that it is not about nothing: `size(repeat(7L, 5L))`, whose function has no `unsafeSetLength`; `size(selectKeys([(1L, 10L), (3L, 30L), (5L, 50L)], [3L, 4L, 5L]))`, whose function sets a length; and `size(mergeWith(\x.x+1, [1L, 3L, 5L], [2L, 3L, 6L, 7L]))`, whose function sets a length and calls the function it was handed. Each is the whole term the compiler compiles the test expression to (the differential test holds the exported term to it, `pinnedSafe`), typed by the model's checker (`infer_sound`) and shown to be in the subset. |
+| `elementMFn_typed`, `elementMFn_safe`, `elementM_none`, `elementM_to_read`, `elementM_reaches` (`HobbesCore/SafeIndex.lean`) | **The index of `option Safe`.** Under the option the compiler writes `elementM(xs, i)` for `xs[i]`, and at an array that is `getElementByIndex(x, \x i.x[i], i, size(x))`: the place is compared with the length first, and the answer is an optional value. Both are code of the boot scripts made of terms the calculus has, so `elementMFn` is the term the exporter writes for them and nothing is added to the calculus. It has the type `([a], long) -> (() + a)` at every `a`; it is in the safe subset with any registry; and a call of it on an array and a place, from a store that is what a typing says, runs to the variant with nothing in it where the place is not one the array has, and to the variant with a copy of the element where it is. The only other end is a read of a cell nothing was written to, and only where the cell at that place is one. There is no end at an error: the read inside is a checked one whose check never fails. |
+| `safeIndexEx_typed`, `safeIndexEx_runs`, `safeIndexEx_value`, `indexEx_stops` (`HobbesCore/SafeExamples.lean`) | A program as the option accepts it: `[1, 2, 3][3]` under `option Safe` is a call of `atm`, which is `elementM`, has the type `(() + int)`, is a program of `Term.SafeWith Filling`, and runs to the variant with nothing in it. The same expression without the option is the checked read, and stops with an error. |
 
 To state `InBounds` of a run that is inside a call, what is around the call
 has to keep the property of having only checked indexes, so an `EvalCtx` now
@@ -460,17 +464,17 @@ xss)`) is written as the function of its arguments that applies it.
 This checks the core rules on real compiler output. It does not check
 constraint resolution itself.
 
-Today the tests compile 3,615 distinct expressions:
+Today the tests compile 3,628 distinct expressions:
 
 | | Expressions |
 |---|---|
-| Agree on type and value | 679 |
+| Agree on type and value | 689 |
 | Agree on type; the result is not a primitive value to compare | 632 |
-| Agree on type; uses names its test binds, so there is nothing to run | 1,822 |
+| Agree on type; uses names its test binds, so there is nothing to run | 1,819 |
 | Differ | 0 |
-| Outside the model | 482 |
+| Outside the model | 488 |
 
-Of the 482 outside the model, 323 are at a type the model does not have,
+Of the 488 outside the model, 323 are at a type the model does not have,
 mostly a storage file's, and 49 use a cast other than `roll` or `unroll`
 (`unsafeCast`). Forty pass a C++ object as one of its base classes (see
 below), sixteen are at a fixed-length array of no elements or of elements of
@@ -586,12 +590,13 @@ does it cover the expressions that are checked for their type alone.
 `lake exe difftest <file> --safe-subset` counts the closed test expressions
 that the model types as the compiler does and that are programs of
 `Term.SafeWith Filling`, the ones `filling_safe_type_safety` is about, and
-says what keeps the others out, by kind. `difftest.sh` prints the count and
-nothing fails on it:
+says what keeps the others out, by kind. `difftest.sh` prints the counts, and
+nothing fails on them; the last part, where what `option Safe` makes of an
+expression is run, fails if the model and the compiled code differ:
 
 ```
-3615 expressions
-  1226 are in the safe subset with the registry
+3628 expressions
+  1239 are in the safe subset with the registry
   91 are not, for having (an expression can have several):
     40  a newArray outside the functions proved to fill theirs
     33  a new record (newPrim) outside the functions proved to fill theirs
@@ -602,8 +607,8 @@ nothing fails on it:
     1  an unchecked read of an array
     1  an unchecked write to an array
   2298 are outside the model, or use names their test binds
-2638 of them are accepted under option Safe at the type they were compiled at
-  1136 are in the safe subset with the registry
+2651 of them are accepted under option Safe at the type they were compiled at
+  1149 are in the safe subset with the registry
   35 are not, for having (an expression can have several):
     19  a new record (newPrim) outside the functions proved to fill theirs
     15  a newArray outside the functions proved to fill theirs
@@ -657,15 +662,31 @@ nothing fails on it:
     1  names newArray, saelem
     1  names newArray, unsafeSetLength
     1  names newPrimZ, unsafeCast
+517 translations by option Safe of the expressions it accepts at another type, compiled and run:
+  8 agree on type and value
+  4 agree on type (the result is not a constant to compare)
+  504 agree on type (uses names its test binds, so nothing to run)
+  0 differ
+  1 are outside the model
+  of the closed ones the model types, 8 are in the safe subset with the registry
+  4 are not, for having (an expression can have several):
+    4  a new record (newPrim) outside the functions proved to fill theirs
+  12 of the closed ones the model types index an array through elementM as the model has it (elementMFn)
+  ([1, 2, 3])[arrayIndexFrom(3)] is translated to the term safeIndexEx
 ```
 
 The second half is what the compiler makes of each expression under
 `option Safe`, which the tests compile without. The export records it
 (`HOBBES_LEAN_SAFE`): the expression is put through the option's translation
 and typed a second time, by the compiler that compiled it, with the
-instances the option withholds withheld; it is not run again. That added
-about 3% to the time the export takes (1778 seconds for 1724, on a machine
-that was doing other work). Three things come of it:
+instances the option withholds withheld. An expression the option accepts
+at another type is not the expression its test compiled, so what the option
+makes of it is compiled as well, and run where it is closed and inside the
+model; the last lines of the count are those, typed and run by the model as
+a test's expression is (`safecase`, `safeopen` and `safeskip` in the file).
+An optional value of a primitive type is compared as a value. With that the
+export took 2,070 seconds where it had taken 1,778, on a machine that was
+doing other work. Three things come of it:
 
 - The option refuses a name wherever it is written, and a function whose
   definition reaches one unless the function is marked `SAFE`. `newArrayZ`
@@ -677,7 +698,22 @@ that was doing other work). Three things come of it:
   written `elementM`), so `[1,2,3][1]` has the type `(() + int)` under it,
   and an expression that uses the element, or assigns to it, has another
   type or none. The model's checked index is the one the compiler makes
-  without the option, which stops with an error.
+  without the option, which stops with an error. The index the option makes
+  is `elementMFn` (`HobbesCore/SafeIndex.lean`), which does not: the 12
+  translations that are closed and that the model types all index through
+  that term, the 8 with a value to compare return what the model computes,
+  and the 504 that use names their tests bind have the compiler's type in
+  the model. Before, the option's answer for those 527 expressions was set
+  beside the term compiled without it, and 17 of those were typed.
+- An assignment to an array element does not type under the option. The
+  translation rewrites the left side of an assignment as it does any other
+  expression, so `xs[1] <- 7` is `elementM(xs, 1) <- 7` and fails with
+  "Cannot unify types: (() + int) != int"; where the right side is itself an
+  index (`xs[0] <- xs[1]`) the two sides have the same type and it fails
+  later, with "Cannot assign to non l-value". A record member can be
+  assigned (`r.x <- 3`). So code compiled under the option cannot write to
+  an array it was given, only make arrays through the functions the option
+  accepts, and the model's `aset` is not something a Safe program has.
 - Of the expressions the option accepts as they are, the ones not in the
   subset are there for a function of the boot scripts that is not in the
   registry at the type the test uses it at: `range` at `int` (the registry
@@ -2156,7 +2192,7 @@ its allocation lemma for one object at a time.
   function for a length that is no more than the array's own, where it
   leaves the first elements. The boot scripts use it that way, to cut an
   array to the part a loop wrote; `selectKeys`, `selectKeysFrom`, `mergeWith`, `cmergeWith`,
-  `mergeGroups`, `foldGroups`, `foldGroupsC` and `fixedCAStr` are the ones of those that are among the functions shown to fill what they
+  `mergeGroups`, `foldGroups`, `foldGroupsC`, `fixedCAStr`, `whereB` and `selectB` are the ones of those that are among the functions shown to fill what they
   allocate. A storage file's
   arrays are made with room and
   grown by it; those are outside the model.

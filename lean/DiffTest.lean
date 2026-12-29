@@ -471,6 +471,43 @@ def check (term type value : Sexp) : Outcome :=
         | _ => .agreeType
 
 /--
+As `check`, where the compiled code returned an optional value, written
+`(opt)` for none and `(opt VALUE)` for a value of a primitive type: what an
+array index gives under `option Safe`. The model has to run to a variant
+with the same constructor, and the same value in it.
+-/
+def checkOptional (term type value : Sexp) : Outcome :=
+  match value with
+  | .list (.atom "opt" :: rest) =>
+    match toTerm term, toTy type with
+    | .error why, _ => .outside why
+    | _, .error why => .outside why
+    | .ok a, .ok t =>
+      match infer [] a with
+      | none => .differ "the compiler typed it, the model's rules do not"
+      | some t' =>
+        if t' ≠ t then .differ s!"the compiler's type is {repr t}, the model's is {repr t'}"
+        else
+          match runCapped (fuel / 1000) [] a.erase with
+          | (store, .loc p) =>
+            match nth? store p, rest with
+            | some (.variant ".f0" _), [] => .agree
+            | some (.variant ".f1" (.lit got)), [v] =>
+              match toConst v with
+              | .ok (some expected) =>
+                if sameConst got expected then .agree
+                else .differ s!"the compiled code returned {showConst expected}, the model {showConst got}"
+              | _ => .differ "the compiled code's value is not one that can be read"
+            | some (.variant ".f0" _), _ => .differ "the compiled code returned a value, the model none"
+            | some (.variant ".f1" _), _ => .differ "the compiled code returned no value, the model one"
+            | _, _ => .differ "the model's evaluation does not reach an optional value"
+          | (store, _) =>
+            if store.length > storeCap then
+              .outside s!"it allocates more than {storeCap} objects, more than the model is run to"
+            else .differ "the model's evaluation does not reach an optional value"
+  | _ => check term type value
+
+/--
 An expression with free variables: the names it takes from its test, at the
 types in `globals`. There is nothing to run, so only the type is checked.
 -/
@@ -853,8 +890,22 @@ def pinnedShow : List (String × (Term → Bool)) :=
         sameTerm f showSAElemsFn
       | _ => false)]
 
+/--
+`whereB` and `selectB`, with the table of bit counts they read written into
+them (the exporter writes the constant `nybBCounts` where it is named).
+-/
+def pinnedWhere : List (String × (Term → Bool)) :=
+  [("size(whereB(convert([03, ff])::bitvec))",
+    fun t => match t with
+      | .alen (.app f _) => sameTerm f whereBFn
+      | _ => false),
+   ("size(selectB([1L, 2L, 3L], convert([03, fd])::bitvec))",
+    fun t => match t with
+      | .alen (.app f _) => sameTerm f selectBFn
+      | _ => false)]
+
 def pinned : List (String × (Term → Bool)) :=
-  pinnedArrays ++ pinnedGroups ++ pinnedShow ++ pinnedRecords ++ pinnedSafe
+  pinnedArrays ++ pinnedGroups ++ pinnedShow ++ pinnedRecords ++ pinnedSafe ++ pinnedWhere
 
 /--
 An exported expression with the numbers taken out of the names the compiler
@@ -902,8 +953,10 @@ def checkPinned (lines : Array String) : IO Bool := do
 `filling_safe_type_safety` is of a program whose indexes are all checked and
 whose only `newArray`, `newPrim` and `unsafeSetLength` are inside the functions
 of `Filling`. `--safe-subset` counts how many of the test expressions are such
-programs, and what keeps the others out. It is a measurement: nothing fails on
-it.
+programs, and what keeps the others out. The counts are a measurement, and
+nothing fails on them. With `--safe-accepted` the expressions `option Safe`
+translates to another type are run as well, as the option translates them,
+and one of those that differs from the compiled code does fail it.
 -/
 
 /-- The functions of `Filling`. -/
@@ -913,7 +966,7 @@ def fillingFns : List Term :=
    fmapG applyFn elementFn, fmapG applyCFn elementFn, ffilterMMapG applyFn elementFn,
    ffilterMMapG applyCFn elementFn, sliceFn, takeSFn, toArrayFn, alflattenFn, selectKeysFn,
    mergeWithFn, cmergeWithFn, mergeGroupsFn, zipFn, selectKeysFromFn, foldGroupsFn,
-   foldGroupsCFn, showSAElemsFn, fixedCAStrFn]
+   foldGroupsCFn, showSAElemsFn, fixedCAStrFn, whereBFn, selectBFn]
 
 /-- An index that is not checked, by what it does. -/
 def uncheckedGap (what : String) : Bounds → List String
@@ -946,6 +999,18 @@ partial def safeGaps : Term → List String
   | .anewz _ n => safeGaps n
   | .fnewz _ _ => []
   | .rnew _ => ["a new record (newPrim) outside the functions proved to fill theirs"]
+
+/-- Whether a function occurs in a term (as `sameTerm` has it). -/
+partial def callsFn (f : Term) : Term → Bool
+  | .var _ | .lit _ | .recNil | .arrNil | .loc _ | .fnew _ | .fnewz _ _ | .rnew _ => false
+  | .op1 _ a | .lam a | .proj a _ | .inj _ a | .absurd a | .alen a | .flen a | .roll a
+  | .unroll a | .rtail a | .pack a | .anew a | .anewz _ a => callsFn f a
+  | .op2 _ a b | .app a b | .let_ a b | .recCons _ a b | .argCons _ a b | .rset a _ b
+  | .arrCons a b | .unpack a b | .aidx _ a b | .acell _ _ a b | .fidx _ a b | .acut a b =>
+    callsFn f a || callsFn f b
+  | .ite a b c | .vcase a _ b c | .aset _ a b c | .fset _ a b c =>
+    callsFn f a || callsFn f b || callsFn f c
+  | .fixfn b => sameTerm (.fixfn b) f || callsFn f b
 
 /--
 The count of the test expressions that are programs of the safe subset with
@@ -1042,7 +1107,88 @@ def safeSubset (lines : Array String) (verbose : Bool) (accepted : Option (Array
       IO.println s!"    {c}  {why}"
     if total "unrecorded" != 0 then
       IO.println s!"{total "unrecorded"} have no record of what option Safe makes of them"
-  return 0
+  -- what the option makes of each expression it accepts at another type,
+  -- compiled and run by the exporter: the expression as Safe accepts it,
+  -- which is typed and run here as a test's expression is
+  let mut agreeV := 0
+  let mut agreeT := 0
+  let mut agreeO := 0
+  let mut out := 0
+  let mut differ := 0
+  let mut inSubset := 0
+  let mut notIn := 0
+  let mut seen := 0
+  let mut indexed := 0
+  let mut pinnedSeen := false
+  let mut pinnedHeld := true
+  let mut gapKinds : Std.HashMap String Nat := {}
+  for line in accepted.getD #[] do
+    match parseSexp line.toList with
+    | .ok (.list [.atom "safecase", .str src, term, type, value], _) =>
+      seen := seen + 1
+      match checkOptional term type value with
+      | .agree => agreeV := agreeV + 1
+      | .agreeType | .agreeOpen => agreeT := agreeT + 1
+      | .outside why =>
+        out := out + 1
+        if verbose then IO.println s!"outside     {src}   (as option Safe translates it)\n              {why}"
+      | .differ why =>
+        differ := differ + 1
+        IO.println s!"DIFFER      {src}   (as option Safe translates it)\n              {why}"
+      match toTerm term, toTy type with
+      | .ok a, .ok t =>
+        if infer [] a == some t then
+          if callsFn elementMFn a.erase then indexed := indexed + 1
+          -- (the example `HobbesCore/SafeExamples.lean` has the theorems of)
+          if src == "([1, 2, 3])[arrayIndexFrom(3)]" then
+            pinnedSeen := true
+            if !sameTerm a.erase safeIndexEx then pinnedHeld := false
+          let gaps := (safeGaps a.erase).eraseDups
+          if gaps.isEmpty then
+            inSubset := inSubset + 1
+            if verbose then IO.println s!"safe        {src}   (as option Safe translates it)"
+          else
+            notIn := notIn + 1
+            for g in gaps do gapKinds := gapKinds.insert g (gapKinds.getD g 0 + 1)
+            if verbose then IO.println s!"not safe    {src}   (as option Safe translates it)\n              {gaps}"
+      | _, _ => pure ()
+    | .ok (.list [.atom "safeopen", .str src, .list globals, term, type], _) =>
+      seen := seen + 1
+      match checkOpen globals term type with
+      | .agree | .agreeType | .agreeOpen => agreeO := agreeO + 1
+      | .outside why =>
+        out := out + 1
+        if verbose then IO.println s!"outside     {src}   (as option Safe translates it)\n              {why}"
+      | .differ why =>
+        differ := differ + 1
+        IO.println s!"DIFFER      {src}   (as option Safe translates it)\n              {why}"
+    | .ok (.list [.atom "safeskip", .str src, .str why], _) =>
+      seen := seen + 1
+      out := out + 1
+      if verbose then IO.println s!"outside     {src}   (as option Safe translates it)\n              {why}"
+    | _ => pure ()
+  if seen != 0 then
+    IO.println s!"{seen} translations by option Safe of the expressions it accepts at another type, compiled and run:"
+    IO.println s!"  {agreeV} agree on type and value"
+    IO.println s!"  {agreeT} agree on type (the result is not a constant to compare)"
+    IO.println s!"  {agreeO} agree on type (uses names its test binds, so nothing to run)"
+    IO.println s!"  {differ} differ"
+    IO.println s!"  {out} are outside the model"
+    IO.println s!"  of the closed ones the model types, {inSubset} are in the safe subset with the registry"
+    IO.println s!"  {notIn} are not{if notIn == 0 then "" else ", for having (an expression can have several):"}"
+    for (why, c) in byCount gapKinds do
+      IO.println s!"    {c}  {why}"
+    -- (the index the option puts in is the one the model has the proof of)
+    IO.println s!"  {indexed} of the closed ones the model types index an array through elementM as the model has it (elementMFn)"
+    if agreeV + agreeT != 0 && indexed == 0 then
+      IO.println "NOT PINNED  elementM of an array is no longer the term elementMFn"
+      return 1
+    if !pinnedHeld then
+      IO.println "NOT PINNED  ([1, 2, 3])[arrayIndexFrom(3)] under option Safe is no longer the term safeIndexEx"
+      return 1
+    if pinnedSeen then
+      IO.println "  ([1, 2, 3])[arrayIndexFrom(3)] is translated to the term safeIndexEx"
+  return (if differ == 0 then 0 else 1)
 
 def checkLine (line : String) : Except String (String × Outcome) := do
   let (s, _) ← parseSexp line.toList

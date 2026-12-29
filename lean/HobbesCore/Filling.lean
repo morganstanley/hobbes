@@ -8,7 +8,8 @@ scripts shown so far to fill what it allocates (`HobbesCore/Registry.lean`,
 `HobbesCore/RegistryFlatten.lean`, `HobbesCore/RegistrySelectKeys.lean`,
 `HobbesCore/RegistryMerge.lean`, `HobbesCore/RegistryCMerge.lean`,
 `HobbesCore/RegistryMergeGroups.lean`, `HobbesCore/RegistryMembers.lean`,
-`HobbesCore/RegistryGroups.lean`, `HobbesCore/RegistryGroupsC.lean`).
+`HobbesCore/RegistryGroups.lean`, `HobbesCore/RegistryGroupsC.lean`,
+`HobbesCore/RegistryShow.lean`, `HobbesCore/RegistryWhere.lean`).
 -/
 import HobbesCore.RegistryFlatten
 import HobbesCore.RegistrySelectKeys
@@ -19,6 +20,7 @@ import HobbesCore.RegistryMembers
 import HobbesCore.RegistryGroups
 import HobbesCore.RegistryGroupsC
 import HobbesCore.RegistryShow
+import HobbesCore.RegistryWhere
 
 namespace HobbesCore
 
@@ -34,7 +36,9 @@ pairs, and it writes each cell a member at a time. `foldGroups` and `foldGroupsC
 member at a time and cut their array to the groups they found. `showSAElems` and
 `fixedCAStr` are what `showFA` shows part of a fixed-length array with: the first
 is handed the function that shows an element, and the second, at `char`, cuts its
-array at a `'\0'`.
+array at a `'\0'`. `whereB` and `selectB` (the one of an array) make their array
+by a count of the bits set in a bit vector and cut it to what they wrote; the
+table of bit counts they count with is written out in them.
 -/
 def Filling (F : Term) : Prop :=
   F = repeatFn ∨ F = rangeFn ∨ F = newBitvecFn ∨ F = reverseFn ∨ F = selectRangeFn ∨
@@ -46,22 +50,24 @@ def Filling (F : Term) : Prop :=
     F = sliceFn ∨ F = takeSFn ∨ F = toArrayFn ∨ F = alflattenFn ∨
     F = selectKeysFn ∨ F = mergeWithFn ∨ F = cmergeWithFn ∨ F = mergeGroupsFn ∨
     F = zipFn ∨ F = selectKeysFromFn ∨ F = foldGroupsFn ∨
-    F = foldGroupsCFn ∨ F = showSAElemsFn ∨ F = fixedCAStrFn
+    F = foldGroupsCFn ∨ F = showSAElemsFn ∨ F = fixedCAStrFn ∨ F = whereBFn ∨ F = selectBFn
 
 /-- The functions of the registry have no free variable. -/
 theorem filling_closedTerms : ClosedTerms Filling := fun F h => by
   rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-    rfl | rfl | rfl | rfl | rfl
+    rfl | rfl | rfl | rfl | rfl | rfl | rfl
   all_goals first
     | exact ⟨fun _ => rfl, fun _ => rfl⟩
     | exact ⟨fun σ => by simp only [zipWithG, zipClo, unfolds],
         fun ξ => by simp only [zipWithG, zipClo, unfolds]⟩
     | exact ⟨fun σ => by simp only [zipFn, unfolds], fun ξ => by simp only [zipFn, unfolds]⟩
+    | exact ⟨whereBFn_subst, whereBFn_rename⟩
+    | exact ⟨selectBFn_subst, selectBFn_rename⟩
 
 /--
 Each function of the registry leaves the arrays that were in the store as long
-as they were: the eight that set a length (`unsafeSetLength`) set the one of
+as they were: the ten that set a length (`unsafeSetLength`) set the one of
 the array they made, and the others have none.
 -/
 theorem filling_keeps : ∀ F, Filling F → Keeps Filling F :=
@@ -69,11 +75,13 @@ theorem filling_keeps : ∀ F, Filling F → Keeps Filling F :=
   keeps_of_rec (fun F h => by
     rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
       rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-      rfl | rfl | rfl | rfl | rfl
+      rfl | rfl | rfl | rfl | rfl | rfl | rfl
     all_goals first
       | exact fun n _ => selectKeys_Keeps.upTo n
       | exact fun n _ => selectKeysFrom_Keeps.upTo n
       | exact fun n _ => fixedCAStr_Keeps.upTo n
+      | exact fun n _ => whereBFn_Keeps.upTo n
+      | exact fun n _ => selectBFn_Keeps.upTo n
       | exact fun n _ => mergeGroups_Keeps.upTo n
       | exact mergeWith_KeepsRec hT
       | exact cmergeWith_KeepsRec hT
@@ -85,9 +93,9 @@ theorem filling_keeps : ∀ F, Filling F → Keeps Filling F :=
 
 /--
 Each function of the registry, wherever its run has only checked indexes, is
-never about to go outside an array. The eight that set a length never set one
-past what the array holds: `selectKeys`, `selectKeysFrom`, `mergeGroups` and
-`fixedCAStr` by the one run they have, and `mergeWith`, `cmergeWith`,
+never about to go outside an array. The ten that set a length never set one
+past what the array holds: `selectKeys`, `selectKeysFrom`, `mergeGroups`,
+`fixedCAStr`, `whereB` and `selectB` by the one run they have, and `mergeWith`, `cmergeWith`,
 `foldGroups` and `foldGroupsC` by their loops' invariant, through the calls of
 the functions they were handed. The other twenty-five have no
 `unsafeSetLength`.
@@ -98,11 +106,13 @@ theorem filling_inBounds : ∀ F, Filling F → InBounds Filling F :=
   inBounds_of_rec (fun F h => by
     rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
       rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-      rfl | rfl | rfl | rfl | rfl
+      rfl | rfl | rfl | rfl | rfl | rfl | rfl
     all_goals first
       | exact fun n _ => selectKeys_InBounds.upTo n
       | exact fun n _ => selectKeysFrom_InBounds.upTo n
       | exact fun n _ => fixedCAStr_InBounds.upTo n
+      | exact fun n _ => whereBFn_InBounds.upTo n
+      | exact fun n _ => selectBFn_InBounds.upTo n
       | exact fun n _ => mergeGroups_InBounds.upTo n
       | exact mergeWith_InBoundsRec hT hK
       | exact cmergeWith_InBoundsRec hT hK
@@ -118,8 +128,8 @@ theorem filling_inBounds : ∀ F, Filling F → InBounds Filling F :=
 `mapRange`, `mapC`, `filterMap`, `concat`, `zipWith` of two arrays, a
 comprehension over an array, the slice of an array, `takeS`, `toArray`,
 `flatten`, `selectKeys`, `selectKeysFrom`, `mergeWith`, `cmergeWith`,
-`mergeGroups`, `foldGroups`, `foldGroupsC`, `showSAElems`, `fixedCAStr` and `zip`
-of two arrays never reads what was not written.** A closed, well-typed program with no `newArray` and no
+`mergeGroups`, `foldGroups`, `foldGroupsC`, `showSAElems`, `fixedCAStr`, `whereB`,
+`selectB` of an array and `zip` of two arrays never reads what was not written.** A closed, well-typed program with no `newArray` and no
 `newPrim` but those inside these functions, however long it runs, is never about to read a cell or a member
 that was not written. The functions it hands to them are its own, and so
 under the same condition.
@@ -136,7 +146,7 @@ theorem filling_programs_never_unwritten {μ' : Store} {e e' : Term} {T : Ty}
   refine ok_never_unwritten (R := Filling) hR (fillsOwn_of_rec (fun F h => ?_)) hs ht he
   rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-      rfl | rfl | rfl | rfl
+      rfl | rfl | rfl | rfl | rfl | rfl
   · exact repeat_FillsOwn.rec
   · exact range_FillsOwn.rec
   · exact newBitvec_FillsOwn.rec
@@ -170,16 +180,20 @@ theorem filling_programs_never_unwritten {μ' : Store} {e e' : Term} {T : Ty}
   · exact foldGroupsC_FillsOwnRec hR
   · exact showSAElems_FillsOwnRec hR
   · exact fixedCAStr_FillsOwn.rec
+  · exact whereBFn_FillsOwn.rec
+  · exact selectBFn_FillsOwn.rec
 
 /-- Every index in the functions of the registry is a checked one. -/
 theorem filling_idxOk : ∀ F, Filling F → F.idxOk = true := fun F h => by
   rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-    rfl | rfl | rfl | rfl | rfl
+    rfl | rfl | rfl | rfl | rfl | rfl | rfl
   all_goals first
     | rfl
     | decide
     | (unfold zipFn zipRClo; rfl)
+    | exact whereBFn_idxOk
+    | exact selectBFn_idxOk
     | (simp [Term.idxOk, zipWithG, zipClo, unfolds] <;> decide)
 
 /--

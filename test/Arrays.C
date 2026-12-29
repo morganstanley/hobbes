@@ -1229,3 +1229,34 @@ TEST(Arrays, WhereBAndSelectBReturnWhatTheyWrote) {
   EXPECT_TRUE(c().compileFn<bool()>("selectB([\"a\", \"b\", \"c\"], convert([0X03, 0Xff]) :: bitvec) == [\"a\", \"b\", \"c\"]")());
   EXPECT_TRUE(c().compileFn<bool()>("selectB([1L, 2L, 3L], convert([0X03, 0Xfd]) :: bitvec) == [1L, 3L]")());
 }
+
+// The arrays whereB and selectB return are allocated without being filled
+// with zeros: everything in what they return is something they wrote (the
+// Lean model proves it of these two expressions' terms: see lean/README.md).
+TEST(Arrays, WhereBAndSelectBWriteAllTheyReturn) {
+  for (size_t k = 0; k < 3; ++k) {
+    // (leave something other than zeros behind in the region)
+    EXPECT_EQ(c().compileFn<long()>("sum(map(\\x.x+1L, [0L..9999L]))")(), 50005000L);
+    hobbes::resetMemoryPool();
+
+    EXPECT_EQ(c().compileFn<long()>("size(whereB(convert([0X03, 0Xff]) :: bitvec))")(), 3L);
+    EXPECT_EQ(c().compileFn<long()>("sum(whereB(convert([0X03, 0Xff]) :: bitvec))")(), 3L);
+    hobbes::resetMemoryPool();
+    EXPECT_EQ(c().compileFn<long()>("size(selectB([1L, 2L, 3L], convert([0X03, 0Xfd]) :: bitvec))")(), 2L);
+    EXPECT_EQ(c().compileFn<long()>("sum(selectB([1L, 2L, 3L], convert([0X03, 0Xfd]) :: bitvec))")(), 4L);
+    hobbes::resetMemoryPool();
+  }
+  // a vector of no bits, and one whose bytes are all there is of it
+  EXPECT_EQ(c().compileFn<long()>("size(whereB(convert([0X00]) :: bitvec))")(), 0L);
+  EXPECT_EQ(c().compileFn<long()>("size(whereB(convert([0X00, 0Xff, 0X01]) :: bitvec))")(), 9L);
+  EXPECT_EQ(c().compileFn<long()>("size(selectB([1L, 2L], convert([0X00]) :: bitvec))")(), 0L);
+#if !defined(__APPLE__)
+  // (not on macOS: see AnIndexOutsideAnArrayIsRefused)
+  // a first byte that claims more bits than the vector has bytes for: the
+  // loop stops at the byte that is not there
+  EXPECT_EXCEPTION(c().compileFn<long()>("size(whereB(convert([0X09, 0X01]) :: bitvec))")());
+  EXPECT_EXCEPTION(c().compileFn<long()>("size(selectB([1L, 2L], convert([0X09, 0X01]) :: bitvec))")());
+  // more bits set than the array has elements
+  EXPECT_EXCEPTION(c().compileFn<long()>("size(selectB([1L, 2L], convert([0X00, 0Xff]) :: bitvec))")());
+#endif
+}
