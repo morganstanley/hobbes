@@ -17,25 +17,59 @@
 
 namespace hi {
 
-// Put stdout back where it was after a reply has been printed to a client
-// through it. A flush that failed (the client went away, or its send timed
-// out) is that reply's failure and not the stream's: left in std::cout, it
-// would have every later reply come out empty. And what the flush could not
-// send may still be in the C stream's buffer (BSD's stdio keeps it there),
-// from where it would go out with whatever is printed next -- to the console,
-// or in a reply to somebody else. So it is thrown away while stdout is still
-// this client's.
-static void restoreStdout(int stdoutc) {
+// Points stdout at a client for as long as this lives, for a reply that is
+// printed to it, and puts it back however that ends: a reply that throws must
+// not leave stdout at its client, for later output to go to.
+class StdoutTo {
+public:
+  explicit StdoutTo(int fd) : saved(::dup(STDOUT_FILENO)) {
+    // (where stdout is closed there is nothing to save, and it is closed again)
+    if (!this->saved.valid() && errno != EBADF) {
+      throw std::runtime_error("Failed to save stdout: " + std::string(strerror(errno)));
+    }
+    if (!pointStdoutAt(fd)) {
+      throw std::runtime_error("Failed to redirect stdout: " + std::string(strerror(errno)));
+    }
+  }
+
+  // A flush that failed (the client went away, or its send timed out) is that
+  // reply's failure and not the stream's: left in std::cout, it would have
+  // every later reply come out empty. And what the flush could not send may
+  // still be in the C stream's buffer (BSD's stdio keeps it there), from where
+  // it would go out with whatever is printed next -- to the console, or in a
+  // reply to somebody else. So it is thrown away while stdout is still this
+  // client's.
+  ~StdoutTo() {
+    try {
+      std::cout << std::flush;
+    } catch (...) {
+      // (std::cout throws only if it was asked to; it is cleared below)
+    }
 #ifdef BUILD_LINUX
-  __fpurge(stdout);
+    __fpurge(stdout);
 #else
-  fpurge(stdout);
+    fpurge(stdout);
 #endif
-  clearerr(stdout);
-  dup2(stdoutc, STDOUT_FILENO);
-  close(stdoutc);
-  std::cout.clear();
-}
+    clearerr(stdout);
+    if (!this->saved.valid() || !pointStdoutAt(this->saved.get())) {
+      ::close(STDOUT_FILENO); // closed is better than still at the client
+    }
+    std::cout.clear();
+  }
+
+  StdoutTo(const StdoutTo&) = delete;
+  StdoutTo& operator=(const StdoutTo&) = delete;
+private:
+  static bool pointStdoutAt(int fd) {
+    int rc = 0;
+    do {
+      rc = ::dup2(fd, STDOUT_FILENO);
+    } while (rc < 0 && errno == EINTR);
+    return rc >= 0;
+  }
+
+  FileDescriptor saved;
+};
 
 // blocking write shorthand
 //
@@ -254,17 +288,13 @@ void WWWServer::evalHxpFile(const hobbes::HTTPRequest&, int fd, const WWWFile& f
     PageWritesMayFail pageWrites(fd);
     const HxpFile& f = hxpFile(file);
 
-    // redirect stdout for this evaluation
-    int stdoutc = dup(STDOUT_FILENO);
-    if (dup2(fd, STDOUT_FILENO) < 0) throw std::runtime_error("Failed to redirect stdout: " + std::string(strerror(errno)));
+    // redirect stdout for this evaluation (until the end of this block, so
+    // that it is back before an error is reported below)
+    StdoutTo client(fd);
 
     // render the page
     write(STDOUT_FILENO, "HTTP 200 OK\nContent-Type: text/html\n\n");
     f.f(fd, hobbes::makeString(queryString));
-    std::cout << std::flush;
-
-    // put stdout back
-    restoreStdout(stdoutc);
   } catch (std::exception& ex) {
     write(fd, "HTTP 500 ERROR\n\n");
     write(fd, ex.what());
@@ -497,18 +527,14 @@ void WWWServer::printQueryResult(int fd, const std::string& expr) {
     hobbes::ExprPtr pe = hobbes::translateExprWithOpts(this->opts, this->c->readExpr("print(" + expr + ")"));
     pprintF f = this->c->compileFn<void()>(pe);
 
-    // redirect stdout for this evaluation
-    int stdoutc = dup(STDOUT_FILENO);
-    if (dup2(fd, STDOUT_FILENO) < 0) throw std::runtime_error("Failed to redirect stdout: " + std::string(strerror(errno)));
+    // redirect stdout for this evaluation (until the end of this block, so
+    // that it is back before an error is reported below)
+    StdoutTo client(fd);
 
     // render the page
     write(STDOUT_FILENO, "HTTP 200 OK\n");
     write(STDOUT_FILENO, "Content-Type: text/plain\n\n");
     f();
-    std::cout << std::flush;
-
-    // put stdout back
-    restoreStdout(stdoutc);
   } catch (std::exception& ex) {
     write(fd, "HTTP 200 OK\n\n");
     write(fd, ex.what());
