@@ -445,7 +445,10 @@ TEST(Arrays, Int128ElementsFollowTheLength) {
 
 // showFA(xs, i, e) shows the elements of a fixed-length array from i up to e,
 // in an array as long as what it shows: from 0 it is what it was, and from
-// further on it has no cell that nothing was written to
+// further on it has no cell that nothing was written to. Its arrays are made
+// by fixedCAStr (at char) and showSAElems (show.hob) without zeroing them:
+// lean/HobbesCore/RegistryShow.lean proves both write every cell, and
+// lean/DiffTest.lean pins the terms of the three showFA(_, 0L, n) below
 TEST(Arrays, ShowOfPartOfAFixedArrayWritesWhatItShows) {
   const std::string xs = "do { xs = newPrimZ()::[:int|3:]; saelem(xs, 0L) <- 1; saelem(xs, 1L) <- 2; saelem(xs, 2L) <- 3; ";
   EXPECT_EQ(makeStdString(c().compileFn<const array<char>*()>(xs + "return showFA(xs, 0L, 3L) }")()), "[:1, 2, 3:]");
@@ -466,11 +469,21 @@ TEST(Arrays, ShowOfPartOfAFixedArrayWritesWhatItShows) {
   EXPECT_EQ(makeStdString(c().compileFn<const array<char>*()>(cs + "return showFA(cs, 1L, 4L) }")()), "\"bc\"");
   EXPECT_EQ(makeStdString(c().compileFn<const array<char>*()>(cs + "return showFA(cs, 1L, 2L) }")()), "\"b\"");
   EXPECT_EQ(makeStdString(c().compileFn<const array<char>*()>(cs + "return showFA(cs, 3L, 4L) }")()), "\"\"");
+  // a '\0' ends what is shown, and the array is as long as what was written to it
+  EXPECT_EQ(c().compileFn<long()>(cs + "return size(showFA(cs, 0L, 4L)) }")(), 5L);
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char>*()>(cs + "saelem(cs, 1L) <- '\\0'; return showFA(cs, 0L, 4L) }")()), "\"a\"");
+  EXPECT_EQ(c().compileFn<long()>(cs + "saelem(cs, 1L) <- '\\0'; return size(showFA(cs, 0L, 4L)) }")(), 3L);
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char>*()>(cs + "saelem(cs, 3L) <- 'd'; return showFA(cs, 0L, 4L) }")()), "\"abcd\"");
+  EXPECT_EQ(c().compileFn<long()>(bs + "return size(showFA(bs, 1L, 3L)) }")(), 6L);
 #if !defined(__APPLE__)
   // (on macOS an exception thrown under compiled code ends the process)
   // an end before the start, or past the array, is refused as it was
   EXPECT_EXCEPTION(c().compileFn<const array<char>*()>(xs + "return showFA(xs, 2L, 1L) }")());
   EXPECT_EXCEPTION(c().compileFn<const array<char>*()>(xs + "return showFA(xs, 0L, 4L) }")());
+  EXPECT_EXCEPTION(c().compileFn<const array<char>*()>(bs + "return showFA(bs, 2L, 1L) }")());
+  EXPECT_EXCEPTION(c().compileFn<const array<char>*()>(bs + "return showFA(bs, 1L, 4L) }")());
+  EXPECT_EXCEPTION(c().compileFn<const array<char>*()>(cs + "return showFA(cs, 2L, 1L) }")());
+  EXPECT_EXCEPTION(c().compileFn<const array<char>*()>(cs + "saelem(cs, 3L) <- 'd'; return showFA(cs, 0L, 5L) }")());
 #endif
 }
 

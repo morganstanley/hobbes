@@ -137,7 +137,7 @@ sortedSubRange :: (Ord b b) => (a -> b, b, b, [a]) -> [a]
 sortedSubRange p b e xs =
   let
     bi = lowerBoundFi(xs, p, b, 0L, length(xs));
-    ei = lowerBoundFi(xs, p, e, bi, length(xs))
+    ei = lowerBoundFi(xs, p, e, bi, length(xs) - bi)
   in
     if (bi == length(xs)) then
       []

@@ -74,6 +74,22 @@ TEST(Prelude, Sort) {
   EXPTEST("sortBy((<), [7,5,1,0,22,8,3,24]) == [0,1,3,5,7,8,22,24]");
 }
 
+// sortedSubRange(p, b, e, xs) is the elements of a sorted xs whose keys are
+// from b up to e, wherever in xs they are
+TEST(Prelude, SortedSubRange) {
+  EXPTEST("sortedSubRange(id, 3L, 7L, [1L..10L]) == [3L..6L]");
+  EXPTEST("sortedSubRange(id, 0L, 3L, [1L..10L]) == [1L, 2L]");
+  EXPTEST("sortedSubRange(id, 1L, 2L, [1L..10L]) == [1L]");
+  EXPTEST("size(sortedSubRange(id, 4L, 4L, [1L..10L])) == 0L");
+  // a range that starts past the first element looks for its end in what is
+  // left of xs, not that many elements on from where it starts
+  EXPTEST("sortedSubRange(id, 5L, 100L, [1L..10L]) == [5L..10L]");
+  EXPTEST("sortedSubRange(id, 10L, 11L, [1L..10L]) == [10L]");
+  EXPTEST("sortedSubRange(id, 2L, 11L, [1L..10L]) == [2L..10L]");
+  EXPTEST("size(sortedSubRange(id, 20L, 30L, [1L..10L])) == 0L");
+  EXPTEST("sortedSubRange(.0, 2L, 9L, [(1L, 'a'), (2L, 'b'), (2L, 'c'), (5L, 'd')]) == [(2L, 'b'), (2L, 'c'), (5L, 'd')]");
+}
+
 TEST(Prelude, SScan) {
   EXPTEST("unique([1..10]) == [1..10]");
   EXPTEST("unique([1L..1500000L]) == [1L..1500000L]");
