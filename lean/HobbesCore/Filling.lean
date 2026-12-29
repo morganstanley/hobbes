@@ -18,6 +18,7 @@ import HobbesCore.RegistryMergeGroups
 import HobbesCore.RegistryMembers
 import HobbesCore.RegistryGroups
 import HobbesCore.RegistryGroupsC
+import HobbesCore.RegistryShow
 
 namespace HobbesCore
 
@@ -30,7 +31,10 @@ The slice is the one of an array. `selectKeys`, `selectKeysFrom`, `mergeWith`, `
 keys that are `long`. `zip` is the one of two arrays; its array is one of
 pairs, and it writes each cell a member at a time. `foldGroups` and `foldGroupsC`
 (the one whose key function is a closure) are at keys that are `long`; they write their pairs a
-member at a time and cut their array to the groups they found.
+member at a time and cut their array to the groups they found. `showSAElems` and
+`fixedCAStr` are what `showFA` shows part of a fixed-length array with: the first
+is handed the function that shows an element, and the second, at `char`, cuts its
+array at a `'\0'`.
 -/
 def Filling (F : Term) : Prop :=
   F = repeatFn ∨ F = rangeFn ∨ F = newBitvecFn ∨ F = reverseFn ∨ F = selectRangeFn ∨
@@ -42,7 +46,7 @@ def Filling (F : Term) : Prop :=
     F = sliceFn ∨ F = takeSFn ∨ F = toArrayFn ∨ F = alflattenFn ∨
     F = selectKeysFn ∨ F = mergeWithFn ∨ F = cmergeWithFn ∨ F = mergeGroupsFn ∨
     F = zipFn ∨ F = selectKeysFromFn ∨ F = foldGroupsFn ∨
-    F = foldGroupsCFn
+    F = foldGroupsCFn ∨ F = showSAElemsFn ∨ F = fixedCAStrFn
 
 /--
 **A program whose only allocations are by `repeat`, `range`, `newBitvec`,
@@ -50,8 +54,8 @@ def Filling (F : Term) : Prop :=
 `mapRange`, `mapC`, `filterMap`, `concat`, `zipWith` of two arrays, a
 comprehension over an array, the slice of an array, `takeS`, `toArray`,
 `flatten`, `selectKeys`, `selectKeysFrom`, `mergeWith`, `cmergeWith`,
-`mergeGroups`, `foldGroups`, `foldGroupsC` and `zip` of two arrays never reads
-what was not written.** A closed, well-typed program with no `newArray` and no
+`mergeGroups`, `foldGroups`, `foldGroupsC`, `showSAElems`, `fixedCAStr` and `zip`
+of two arrays never reads what was not written.** A closed, well-typed program with no `newArray` and no
 `newPrim` but those inside these functions, however long it runs, is never about to read a cell or a member
 that was not written. The functions it hands to them are its own, and so
 under the same condition.
@@ -62,7 +66,7 @@ theorem filling_programs_never_unwritten {μ' : Store} {e e' : Term} {T : Ty}
   have hT : ClosedTerms Filling := fun F h => by
     rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
       rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-      rfl | rfl | rfl
+      rfl | rfl | rfl | rfl | rfl
     all_goals first
       | exact ⟨fun _ => rfl, fun _ => rfl⟩
       | exact ⟨fun σ => by simp only [zipWithG, zipClo, unfolds],
@@ -71,10 +75,11 @@ theorem filling_programs_never_unwritten {μ' : Store} {e e' : Term} {T : Ty}
   have hK : ∀ F, Filling F → Keeps Filling F := keeps_of_rec (fun F h => by
     rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
       rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-      rfl | rfl | rfl
+      rfl | rfl | rfl | rfl | rfl
     all_goals first
       | exact fun n _ => selectKeys_Keeps.upTo n
       | exact fun n _ => selectKeysFrom_Keeps.upTo n
+      | exact fun n _ => fixedCAStr_Keeps.upTo n
       | exact fun n _ => mergeGroups_Keeps.upTo n
       | exact mergeWith_KeepsRec hT
       | exact cmergeWith_KeepsRec hT
@@ -90,7 +95,7 @@ theorem filling_programs_never_unwritten {μ' : Store} {e e' : Term} {T : Ty}
   refine ok_never_unwritten (R := Filling) hR (fillsOwn_of_rec (fun F h => ?_)) hs ht he
   rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-      rfl | rfl
+      rfl | rfl | rfl | rfl
   · exact repeat_FillsOwn.rec
   · exact range_FillsOwn.rec
   · exact newBitvec_FillsOwn.rec
@@ -122,5 +127,7 @@ theorem filling_programs_never_unwritten {μ' : Store} {e e' : Term} {T : Ty}
   · exact selectKeysFrom_FillsOwn.rec
   · exact foldGroups_FillsOwnRec hR
   · exact foldGroupsC_FillsOwnRec hR
+  · exact showSAElems_FillsOwnRec hR
+  · exact fixedCAStr_FillsOwn.rec
 
 end HobbesCore

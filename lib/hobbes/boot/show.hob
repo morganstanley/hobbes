@@ -137,39 +137,49 @@ class ShowFixedArrOf e n where
   showFA :: ([:e|n:], long, long) -> [char]
 
 // (showFA(xs, i, e) shows the elements from i up to e. Its array is as long as
-//  what it shows, e - i, and element k goes to cell k - b, where b is the i it
-//  started at: an array as long as e would have its cells below i never written)
-fixedCAToStr :: ([:char|n:], long, long, long, [char]) -> [char]
-fixedCAToStr cs b i e r =
+//  what it shows, e - i, and element i+k goes to cell k: an array as long as e
+//  would have its cells below i never written)
+fixedCAToStr :: ([:char|n:], long, long, [char], long) -> [char]
+fixedCAToStr cs i e r j =
   if (i == e) then
     r
   else if (saelem(cs, i) == '\0') then do {
-    unsafeSetLength(r, i - b);
+    unsafeSetLength(r, j);
     return r
   } else do {
-    r[i - b] <- saelem(cs, i);
-    return fixedCAToStr(cs, b, i+1, e, r)
+    r[j] <- saelem(cs, i);
+    return fixedCAToStr(cs, i+1L, e, r, j+1L)
   }
 {-# UNSAFE fixedCAToStr #-}
 
-instance ShowFixedArrOf char n where
-  showFA cs i e = "\"" ++ fixedCAToStr(cs, i, i, e, newArrayZ(e - i)) ++ "\""
+// the characters of a fixed-length array from i up to e, or up to the first '\0'
+fixedCAStr :: ([:char|n:], long, long) -> [char]
+fixedCAStr cs i e = fixedCAToStr(cs, i, e, newArray(e - i), 0L)
+{-# SAFE fixedCAStr #-}
 
-showSARange :: (a -> [char], [:a|n:], long, long, long, [[char]]) -> [[char]]
-showSARange showf xs b i e r =
+instance ShowFixedArrOf char n where
+  showFA cs i e = "\"" ++ fixedCAStr(cs, i, e) ++ "\""
+
+showSARange :: (a -> [char], [:a|n:], long, long, [[char]], long) -> [[char]]
+showSARange showf xs i e r j =
   if (i == e) then
     r
   else do {
-    r[i - b] <- showf(saelem(xs, i));
-    return showSARange(showf, xs, b, i+1, e, r)
+    r[j] <- showf(saelem(xs, i));
+    return showSARange(showf, xs, i+1L, e, r, j+1L)
   }
 {-# UNSAFE showSARange #-}
 
+// what showf makes of each element of a fixed-length array from i up to e
+showSAElems :: (a -> [char], [:a|n:], long, long) -> [[char]]
+showSAElems showf xs i e = showSARange(showf, xs, i, e, newArray(e - i), 0L)
+{-# SAFE showSAElems #-}
+
 instance ShowFixedArrOf byte n where
-  showFA bs i e = "0x" ++ concat(showSARange(showByteV, bs, i, i, e, newArrayZ(e - i)))
+  showFA bs i e = "0x" ++ concat(showSAElems(showByteV, bs, i, e))
 
 instance (Show a) => ShowFixedArrOf a n where
-  showFA cs i e = concat(["[:", cdelim(showSARange(show, cs, i, i, e, newArrayZ(e - i)), ", "), ":]"])
+  showFA cs i e = concat(["[:", cdelim(showSAElems(show, cs, i, e), ", "), ":]"])
 
 instance (ShowFixedArrOf a n) => Show [:a|n:] where
   show xs = showFA(xs, 0L, salength(xs))

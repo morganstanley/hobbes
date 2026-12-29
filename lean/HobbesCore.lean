@@ -81,4 +81,5 @@ import HobbesCore.RegistryMembers
 import HobbesCore.FillGroups
 import HobbesCore.RegistryGroups
 import HobbesCore.RegistryGroupsC
+import HobbesCore.RegistryShow
 import HobbesCore.Filling

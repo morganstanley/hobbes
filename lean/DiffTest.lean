@@ -773,7 +773,46 @@ def pinnedGroups : List (String × (Term → Bool)) :=
       | .alen (.app (.lam (.let_ _ (.app f _))) _) => sameTerm f foldGroupsCFn
       | _ => false)]
 
-def pinned : List (String × (Term → Bool)) := pinnedArrays ++ pinnedGroups ++ pinnedRecords
+/--
+The loops `showFA` shows part of a fixed-length array with. `showFA` is a
+method of a class, and at each type what the compiler puts for it is the
+instance's function, whose own code is the call below: at `char` of
+`fixedCAStr` between two `"\""`, at `byte` of `showSAElems` in a `concat`
+after `"0x"`, and at any other type of `showSAElems` in a `cdelim` between
+`"[:"` and `":]"`.
+-/
+def pinnedShow : List (String × (Term → Bool)) :=
+  [("let .t.rv0 = newPrimZ(())::[:char|4L:] in let .t.rv0 = saelem(.t.rv0, 0L) <- " ++
+      "'a' in let .t.rv0 = saelem(.t.rv0, 1L) <- 'b' in let .t.rv0 = saelem(.t.rv0, " ++
+      "2L) <- 'c' in showFA(.t.rv0, 0L, 4L)",
+    fun t =>
+      match t with
+      | .let_ _ (.let_ _ (.let_ _ (.let_ _ (.app (.fixfn
+          (.app _ (.argCons _ (.app _ (.argCons _ _ (.argCons _ (.app f _) _))) _))) _)))) =>
+        sameTerm f fixedCAStrFn
+      | _ => false),
+   ("let .t.rv0 = newPrimZ(())::[:byte|3L:] in let .t.rv0 = saelem(.t.rv0, 0L) <- 01 " ++
+      "in let .t.rv0 = saelem(.t.rv0, 1L) <- ab in let .t.rv0 = saelem(.t.rv0, 2L) <- " ++
+      "03 in showFA(.t.rv0, 0L, 3L)",
+    fun t =>
+      match t with
+      | .let_ _ (.let_ _ (.let_ _ (.let_ _ (.app (.fixfn
+          (.app _ (.argCons _ _ (.argCons _ (.app _ (.argCons _ (.app f _) _)) _)))) _)))) =>
+        sameTerm f showSAElemsFn
+      | _ => false),
+   ("let .t.rv0 = newPrimZ(())::[:int|3L:] in let .t.rv0 = saelem(.t.rv0, 0L) <- 1 " ++
+      "in let .t.rv0 = saelem(.t.rv0, 1L) <- 2 in let .t.rv0 = saelem(.t.rv0, 2L) <- 3 " ++
+      "in showFA(.t.rv0, 0L, 3L)",
+    fun t =>
+      match t with
+      | .let_ _ (.let_ _ (.let_ _ (.let_ _ (.app (.fixfn
+          (.app _ (.argCons _ (.arrCons _ (.arrCons (.app _ (.argCons _ (.app f _) _)) _)) _)))
+          _)))) =>
+        sameTerm f showSAElemsFn
+      | _ => false)]
+
+def pinned : List (String × (Term → Bool)) :=
+  pinnedArrays ++ pinnedGroups ++ pinnedShow ++ pinnedRecords
 
 /--
 An exported expression with the numbers taken out of the names the compiler
