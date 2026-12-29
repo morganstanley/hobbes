@@ -111,28 +111,23 @@ inline std::ostream& operator<<(std::ostream& out, const __int128& sx) {
 
 // s must not have trailing 'H'
 inline bool readInt128(const std::string& s, __int128* x) {
-  if (s.empty()) return false;
+  const bool   neg   = !s.empty() && s[0] == '-';
+  const size_t first = neg ? 1 : 0;
+  if (s.size() == first) return false; // no digits
 
-  bool neg = s[0] == '-';
-  std::string n = neg ? s.substr(1) : s;
-
+  // y stays within the limit at every digit, so it can't wrap however many
+  // digits there are (and any number of leading zeros is fine)
+  const unsigned __int128 limit = neg ? HOBBES_ABS_INT128_NEG : HOBBES_ABS_INT128_POS;
   unsigned __int128 y = 0U;
-  unsigned __int128 a = 1U;
-  for (size_t i = n.size(); i > 0; --i) {
-    char d = n[i-1];
-
-    if (d >= '0' && d <= '9') {
-      y += a * static_cast<unsigned __int128>(d-'0');
-      if (neg && y > HOBBES_ABS_INT128_NEG) {
-        return false;
-      }
-      if ((!neg) && y > HOBBES_ABS_INT128_POS) {
-        return false;
-      }
-      a *= 10U;
-    } else {
+  for (size_t i = first; i < s.size(); ++i) {
+    if (s[i] < '0' || s[i] > '9') {
       return false;
     }
+    const auto d = static_cast<unsigned __int128>(s[i] - '0');
+    if (y > (limit - d) / 10U) {
+      return false;
+    }
+    y = y * 10U + d;
   }
 
   if (neg) {
