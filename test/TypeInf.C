@@ -1,5 +1,7 @@
 
 #include "test.H"
+#include <hobbes/lang/constraints.H>
+#include <hobbes/lang/preds/consrecord.H>
 #include <hobbes/hobbes.H>
 #include <hobbes/db/series.H>
 #include <hobbes/parse/parser.H>
@@ -5135,4 +5137,53 @@ TEST(TypeInf, AnnotationsRefineTheConstraintsOfLocalVariables) {
 
   // the value's one constraint can't be refined in two ways
   EXPECT_EXCEPTION(c.compileFn<long()>("let x = convert(3) in ((x :: (Convert int double) => _), (x :: long)).1"));
+}
+
+// A constraint can be written with fewer arguments than its predicate takes.
+// The dependencies between arguments that the predicate declares then refer to
+// some that aren't there.
+TEST(TypeInf, DependenciesOnMissingArgumentsAreIgnored) {
+  cc lc;
+  compile(&lc, lc.readModule("class Dep3 a b c | a -> c where\n  dep3 :: (a, b) -> c\n"));
+  const TEnvPtr tenv = lc.typeEnv();
+
+  // two constraints that agree on what determines the argument that is missing
+  const auto insertBoth = [&](const std::string& pred, const MonoTypes& xs, const MonoTypes& ys) {
+    MonoTypeUnifier u(tenv);
+    ConstraintSet cs;
+    cs.insert(tenv, std::make_shared<Constraint>(pred, xs), &u);
+    cs.insert(tenv, std::make_shared<Constraint>(pred, ys), &u);
+    EXPECT_EQ(u.size(), size_t(0));
+    EXPECT_EQ(cs.constraints().size(), size_t(2));
+  };
+  const MonoTypePtr i = primty("int"), a = TVar::make("a"), b = TVar::make("b");
+  insertBoth("Dep3", {i, a}, {i, b});
+  insertBoth("AppendsTo", {i, a}, {i, b});
+  insertBoth("AppendsTo", {a, i}, {b, i});
+  insertBoth(RecordDeconstructor::constraintName(), {a, a, i}, {b, b, i});
+
+  // where they are all there, the dependency is used as ever
+  {
+    MonoTypeUnifier u(tenv);
+    ConstraintSet cs;
+    cs.insert(tenv, std::make_shared<Constraint>("Dep3", MonoTypes({i, i, a})), &u);
+    cs.insert(tenv, std::make_shared<Constraint>("Dep3", MonoTypes({i, primty("long"), b})), &u);
+    EXPECT_TRUE(*u.substitute(a) == *u.substitute(b));
+  }
+
+  // the same when a class infers its dependencies from what it requires, and in
+  // the types of expressions
+  size_t n = 0;
+  for (const std::string& req : {std::string("Dep3 a b"), std::string("Dep3 a"), std::string("AppendsTo a b"), std::string("SizeOf a"), std::string("ConsRecord a b a")}) {
+    const std::string cls = "Needs" + std::to_string(n++);
+    try {
+      compile(&lc, lc.readModule("class (" + req + ") => " + cls + " a b where\n  f" + cls + " :: a -> b\n"));
+    } catch (std::exception&) {
+      // (refusing it is as good)
+    }
+  }
+  EXPECT_EXCEPTION(lc.compileFn<int()>("((\\x y.0) :: (Dep3 a b, Dep3 a c) => (a, b, c) -> int)(1, 2L)"));
+  EXPECT_EXCEPTION(lc.compileFn<int()>("((\\x y z.0) :: (Dep3 a b, Dep3 a c) => (a, b, c) -> int)(1, 2L, 'c')"));
+  EXPECT_EXCEPTION(lc.compileFn<int()>("((\\x y z.0) :: (AppendsTo a b, AppendsTo a c) => (a, b, c) -> int)(1, 2L, 'c')"));
+  EXPECT_EQ(lc.compileFn<int()>("1+2")(), 3);
 }
