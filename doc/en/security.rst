@@ -1109,6 +1109,13 @@ in readFile + 1`` is rejected under ``Safe``. It fails closed, so this is a
 nuisance rather than a hole, but it is the reason to prefer distinctive names
 in code that has to compile with ``Safe`` on.
 
+One of the names is a setting: ``floatFormatConfig``, whose members
+``floatPrecision`` and ``doublePrecision`` say how many digits of a number
+``show`` and ``print`` give. It is one record for everything that the process
+shows, so code under ``Safe`` can't read it or assign to it; showing numbers is
+not affected. Code compiled without ``Safe`` can still set it. A precision
+above 64 is taken as 64, whoever sets it.
+
 One thing it refuses is not a name. A variant is stored in place, and
 ``match`` binds what a constructor holds by reference where that is a record,
 a tuple or another variant. Assigned over with another constructor, the

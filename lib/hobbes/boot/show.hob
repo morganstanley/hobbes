@@ -4,14 +4,18 @@
 class Show a where
   show :: a -> [char]
 
-// control output precision of floats and doubles
+// control output precision of floats and doubles: how many digits to show, up
+// to 64 (more than that is taken as 64), or the default if that isn't positive
+//
+// This is one setting for everything the process shows, so 'Safe' code can't
+// name it (see the list in lib/hobbes/eval/cmodule.C). It can still show floats:
+// the instances that read the setting are here.
 floatFormatConfig = do {
   c = (newPrimZ() :: {floatPrecision:int,doublePrecision:int});
   c.floatPrecision  <- -1;
   c.doublePrecision <- -1;
   return c
 }
-{-# SAFE floatFormatConfig #-}
 
 // primitive serialization
 instance Show () where

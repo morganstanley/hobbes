@@ -639,6 +639,10 @@ private:
                                  {"newPrim", {"newPrim", {}}},
                                  {"newPrimZ", {"newPrimZ", {}}},
                                  {"unsafeCast", {"unsafeCast", {}}},
+                                 // how many digits of a float the whole
+                                 // process shows (boot/show.hob), in a record
+                                 // that whoever can name can write to
+                                 {"floatFormatConfig", {"floatFormatConfig", {}}},
                                  // what finds a regex's capture groups reads
                                  // a table that the compiler made, wherever
                                  // the table says to, and writes where its

@@ -6,6 +6,7 @@
 #include "test.H"
 
 #include <fstream>
+#include <thread>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -368,4 +369,64 @@ TEST(Safe, safeModeHasNoArrayOfAPointerAndALength) {
   expectSafeRejects("newArrayZ", "newArrayZ(8L) :: [long]");
   expectSafeRejects("cptrrefby", "cptrrefby(s, 100000L)");
   expectSafeRejects("cptrelem",  "cptrelem(s, 100000L, 50000L)");
+}
+
+// How many digits of a float are shown is one setting for the whole process, in
+// a record that can be written to.
+TEST(Safe, safeModeCannotSetHowFloatsAreShown) {
+  hobbes::cc lc;
+  const std::vector<std::string> safe = {"Safe"};
+  const auto shown = [&](const std::string& e, const std::vector<std::string>& opts) {
+    const std::string r = makeStdString(lc.compileFn<const array<char>*()>(hobbes::translateExprWithOpts(opts, lc.readExpr(e)))());
+    resetMemoryPool();
+    return r;
+  };
+
+  const std::vector<std::string> writes = {
+    "do { floatFormatConfig.floatPrecision <- 3; }",
+    "do { floatFormatConfig.doublePrecision <- 3; }",
+    "let c = floatFormatConfig in do { c.doublePrecision <- 3; }",
+    "(\\c.do { c.floatPrecision <- 3; })(floatFormatConfig)",
+  };
+  for (const auto& w : writes) {
+    EXPECT_EXCEPTION_MSG(hobbes::translateExprWithOpts(safe, lc.readExpr(w)), std::exception, "floatFormatConfig");
+  }
+  // (nor on a thread that has made no compiler)
+  bool refused = false;
+  std::thread([&]() {
+    try {
+      hobbes::translateExprWithOpts(safe, lc.readExpr(writes[0]));
+    } catch (std::exception&) {
+      refused = true;
+    }
+  }).join();
+  EXPECT_TRUE(refused);
+  // (nor by a name that a module gives it)
+  hobbes::compile(&lc, lc.readModule("module precisionAlias where\nprecisionAlias = \\_.floatFormatConfig\n"));
+  EXPECT_EXCEPTION_MSG(hobbes::translateExprWithOpts(safe, lc.readExpr("do { precisionAlias(()).floatPrecision <- 3; }")), std::exception, "precisionAlias");
+
+  // showing them is as before
+  EXPECT_EQ(shown("show(1.5)", safe), std::string("1.5"));
+  EXPECT_EQ(shown("show(1.5f)", safe), std::string("1.5f"));
+  EXPECT_EQ(shown("show({x=1.5, y=2.5f})", safe), std::string("{x=1.5, y=2.5f}"));
+  EXPECT_EQ(shown("show([1.5, 2.5])", safe), std::string("[1.5, 2.5]"));
+  EXPECT_TRUE(static_cast<bool>(lc.compileFn<void()>(hobbes::translateExprWithOpts(safe, lc.readExpr("print(1.5)")))));
+
+  // and so is setting it without Safe, to no more than 64 digits
+  const auto set = [&](const std::string& p) {
+    lc.compileFn<void()>("do { floatFormatConfig.floatPrecision <- " + p + "; floatFormatConfig.doublePrecision <- " + p + "; }")();
+  };
+  set("3");
+  EXPECT_EQ(shown("show(1.23456)", safe), std::string("1.235"));
+  EXPECT_EQ(shown("show(1.23456f)", safe), std::string("1.23f"));
+  set("64");
+  const std::string d64 = shown("show(0.1)", {}), f64 = shown("show(0.1f)", {});
+  EXPECT_EQ(d64.size(), size_t(66)); // "0." and 64 digits
+  for (const std::string& p : {std::string("65"), std::string("2147483647")}) {
+    set(p);
+    EXPECT_EQ(shown("show(0.1)", {}), d64);
+    EXPECT_EQ(shown("show(0.1f)", {}), f64);
+  }
+  set("-1");
+  EXPECT_EQ(shown("show(1.5)", {}), std::string("1.5"));
 }
