@@ -3,6 +3,7 @@
 #include <hobbes/lang/typepreds.H>
 #include <hobbes/reflect.H>
 #include <hobbes/util/str.H>
+#include <hobbes/util/stream.H>
 #include <cerrno>
 #include <chrono>
 #include <csignal>
@@ -636,4 +637,43 @@ TEST(Str, SplitConstraintAgreesBothWaysOnAnEmptyDelimiter) {
 
   EXPECT_TRUE(*solve(split(str("a,b"), str(","), x)) == *strs({"a", "b"}));
   EXPECT_TRUE(*solve(split(x, str(","), strs({"a", "b"}))) == *str("a,b"));
+}
+
+TEST(Str, ReadInt128RefusesWhatIsOutOfRange) {
+  const auto shown = [](const std::string& s) {
+    __int128 x = 42;
+    if (!readInt128(s, &x)) {
+      return std::string("refused");
+    }
+    std::ostringstream ss;
+    printInt128(ss, x);
+    return ss.str();
+  };
+  const std::string max = "170141183460469231731687303715884105727";
+  const std::string min = "-170141183460469231731687303715884105728";
+
+  EXPECT_EQ(shown(max), max);
+  EXPECT_EQ(shown(min), min);
+  EXPECT_EQ(shown("170141183460469231731687303715884105728"), std::string("refused"));
+  EXPECT_EQ(shown("-170141183460469231731687303715884105729"), std::string("refused"));
+
+  // values that come back into range modulo 2^128, or whose place values do
+  EXPECT_EQ(shown("340282366920938463463374607431768211456"), std::string("refused")); // 2^128
+  EXPECT_EQ(shown("340282366920938463463374607431768211457"), std::string("refused"));
+  EXPECT_EQ(shown("9000000000000000000000000000000000000000"), std::string("refused"));
+  EXPECT_EQ(shown("-9000000000000000000000000000000000000000"), std::string("refused"));
+  for (size_t n = 40; n < 200; ++n) {
+    EXPECT_EQ(shown("1" + std::string(n - 1, '0')), std::string("refused"));
+    EXPECT_EQ(shown("-" + std::string(n, '9')), std::string("refused"));
+  }
+
+  EXPECT_EQ(shown("0"), std::string("0"));
+  EXPECT_EQ(shown("-0"), std::string("0"));
+  EXPECT_EQ(shown(std::string(500, '0')), std::string("0"));
+  EXPECT_EQ(shown(std::string(500, '0') + max), max);
+  EXPECT_EQ(shown("-" + std::string(500, '0') + min.substr(1)), min);
+
+  for (const std::string& s : {std::string(""), std::string("-"), std::string("--1"), std::string("+1"), std::string("12x"), std::string("x12"), std::string(" 1"), std::string("1-")}) {
+    EXPECT_EQ(shown(s), std::string("refused"));
+  }
 }
