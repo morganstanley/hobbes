@@ -369,3 +369,28 @@ TEST(Safe, safeModeHasNoArrayOfAPointerAndALength) {
   expectSafeRejects("cptrrefby", "cptrrefby(s, 100000L)");
   expectSafeRejects("cptrelem",  "cptrelem(s, 100000L, 50000L)");
 }
+
+// Five functions of the prelude that allocate an array and fill it through a
+// helper Safe refuses by name. Each is proved, in the Lean model of the term
+// the compiler makes of it, to write every cell it returns and to stay inside
+// its arrays (lean/README.md), and so is marked SAFE: code under Safe may
+// call them, though not the helpers.
+TEST(Safe, FunctionsProvedToFillTheirArraysAreAccepted) {
+  auto run = [](const std::string& expr) {
+    return c().compileFn<bool()>(
+      hobbes::translateExprWithOpts(std::vector<std::string>{"Safe"}, c().readExpr(expr)))();
+  };
+  EXPECT_TRUE(run("bvLength(newBitvec(12L)) == 12L"));
+  EXPECT_TRUE(run("selectRange([1L,2L,3L,4L,5L], 1L, 4L) == [2L,3L,4L]"));
+  EXPECT_TRUE(run("selectRange([1L,2L,3L], -5L, 50L) == [1L,2L,3L]"));
+  EXPECT_TRUE(run("mapRange(\\x.x*2L, 1L, 3L, [1L,2L,3L,4L]) == [4L,6L]"));
+  EXPECT_TRUE(run("takeS(3, iterateS(1L, \\x.x+1L)) == [1L,2L,3L]"));
+  EXPECT_TRUE(run("selectKeysFrom([(1L,10L),(2L,20L),(3L,30L)], [0L,2L,3L], 1L) == (3L, [(2L,20L),(3L,30L)])"));
+
+  // the loops they run are still refused
+  expectSafeRejects("selectRStep",   "selectRStep([1L], [1L], 0L, 0L, 1L)");
+  expectSafeRejects("selectKeyStep", "selectKeyStep([(1L,1L)], 0L, [1L], 0L, [(1L,1L)], 0L)");
+  expectSafeRejects("amapRange",     "amapRange(\\x.x, [1L], 0L, 1L, [1L], 0L)");
+  expectSafeRejects("takeSInto",     "takeSInto(1, iterateS(1L, \\x.x+1L), [1L], 0L)");
+  expectSafeRejects("bvInit",        "bvInit([0X00], 0L, 0X00)");
+}
