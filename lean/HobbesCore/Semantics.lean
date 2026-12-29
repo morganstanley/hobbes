@@ -185,6 +185,11 @@ inductive Step : Store → Term → Store → Term → Prop
       0 ≤ n.toInt →
       Step μ (.anew (.lit (.long n))) (μ ++ [.array (List.replicate n.toInt.toNat none)])
         (.loc μ.length)
+  /-- A new zeroed array of `n` elements has `n` cells, each the zero of its type. -/
+  | newArrayZ {μ : Store} {p : Prim} {n : Int64} :
+      0 ≤ n.toInt →
+      Step μ (.anewz p (.lit (.long n)))
+        (μ ++ [.array (List.replicate n.toInt.toNat (some (.lit p.zero)))]) (.loc μ.length)
   /-- The record of a cell that has been written, to write a member of. -/
   | cell {μ : Store} {k : Bounds} {ls : List String} {l : Nat} {cs : Cells} {n : Int64}
       {v : Term} :
@@ -223,6 +228,9 @@ inductive Step : Store → Term → Store → Term → Prop
   /-- A new fixed-length array of `n` elements has `n` cells, none of them written. -/
   | newFarray {μ : Store} {n : Nat} :
       Step μ (.fnew n) (μ ++ [.farray (List.replicate n none)]) (.loc μ.length)
+  /-- A new zeroed fixed-length array of `n` elements has `n` cells, each the zero of its type. -/
+  | newFarrayZ {μ : Store} {p : Prim} {n : Nat} :
+      Step μ (.fnewz p n) (μ ++ [.farray (List.replicate n (some (.lit p.zero)))]) (.loc μ.length)
   /-- A new record has a cell for each member, none of them written. -/
   | newRecord {μ : Store} {ls : List String} :
       Step μ (.rnew ls) (μ ++ [.record ls (List.replicate ls.length none)]) (.loc μ.length)
@@ -274,6 +282,8 @@ inductive Step : Store → Term → Store → Term → Prop
   | aidxR {μ μ' : Store} {k : Bounds} {a i i' : Term} : Value a → Step μ i μ' i' → Step μ (.aidx k a i) μ' (.aidx k a i')
   | alen {μ μ' : Store} {a a' : Term} : Step μ a μ' a' → Step μ (.alen a) μ' (.alen a')
   | anew {μ μ' : Store} {n n' : Term} : Step μ n μ' n' → Step μ (.anew n) μ' (.anew n')
+  | anewz {μ μ' : Store} {p : Prim} {n n' : Term} :
+      Step μ n μ' n' → Step μ (.anewz p n) μ' (.anewz p n')
   | acellL {μ μ' : Store} {k : Bounds} {ls : List String} {a a' i : Term} :
       Step μ a μ' a' → Step μ (.acell k ls a i) μ' (.acell k ls a' i)
   | acellR {μ μ' : Store} {k : Bounds} {ls : List String} {a i i' : Term} :
@@ -382,6 +392,8 @@ inductive Fault : FaultKind → Store → Term → Prop
       Fault .unwritten μ (.proj rv l)
   | newNegative {μ : Store} {n : Int64} :
       n.toInt < 0 → Fault .error μ (.anew (.lit (.long n)))
+  | newNegativeZ {μ : Store} {p : Prim} {n : Int64} :
+      n.toInt < 0 → Fault .error μ (.anewz p (.lit (.long n)))
   | cellIndex {μ : Store} {k : Bounds} {ls : List String} {l : Nat} {cs : Cells} {n : Int64} :
       nth? μ l = some (.array cs) → n.toInt < 0 ∨ cs.length ≤ n.toInt.toNat →
       Fault k.fault μ (.acell k ls (.loc l) (.lit (.long n)))
@@ -420,6 +432,8 @@ inductive Fault : FaultKind → Store → Term → Prop
   | aidxR {q : FaultKind} {μ : Store} {k : Bounds} {a i : Term} : Value a → Fault q μ i → Fault q μ (.aidx k a i)
   | alen {q : FaultKind} {μ : Store} {a : Term} : Fault q μ a → Fault q μ (.alen a)
   | anew {q : FaultKind} {μ : Store} {n : Term} : Fault q μ n → Fault q μ (.anew n)
+  | anewz {q : FaultKind} {μ : Store} {p : Prim} {n : Term} :
+      Fault q μ n → Fault q μ (.anewz p n)
   | acellL {q : FaultKind} {μ : Store} {k : Bounds} {ls : List String} {a i : Term} :
       Fault q μ a → Fault q μ (.acell k ls a i)
   | acellR {q : FaultKind} {μ : Store} {k : Bounds} {ls : List String} {a i : Term} :

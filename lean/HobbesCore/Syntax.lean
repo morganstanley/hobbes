@@ -50,6 +50,24 @@ def Const.prim : Const → Prim
   | .double _ => .double
 
 /--
+The zero of a primitive type: what `newArrayZ` and `newPrimZ` leave in memory
+they have filled with zero bytes, read at that type.
+-/
+def Prim.zero : Prim → Const
+  | .unit => .unit
+  | .bool => .bool false
+  | .char => .char 0
+  | .byte => .byte 0
+  | .short => .short 0
+  | .int => .int 0
+  | .long => .long 0
+  | .int128 => .int128 0
+  | .float => .float (Float32.ofBits 0)
+  | .double => .double (Float.ofBits 0)
+
+theorem Prim.zero_prim (p : Prim) : p.zero.prim = p := by cases p <;> rfl
+
+/--
 Arithmetic. Division and remainder of integers have no result when the
 divisor is zero, or when the quotient does not fit (the least number divided
 by -1): Hobbes stops with an error there, and the model gives the term no
@@ -500,6 +518,9 @@ inductive Term where
   | alen (a : Term)
   /-- A new array of `n` elements, none of them written yet. -/
   | anew (n : Term)
+  /-- A new array of `n` elements of the primitive type `p`, each of them its
+  zero (`newArrayZ` at an element type that is primitive). -/
+  | anewz (p : Prim) (n : Term)
   /-- Element `i` of the array `a` as the record whose member is about to be
   written, `a[i].f <- v`: where nothing has been written to the cell yet, it
   is given a new record with the members `ls`, none of them written. -/
@@ -514,6 +535,9 @@ inductive Term where
   /-- A new fixed-length array of `n` elements, none of them written yet
   (`newPrim` at the type `[:t|n:]`). -/
   | fnew (n : Nat)
+  /-- A new fixed-length array of `n` elements of the primitive type `p`, each
+  of them its zero (`newPrimZ` at the type `[:p|n:]`). -/
+  | fnewz (p : Prim) (n : Nat)
   /-- A new record with the members `ls`, none of them written yet
   (`newPrim` at a record type). -/
   | rnew (ls : List String)
@@ -560,10 +584,12 @@ def Term.rename : Term → (Nat → Nat) → Term
   | .aidx k a i, ξ => .aidx k (a.rename ξ) (i.rename ξ)
   | .alen a, ξ => .alen (a.rename ξ)
   | .anew n, ξ => .anew (n.rename ξ)
+  | .anewz p n, ξ => .anewz p (n.rename ξ)
   | .acell k ls a i, ξ => .acell k ls (a.rename ξ) (i.rename ξ)
   | .aset k a i v, ξ => .aset k (a.rename ξ) (i.rename ξ) (v.rename ξ)
   | .acut a n, ξ => .acut (a.rename ξ) (n.rename ξ)
   | .fnew n, _ => .fnew n
+  | .fnewz p n, _ => .fnewz p n
   | .rnew ls, _ => .rnew ls
   | .flen a, ξ => .flen (a.rename ξ)
   | .fidx k a i, ξ => .fidx k (a.rename ξ) (i.rename ξ)
@@ -604,10 +630,12 @@ def Term.subst : Term → (Nat → Term) → Term
   | .aidx k a i, σ => .aidx k (a.subst σ) (i.subst σ)
   | .alen a, σ => .alen (a.subst σ)
   | .anew n, σ => .anew (n.subst σ)
+  | .anewz p n, σ => .anewz p (n.subst σ)
   | .acell k ls a i, σ => .acell k ls (a.subst σ) (i.subst σ)
   | .aset k a i v, σ => .aset k (a.subst σ) (i.subst σ) (v.subst σ)
   | .acut a n, σ => .acut (a.subst σ) (n.subst σ)
   | .fnew n, _ => .fnew n
+  | .fnewz p n, _ => .fnewz p n
   | .rnew ls, _ => .rnew ls
   | .flen a, σ => .flen (a.subst σ)
   | .fidx k a i, σ => .fidx k (a.subst σ) (i.subst σ)

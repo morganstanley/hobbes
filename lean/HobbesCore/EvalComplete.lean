@@ -170,6 +170,7 @@ theorem stepIn_complete {μ μ' : Store} {e e' : Term} (h : Step μ e μ' e') :
     exact ⟨n, fun m hm => by
       simp [stepWith, isValue_complete hv, Term.isValue, hl, hfull, hn m hm]⟩
   | newArray h0 => exact ⟨0, fun m _ => by simp [stepWith, h0]⟩
+  | newArrayZ h0 => exact ⟨0, fun m _ => by simp [stepWith, h0]⟩
   | cell hl h0 hc =>
     simp only [Int64.toNat_toInt] at hc
     exact ⟨0, fun m _ => by simp [stepWith, Term.isValue, hl, h0, hc]⟩
@@ -188,6 +189,7 @@ theorem stepIn_complete {μ μ' : Store} {e e' : Term} (h : Step μ e μ' e') :
     obtain ⟨n, hn⟩ := copyAll?_complete hc
     exact ⟨n, fun m hm => by simp [stepWith, isValue_complete hv, Term.isValue, hl, h0, hd, hn m hm]⟩
   | newFarray => exact ⟨0, fun m _ => by simp [stepWith]⟩
+  | newFarrayZ => exact ⟨0, fun m _ => by simp [stepWith]⟩
   | newRecord => exact ⟨0, fun m _ => by simp [stepWith]⟩
   | fread hl h0 hc =>
     simp only [Int64.toNat_toInt] at hc
@@ -306,6 +308,14 @@ theorem stepIn_complete {μ μ' : Store} {e e' : Term} (h : Step μ e μ' e') :
     · simp [Term.isValue] at hv
     · simp [hn m hm, inside]
   | anew hs ih =>
+    obtain ⟨n, hn⟩ := ih
+    refine ⟨n, fun m hm => ?_⟩
+    have hv := hs.not_isValue
+    simp only [stepWith]
+    split
+    · simp [Term.isValue] at hv
+    · simp [hn m hm, inside]
+  | anewz hs ih =>
     obtain ⟨n, hn⟩ := ih
     refine ⟨n, fun m hm => ?_⟩
     have hv := hs.not_isValue

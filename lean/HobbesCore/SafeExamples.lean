@@ -3,13 +3,16 @@
 
 `filling_safe_type_safety` is of a closed, well-typed program whose indexes
 are all checked and whose only `newArray`, `newPrim` and `unsafeSetLength` are
-inside the functions of `Filling`. These are three such programs, so that the
+inside the functions of `Filling`. These are three such programs, and one
+that allocates a zeroed array in its own code, so that the
 theorem is not about nothing: each is a test expression as the compiler
 compiles it (`DiffTest.lean` holds the exported term to the one here), given
 its type by the model's checker, and shown to be in the subset.
 -/
 import HobbesCore.Filling
 import HobbesCore.Check
+import HobbesCore.Eval
+import HobbesCore.Safe
 
 namespace HobbesCore
 
@@ -200,5 +203,49 @@ theorem mergeWithEx_runs {μ' : Store} {e' : Term} (hs : Steps [] mergeWithEx μ
     (Value e' ∨ (∃ μ'' e'', Step μ' e' μ'' e'') ∨ Fault .error μ' e') ∧
       ¬ Fault .outOfBounds μ' e' ∧ ¬ Fault .unwritten μ' e' :=
   filling_safe_type_safety hs mergeWithEx_typed mergeWithEx_safe
+
+/--
+`do { xs = newArrayZ(3L)::[int]; xs[1] <- 7; return xs[0] + xs[1] + xs[2] }`,
+as the compiler compiles it, with its types: a program that allocates in its
+own code, with the zeroing form.
+-/
+def zeroedExA : ATerm :=
+  .let_ (.anewz .int (.lit (.long 3)))
+    (.let_ (.aset .checked (.var 0) (.op1 (.conv .i2l) (.lit (.int 1))) (.lit (.int 7)))
+      (.op2 (.arith .add .int)
+        (.op2 (.arith .add .int)
+          (.aidx .checked (.var 1) (.op1 (.conv .i2l) (.lit (.int 0))))
+          (.aidx .checked (.var 1) (.op1 (.conv .i2l) (.lit (.int 1)))))
+        (.aidx .checked (.var 1) (.op1 (.conv .i2l) (.lit (.int 2))))))
+
+/-- The same without its types. -/
+def zeroedEx : Term := zeroedExA.erase
+
+theorem zeroedEx_typed : HasType [] [] zeroedEx (.prim .int) :=
+  infer_sound zeroedExA [] _ (by decide)
+
+/--
+It is in the safe subset as it stands, with no function of the registry: a
+zeroed array has nothing unwritten, so `newArrayZ` is no allocation that
+`Term.allocFree` has to refuse.
+-/
+theorem zeroedEx_safe : zeroedEx.safe = true := by decide
+
+/-- So is it with the registry. -/
+theorem zeroedEx_safeWith : zeroedEx.SafeWith Filling :=
+  ⟨by decide, by simp [zeroedEx, zeroedExA, ATerm.erase, Term.Ok]⟩
+
+/-- So wherever it has run to, it is a value, steps, or has stopped with an error. -/
+theorem zeroedEx_runs {μ' : Store} {e' : Term} (hs : Steps [] zeroedEx μ' e') :
+    Value e' ∨ (∃ μ'' e'', Step μ' e' μ'' e'') ∨ Fault .error μ' e' :=
+  safe_type_safety hs zeroedEx_typed zeroedEx_safe
+
+/-- The cells it did not write read as zero: it runs to 7. -/
+theorem zeroedEx_value : ∃ μ, Steps [] zeroedEx μ (.lit (.int 7)) :=
+  ⟨(run 40 [] zeroedEx).1, by
+    have h := run_steps 40 [] zeroedEx
+    have hv : (run 40 [] zeroedEx).2 = .lit (.int 7) := by rfl
+    rw [hv] at h
+    exact h⟩
 
 end HobbesCore

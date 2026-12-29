@@ -251,6 +251,9 @@ theorem Step.det {μ μ1 : Store} {e e1 : Term} (h1 : Step μ e μ1 e1) :
   | newArray hn => intro _ _ h2; cases h2 with
     | newArray _ => exact ⟨rfl, rfl⟩
     | anew _ => value_steps
+  | newArrayZ hn => intro _ _ h2; cases h2 with
+    | newArrayZ _ => exact ⟨rfl, rfl⟩
+    | anewz _ => value_steps
   | cell hl hn hc => intro _ _ h2; cases h2 with
     | cell hl' _ hc' =>
       rw [hl] at hl'; cases hl'; rw [hc] at hc'; cases hc'; exact ⟨rfl, rfl⟩
@@ -280,6 +283,7 @@ theorem Step.det {μ μ1 : Store} {e e1 : Term} (h1 : Step μ e μ1 e1) :
     | asetI _ _ => value_steps
     | asetV _ _ _ => value_steps
   | newFarray => intro _ _ h2; cases h2; exact ⟨rfl, rfl⟩
+  | newFarrayZ => intro _ _ h2; cases h2; exact ⟨rfl, rfl⟩
   | newRecord => intro _ _ h2; cases h2; exact ⟨rfl, rfl⟩
   | fread hl hn hc => intro _ _ h2; cases h2 with
     | fread hl' _ hc' =>
@@ -394,6 +398,9 @@ theorem Step.det {μ μ1 : Store} {e e1 : Term} (h1 : Step μ e μ1 e1) :
   | anew _ ih => intro _ _ h2; cases h2 with
     | newArray _ => value_steps
     | anew h => obtain ⟨rfl, rfl⟩ := ih h; exact ⟨rfl, rfl⟩
+  | anewz _ ih => intro _ _ h2; cases h2 with
+    | newArrayZ _ => value_steps
+    | anewz h => obtain ⟨rfl, rfl⟩ := ih h; exact ⟨rfl, rfl⟩
   | acellL _ ih => intro _ _ h2; cases h2 with
     | cell _ _ _ => value_steps
     | cellNew _ _ _ => value_steps
@@ -556,6 +563,9 @@ theorem Fault.no_step {q : FaultKind} {μ : Store} {e : Term} (hf : Fault q μ e
   | newNegative hn => intro _ _ hs; cases hs with
     | newArray h0 => omega
     | anew _ => value_steps
+  | newNegativeZ hn => intro _ _ hs; cases hs with
+    | newArrayZ h0 => omega
+    | anewz _ => value_steps
   | cellIndex hl hn => intro _ _ hs; cases hs with
     | cell hl' h0 hc =>
       rw [hl] at hl'; cases hl'
@@ -661,6 +671,9 @@ theorem Fault.no_step {q : FaultKind} {μ : Store} {e : Term} (hf : Fault q μ e
   | anew _ ih => intro _ _ hs; cases hs with
     | newArray _ => value_fails
     | anew h => exact ih h
+  | anewz _ ih => intro _ _ hs; cases hs with
+    | newArrayZ _ => value_fails
+    | anewz h => exact ih h
   | acellL _ ih => intro _ _ hs; cases hs with
     | cell _ _ _ => value_fails
     | cellNew _ _ _ => value_fails

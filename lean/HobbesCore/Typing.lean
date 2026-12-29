@@ -95,6 +95,9 @@ inductive HasType : Ctx → Ctx → Term → Ty → Prop
   /-- A new array can be of any element type; nothing is in it yet. -/
   | anew {S Γ : Ctx} {n : Term} {A : Ty} :
       HasType S Γ n (.prim .long) → HasType S Γ (.anew n) (.arr A)
+  /-- A new zeroed array is of a primitive element type, and holds that type's zero. -/
+  | anewz {S Γ : Ctx} {p : Prim} {n : Term} :
+      HasType S Γ n (.prim .long) → HasType S Γ (.anewz p n) (.arr (.prim p))
   /-- An element of an array of records, as the record to write a member of. -/
   | acell {S Γ : Ctx} {k : Bounds} {ls : List String} {a i : Term} {R : Ty} :
       R.isRow = true → ls = R.labels → HasType S Γ a (.arr (.record R)) →
@@ -107,6 +110,8 @@ inductive HasType : Ctx → Ctx → Term → Ty → Prop
       HasType S Γ a (.arr A) → HasType S Γ n (.prim .long) → HasType S Γ (.acut a n) (.prim .unit)
   /-- A new fixed-length array can be of any element type; nothing is in it yet. -/
   | fnew {S Γ : Ctx} {n : Nat} {A : Ty} : HasType S Γ (.fnew n) (.farr A n)
+  /-- A new zeroed fixed-length array is of a primitive element type. -/
+  | fnewz {S Γ : Ctx} {p : Prim} {n : Nat} : HasType S Γ (.fnewz p n) (.farr (.prim p) n)
   /-- A new record can be of any record type with those members; none is written yet. -/
   | rnew {S Γ : Ctx} {ls : List String} {R : Ty} :
       R.isRow = true → ls = R.labels → HasType S Γ (.rnew ls) (.record R)

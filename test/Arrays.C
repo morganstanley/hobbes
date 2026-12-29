@@ -1,3 +1,4 @@
+#include <cmath>
 #include <limits>
 #include <cstddef>
 #include <cstdint>
@@ -778,6 +779,52 @@ TEST(Arrays, ZeroedMemoryIsZeroUntilItIsWritten) {
   // (not on macOS: see AnIndexOutsideAnArrayIsRefused)
   EXPECT_EXCEPTION(c().compileFn<long()>("size(newArrayZ(-1L)::[long])")());
 #endif
+}
+
+// What the zero of each primitive type is: the value all of whose bytes are
+// zero. Each is read here from a zeroed array and from a zeroed fixed array
+// (and the Lean model, which has a zero of its own for each type, is checked
+// against these: see lean/README.md). The array is not the last thing in its
+// region, so the zero read is the one newArrayZ wrote and not a fresh page's.
+TEST(Arrays, TheZeroOfEachPrimitiveType) {
+  EXPECT_EQ(c().compileFn<long()>("sum(map(\\x.x+1L, [0L..9999L]))")(), 50005000L);
+  hobbes::resetMemoryPool();
+
+  EXPECT_TRUE(!c().compileFn<bool()>("(newArrayZ(3L)::[bool])[1]")());
+  EXPECT_EQ(c().compileFn<char()>("(newArrayZ(3L)::[char])[1]")(), '\0');
+  EXPECT_EQ(c().compileFn<unsigned char()>("(newArrayZ(3L)::[byte])[1]")(), static_cast<unsigned char>(0));
+  EXPECT_EQ(c().compileFn<short()>("(newArrayZ(3L)::[short])[1]")(), static_cast<short>(0));
+  EXPECT_EQ(c().compileFn<int()>("(newArrayZ(3L)::[int])[1]")(), 0);
+  EXPECT_EQ(c().compileFn<long()>("(newArrayZ(3L)::[long])[1]")(), 0L);
+  EXPECT_TRUE(c().compileFn<int128_t()>("(newArrayZ(3L)::[int128])[1]")() == 0);
+  float f = c().compileFn<float()>("(newArrayZ(3L)::[float])[1]")();
+  EXPECT_TRUE(f == 0.0F && !std::signbit(f));
+  double d = c().compileFn<double()>("(newArrayZ(3L)::[double])[1]")();
+  EXPECT_TRUE(d == 0.0 && !std::signbit(d));
+  c().compileFn<void()>("(newArrayZ(3L)::[()])[1]")();
+  EXPECT_EQ(c().compileFn<long()>("size(newArrayZ(3L)::[()])")(), 3L);
+
+  EXPECT_TRUE(!c().compileFn<bool()>("saelem(newPrimZ()::[:bool|3:], 1L)")());
+  EXPECT_EQ(c().compileFn<char()>("saelem(newPrimZ()::[:char|3:], 1L)")(), '\0');
+  EXPECT_EQ(c().compileFn<unsigned char()>("saelem(newPrimZ()::[:byte|3:], 1L)")(), static_cast<unsigned char>(0));
+  EXPECT_EQ(c().compileFn<short()>("saelem(newPrimZ()::[:short|3:], 1L)")(), static_cast<short>(0));
+  EXPECT_EQ(c().compileFn<int()>("saelem(newPrimZ()::[:int|3:], 1L)")(), 0);
+  EXPECT_EQ(c().compileFn<long()>("saelem(newPrimZ()::[:long|3:], 1L)")(), 0L);
+  EXPECT_TRUE(c().compileFn<int128_t()>("saelem(newPrimZ()::[:int128|3:], 1L)")() == 0);
+  f = c().compileFn<float()>("saelem(newPrimZ()::[:float|3:], 1L)")();
+  EXPECT_TRUE(f == 0.0F && !std::signbit(f));
+  d = c().compileFn<double()>("saelem(newPrimZ()::[:double|3:], 1L)")();
+  EXPECT_TRUE(d == 0.0 && !std::signbit(d));
+
+  // a record of them, member by member, alone and as the element of an array
+  EXPECT_TRUE(c().compileFn<bool()>("let r = newPrimZ()::{b:bool,c:char,s:short,i:int,l:long,f:float,d:double} in "
+                                    "not(r.b) and r.c == '\\0' and r.s == 0S and r.i == 0 and r.l == 0L and r.f == 0.0f and r.d == 0.0")());
+  EXPECT_EQ(c().compileFn<long()>("let xs = newArrayZ(4L)::[{i:int,l:long}] in xs[3].l + xs[0].l")(), 0L);
+  EXPECT_EQ(c().compileFn<int()>("(newArrayZ(4L)::[{i:int,l:long}])[1].i")(), 0);
+  EXPECT_TRUE(c().compileFn<double()>("(newArrayZ(4L)::[{i:int,d:double}])[2].d")() == 0.0);
+
+  // writing one cell leaves the others zero
+  EXPECT_EQ(c().compileFn<int()>("do { xs = newArrayZ(3L)::[int]; xs[1] <- 7; return xs[0] + xs[1] + xs[2] }")(), 7);
 }
 
 // repeat allocates with newArray, which does not fill the memory with zeros:

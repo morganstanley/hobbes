@@ -48,9 +48,10 @@ cmake --build "$build" --target hobbes-lean-export hi mock-proc --parallel "$(ge
 
 # the tests leave files where they run. Whether they pass is the test suite's
 # business and not this script's: what is checked here is what they compiled
-# (how each class chose its instances on the way is written too, for the last check below)
+# (how each class chose its instances on the way is written too, for the last check below,
+# and whether option Safe would accept each expression, for the count of the safe subset)
 (cd "$out" && HOBBES_LEAN_EXPORT="$out/tests.sexp" HOBBES_LEAN_RESOLUTIONS="$out/resolutions.sexp" \
-  HOBBES_LEAN_MEMBERS="$out/members.sexp" \
+  HOBBES_LEAN_MEMBERS="$out/members.sexp" HOBBES_LEAN_SAFE="$out/safe.sexp" \
   "$build/hobbes-lean-export" > "$out/tests.log" 2>&1) ||
   echo "(some tests failed while their expressions were written: see hobbes-test)"
 (cd "$out" && HOBBES_LEAN_EXPORT="$out/divergences.sexp" HOBBES_LEAN_DIVERGENCES="$root/lean/difftest/divergences.txt" \
@@ -80,7 +81,7 @@ echo "== test expressions"
 lake exe difftest "$out/tests.sexp" --min-agree 900 --pinned
 
 echo "== the safe subset with the registry (a count: nothing fails on it)"
-lake exe difftest "$out/tests.sexp" --safe-subset
+lake exe difftest "$out/tests.sexp" --safe-subset --safe-accepted "$out/safe.sexp"
 
 echo "== changed terms"
 # how many one-place changes to the exported terms the check notices, which is

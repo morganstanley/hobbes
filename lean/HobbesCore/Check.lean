@@ -45,6 +45,8 @@ inductive ATerm where
   | alen (a : ATerm)
   /-- A new array, with its element type. -/
   | anew (A : Ty) (n : ATerm)
+  /-- A new zeroed array, at a primitive element type. -/
+  | anewz (p : Prim) (n : ATerm)
   /-- An element of an array of records as the record to write a member of,
   with the row of the record's members. -/
   | acell (k : Bounds) (R : Ty) (a i : ATerm)
@@ -52,6 +54,8 @@ inductive ATerm where
   | acut (a n : ATerm)
   /-- A new fixed-length array, with its element type. -/
   | fnew (A : Ty) (n : Nat)
+  /-- A new zeroed fixed-length array, at a primitive element type. -/
+  | fnewz (p : Prim) (n : Nat)
   /-- A new record, with the row of its members. -/
   | rnew (R : Ty)
   | flen (a : ATerm)
@@ -89,10 +93,12 @@ def ATerm.erase : ATerm → Term
   | .aidx k a i => .aidx k a.erase i.erase
   | .alen a => .alen a.erase
   | .anew _ n => .anew n.erase
+  | .anewz p n => .anewz p n.erase
   | .acell k R a i => .acell k R.labels a.erase i.erase
   | .aset k a i v => .aset k a.erase i.erase v.erase
   | .acut a n => .acut a.erase n.erase
   | .fnew _ n => .fnew n
+  | .fnewz p n => .fnewz p n
   | .rnew R => .rnew R.labels
   | .flen a => .flen a.erase
   | .fidx k a i => .fidx k a.erase i.erase
@@ -246,6 +252,10 @@ def infer : Ctx → ATerm → Option Ty
     match infer Γ n with
     | some tn => if tn = .prim .long then some (.arr A) else none
     | none => none
+  | Γ, .anewz p n =>
+    match infer Γ n with
+    | some tn => if tn = .prim .long then some (.arr (.prim p)) else none
+    | none => none
   | Γ, .acell _ R a i =>
     match infer Γ a, infer Γ i with
     | some ta, some ti =>
@@ -261,6 +271,7 @@ def infer : Ctx → ATerm → Option Ty
     | some (.arr _), some tn => if tn = .prim .long then some (.prim .unit) else none
     | _, _ => none
   | _, .fnew A n => some (.farr A n)
+  | _, .fnewz p n => some (.farr (.prim p) n)
   | _, .rnew R => if R.isRow then some (.record R) else none
   | Γ, .flen a =>
     match infer Γ a with
@@ -464,6 +475,15 @@ theorem infer_sound (a : ATerm) :
       · next htn => cases h; subst htn; exact .anew (ih _ _ hn)
       · cases h
     · cases h
+  | anewz A n ih =>
+    intro Γ T h
+    simp only [infer] at h
+    split at h
+    · next tn hn =>
+      split at h
+      · next htn => cases h; subst htn; exact .anewz (ih _ _ hn)
+      · cases h
+    · cases h
   | acell k R a i iha ihi =>
     intro Γ T h
     simp only [infer] at h
@@ -502,6 +522,7 @@ theorem infer_sound (a : ATerm) :
       · cases h
     · cases h
   | fnew A n => intro Γ T h; simp only [infer] at h; cases h; exact .fnew
+  | fnewz A n => intro Γ T h; simp only [infer] at h; cases h; exact .fnewz
   | rnew R =>
     intro Γ T h
     simp only [infer] at h

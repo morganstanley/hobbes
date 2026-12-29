@@ -101,7 +101,11 @@ functions that hand a program memory or let it reach memory that is not its
 own. The model has three of them: an index that is not compared with its
 array's length; `unsafeSetLength`, which writes a length and compares it with
 nothing; and `newArray` and `newPrim`, which hand back memory with nothing
-written to it. A term with none of them is safe (`Term.safe`).
+written to it. A term with none of them is safe (`Term.safe`). `newArrayZ`
+and `newPrimZ` at a primitive element type (`anewz`, `fnewz`) are not among
+them: each cell of what they make holds the zero of its type, so nothing of
+it is unwritten, and a program that allocates with them in its own code is
+in the subset ([below](#zeroed-allocations)).
 
 | Theorem | Statement |
 |---|---|
@@ -272,6 +276,7 @@ only `newArray`, `newPrim` and `unsafeSetLength` are inside the functions of
 | `filling_inBounds` (`HobbesCore/Filling.lean`) | Every one of the 33 functions of `Filling` is `InBounds`: those eight, and the other 25 by the first way, having no `unsafeSetLength`. Every index in all 33 is a checked one (`filling_idxOk`). |
 | `filling_programs_never_outOfBounds` | A closed, well-typed program whose indexes are all checked and whose `unsafeSetLength` are all inside the functions of `Filling` is never about to read or write outside an array, nor to set an array's length past what the array holds, however long it runs. |
 | `filling_safe_type_safety` | **A closed, well-typed program of `Term.SafeWith Filling` is a value, or takes another step, or Hobbes stops it with an error. It never reads or writes outside an array and never reads what was not written.** This is `safe_type_safety` for programs that allocate through the functions proved to fill what they allocate, with `filling_programs_never_unwritten` for the other half. |
+| `zeroedEx_safe`, `zeroedEx_runs`, `zeroedEx_value` (`HobbesCore/SafeExamples.lean`) | A program that allocates in its own code: `do { xs = newArrayZ(3L)::[int]; xs[1] <- 7; return xs[0] + xs[1] + xs[2] }` is in the safe subset as it stands (`Term.safe`, with no function of the registry, and `Term.SafeWith Filling` too), and runs to 7: the two cells it did not write read as zero. |
 | `repeatEx_runs`, `selectKeysEx_runs`, `mergeWithEx_runs` (`HobbesCore/SafeExamples.lean`) | Three programs the theorem is about, so that it is not about nothing: `size(repeat(7L, 5L))`, whose function has no `unsafeSetLength`; `size(selectKeys([(1L, 10L), (3L, 30L), (5L, 50L)], [3L, 4L, 5L]))`, whose function sets a length; and `size(mergeWith(\x.x+1, [1L, 3L, 5L], [2L, 3L, 6L, 7L]))`, whose function sets a length and calls the function it was handed. Each is the whole term the compiler compiles the test expression to (the differential test holds the exported term to it, `pinnedSafe`), typed by the model's checker (`infer_sound`) and shown to be in the subset. |
 
 To state `InBounds` of a run that is inside a call, what is around the call
@@ -384,9 +389,11 @@ Each typing rule is the declarative reading of one case of `expTypeInfF` in
 | `aidx` | `a[i]`, checked or not | `with(AIndex*)` |
 | `alen` | `length(a)` | the type of the built-in `length` |
 | `anew` | `newArray(n)` | the type of the built-in `newArray` |
+| `anewz` | `newArrayZ(n)` at a type `[p]`, `p` primitive: every cell holds the zero of `p` ([below](#zeroed-allocations)) | the type of the built-in `newArrayZ` |
 | `acell` | `a[i]` in `a[i].f <- v`: the element as the record to write a member of, which is there to be written to whether or not anything was written to the cell ([below](#a-member-of-a-cell-that-was-not-written)) | an `Assign` to a `Proj` of an `AIndex` (`eval/cexpr.C`) |
 | `aset` | `a[i] <- v`, checked or not | `with(Assign*)`, where the left side is an array element |
 | `fnew` | `newPrim()` at a type `[:a\|n:]` | the type of the built-in `newPrim` |
+| `fnewz` | `newPrimZ()` at a type `[:p\|n:]`, `p` primitive: every element holds the zero of `p` | the type of the built-in `newPrimZ` |
 | `rnew` | `newPrim()` at a record type | the type of the built-in `newPrim` |
 | `rtail` | `recordTail(r)`, `tupleTail(p)`: the same record from its second member on, not a copy; a tuple's members are numbered from zero again | `Record::tailType` (`lang/type.C`), `recTail` (`eval/func.C`) |
 | `flen` | `salength(a)` | the type of the built-in `salength` |
@@ -453,28 +460,29 @@ xss)`) is written as the function of its arguments that applies it.
 This checks the core rules on real compiler output. It does not check
 constraint resolution itself.
 
-Today the tests compile 3,418 distinct expressions:
+Today the tests compile 3,615 distinct expressions:
 
 | | Expressions |
 |---|---|
-| Agree on type and value | 570 |
+| Agree on type and value | 679 |
 | Agree on type; the result is not a primitive value to compare | 632 |
-| Agree on type; uses names its test binds, so there is nothing to run | 1,755 |
+| Agree on type; uses names its test binds, so there is nothing to run | 1,822 |
 | Differ | 0 |
-| Outside the model | 461 |
+| Outside the model | 482 |
 
-Of the 461 outside the model, 305 are at a type the model does not have,
-mostly a storage file's, and 48 use a cast other than `roll` or `unroll`
+Of the 482 outside the model, 323 are at a type the model does not have,
+mostly a storage file's, and 49 use a cast other than `roll` or `unroll`
 (`unsafeCast`). Forty pass a C++ object as one of its base classes (see
 below), sixteen are at a fixed-length array of no elements or of elements of
 no size, seven want a zeroed value of a long fixed-length array, four assign
-to a variable, and twenty-five stop with an error when they are run, as they
-are meant to. Four allocate more than 10,000 objects in the model, whose
+to a variable, and twenty-seven stop with an error when they are run, as they
+are meant to. Six allocate more than 10,000 objects in the model, whose
 store is a list that every step walks: the comparison does not run a term
 that far. One takes the tail of a record with padding written between its
 members, which the model's records do not have. Eight make a variant at a
-type the model does not have, one has functions defined in terms of each
-other, and two read a zero that `newArrayZ` put there (see "What is left out").
+type the model does not have, and one has functions defined in terms of each
+other. None is there for reading a zero that `newArrayZ` put in an array:
+those agree now (see [Zeroed allocations](#zeroed-allocations)).
 
 A type a test binds from C++ (`<std.string>`, `<char>`) is in the model as a
 name (`Ty.ptr`). The model has no value of such a type and no operator on
@@ -582,22 +590,99 @@ says what keeps the others out, by kind. `difftest.sh` prints the count and
 nothing fails on it:
 
 ```
-3553 expressions
-  1191 are in the safe subset with the registry
+3615 expressions
+  1226 are in the safe subset with the registry
   91 are not, for having (an expression can have several):
-    39  a newArray outside the functions proved to fill theirs
-    31  a new record (newPrim) outside the functions proved to fill theirs
+    40  a newArray outside the functions proved to fill theirs
+    33  a new record (newPrim) outside the functions proved to fill theirs
     23  an unsafeSetLength outside the functions proved to set theirs
-    16  a new fixed-length array (newPrim) outside the functions proved to fill theirs
+    13  a new fixed-length array (newPrim) outside the functions proved to fill theirs
     2  an unchecked write to a fixed-length array
     1  an unchecked read of a fixed-length array
     1  an unchecked read of an array
     1  an unchecked write to an array
-  2271 are outside the model, or use names their test binds
+  2298 are outside the model, or use names their test binds
+2638 of them are accepted under option Safe at the type they were compiled at
+  1136 are in the safe subset with the registry
+  35 are not, for having (an expression can have several):
+    19  a new record (newPrim) outside the functions proved to fill theirs
+    15  a newArray outside the functions proved to fill theirs
+    2  a new fixed-length array (newPrim) outside the functions proved to fill theirs
+    2  an unsafeSetLength outside the functions proved to set theirs
+  1467 are outside the model, or use names their test binds
+527 are accepted under option Safe at another type (an array index gives an optional value)
+  11 are in the safe subset with the registry
+  6 are not, for having (an expression can have several):
+    5  a new record (newPrim) outside the functions proved to fill theirs
+    1  an unchecked read of an array
+  510 are outside the model, or use names their test binds
+450 are refused under option Safe
+  79 are in the safe subset with the registry
+  50 are not, for having (an expression can have several):
+    25  a newArray outside the functions proved to fill theirs
+    21  an unsafeSetLength outside the functions proved to set theirs
+    11  a new fixed-length array (newPrim) outside the functions proved to fill theirs
+    9  a new record (newPrim) outside the functions proved to fill theirs
+    2  an unchecked write to a fixed-length array
+    1  an unchecked read of a fixed-length array
+    1  an unchecked write to an array
+  321 are outside the model, or use names their test binds
+  the refusals:
+    96  calls regexCaptureTrace, which reaches a name the option refuses
+    56  names unsafeCast
+    47  names saelem
+    41  calls fgWas, which reaches a name the option refuses
+    41  names newPrimZ, saelem
+    39  does not type (an array index gives an optional value, and the expression uses or assigns the element)
+    18  names newArrayZ
+    12  names newPrim
+    12  names newPrim, saelem
+    11  calls newBitvec, which reaches a name the option refuses
+    10  calls newpen, which reaches a name the option refuses
+    9  names unsafeSetLength
+    7  calls initCSeq, which reaches a name the option refuses
+    7  calls selectKeysFrom, which reaches a name the option refuses
+    7  names newArray
+    6  calls mapRange, which reaches a name the option refuses
+    6  calls takeS, which reaches a name the option refuses
+    5  calls selectRange, which reaches a name the option refuses
+    5  names newPrimZ
+    3  names newPrimZ, saacopy, saelem
+    2  calls darr, which reaches a name the option refuses
+    2  names newPrim, saacopy
+    2  names newPrimZ, saacopy
+    1  calls copyToSA, which reaches a name the option refuses
+    1  calls regexCaptureChars, which reaches a name the option refuses
+    1  calls ucFTakeNStep, which reaches a name the option refuses
+    1  names newArray, saelem
+    1  names newArray, unsafeSetLength
+    1  names newPrimZ, unsafeCast
 ```
 
-The count is of every exported expression, whether or not the compiler takes
-it under `option Safe`: the export does not say which those are.
+The second half is what the compiler makes of each expression under
+`option Safe`, which the tests compile without. The export records it
+(`HOBBES_LEAN_SAFE`): the expression is put through the option's translation
+and typed a second time, by the compiler that compiled it, with the
+instances the option withholds withheld; it is not run again. That added
+about 3% to the time the export takes (1778 seconds for 1724, on a machine
+that was doing other work). Three things come of it:
+
+- The option refuses a name wherever it is written, and a function whose
+  definition reaches one unless the function is marked `SAFE`. `newArrayZ`
+  and `newPrimZ` are on its list, and so are five functions of the boot
+  scripts that are shown here to fill what they allocate: `newBitvec`,
+  `selectRange`, `mapRange`, `takeS` and `selectKeysFrom` are refused by
+  name, where `repeat`, `map` and `selectKeys` are not.
+- The option has an array index give an optional value (`element` is
+  written `elementM`), so `[1,2,3][1]` has the type `(() + int)` under it,
+  and an expression that uses the element, or assigns to it, has another
+  type or none. The model's checked index is the one the compiler makes
+  without the option, which stops with an error.
+- Of the expressions the option accepts as they are, the ones not in the
+  subset are there for a function of the boot scripts that is not in the
+  registry at the type the test uses it at: `range` at `int` (the registry
+  has it at `long`), `convert` between record types, `flip`, and
+  `fixedRange`.
 
 ### Terms the model makes
 
@@ -1893,6 +1978,61 @@ the cell; it now works the value out first and writes the two members one
 after the other (`v = f(x, z); gs[j].0 <- g; gs[j].1 <- v`), and is proved
 that way. See [ALLOCATIONS.md](ALLOCATIONS.md).
 
+### Zeroed allocations
+
+`newArrayZ(n)` and `newPrimZ()` hand back memory that is all zero bytes. What
+that is as a value depends on the type, and the model has it only where the
+zero bytes are a value a program can use:
+
+| Type | What the zero bytes are | In the model |
+|---|---|---|
+| `()` | the unit value | `Prim.zero` |
+| `bool` | `false` | `Prim.zero` |
+| `char`, `byte`, `short`, `int`, `long`, `int128` | 0 | `Prim.zero` |
+| `float`, `double` | +0.0 (bits all zero, not -0.0) | `Prim.zero` (`Float32.ofBits 0`, `Float.ofBits 0`) |
+| an array `[p]` of one of those | `n` cells, each that zero | the term `anewz p n` |
+| a fixed-length array `[:p\|n:]` of one of those | `n` elements, each that zero | the term `fnewz p n` |
+| a record whose members all have a zero here | the record of its members' zeros | the differential test writes the record of zeros: no new term |
+| an array of such records | `n` cells, each that record | the differential test writes `newArray` and a loop that writes the record to each cell: the comparison covers it and no theorem is about it |
+| an array `[a]`, as a member or an element | a null pointer and not an array of no elements: `size` of it reads through address zero | left unwritten: a read of it is a failure in the model (`Fault .unwritten`) |
+| a function | a null pointer: calling it jumps to address zero | left unwritten |
+| a recursive type, a `<std.string>` or other C++ object | a null pointer | left unwritten, or outside the model |
+| a variant | the first constructor with a zero payload, which is a value only if that payload's zero is | not in the model: `newArray`, cells unwritten |
+
+`anewz` and `fnewz` are typed at primitive element types only (`HasType.anewz`,
+`HasType.fnewz`), and each has its step (`Step.newArrayZ`, `Step.newFarrayZ`),
+the failure of a negative length (`Fault.newNegativeZ`, an error like
+`newArray`'s), and its case in every theorem about the calculus: progress,
+preservation, determinism, the evaluator and its completeness, the frame and
+the bounds. What they make holds a value in every cell, so the invariants
+that `newArray` breaks hold of them with nothing to show: `Term.allocFree`
+and `Term.Ok` accept them (`cellsFull_replicate_lit`, `cellsOk_replicate_lit`),
+and `safe_type_safety` and `filling_safe_type_safety` are about programs that
+use them, `zeroedEx` being one.
+
+Each zero in the table's first rows is compared with compiled code:
+`Arrays/TheZeroOfEachPrimitiveType` reads one of every primitive type from a
+zeroed array and from a zeroed fixed-length array, and the differential test
+holds the model's value to the code's (a float's by its bits). The rows about
+null pointers are what the compiler does with `option Safe` off, seen in
+`hi -o no-Safe` and not tested, since each ends the process:
+`size((newPrimZ()::{a:int,b:[int]}).b)` and
+`size((newArrayZ(3L)::[[int]])[0])` are segmentation faults.
+`(newArrayZ(2L)::[|a:int,b:long|])[0]` is `|a=0|`.
+
+A program compiled with `option Safe` cannot name either form: `newArrayZ`
+and `newPrimZ` are on the option's list with `newArray` and `newPrim`
+(`eval/cmodule.C`), so the null pointers above are not reachable by writing
+the allocation. What a Safe program reaches them through is the boot
+scripts' functions, and what is shown of those is in
+[ALLOCATIONS.md](ALLOCATIONS.md). So `anewz` and `fnewz` matter for a
+function of the boot scripts that zeroes, which no longer needs a proof that
+it fills what it allocates, and for a program compiled without the option.
+
+Not done: `anewz` at a record type as a term of the calculus. It allocates
+one object for the array and one for each cell, and every invariant here has
+its allocation lemma for one object at a time.
+
 ## What is left out
 
 (What is to be proved next, and in what order, is in [ROADMAP.md](ROADMAP.md).)
@@ -1911,18 +2051,9 @@ that way. See [ALLOCATIONS.md](ALLOCATIONS.md).
   to it, `rnew` and `fnew`, and reading a member or an element before it is
   written is a failure. A member of a new record that is itself a record is
   part of the record in memory, so it is there to be written to, with nothing
-  written to its own members (`initN` in `HobbesCore/FillNested.lean`). The differential test writes `newPrimZ` at a record
-  type as the record of zeros, and `newArrayZ` as `newArray`: a cell of a
-  new array is unwritten in the model, where reading it is a failure, and
-  is zero in the code compiled for `newArrayZ`. An expression whose run in
-  the model stops at such a read, of a cell of an array that `newArrayZ`
-  made, is counted as outside the model; one that stops at a cell
-  `newArray` made is a difference. A zeroed record with a member that has
-  no zero in the model is a new record with a zero written to each member
-  that has one. The others are not written: an array member of a zeroed
-  record is not an array in the compiled code either, until one is
-  assigned to it, and an expression that stops at a read of one is counted
-  as outside the model in the same way. [ALLOCATIONS.md](ALLOCATIONS.md) lists where the
+  written to its own members (`initN` in `HobbesCore/FillNested.lean`).
+  `newPrimZ` and `newArrayZ` are in the model at some types and not at
+  others: see [Zeroed allocations](#zeroed-allocations). [ALLOCATIONS.md](ALLOCATIONS.md) lists where the
   boot scripts allocate and what would show that each writes before it
   reads.
 - **Type inference.** The rules say which typings are valid, not how
