@@ -7270,7 +7270,7 @@ struct OpaqueNamesF : public walkTy {
 
 // a C++ type that a function of this library takes is one whose bytes the
 // library reads its own way, so no file can be let supply them. The types
-// refused are listed by name (takenApart, in db/file.C), and this fails if
+// refused are listed by name (namesNeverStoredInPlace, in db/file.C), and this fails if
 // a function is bound over another without its name being added there.
 TEST(Storage, NoTypeThatTheLibraryTakesApartIsLoaded) {
   cc fresh;
@@ -7302,41 +7302,77 @@ TEST(Storage, NoTypeThatTheLibraryTakesApartIsLoaded) {
 
 // what a function bound over a pointer to a number, a character or nothing in
 // particular has in its type: the name of that C++ type, as a type known only
-// by address. No value is stored as one (lift<T> makes a primitive of a number),
-// so a file that says it has one stored in place is refused, whether or not a
-// function is bound over a pointer to it yet: an application binds its own
+// by address, with the qualifiers of what is pointed to where the pointer is
+// to a pointer ('const char**' is a <char const>).
+//
+// Where lift<T> makes a primitive of the type, no value is stored under that
+// name, so a file that says it has one stored in place is refused, whether or
+// not a function is bound over a pointer to it yet: an application binds its
+// own. The other arithmetic types (int8_t, wchar_t and long double among them)
+// have no primitive: writer::define<T> stores one in place under its C++ name,
+// and a file that has one loads as it did.
 template <typename T>
-  std::string pointedToAs(cc& c) {
-    const OpaquePtr* p = is<OpaquePtr>(lift<const T*>::type(c));
-    return p != nullptr ? p->name() : std::string();
+  void pointedToAs(cc& c, std::set<std::string>* names) {
+    for (const auto& t : {lift<const T*>::type(c), lift<T**>::type(c), lift<const T**>::type(c), lift<const T* const*>::type(c), lift<volatile T*>::type(c), lift<const volatile T**>::type(c)}) {
+      if (const OpaquePtr* p = is<OpaquePtr>(t)) {
+        names->insert(p->name());
+      }
+    }
+  }
+template <typename T>
+  void arithmeticTypeNames(cc& c, std::set<std::string>* onlyPointedTo, MonoTypes* storedInPlace) {
+    const MonoTypePtr stored = lift<T, true>::type(c);
+    if (is<OpaquePtr>(stored) != nullptr) {
+      storedInPlace->push_back(stored);
+    } else {
+      EXPECT_TRUE(is<Prim>(stored) != nullptr);
+      pointedToAs<T>(c, onlyPointedTo);
+    }
   }
 template <typename... Ts>
-  std::set<std::string> pointedToAsAnyOf(cc& c) {
-    return std::set<std::string>{pointedToAs<Ts>(c)...};
+  void arithmeticTypesNames(cc& c, std::set<std::string>* onlyPointedTo, MonoTypes* storedInPlace) {
+    (arithmeticTypeNames<Ts>(c, onlyPointedTo, storedInPlace), ...);
   }
 
-TEST(Storage, NoArithmeticTypeIsLoadedAsACppType) {
+TEST(Storage, NoPrimitiveIsLoadedAsACppType) {
   cc c;
-  std::set<std::string> names = pointedToAsAnyOf<
-    void, bool, char, signed char, unsigned char, wchar_t, char16_t, char32_t,
+  std::set<std::string> names;
+  MonoTypes             storedInPlace;
+  arithmeticTypesNames<
+    bool, char, signed char, unsigned char, wchar_t, char16_t, char32_t,
     short, unsigned short, int, unsigned int, long, unsigned long, long long, unsigned long long,
-    float, double, long double
-  >(c);
-  names.erase("");
+    int128_t, float, double, long double
+  >(c, &names, &storedInPlace);
+  pointedToAs<void>(c, &names);
+
+  // a std::string is known by one name however it is pointed to, but what a
+  // pointer to a pointer points to has the name that the demangler gives it
+  pointedToAs<std::string>(c, &names);
+  pointedToAs<std::string_view>(c, &names);
 
   // (that pointers to them are known by these names at all)
-  EXPECT_TRUE(names.count("char") == 1);
-  EXPECT_TRUE(names.count("double") == 1);
-  EXPECT_TRUE(names.count("void") == 1);
-  EXPECT_TRUE(names.size() >= 15);
+  for (const char* n : {"char", "char const", "double", "double const", "void", "void const", "int volatile", "std::string", "std::string_view"}) {
+    EXPECT_TRUE(names.count(n) == 1);
+  }
+  EXPECT_TRUE(names.size() >= 40);
 
   std::string storable;
   for (const auto& n : names) {
     if (isStorableType(tuplety(list(OpaquePtr::make(n, 8, true))))) {
-      storable += " " + n;
+      storable += " <" + n + ">";
     }
   }
   EXPECT_EQ(storable, "");
+
+  // (int8_t, wchar_t and long double at least)
+  EXPECT_TRUE(storedInPlace.size() >= 3);
+  std::string refused;
+  for (const auto& t : storedInPlace) {
+    if (!isStorableType(tuplety(list(t, primty("long"))))) {
+      refused += " " + show(t);
+    }
+  }
+  EXPECT_EQ(refused, "");
 }
 
 // a stored value is loaded by handing out the bytes of the file as a value of
@@ -7368,6 +7404,8 @@ TEST(Storage, OnlyTypesOfStoredValuesAreLoaded) {
   stored.push_back(storedListOf(lng));
   stored.push_back(storedStreamOf(tuplety(list(lng, fileRefTy(chars))), 10));
   stored.push_back(tuplety(list(lng, OpaquePtr::make("Blob", 16, true)))); // (a C++ object stored in place, as writer::define<T> stores any T)
+  stored.push_back(tuplety(list(lift<int8_t, true>::type(nulltdb), lng)));  // (and a number that has no primitive is one of those)
+  stored.push_back(tuplety(list(lift<wchar_t, true>::type(nulltdb), primty("int"))));
 
   // what only memory holds
   MonoTypes unstored;
@@ -7396,6 +7434,10 @@ TEST(Storage, OnlyTypesOfStoredValuesAreLoaded) {
   unstored.push_back(tuplety(list(OpaquePtr::make("unsigned int", 8, true))));
   unstored.push_back(tuplety(list(OpaquePtr::make("double", 8, true))));
   unstored.push_back(tuplety(list(lng, OpaquePtr::make("void", 8, true))));
+  unstored.push_back(tuplety(list(OpaquePtr::make("char const", 8, true)))); // (what a 'const char**' points to)
+  unstored.push_back(tuplety(list(OpaquePtr::make("void const", 8, true))));
+  unstored.push_back(tuplety(list(OpaquePtr::make("int volatile", 8, true))));
+  unstored.push_back(tuplety(list(OpaquePtr::make(str::demangle<std::string>() + " const", 8, true))));
   unstored.push_back(tuplety(list(OpaquePtr::make("hobbes::UCReader", 8, true))));
   unstored.push_back(tuplety(list(OpaquePtr::make("hobbes::UCWriter", 8, true))));
   unstored.push_back(tuplety(list(OpaquePtr::make("hobbes::DynDModel0", 8, true))));

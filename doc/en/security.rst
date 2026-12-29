@@ -1259,13 +1259,19 @@ untrusted wherever it came from: a file, a ``hog`` producer or an RPC peer.
   or a recursive type inside of a value, a file, a process. A file can also
   say that a value is a C++ type stored in place (``writer::define<T>``
   stores any ``T`` that way), and a function bound over that type is then
-  given the bytes of the file as a ``T``. Hobbes refuses the types that its
-  own functions take: ``std::string``, ``std::string_view``, the state of a
-  compressed reader or writer, and any arithmetic type or ``void``, which a
-  bound function knows only as what a ``const char*``, a ``double*`` or a
-  ``void*`` points to. It can't refuse the types of an application: where an
-  application binds functions over a C++ type of its own that holds
-  pointers, or lengths that the functions rely on, a file that it loads can
+  given the bytes of the file as a ``T``. The reader refuses the types that
+  the library's own functions take: ``std::string``, ``std::string_view``
+  and the state of a compressed reader or writer. It also refuses ``void``
+  and every arithmetic type that is stored as a primitive (``char``,
+  ``int``, ``double``, ...), under any ``const`` or ``volatile``: a value is
+  never stored under one of those names, which are C++ type names only as
+  what the ``const char*``, ``double*`` or ``void*`` of a bound function
+  points to. It can't refuse the rest. ``int8_t``, ``wchar_t``,
+  ``long double`` and a few more arithmetic types have no primitive and are
+  stored under their C++ names; so is any type of an application. Where
+  functions are bound over a pointer to one of those (in ``hi -w`` and
+  ``hog`` too, which bind some over types of their own), and the type holds
+  pointers or the functions rely on its size or on lengths in it, a file can
   name that type, give it any size, and have those functions follow its
   bytes. Load such files only from writers you trust.
 * ``hobbes::fregion``'s typed reader (``hobbes::reader``) and ``hog`` refuse a

@@ -6,6 +6,7 @@
 #include <hobbes/eval/cc.H>
 #include <hobbes/util/str.H>
 #include <hobbes/util/ptr.H>
+#include <cstring>
 #include <set>
 #include <stdexcept>
 #include <sstream>
@@ -240,13 +241,15 @@ namespace {
 // The C++ types that can't be the type of a stored value, though a file says
 // that one is stored in place.
 //
-// A value stored in place as a C++ type is a struct, a class or a union that
-// lift<T> knows nothing more about (writer::define<T> stores any T it is
-// given). An arithmetic type is never one of those: lift<T> makes a primitive
-// of it. Its name is the name of a C++ type here only as what a pointer points
-// to, in the type of a function bound over a 'const char*', a 'double*' or a
-// 'void*', and such a function reads on from the address that it is given for
-// as far as it expects the data to go (a char is a C string).
+// A value is stored in place as a C++ type where lift<T> knows nothing more
+// about T: a struct, a class or a union (writer::define<T> stores any T it is
+// given), and the few arithmetic types that have no primitive here (int8_t,
+// wchar_t and long double are three). The arithmetic types that lift<T> makes
+// a primitive of are never stored that way, and nothing is stored as a void.
+// The name of one of those is the name of a C++ type only as what a pointer
+// points to, in the type of a function bound over a 'const char*', a 'double*'
+// or a 'void*', and such a function reads on from the address that it is given
+// for as far as it expects the data to go (a char is a C string).
 //
 // The others are the types that the functions bound in every compiler take
 // apart as pointers: a std::string, a std::string_view, the state of a
@@ -257,23 +260,59 @@ namespace {
 // A type that an application binds its own functions over can't be known
 // here: see "Structured data files assume a trusted writer" in
 // doc/en/security.rst.
-bool takenApart(const std::string& cppType) {
-  static const std::set<std::string> names = {
-    // (as a demangled name spells them)
-    "void", "bool",
-    "char", "signed char", "unsigned char", "wchar_t", "char8_t", "char16_t", "char32_t",
-    "short", "unsigned short", "int", "unsigned int", "long", "unsigned long",
-    "long long", "unsigned long long", "__int128", "unsigned __int128",
-    "float", "double", "long double", "__float128",
-    "decltype(nullptr)",
+template <typename T>
+  void addIfLiftedAsPrimitive(std::set<std::string>* names) {
+    if (is<Prim>(lift<T, true>::type(nulltdb)) != nullptr) {
+      names->insert(str::demangle<T>());
+    }
+  }
+template <typename... Ts>
+  void addThoseLiftedAsPrimitives(std::set<std::string>* names) {
+    (addIfLiftedAsPrimitive<Ts>(names), ...);
+  }
 
+std::set<std::string> namesNeverStoredInPlace() {
+  std::set<std::string> names = {
     "std::string",
     "std::string_view",
     "hobbes::UCReader",
     "hobbes::UCWriter",
     "hobbes::DynDModel0"
   };
-  return names.count(cppType) != 0;
+
+  // (lift<T> has those two by these names, and a pointer to a pointer to one by its own)
+  names.insert(str::demangle<std::string>());
+  names.insert(str::demangle<std::string_view>());
+
+  // (by the names that a pointer to one is given, which are the demangler's)
+  addThoseLiftedAsPrimitives<
+    void, bool, char, signed char, unsigned char, wchar_t, char16_t, char32_t,
+    short, unsigned short, int, unsigned int, long, unsigned long, long long, unsigned long long,
+    int128_t, float, double, long double
+  >(&names);
+  return names;
+}
+
+// what a C++ type is called, without the qualifiers that the name of what a
+// pointer points to can end with ('const char**' points to a 'char const')
+std::string unqualifiedCppType(std::string n) {
+  static const char* const qualifiers[] = { " const", " volatile", "*", " " };
+  for (bool cut = true; cut; ) {
+    cut = false;
+    for (const char* q : qualifiers) {
+      const size_t k = strlen(q);
+      if (n.size() >= k && n.compare(n.size() - k, k, q) == 0) {
+        n.resize(n.size() - k);
+        cut = true;
+      }
+    }
+  }
+  return n;
+}
+
+bool neverStoredInPlace(const std::string& cppType) {
+  static const std::set<std::string> names = namesNeverStoredInPlace();
+  return names.count(unqualifiedCppType(cppType)) != 0;
 }
 
 struct storedInPlaceF : public switchType<bool> {
@@ -290,8 +329,8 @@ struct storedInPlaceF : public switchType<bool> {
   bool with(const Prim*        ) const override { return true; }
   // a C++ object can be stored in place (writer::define<T> does that for any
   // T it is given), but whether it is says the file, and it can't be one that
-  // this library itself takes apart
-  bool with(const OpaquePtr*  v) const override { return v->storedContiguously() && !takenApart(v->name()); }
+  // no writer stores that way
+  bool with(const OpaquePtr*  v) const override { return v->storedContiguously() && !neverStoredInPlace(v->name()); }
   bool with(const FixedArray* v) const override { return storedInPlace(v->type()); }
   bool with(const Variant*    v) const override {
     for (const auto& m : v->members()) {
