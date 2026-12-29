@@ -20,6 +20,8 @@
 # And it has the model's readers of a type's description read buffers the
 # compiler's own readers were given, and its reader of a storage file's page
 # table and bindings read files readFile was given, and checks that they agree.
+# And it has the compiler answer constraints that take a record or variant
+# type apart, and the model's test of such a constraint answer them too.
 # Apart from the expressions, it has the model type every function the
 # compiler wrote for a member of a type class instance, and it has every
 # choice of a type class instance
@@ -237,3 +239,14 @@ echo "== block codec"
   "$build/hobbes-lean-export" --tests LeanBlockCodec > "$out/blockcodec.log" 2>&1) ||
   { tail -5 "$out/blockcodec.log"; exit 1; }
 lake exe difftest --blockcodec "$out/blockcodec.txt" --min-agree 10000
+
+echo "== record and variant types taken apart"
+# ConsRecord and ConsVariant constraints over small record, tuple and variant
+# types made in every way, with tails that are the type's tail and tails that
+# only look like it: the model's test has to accept the ones satisfied()
+# accepts, give the same tail of each type, and lay out and make the same
+# records
+(cd "$out" && HOBBES_LEAN_CONSRECORD="$out/consrecord.txt" \
+  "$build/hobbes-lean-export" --tests LeanConsRecord > "$out/consrecord.log" 2>&1) ||
+  { tail -5 "$out/consrecord.log"; exit 1; }
+lake exe difftest --consrecord "$out/consrecord.txt" --min-agree 51000
