@@ -7261,6 +7261,126 @@ TEST(Storage, WhatAProducerDescribesIsPlainData) {
   EXPECT_TRUE(is<Record>(producedStatementType<Vehicle, MyColor>()) != nullptr);
 }
 
+// the C++ types named in the types of everything that a new compiler binds
+struct OpaqueNamesF : public walkTy {
+  std::set<std::string>* names;
+  explicit OpaqueNamesF(std::set<std::string>* names) : names(names) { }
+  UnitV with(const OpaquePtr* v) const override { this->names->insert(v->name()); return unitv; }
+};
+
+// a C++ type that a function of this library takes is one whose bytes the
+// library reads its own way, so no file can be let supply them. The types
+// refused are listed by name (namesNeverStoredInPlace, in db/file.C), and this fails if
+// a function is bound over another without its name being added there.
+TEST(Storage, NoTypeThatTheLibraryTakesApartIsLoaded) {
+  cc fresh;
+  std::set<std::string> names;
+  for (const auto& b : fresh.typeEnv()->typeEnvTable()) {
+    const QualTypePtr qt = b.second->instantiate();
+    switchOf(qt->monoType(), OpaqueNamesF(&names));
+    // (a parameter of a class type is a variable, constrained to be a subtype of it)
+    for (const auto& ct : qt->constraints()) {
+      for (const auto& t : ct->arguments()) {
+        switchOf(t, OpaqueNamesF(&names));
+      }
+    }
+  }
+
+  // (that the names are found at all)
+  EXPECT_TRUE(names.count("std::string") == 1);
+  EXPECT_TRUE(names.count("std::string_view") == 1);
+  EXPECT_TRUE(names.count("char") == 1);
+
+  std::string storable;
+  for (const auto& n : names) {
+    if (isStorableType(tuplety(list(OpaquePtr::make(n, 8, true))))) {
+      storable += " " + n;
+    }
+  }
+  EXPECT_EQ(storable, "");
+}
+
+// what a function bound over a pointer to a number, a character or nothing in
+// particular has in its type: the name of that C++ type, as a type known only
+// by address, with the qualifiers of what is pointed to where the pointer is
+// to a pointer ('const char**' is a <char const>).
+//
+// Where lift<T> makes a primitive of the type, no value is stored under that
+// name, so a file that says it has one stored in place is refused, whether or
+// not a function is bound over a pointer to it yet: an application binds its
+// own. The other arithmetic types (int8_t, wchar_t and long double among them)
+// have no primitive: writer::define<T> stores one in place under its C++ name,
+// and a file that has one loads as it did.
+template <typename T>
+  void pointedToAs(cc& c, std::set<std::string>* names) {
+    for (const auto& t : {lift<const T*>::type(c), lift<T**>::type(c), lift<const T**>::type(c), lift<const T* const*>::type(c), lift<volatile T*>::type(c), lift<const volatile T**>::type(c)}) {
+      if (const OpaquePtr* p = is<OpaquePtr>(t)) {
+        names->insert(p->name());
+      }
+    }
+  }
+template <typename T>
+  void arithmeticTypeNames(cc& c, std::set<std::string>* onlyPointedTo, MonoTypes* storedInPlace) {
+    const MonoTypePtr stored = lift<T, true>::type(c);
+    if (is<OpaquePtr>(stored) != nullptr) {
+      storedInPlace->push_back(stored);
+    } else {
+      EXPECT_TRUE(is<Prim>(stored) != nullptr);
+      pointedToAs<T>(c, onlyPointedTo);
+    }
+  }
+template <typename... Ts>
+  void arithmeticTypesNames(cc& c, std::set<std::string>* onlyPointedTo, MonoTypes* storedInPlace) {
+    (arithmeticTypeNames<Ts>(c, onlyPointedTo, storedInPlace), ...);
+  }
+
+TEST(Storage, NoPrimitiveIsLoadedAsACppType) {
+  cc c;
+  std::set<std::string> names;
+  MonoTypes             storedInPlace;
+  arithmeticTypesNames<
+    bool, char, signed char, unsigned char, wchar_t, char16_t, char32_t,
+    short, unsigned short, int, unsigned int, long, unsigned long, long long, unsigned long long,
+    float, double, long double
+  >(c, &names, &storedInPlace);
+  pointedToAs<void>(c, &names);
+
+  // (an int128 is a primitive too, but not every C++ runtime can say what a
+  //  pointer to one is called: this is what the demangler calls it)
+  EXPECT_TRUE(is<Prim>(lift<int128_t, true>::type(c)) != nullptr);
+  names.insert("__int128");
+  names.insert("__int128 const");
+
+  // a std::string is known by one name however it is pointed to, but what a
+  // pointer to a pointer points to has the name that the demangler gives it
+  pointedToAs<std::string>(c, &names);
+  pointedToAs<std::string_view>(c, &names);
+
+  // (that pointers to them are known by these names at all)
+  for (const char* n : {"char", "char const", "double", "double const", "void", "void const", "int volatile", "std::string", "std::string_view"}) {
+    EXPECT_TRUE(names.count(n) == 1);
+  }
+  EXPECT_TRUE(names.size() >= 40);
+
+  std::string storable;
+  for (const auto& n : names) {
+    if (isStorableType(tuplety(list(OpaquePtr::make(n, 8, true))))) {
+      storable += " <" + n + ">";
+    }
+  }
+  EXPECT_EQ(storable, "");
+
+  // (int8_t, wchar_t and long double at least)
+  EXPECT_TRUE(storedInPlace.size() >= 3);
+  std::string refused;
+  for (const auto& t : storedInPlace) {
+    if (!isStorableType(tuplety(list(t, primty("long"))))) {
+      refused += " " + show(t);
+    }
+  }
+  EXPECT_EQ(refused, "");
+}
+
 // a stored value is loaded by handing out the bytes of the file as a value of
 // its type, and that type is read out of the file as well: in a log written by
 // hog, it is the type that a producer declared for its statement. A function, a
@@ -7290,6 +7410,8 @@ TEST(Storage, OnlyTypesOfStoredValuesAreLoaded) {
   stored.push_back(storedListOf(lng));
   stored.push_back(storedStreamOf(tuplety(list(lng, fileRefTy(chars))), 10));
   stored.push_back(tuplety(list(lng, OpaquePtr::make("Blob", 16, true)))); // (a C++ object stored in place, as writer::define<T> stores any T)
+  stored.push_back(tuplety(list(lift<int8_t, true>::type(nulltdb), lng)));  // (and a number that has no primitive is one of those)
+  stored.push_back(tuplety(list(lift<wchar_t, true>::type(nulltdb), primty("int"))));
 
   // what only memory holds
   MonoTypes unstored;
@@ -7305,11 +7427,26 @@ TEST(Storage, OnlyTypesOfStoredValuesAreLoaded) {
   unstored.push_back(arrayty(tuplety(list(lng, fn))));
   unstored.push_back(Recursive::make("x", sumtype(primty("unit"), tuplety(list(lng, tvar("x"))))));
 
-  // a C++ object that is known by address, and one that says it is stored in
-  // place but that every bound function takes apart as the pointers it is
+  // a C++ object that is known by address, and ones that say they are stored
+  // in place but that the library's own functions take apart (as pointers, as
+  // a string that ends somewhere, or as the state of a reader or writer)
   unstored.push_back(tuplety(list(lng, OpaquePtr::make("Blob", 0, false))));
   unstored.push_back(tuplety(list(lift<std::string, true>::type(nulltdb))));
   unstored.push_back(arrayty(tuplety(list(OpaquePtr::make("std::string", 8, true)))));
+  unstored.push_back(tuplety(list(lift<std::string_view, true>::type(nulltdb))));
+  unstored.push_back(arrayty(tuplety(list(OpaquePtr::make("std::string_view", 1, true)))));
+  unstored.push_back(tuplety(list(OpaquePtr::make("char", 8, true), lng)));
+  unstored.push_back(tuplety(list(OpaquePtr::make("unsigned char", 8, true))));
+  unstored.push_back(tuplety(list(OpaquePtr::make("unsigned int", 8, true))));
+  unstored.push_back(tuplety(list(OpaquePtr::make("double", 8, true))));
+  unstored.push_back(tuplety(list(lng, OpaquePtr::make("void", 8, true))));
+  unstored.push_back(tuplety(list(OpaquePtr::make("char const", 8, true)))); // (what a 'const char**' points to)
+  unstored.push_back(tuplety(list(OpaquePtr::make("void const", 8, true))));
+  unstored.push_back(tuplety(list(OpaquePtr::make("int volatile", 8, true))));
+  unstored.push_back(tuplety(list(OpaquePtr::make(str::demangle<std::string>() + " const", 8, true))));
+  unstored.push_back(tuplety(list(OpaquePtr::make("hobbes::UCReader", 8, true))));
+  unstored.push_back(tuplety(list(OpaquePtr::make("hobbes::UCWriter", 8, true))));
+  unstored.push_back(tuplety(list(OpaquePtr::make("hobbes::DynDModel0", 8, true))));
 
   // a darray is loaded as an array of its argument, by its name, whatever
   // array a type says that it stands for. (A description in a file can't say

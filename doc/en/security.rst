@@ -1274,6 +1274,27 @@ untrusted wherever it came from: a file, a ``hog`` producer or an RPC peer.
   The budget covers opening a file only. Reading a value is not bounded by
   it: a fixed-length array is read to the length that the file's type gives,
   for one.
+* A stored value is loaded by handing out the bytes of the file as a value
+  of the type that the file gives for it, so the typed reader refuses to
+  load a type whose values aren't held in those bytes: a function, an array
+  or a recursive type inside of a value, a file, a process. A file can also
+  say that a value is a C++ type stored in place (``writer::define<T>``
+  stores any ``T`` that way), and a function bound over that type is then
+  given the bytes of the file as a ``T``. The reader refuses the types that
+  the library's own functions take: ``std::string``, ``std::string_view``
+  and the state of a compressed reader or writer. It also refuses ``void``
+  and every arithmetic type that is stored as a primitive (``char``,
+  ``int``, ``double``, ...), under any ``const`` or ``volatile``: a value is
+  never stored under one of those names, which are C++ type names only as
+  what the ``const char*``, ``double*`` or ``void*`` of a bound function
+  points to. It can't refuse the rest. ``int8_t``, ``wchar_t``,
+  ``long double`` and a few more arithmetic types have no primitive and are
+  stored under their C++ names; so is any type of an application. Where
+  functions are bound over a pointer to one of those (in ``hi -w`` and
+  ``hog`` too, which bind some over types of their own), and the type holds
+  pointers or the functions rely on its size or on lengths in it, a file can
+  name that type, give it any size, and have those functions follow its
+  bytes. Load such files only from writers you trust.
 * ``hobbes::fregion``'s typed reader (``hobbes::reader``) and ``hog`` refuse a
   stored or sent type with an expression anywhere in it. They can only do
   that once the description is decoded, and a decoded type stays known to the
