@@ -209,7 +209,12 @@ Notes per harness:
   actually work in the build -- unlike the other three, which never invoke
   it. Each iteration is a `storage::Transaction` view over the raw input
   bytes, mirroring `bin/hog/session.C`'s own dispatch loop, with no sockets or
-  files involved.
+  files involved: the memory for a statement's value is released before the
+  next statement is read, and the first statement without a value to read ends
+  the input, as it ends a transaction in `hog`. So a seed only tests what
+  comes before its first unreadable statement: `array-allocated-then-unread.bin`
+  is the case that OSS-Fuzz 601049817 has thousands of, an array that is
+  allocated before its first element turns out not to be there.
 
 Replaying a reproducer (works in both build modes):
 
