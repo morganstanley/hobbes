@@ -728,6 +728,10 @@ private:
                                  {"fdReadLine", {"fdReadLine", {}}},
                                  {"linkTarget", {"linkTarget", {}}},
                                  {"slurpFile", {"slurpFile", {}}},
+                                 // where hi was started from says something
+                                 // about the host, which is no business of a
+                                 // remote expression's
+                                 {"runPath", {"runPath", {}}},
                                  // closefd is openfd's twin and closes a
                                  // caller-chosen descriptor number. Denying
                                  // openfd but not this one leaves the same
