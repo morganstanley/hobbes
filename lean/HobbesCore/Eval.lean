@@ -467,6 +467,13 @@ def stepWith (cp : Store → Cells → Cells → Option (Store × Cells)) (μ : 
       if 0 ≤ k.toInt then some (μ ++ [.array (List.replicate k.toInt.toNat none)], .loc μ.length)
       else none
     | _ => inside .anew (stepWith cp μ n)
+  | .anewz p n =>
+    match n with
+    | .lit (.long k) =>
+      if 0 ≤ k.toInt then
+        some (μ ++ [.array (List.replicate k.toInt.toNat (some (.lit p.zero)))], .loc μ.length)
+      else none
+    | _ => inside (.anewz p) (stepWith cp μ n)
   | .acell k ls a i =>
     if a.isValue then
       match i with
@@ -509,6 +516,7 @@ def stepWith (cp : Store → Cells → Cells → Option (Store × Cells)) (μ : 
       else inside (fun i' => .aset k a i' v) (stepWith cp μ i)
     else inside (fun a' => .aset k a' i v) (stepWith cp μ a)
   | .fnew n => some (μ ++ [.farray (List.replicate n none)], .loc μ.length)
+  | .fnewz p n => some (μ ++ [.farray (List.replicate n (some (.lit p.zero)))], .loc μ.length)
   | .rnew ls => some (μ ++ [.record ls (List.replicate ls.length none)], .loc μ.length)
   | .fidx k a i =>
     if a.isValue then
@@ -838,6 +846,15 @@ theorem stepWith_sound {cp : Store → Cells → Cells → Option (Store × Cell
       · cases h
     · obtain ⟨x, hx, rfl⟩ := inside_some h
       exact .anew (ih _ _ hx)
+  | anewz p n ih =>
+    intro μ r h
+    simp only [stepWith] at h
+    split at h
+    · split at h
+      · next hn => cases h; exact .newArrayZ hn
+      · cases h
+    · obtain ⟨x, hx, rfl⟩ := inside_some h
+      exact .anewz (ih _ _ hx)
   | acell k ls a i iha ihi =>
     intro μ r h
     simp only [stepWith] at h
@@ -955,6 +972,7 @@ theorem stepWith_sound {cp : Store → Cells → Cells → Option (Store × Cell
     · obtain ⟨x, hx, rfl⟩ := inside_some h
       exact .fsetA (iha _ _ hx)
   | fnew n => intro μ r h; simp only [stepWith] at h; cases h; exact .newFarray
+  | fnewz p n => intro μ r h; simp only [stepWith] at h; cases h; exact .newFarrayZ
   | rnew ls => intro μ r h; simp only [stepWith] at h; cases h; exact .newRecord
   | roll e ih =>
     intro μ r h

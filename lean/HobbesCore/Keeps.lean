@@ -113,6 +113,7 @@ theorem Step.cutOk (hR : ClosedTerms R) {μ μ' : Store} {e e' : Term} (hs : Ste
     obtain ⟨h1, h2⟩ := hcp.cutOk hμ (by simpa [cellsCutOk, Obj.cutOk, hc] using hcs)
     exact .inl ⟨rfl, h1.alloc h2⟩
   | newArray _ => intro _ hμ; exact .inl ⟨rfl, hμ.alloc (cellsCutOk_replicate _)⟩
+  | newArrayZ _ => intro _ hμ; exact .inl ⟨rfl, hμ.alloc (cellsCutOk_replicate_lit _ _)⟩
   | cell hcs _ hk => intro _ hμ; exact .inl ⟨cellsCutOk_nth _ _ _ (hμ _ _ hcs) hk, hμ⟩
   | cellNew _ _ _ =>
     intro _ hμ; exact .inl ⟨rfl, (hμ.alloc (o := .record _ _) (cellsCutOk_replicate _)).setCell rfl⟩
@@ -123,6 +124,7 @@ theorem Step.cutOk (hR : ClosedTerms R) {μ μ' : Store} {e e' : Term} (hs : Ste
     obtain ⟨h1, h2⟩ := hcp.cutOk hμ (by simp [cellsCutOk, hc])
     exact .inl ⟨rfl, h1.setCell h2⟩
   | newFarray => intro _ hμ; exact .inl ⟨rfl, hμ.alloc (cellsCutOk_replicate _)⟩
+  | newFarrayZ => intro _ hμ; exact .inl ⟨rfl, hμ.alloc (cellsCutOk_replicate_lit _ _)⟩
   | newRecord => intro _ hμ; exact .inl ⟨rfl, hμ.alloc (cellsCutOk_replicate _)⟩
   | fread hcs _ hk => intro _ hμ; exact .inl ⟨cellsCutOk_nth _ _ _ (hμ _ _ hcs) hk, hμ⟩
   | flength _ => intro _ hμ; exact .inl ⟨rfl, hμ⟩
@@ -141,6 +143,12 @@ theorem Step.cutOk (hR : ClosedTerms R) {μ μ' : Store} {e e' : Term} (hs : Ste
     intro hc hμ
     exact wrapK (fun t => .anew t)
       ⟨⟨.anew, .anew, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
+        fun _ _ h h' => by simp_all [Term.cutOk],
+        fun _ h => by simp_all [Term.cutOk]⟩ ih hc hμ
+  | @anewz _ p _ _ _ ih =>
+    intro hc hμ
+    exact wrapK (fun t => .anewz p t)
+      ⟨⟨.anewz, .anewz, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
         fun _ _ h h' => by simp_all [Term.cutOk],
         fun _ h => by simp_all [Term.cutOk]⟩ ih hc hμ
   | @acellL _ k ls _ _ i _ ih =>

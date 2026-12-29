@@ -6,6 +6,14 @@ and a region hands out memory it has handed out before. `newArrayZ(n)` and
 (`lib/hobbes/boot`, `bin/hog/boot`) and the two the compiler writes for a
 regex (`lang/pat/regex.C`) uses the zeroing form.
 
+The model has the zeroing forms at primitive element types (`anewz`,
+`fnewz`: see "Zeroed allocations" in [README.md](README.md)), where what
+they make has a value in every cell, and a function that allocates with one
+of those needs no proof that it fills what it allocates. At an element type
+whose zero is a null pointer (an array, a function, a recursive type) the
+zeroing form is no safer to read from than the other, and the sites below
+that are "not filled" at such a type rely on nothing reading it.
+
 A site goes back to the form that does not zero when it is proved that
 everything in the memory is written before any of it can be read: that is
 step 4 of goal 1 in [ROADMAP.md](ROADMAP.md). This is the list of sites and
@@ -103,8 +111,17 @@ so of any code that is given no name for it.
 | `mergeGroupsStep`, `mergeWithStep`, `cmergeWithStep` (`sscan.hob`) | `mergeGroups`, `mergeWith`, `cmergeWith` | Cut | `mergeWith` is proved (above), at keys that are `long`: each turn writes cell `ri` and the last one cuts the array to what was written, after copying the rest of the longer array. `cmergeWith` is proved (above) in the same way; each cell it writes is a pair of variants. `mergeGroups`, the merge `preJoinBy` ends with, is proved (above): each cell it writes is a record of a key and two arrays. The groups `preJoinBy` hands it are made by `groupBy`, which goes through `foldGroups` (proved, above). |
 | `ucTakeNStep`, `ucRootTakeNStep`, `ucGrowArray` (`zstorage.hob`) | `ucTakeN`, `ucRootTakeN` | Cut | A grown array has the written prefix copied to it. |
 | `ucTupAllocModel`, `ucTupRead` (`zstorage.hob`) | the models and readers of compressed tuples | By type | Each instance writes the head and recurses on the tail; an instance defined elsewhere has to as well. `convert`, `readFrom` and `flip` are of this kind and are proved (above). These stay zeroed until their terms are pinned. |
-| straight-line | `floatFormatConfig` (`show.hob`), `printTableConfig` (`table.hob`) | Filled | Each member is assigned in the next statement. |
+| straight-line | `floatFormatConfig` (`show.hob`), `printTableConfig` (`table.hob`) | Filled | Each member is assigned in the next statement. They stay zeroed: each is a value made once when the scripts are loaded and not a function, so no test expression is compiled with its term in it and the export has nothing to hold a model of it to. Their members are numbers, whose zeros are values, so nothing is at risk in leaving them. |
 | none | `salength(newPrimZ() :: [:a|n:])` in `amapping.hob`, `zstorage.hob`, `read.hob`; `recordHeadLabel(newPrimZ() :: r)` in `table.hob` | Type only | The argument is never compiled. |
+
+The sites that fill what they allocate from a descriptor or a file stay
+zeroed, by decision of the maintainer: `readFromIntoArr` and
+`readFromIntoSA` (`proccodec.hob`), the readers of stored and compressed
+values (`storage.hob`, `zstorage.hob`), and `hstoreReadArr` and
+`hstoreReadFixedArr` (`bin/hog/boot/read.hob`). What each cell is given
+there is what a read returns, which the calculus has no step for, and no
+step that reads a descriptor with a result the model does not determine is
+to be added to it.
 
 ## Not filled
 

@@ -48,6 +48,25 @@
  * uses it, under the name of the member and the instance: (case ...) with no
  * value if it is closed, (open ...) if it uses names from outside it.
  *
+ * With HOBBES_LEAN_SAFE naming another file, whether each expression would
+ * be accepted under 'option Safe' is written there:
+ *
+ *   (safe "source" yes)
+ *   (safe "source" retyped)
+ *   (safe "source" "why it is refused")
+ *
+ * 'retyped' is an expression the option accepts at another type than the
+ * one its test compiled it at: the option has an array index give an
+ * optional value (it writes 'elementM' for 'element').
+ *
+ * The tests compile without the option. For this the expression is put
+ * through the option's translation (translateExprWithOpts, which refuses the
+ * names on its list and has 'element' checked), and what that gives is typed
+ * a second time by the same compiler with the instances the option withholds
+ * withheld (cc::trustPointerLengthPairs). It is not run. This is a
+ * measurement ('difftest --safe-subset --safe-accepted FILE'), and nothing is
+ * decided by it.
+ *
  * What this file does is not verified, and the comparison is only as good as
  * the translation here, so it is kept mechanical:
  *
@@ -59,10 +78,12 @@
  *     the order of the variant type's constructors, with the default branch,
  *     if there is one, at each constructor the case does not name;
  *   - a switch becomes its value bound once and a chain of equality tests;
- *   - newArray(n) and newArrayZ(n) become a new array at its element type
- *     (whose cells are unwritten in the model, for both: the second is
- *     written 'anewz', so that an expression that reads a zero it did not
- *     write can be told from one that reads what was never set), and an assignment
+ *   - newArray(n) becomes a new array at its element type, whose cells are
+ *     unwritten, and newArrayZ(n) is written 'anewz' with its element type:
+ *     the model's reader has it be the model's zeroed array at a primitive
+ *     element type, a new array with a loop that writes the record of zeros
+ *     to each cell at a record of them, and a new array of unwritten cells
+ *     at any other type (see "Zeroed allocations" in lean/README.md); an assignment
  *     to an array element or to a record member a write; any other assignment
  *     is outside the model; unsafeSetLength(a, n) is the model's cut of an
  *     array;
@@ -1091,6 +1112,11 @@ struct Export {
   std::set<std::string>                                    membersWritten;
   std::map<std::pair<const TEnv*, std::string>, std::string> memberOf;
 
+  // whether each expression is accepted under option Safe (HOBBES_LEAN_SAFE)
+  std::ofstream         safe;
+  std::set<std::string> safeWritten;
+  bool                  checkingSafe = false;
+
   // the last closed function written, for the round trip below
   bool        lastIsCase = false;
   std::string lastTerm;
@@ -1176,7 +1202,85 @@ void exportMember(const cc* c, const std::string& name, const ExprPtr& tree) {
   }
 }
 
+// whether an expression would be accepted under option Safe: the option's
+// translation of it, typed again by the compiler that compiled it with the
+// instances the option withholds withheld (as cc::setModuleOptions does).
+// Gives the refusal, or nothing if it is accepted
+struct WithoutPointerLengthPairs {
+  cc*  c;
+  bool was;
+  explicit WithoutPointerLengthPairs(cc* c) : c(c), was(c->trustPointerLengthPairs()) {
+    if (this->was) { this->c->trustPointerLengthPairs(false); }
+  }
+  ~WithoutPointerLengthPairs() {
+    if (this->was) { this->c->trustPointerLengthPairs(true); }
+  }
+  WithoutPointerLengthPairs(const WithoutPointerLengthPairs&) = delete;
+  WithoutPointerLengthPairs& operator=(const WithoutPointerLengthPairs&) = delete;
+};
+
+std::string refusedUnderSafe(const cc::CompiledFunction& cf) {
+  std::string refusal;
+  ExprPtr     safe;
+  try {
+    safe = translateExprWithOpts(std::vector<std::string>{"Safe"}, cf.source, [&refusal](const std::string& why) { refusal = why; });
+  } catch (std::exception& ex) {
+    return ex.what();
+  }
+  if (!refusal.empty()) {
+    return refusal;
+  }
+
+  // (as cc::unsafeCompileFn prepares the body of a function)
+  str::seq names;
+  for (const auto& n : cf.argNames) {
+    names.push_back(writtenVarName(n));
+  }
+  ExprPtr body = hideLocalNames(safe, &names);
+  TEnvPtr frame(new TEnv(cf.compiler->typeEnv()));
+  for (size_t i = 0; i < names.size() && i < cf.argTypes.size(); ++i) {
+    frame->bind(names[i], polytype(cf.argTypes[i]));
+  }
+  WithoutPointerLengthPairs withheld(cf.compiler);
+  try {
+    cf.compiler->unsweetenExpression(frame, assume(body, cf.resultType, cf.source->la()));
+    return "";
+  } catch (std::exception&) {
+  }
+  // the option has 'element' give an optional value, so an expression that
+  // indexes an array can be accepted and not have the type its test asked for
+  try {
+    cf.compiler->unsweetenExpression(frame, body);
+    return "retyped";
+  } catch (std::exception& ex) {
+    return std::string("does not type: ") + ex.what();
+  }
+}
+
+void exportSafe(const cc::CompiledFunction& cf, const std::string& src) {
+  if (!exported().safe.is_open()) {
+    return;
+  }
+  // (typing it again can compile something: that is not a test's expression)
+  exported().checkingSafe = true;
+  std::string why;
+  try {
+    why = refusedUnderSafe(cf);
+  } catch (...) {
+    why = "does not type";
+  }
+  exported().checkingSafe = false;
+
+  std::string line = "(safe " + quote(src) + " " + (why.empty() ? std::string("yes") : why == "retyped" ? why : quote(why)) + ")";
+  if (exported().safeWritten.insert(line).second) {
+    exported().safe << line << std::endl;
+  }
+}
+
 void exportFunction(const cc::CompiledFunction& cf) {
+  if (exported().checkingSafe) {
+    return;
+  }
   exported().lastIsCase = false;
   exported().lastWhy    = "it uses names from outside it";
   exporting() = cf.compiler;
@@ -1199,6 +1303,7 @@ void exportFunction(const cc::CompiledFunction& cf) {
   if (!thunk) {
     src = "\\" + str::cdelim(cf.argNames, " ") + "." + src;
   }
+  exportSafe(cf, src);
 
   try {
     Globals     globals;
@@ -1803,6 +1908,14 @@ struct Watch {
         std::exit(2);
       }
       cc::observeCompiledFunctions(&exportFunction);
+    }
+    const char* safe = std::getenv("HOBBES_LEAN_SAFE");
+    if (path != nullptr && *path != '\0' && safe != nullptr && *safe != '\0') {
+      exported().safe.open(safe, std::ios::out | std::ios::trunc);
+      if (!exported().safe) {
+        std::cerr << safe << ": cannot write\n";
+        std::exit(2);
+      }
     }
     const char* members = std::getenv("HOBBES_LEAN_MEMBERS");
     if (path != nullptr && *path != '\0' && members != nullptr && *members != '\0') {

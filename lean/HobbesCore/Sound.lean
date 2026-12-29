@@ -35,10 +35,12 @@ def Term.Ok (R : Term → Prop) : Term → Prop
   | .aidx _ a i => a.Ok R ∧ i.Ok R
   | .alen a => a.Ok R
   | .anew _ => False
+  | .anewz _ n => n.Ok R
   | .acell _ _ a i => a.Ok R ∧ i.Ok R
   | .aset _ a i v => a.Ok R ∧ i.Ok R ∧ v.Ok R
   | .acut _ _ => False
   | .fnew _ => False
+  | .fnewz _ _ => True
   | .rnew _ => False
   | .flen a => a.Ok R
   | .fidx _ a i => a.Ok R ∧ i.Ok R
@@ -155,6 +157,11 @@ def cellsOpt (R : Term → Prop) : Cells → Prop
   | [] => True
   | none :: cs => cellsOpt R cs
   | some v :: cs => v.Ok R ∧ cellsOpt R cs
+
+theorem cellsOk_replicate_lit (c : Const) : ∀ (n : Nat),
+    cellsOk R (List.replicate n (some (.lit c)))
+  | 0 => trivial
+  | n + 1 => ⟨trivial, cellsOk_replicate_lit c n⟩
 
 theorem cellsOpt_replicate (n : Nat) : cellsOpt R (List.replicate n none) := by
   induction n with

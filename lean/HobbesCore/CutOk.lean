@@ -60,10 +60,12 @@ noncomputable def Term.cutOk (R : Term → Prop) : Term → Bool
   | .aidx _ a i => a.cutOk R && i.cutOk R
   | .alen a => a.cutOk R
   | .anew n => n.cutOk R
+  | .anewz _ n => n.cutOk R
   | .acell _ _ a i => a.cutOk R && i.cutOk R
   | .aset _ a i v => a.cutOk R && i.cutOk R && v.cutOk R
   | .acut _ _ => false
   | .fnew _ => true
+  | .fnewz _ _ => true
   | .rnew _ => true
   | .flen a => a.cutOk R
   | .fidx _ a i => a.cutOk R && i.cutOk R
@@ -122,6 +124,11 @@ theorem cellsCutOk_setNth : ∀ (cs : Cells) (k : Nat) (c : Option Term),
 theorem cellsCutOk_replicate : ∀ (n : Nat), cellsCutOk R (List.replicate n none) = true
   | 0 => rfl
   | n + 1 => cellsCutOk_replicate n
+
+theorem cellsCutOk_replicate_lit (c : Const) : ∀ (n : Nat),
+    cellsCutOk R (List.replicate n (some (.lit c))) = true
+  | 0 => rfl
+  | n + 1 => by simp [List.replicate_succ, cellsCutOk, Term.cutOk, cellsCutOk_replicate_lit c n]
 
 theorem cellsCutOk_drop : ∀ (cs : Cells) (k : Nat),
     cellsCutOk R cs = true → cellsCutOk R (cs.drop k) = true

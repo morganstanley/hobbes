@@ -272,6 +272,16 @@ A new array can be of any element type; nothing is in it yet.
    ---------------------
    Γ ⊢ newArray(n) : [A]
 
+``anewz``
+
+A new zeroed array is of a primitive element type, and holds that type's zero.
+
+.. code-block:: text
+
+   Γ ⊢ n : long
+   ----------------------
+   Γ ⊢ newArrayZ(n) : [p]
+
 ``acell``
 
 An element of an array of records, as the record to write a member of.
@@ -308,6 +318,15 @@ A new fixed-length array can be of any element type; nothing is in it yet.
 
    -----------------------
    Γ ⊢ newPrim() : [:A|n:]
+
+``fnewz``
+
+A new zeroed fixed-length array is of a primitive element type.
+
+.. code-block:: text
+
+   ------------------------
+   Γ ⊢ newPrimZ() : [:p|n:]
 
 ``rnew``
 
@@ -906,6 +925,16 @@ As for an array: an element that is a record, a variant or a fixed-length array 
 Evaluation inside a term
 ------------------------
 
+``newArrayZ``
+
+A new zeroed array of ``n`` elements has ``n`` cells, each the zero of its type.
+
+.. code-block:: text
+
+   0 <= n
+   ------------------------------------------------------
+   μ | newArrayZ(n)  ⟶  μ, array [n unwritten] | #next(μ)
+
 ``cut``
 
 ``unsafeSetLength(a, n)`` for an ``n`` that is no more than the array has: the array keeps its first ``n`` cells, and every reference to it sees it that long. For any other ``n`` see ``Fault.cutLength``.
@@ -915,6 +944,15 @@ Evaluation inside a term
    μ(#l) = array cs     0 <= n     n <= length(cs)
    -------------------------------------------------------------
    μ | unsafeSetLength(#l, n)  ⟶  μ[#l := array cs up to n] | ()
+
+``newFarrayZ``
+
+A new zeroed fixed-length array of ``n`` elements has ``n`` cells, each the zero of its type.
+
+.. code-block:: text
+
+   ----------------------------------------------------
+   μ | newPrimZ()  ⟶  μ, fixed [n unwritten] | #next(μ)
 
 ``op1``
 
@@ -1099,6 +1137,14 @@ Evaluation inside a term
    μ | n  ⟶  μ' | n'
    -------------------------------------
    μ | newArray(n)  ⟶  μ' | newArray(n')
+
+``anewz``
+
+.. code-block:: text
+
+   μ | n  ⟶  μ' | n'
+   ---------------------------------------
+   μ | newArrayZ(n)  ⟶  μ' | newArrayZ(n')
 
 ``acellL``
 
@@ -1341,6 +1387,14 @@ does then is not defined.
    -------------------------------
    newArray(n) stops with an error
 
+``newNegativeZ``
+
+.. code-block:: text
+
+   n < 0
+   --------------------------------
+   newArrayZ(n) stops with an error
+
 ``cellIndex``
 
 .. code-block:: text
@@ -1550,6 +1604,14 @@ An array of 2^63 elements cannot be made: no machine has the memory, and its len
    n fails
    -----------------
    newArray(n) fails
+
+``anewz``
+
+.. code-block:: text
+
+   n fails
+   ------------------
+   newArrayZ(n) fails
 
 ``acellL``
 

@@ -33,10 +33,12 @@ def Term.idxOk : Term → Bool
   | .aidx k a i => k = .checked && a.idxOk && i.idxOk
   | .alen a => a.idxOk
   | .anew n => n.idxOk
+  | .anewz _ n => n.idxOk
   | .acell k _ a i => k = .checked && a.idxOk && i.idxOk
   | .aset k a i v => k = .checked && a.idxOk && i.idxOk && v.idxOk
   | .acut a n => a.idxOk && n.idxOk
   | .fnew _ => true
+  | .fnewz _ _ => true
   | .rnew _ => true
   | .flen a => a.idxOk
   | .fidx k a i => k = .checked && a.idxOk && i.idxOk
@@ -93,6 +95,11 @@ theorem cellsIdxOk_setNth : ∀ (cs : Cells) (k : Nat) (c : Option Term),
 theorem cellsIdxOk_replicate : ∀ (n : Nat), cellsIdxOk (List.replicate n none) = true
   | 0 => rfl
   | n + 1 => cellsIdxOk_replicate n
+
+theorem cellsIdxOk_replicate_lit (c : Const) : ∀ (n : Nat),
+    cellsIdxOk (List.replicate n (some (.lit c))) = true
+  | 0 => rfl
+  | n + 1 => by simp [List.replicate_succ, cellsIdxOk, Term.idxOk, cellsIdxOk_replicate_lit c n]
 theorem cellsIdxOk_take : ∀ (cs : Cells) (k : Nat),
     cellsIdxOk cs = true → cellsIdxOk (cs.take k) = true
   | _, 0, _ => by simp [cellsIdxOk]
@@ -133,6 +140,7 @@ theorem idxOk_outOfBounds_cut {q : FaultKind} {μ : Store} {e : Term} (h : Fault
   | freadUnwritten _ _ _ => intro _ h; cases h
   | projUnwritten _ _ _ => intro _ h; cases h
   | newNegative _ => intro _ h; cases h
+  | newNegativeZ _ => intro _ h; cases h
   | @cellIndex _ k _ _ _ _ _ _ =>
     intro hc; cases k
     · simp [Bounds.fault]
@@ -339,6 +347,7 @@ theorem Step.idxOk {μ μ' : Store} {e e' : Term} (hs : Step μ e μ' e') :
     obtain ⟨h1, h2⟩ := hcp.idxOk hμ (by simpa [cellsIdxOk, Obj.idxOk, hc] using hcs)
     exact ⟨rfl, h1.alloc h2⟩
   | newArray _ => intro _ hμ; exact ⟨rfl, hμ.alloc (cellsIdxOk_replicate _)⟩
+  | newArrayZ _ => intro _ hμ; exact ⟨rfl, hμ.alloc (cellsIdxOk_replicate_lit _ _)⟩
   | cell hcs _ hk => intro _ hμ; exact ⟨cellsIdxOk_nth _ _ _ (hμ _ _ hcs) hk, hμ⟩
   | cellNew _ _ _ =>
     intro _ hμ; exact ⟨rfl, (hμ.alloc (o := .record _ _) (cellsIdxOk_replicate _)).setCell rfl⟩
@@ -349,6 +358,7 @@ theorem Step.idxOk {μ μ' : Store} {e e' : Term} (hs : Step μ e μ' e') :
     obtain ⟨h1, h2⟩ := hcp.idxOk hμ (by simp [cellsIdxOk, hc])
     exact ⟨rfl, h1.setCell h2⟩
   | newFarray => intro _ hμ; exact ⟨rfl, hμ.alloc (cellsIdxOk_replicate _)⟩
+  | newFarrayZ => intro _ hμ; exact ⟨rfl, hμ.alloc (cellsIdxOk_replicate_lit _ _)⟩
   | newRecord => intro _ hμ; exact ⟨rfl, hμ.alloc (cellsIdxOk_replicate _)⟩
   | fread hcs _ hk => intro _ hμ; exact ⟨cellsIdxOk_nth _ _ _ (hμ _ _ hcs) hk, hμ⟩
   | flength _ => intro _ hμ; exact ⟨rfl, hμ⟩

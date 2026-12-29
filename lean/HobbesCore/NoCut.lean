@@ -32,10 +32,12 @@ def Term.noCut : Term → Bool
   | .aidx _ a i => a.noCut && i.noCut
   | .alen a => a.noCut
   | .anew n => n.noCut
+  | .anewz _ n => n.noCut
   | .acell _ _ a i => a.noCut && i.noCut
   | .aset _ a i v => a.noCut && i.noCut && v.noCut
   | .acut _ _ => false
   | .fnew _ => true
+  | .fnewz _ _ => true
   | .rnew _ => true
   | .flen a => a.noCut
   | .fidx _ a i => a.noCut && i.noCut
@@ -92,6 +94,11 @@ theorem cellsNoCut_setNth : ∀ (cs : Cells) (k : Nat) (c : Option Term),
 theorem cellsNoCut_replicate : ∀ (n : Nat), cellsNoCut (List.replicate n none) = true
   | 0 => rfl
   | n + 1 => cellsNoCut_replicate n
+
+theorem cellsNoCut_replicate_lit (c : Const) : ∀ (n : Nat),
+    cellsNoCut (List.replicate n (some (.lit c))) = true
+  | 0 => rfl
+  | n + 1 => by simp [List.replicate_succ, cellsNoCut, Term.noCut, cellsNoCut_replicate_lit c n]
 
 theorem cellsNoCut_drop : ∀ (cs : Cells) (k : Nat),
     cellsNoCut cs = true → cellsNoCut (cs.drop k) = true
@@ -291,6 +298,7 @@ theorem Step.noCut {μ μ' : Store} {e e' : Term} (hs : Step μ e μ' e') :
     obtain ⟨h1, h2⟩ := hcp.noCut hμ (by simpa [cellsNoCut, Obj.noCut, hc] using hcs)
     exact ⟨rfl, h1.alloc h2⟩
   | newArray _ => intro _ hμ; exact ⟨rfl, hμ.alloc (cellsNoCut_replicate _)⟩
+  | newArrayZ _ => intro _ hμ; exact ⟨rfl, hμ.alloc (cellsNoCut_replicate_lit _ _)⟩
   | cell hcs _ hk => intro _ hμ; exact ⟨cellsNoCut_nth _ _ _ (hμ _ _ hcs) hk, hμ⟩
   | cellNew _ _ _ =>
     intro _ hμ; exact ⟨rfl, (hμ.alloc (o := .record _ _) (cellsNoCut_replicate _)).setCell rfl⟩
@@ -301,6 +309,7 @@ theorem Step.noCut {μ μ' : Store} {e e' : Term} (hs : Step μ e μ' e') :
     obtain ⟨h1, h2⟩ := hcp.noCut hμ (by simp [cellsNoCut, hc])
     exact ⟨rfl, h1.setCell h2⟩
   | newFarray => intro _ hμ; exact ⟨rfl, hμ.alloc (cellsNoCut_replicate _)⟩
+  | newFarrayZ => intro _ hμ; exact ⟨rfl, hμ.alloc (cellsNoCut_replicate_lit _ _)⟩
   | newRecord => intro _ hμ; exact ⟨rfl, hμ.alloc (cellsNoCut_replicate _)⟩
   | fread hcs _ hk => intro _ hμ; exact ⟨cellsNoCut_nth _ _ _ (hμ _ _ hcs) hk, hμ⟩
   | flength _ => intro _ hμ; exact ⟨rfl, hμ⟩

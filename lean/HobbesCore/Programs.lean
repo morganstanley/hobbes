@@ -56,6 +56,7 @@ theorem sound_no_unwritten {q : FaultKind} {μ : Store} {e : Term} (h : Fault q 
   | projUnwritten _ hl _ hk =>
     intro _ hμ; exact (cellsOk_no_blank _ _ (hμ.ok_rec hl (fun _ h => by cases h)) hk).elim
   | newNegative _ => intro _ _; simp
+  | newNegativeZ _ => intro _ _; simp
   | @cellIndex _ k _ _ _ _ _ _ => intro _ _; cases k <;> simp [Bounds.fault]
   | consFull _ _ _ => intro _ _; simp
   | op2Undefined _ => intro _ _; simp
@@ -150,6 +151,7 @@ theorem Step.ok (hR : ClosedFns R) {μ μ' : Store} {e e' : Term} (hs : Step μ 
     obtain ⟨h1, h2⟩ := hcp.ok hμ ⟨hc.1, hcs⟩
     exact .inl ⟨trivial, h1.alloc h2⟩
   | newArray _ => intro hc _ _; exact hc.elim
+  | newArrayZ _ => intro _ _ hμ; exact .inl ⟨trivial, hμ.alloc (cellsOk_replicate_lit _ _)⟩
   | cell hcs _ hk => intro _ _ hμ; exact .inl ⟨hμ.cell_ok hcs hk, hμ⟩
   | cellNew hl _ hk =>
     intro _ hcl hμ; exact (cellsOk_no_blank _ _ (hμ.ok_of hl hcl.1) hk).elim
@@ -160,6 +162,7 @@ theorem Step.ok (hR : ClosedFns R) {μ μ' : Store} {e e' : Term} (hs : Step μ 
     obtain ⟨h1, h2⟩ := hcp.ok hμ ⟨hc.2.2, trivial⟩
     exact .inl ⟨trivial, h1.setCell h2⟩
   | newFarray => intro hc _ _; exact hc.elim
+  | newFarrayZ => intro _ _ hμ; exact .inl ⟨trivial, hμ.alloc (cellsOk_replicate_lit _ _)⟩
   | newRecord => intro hc _ _; exact hc.elim
   | fread hcs _ hk =>
     intro _ _ hμ
@@ -172,6 +175,13 @@ theorem Step.ok (hR : ClosedFns R) {μ μ' : Store} {e e' : Term} (hs : Step μ 
   | unrollRoll _ => intro hc hcl hμ; exact .inl ⟨hc, hμ⟩
   | unpackPack _ => intro hc hcl hμ; exact .inl ⟨Term.Ok.subst0 hR hc.2 hc.1, hμ⟩
   | anew _ _ => intro hc _ _; exact hc.elim
+  | @anewz _ p _ _ _ ih =>
+    intro hc hcl hμ
+    exact wrap (fun t => .anewz p t)
+      ⟨⟨.anewz, .anewz, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
+        fun _ _ h h' => by simp only [Term.Ok] at h ⊢; simp_all,
+        fun _ h => by simp only [Term.Ok] at h; simp_all,
+        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih hc hcl hμ
   | cut _ _ _ => intro hc _ _; exact hc.elim
   | acutA _ _ => intro hc _ _; exact hc.elim
   | acutN _ _ _ => intro hc _ _; exact hc.elim

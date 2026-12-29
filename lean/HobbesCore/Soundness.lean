@@ -126,11 +126,13 @@ theorem HasType.tsubst {S Γ : Ctx} {e : Term} {T : Ty} (h : HasType S Γ e T) :
   | alen _ ih => intro σ; exact .alen (ih σ)
   | flen _ ih => intro σ; exact .flen (ih σ)
   | anew _ ih => intro σ; exact .anew (ih σ)
+  | anewz _ ih => intro σ; exact .anewz (ih σ)
   | acell hr hl _ _ iha ihi =>
     intro σ
     obtain ⟨h1, h2⟩ := Ty.isRow_subst σ _ hr
     exact .acell h1 (hl.trans h2.symm) (iha σ) (ihi σ)
   | fnew => intro σ; exact .fnew
+  | fnewz => intro σ; exact .fnewz
   | @rtail _ _ _ l A R hr _ ih =>
     intro σ
     have h := HasType.rtail (Ty.isRow_subst σ R hr).1 (ih σ)
@@ -212,8 +214,10 @@ theorem HasType.weakenStore {S Γ : Ctx} {e : Term} {T : Ty} (h : HasType S Γ e
   | alen _ ih => intro X; exact .alen (ih X)
   | flen _ ih => intro X; exact .flen (ih X)
   | anew _ ih => intro X; exact .anew (ih X)
+  | anewz _ ih => intro X; exact .anewz (ih X)
   | acell hr hl _ _ iha ihi => intro X; exact .acell hr hl (iha X) (ihi X)
   | fnew => intro X; exact .fnew
+  | fnewz => intro X; exact .fnewz
   | rnew hr hl => intro X; exact .rnew hr hl
   | aset _ _ _ iha ihi ihv => intro X; exact .aset (iha X) (ihi X) (ihv X)
   | acut _ _ iha ihn => intro X; exact .acut (iha X) (ihn X)
@@ -283,8 +287,10 @@ theorem HasType.rename {S Γ : Ctx} {e : Term} {T : Ty} (h : HasType S Γ e T) :
   | alen _ ih => intro Δ ξ hξ; exact .alen (ih ξ hξ)
   | flen _ ih => intro Δ ξ hξ; exact .flen (ih ξ hξ)
   | anew _ ih => intro Δ ξ hξ; exact .anew (ih ξ hξ)
+  | anewz _ ih => intro Δ ξ hξ; exact .anewz (ih ξ hξ)
   | acell hr hl _ _ iha ihi => intro Δ ξ hξ; exact .acell hr hl (iha ξ hξ) (ihi ξ hξ)
   | fnew => intro Δ ξ hξ; exact .fnew
+  | fnewz => intro Δ ξ hξ; exact .fnewz
   | rnew hr hl => intro Δ ξ hξ; exact .rnew hr hl
   | aset _ _ _ iha ihi ihv => intro Δ ξ hξ; exact .aset (iha ξ hξ) (ihi ξ hξ) (ihv ξ hξ)
   | acut _ _ iha ihn => intro Δ ξ hξ; exact .acut (iha ξ hξ) (ihn ξ hξ)
@@ -355,8 +361,10 @@ theorem HasType.subst {S Γ : Ctx} {e : Term} {T : Ty} (h : HasType S Γ e T) :
   | alen _ ih => intro Δ σ hσ; exact .alen (ih σ hσ)
   | flen _ ih => intro Δ σ hσ; exact .flen (ih σ hσ)
   | anew _ ih => intro Δ σ hσ; exact .anew (ih σ hσ)
+  | anewz _ ih => intro Δ σ hσ; exact .anewz (ih σ hσ)
   | acell hr hl _ _ iha ihi => intro Δ σ hσ; exact .acell hr hl (iha σ hσ) (ihi σ hσ)
   | fnew => intro Δ σ hσ; exact .fnew
+  | fnewz => intro Δ σ hσ; exact .fnewz
   | rnew hr hl => intro Δ σ hσ; exact .rnew hr hl
   | aset _ _ _ iha ihi ihv => intro Δ σ hσ; exact .aset (iha σ hσ) (ihi σ hσ) (ihv σ hσ)
   | acut _ _ iha ihn => intro Δ σ hσ; exact .acut (iha σ hσ) (ihn σ hσ)
@@ -783,6 +791,13 @@ theorem CellsOk.blank_row (S : Ctx) : ∀ (R : Ty),
   | .prim _ => .nil | .fn _ _ => .nil | .var _ => .nil | .record _ => .nil
   | .variant _ => .nil | .arr _ => .nil | .farr _ _ => .nil | .mu _ => .nil | .ex _ => .nil
   | .ptr _ => .nil
+
+theorem CellsOk.replicate_zero (S : Ctx) (p : Prim) :
+    ∀ (n : Nat), CellsOk S (List.replicate n (some (.lit p.zero))) (List.replicate n (.prim p))
+  | 0 => .nil
+  | n + 1 =>
+    .written .lit (by simpa [Prim.zero_prim] using (HasType.lit (S := S) (Γ := []) (c := p.zero)))
+      (CellsOk.replicate_zero S p n)
 
 theorem CellsOk.replicate_none (S : Ctx) (A : Ty) :
     ∀ (n : Nat), CellsOk S (List.replicate n none) (List.replicate n A)
@@ -1650,6 +1665,7 @@ theorem progress_aux {S Γ : Ctx} {e : Term} {T : Ty} (ht : HasType S Γ e T) :
     · exact .inr (.inl ⟨_, _, .fidxL hs⟩)
     · exact .inr (.inr ⟨_, .fidxL hb⟩)
   | fnew => intro μ _ _; exact .inr (.inl ⟨_, _, .newFarray⟩)
+  | fnewz => intro μ _ _; exact .inr (.inl ⟨_, _, .newFarrayZ⟩)
   | rnew _ _ => intro μ _ _; exact .inr (.inl ⟨_, _, .newRecord⟩)
   | flen ha ih =>
     intro μ hΓ hok
@@ -1699,6 +1715,15 @@ theorem progress_aux {S Γ : Ctx} {e : Term} {T : Ty} (ht : HasType S Γ e T) :
       · exact .inr (.inl ⟨_, _, .newArray (by omega)⟩)
     · exact .inr (.inl ⟨_, _, .anew hs⟩)
     · exact .inr (.inr ⟨_, .anew hb⟩)
+  | anewz hn ih =>
+    intro μ hΓ hok
+    rcases ih μ hΓ hok with hv | ⟨_, _, hs⟩ | ⟨_, hb⟩
+    · obtain ⟨n, rfl⟩ := canon_long hv hn
+      by_cases hneg : n.toInt < 0
+      · exact .inr (.inr ⟨_, .newNegativeZ hneg⟩)
+      · exact .inr (.inl ⟨_, _, .newArrayZ (by omega)⟩)
+    · exact .inr (.inl ⟨_, _, .anewz hs⟩)
+    · exact .inr (.inr ⟨_, .anewz hb⟩)
   | acell _ _ ha hi iha ihi =>
     intro μ hΓ hok
     rcases iha μ hΓ hok with hva | ⟨_, _, hs⟩ | ⟨_, hb⟩
@@ -1997,6 +2022,17 @@ theorem preservation {μ μ' : Store} {e e' : Term} (hs : Step μ e μ' e') :
         omega
       · rw [hok.1]
         exact .locArr (lookup_append_length S _)
+  | @newArrayZ p n _ =>
+    intro S T hok ht
+    cases ht with
+    | @anewz _ _ p _ _ =>
+      refine ⟨[.arr (.prim p)], hok.alloc (.array ?_ ?_), ?_⟩
+      · simpa using CellsOk.replicate_zero S p n.toInt.toNat
+      · have := Int64.toInt_lt n
+        rw [List.length_replicate]
+        omega
+      · rw [hok.1]
+        exact .locArr (lookup_append_length S _)
   | cell hcs _ hk =>
     intro S T hok ht
     cases ht with
@@ -2079,6 +2115,15 @@ theorem preservation {μ μ' : Store} {e e' : Term} (hs : Step μ e μ' e') :
       rename_i n A
       refine ⟨[.farr A n], hok.alloc (.farray List.length_replicate ?_), ?_⟩
       · exact CellsOk.replicate_none S A n
+      · rw [hok.1]
+        exact .locFarr (lookup_append_length S _)
+  | newFarrayZ =>
+    intro S T hok ht
+    cases ht with
+    | fnewz =>
+      rename_i p n
+      refine ⟨[.farr (.prim p) n], hok.alloc (.farray List.length_replicate ?_), ?_⟩
+      · exact CellsOk.replicate_zero S p n
       · rw [hok.1]
         exact .locFarr (lookup_append_length S _)
   | newRecord =>
@@ -2302,6 +2347,12 @@ theorem preservation {μ μ' : Store} {e e' : Term} (hs : Step μ e μ' e') :
     | anew hn =>
       obtain ⟨X, hok', h'⟩ := ih hok hn
       exact ⟨X, hok', .anew h'⟩
+  | anewz _ ih =>
+    intro S T hok ht
+    cases ht with
+    | anewz hn =>
+      obtain ⟨X, hok', h'⟩ := ih hok hn
+      exact ⟨X, hok', .anewz h'⟩
   | acellL _ ih =>
     intro S T hok ht
     cases ht with

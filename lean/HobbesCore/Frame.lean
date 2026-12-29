@@ -21,6 +21,7 @@ def Term.Clean (T : Nat → Prop) : Term → Prop
   | .recNil => True
   | .arrNil => True
   | .fnew _ => True
+  | .fnewz _ _ => True
   | .rnew _ => True
   | .loc l => ¬ T l
   | .op1 _ a => a.Clean T
@@ -31,6 +32,7 @@ def Term.Clean (T : Nat → Prop) : Term → Prop
   | .absurd a => a.Clean T
   | .alen a => a.Clean T
   | .anew a => a.Clean T
+  | .anewz _ a => a.Clean T
   | .acell _ _ a i => a.Clean T ∧ i.Clean T
   | .flen a => a.Clean T
   | .roll a => a.Clean T
@@ -147,6 +149,12 @@ theorem CellsClean.head {v : Term} {cs : Cells} (h : CellsClean T (some v :: cs)
 theorem CellsClean.blank (cs : Cells) : CellsClean T (blank cs) := by
   intro v hv
   cases blank_none cs _ hv
+
+theorem CellsClean.replicate_lit (n : Nat) (c : Const) :
+    CellsClean T (List.replicate n (some (.lit c))) := by
+  intro v hv
+  cases (List.mem_replicate.mp hv).2
+  trivial
 
 theorem CellsClean.replicate (n : Nat) : CellsClean T (List.replicate n none) := by
   intro v hv
@@ -347,6 +355,10 @@ theorem Step.framed {μ μ' : Store} {e e' : Term} (h : Step μ e μ' e') :
     intro _ hf
     obtain ⟨f1, n1, e1⟩ := hf.append (o := .array _) (CellsClean.replicate _)
     exact ⟨n1, f1, e1⟩
+  | newArrayZ _ =>
+    intro _ hf
+    obtain ⟨f1, n1, e1⟩ := hf.append (o := .array _) (CellsClean.replicate_lit _ _)
+    exact ⟨n1, f1, e1⟩
   | read hl _ hk =>
     exact fun hc hf => ⟨hf.clean _ _ hc.1 hl _ (nth?_mem _ _ _ hk), hf, fun _ _ => rfl⟩
   | length _ => exact fun _ hf => ⟨trivial, hf, fun _ _ => rfl⟩
@@ -364,6 +376,10 @@ theorem Step.framed {μ μ' : Store} {e e' : Term} (h : Step μ e μ' e') :
   | newFarray =>
     intro _ hf
     obtain ⟨f1, n1, e1⟩ := hf.append (o := .farray _) (CellsClean.replicate _)
+    exact ⟨n1, f1, e1⟩
+  | newFarrayZ =>
+    intro _ hf
+    obtain ⟨f1, n1, e1⟩ := hf.append (o := .farray _) (CellsClean.replicate_lit _ _)
     exact ⟨n1, f1, e1⟩
   | newRecord =>
     intro _ hf
@@ -469,6 +485,10 @@ theorem Step.framed {μ μ' : Store} {e e' : Term} (h : Step μ e μ' e') :
     obtain ⟨h1, h2, h3⟩ := ih hc hf
     exact ⟨h1, h2, h3⟩
   | anew _ ih =>
+    intro hc hf
+    obtain ⟨h1, h2, h3⟩ := ih hc hf
+    exact ⟨h1, h2, h3⟩
+  | anewz _ ih =>
     intro hc hf
     obtain ⟨h1, h2, h3⟩ := ih hc hf
     exact ⟨h1, h2, h3⟩
@@ -842,6 +862,7 @@ theorem Step.kept_or_cut (R : Term → Prop) {μ μ' : Store} {e e' : Term} (h :
   | mkArgCons _ _ _ => exact .inl fun l cs hl => ⟨cs, nth?_append_left _ _ _ _ hl, .refl cs⟩
   | mkNil => exact .inl fun l cs hl => ⟨cs, nth?_append_left _ _ _ _ hl, .refl cs⟩
   | newArray _ => exact .inl fun l cs hl => ⟨cs, nth?_append_left _ _ _ _ hl, .refl cs⟩
+  | newArrayZ _ => exact .inl fun l cs hl => ⟨cs, nth?_append_left _ _ _ _ hl, .refl cs⟩
   | cell _ _ _ => exact .inl fun l cs hl => ⟨cs, hl, .refl cs⟩
   | @cellNew _ _ l0 cs0 _ hl0 _ _ =>
     refine .inl fun l cs hl => ?_
@@ -851,6 +872,7 @@ theorem Step.kept_or_cut (R : Term → Prop) {μ μ' : Store} {e e' : Term} (h :
       exact ⟨_, nth?_setCell_array (nth?_append_left _ _ _ _ hl0), ArrLe.setNth⟩
     · exact ⟨cs, by rw [nth?_setCell_ne hne]; exact nth?_append_left _ _ _ _ hl, .refl cs⟩
   | newFarray => exact .inl fun l cs hl => ⟨cs, nth?_append_left _ _ _ _ hl, .refl cs⟩
+  | newFarrayZ => exact .inl fun l cs hl => ⟨cs, nth?_append_left _ _ _ _ hl, .refl cs⟩
   | newRecord => exact .inl fun l cs hl => ⟨cs, nth?_append_left _ _ _ _ hl, .refl cs⟩
   | mkRecCons _ _ _ hcopy =>
     exact .inl fun l cs hl => ⟨cs, nth?_append_left _ _ _ _ (hcopy.arrays l cs hl), .refl cs⟩
@@ -890,6 +912,7 @@ theorem Step.kept_or_cut (R : Term → Prop) {μ μ' : Store} {e e' : Term} (h :
   | aidxL _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
   | alen _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
   | anew _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
+  | anewz _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
   | acellL _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
   | acellR _ _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
   | asetA _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])

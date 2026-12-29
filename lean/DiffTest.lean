@@ -206,7 +206,9 @@ partial def zeroTerm : Ty → Except String ATerm
   | .prim .float => pure (.lit (.float (Float32.ofBits 0)))
   | .prim .double => pure (.lit (.double (Float.ofBits 0)))
   | .record R => zeroRow R
-  -- a new fixed-length array with a zero written to each element
+  -- a zeroed fixed-length array of a primitive type is the model's own term for one
+  | .farr (.prim p) n => pure (.fnewz p n)
+  -- at another element type, a new fixed-length array with a zero written to each element
   | .farr A n => do
     let z ← zeroTerm A
     let writes := (List.range n).foldr
@@ -219,6 +221,21 @@ where
   zeroRow : Ty → Except String ATerm
     | .rowCons l t r => return .recCons l (← zeroTerm t) (← zeroRow r)
     | _ => pure .recNil
+
+/--
+What `newArrayZ(n)` gives at an element type that is a record of zeros `z`:
+a new array with `z` written to each cell, by a loop over its cells. (The
+model's own term for a zeroed array, `Term.anewz`, is for primitive element
+types; this says the same of a record without being a term the theorems about
+allocation cover.)
+-/
+def zeroFilled (A : Ty) (z n : ATerm) : ATerm :=
+  -- in the loop: variable 0 is the index, 1 the loop, 2 the array
+  let fill : ATerm := .fixfn (.prim .long) (.prim .unit)
+    (.ite (.op2 (.cmp .gte .long) (.var 0) (.alen (.var 2))) (.lit .unit)
+      (.let_ (.aset .checked (.var 2) (.var 0) z)
+        (.app (.var 2) (.op2 (.arith .add .long) (.var 1) (.lit (.long 1))))))
+  .let_ (.anew A n) (.let_ (.app fill (.lit (.long 0))) (.var 1))
 
 /-- The members of a row, in order. -/
 def rowMembers : Ty → List (String × Ty)
@@ -315,7 +332,15 @@ partial def toTerm (s : Sexp) : Except String ATerm := do
     | _ => .error "a member of an array's element that is not a record"
   | .list [.atom "alen", a] => return .alen (← toTerm a)
   | .list [.atom "anew", t, n] => return .anew (← toTy t) (← toTerm n)
-  | .list [.atom "anewz", t, n] => return .anew (← toTy t) (← toTerm n)
+  -- (a zeroed array of a primitive type has that type's zero in each cell; at another
+  -- element type the model has no zero to put there, and the cells are not written)
+  | .list [.atom "anewz", t, n] =>
+    match ← toTy t with
+    | .prim p => return .anewz p (← toTerm n)
+    | A =>
+      match zeroTerm A with
+      | .ok z => return zeroFilled A z (← toTerm n)
+      | .error _ => return .anew A (← toTerm n)
   | .list [.atom "aset", a, i, v] =>
     return .aset .checked (← toTerm a) (← toTerm i) (← toTerm v)
   | .list [.atom "asetU", a, i, v] =>
@@ -485,6 +510,7 @@ partial def sameTerm : Term → Term → Bool
   | .aidx k a i, .aidx k' a' i' => k == k' && sameTerm a a' && sameTerm i i'
   | .alen a, .alen a' => sameTerm a a'
   | .anew n, .anew n' => sameTerm n n'
+  | .anewz p n, .anewz p' n' => p == p' && sameTerm n n'
   | .acell k ls a i, .acell k' ls' a' i' => k == k' && ls == ls' && sameTerm a a' && sameTerm i i'
   | .aset k a i v, .aset k' a' i' v' => k == k' && sameTerm a a' && sameTerm i i' && sameTerm v v'
   | .acut a n, .acut a' n' => sameTerm a a' && sameTerm n n'
@@ -499,6 +525,7 @@ partial def sameTerm : Term → Term → Bool
   | .rtail e, .rtail e' => sameTerm e e'
   | .rset e l v, .rset e' l' v' => l == l' && sameTerm e e' && sameTerm v v'
   | .fnew n, .fnew n' => n == n'
+  | .fnewz p n, .fnewz p' n' => p == p' && n == n'
   | .rnew ls, .rnew ls' => ls == ls'
   | .flen a, .flen a' => sameTerm a a'
   | .fidx k a i, .fidx k' a' i' => k == k' && sameTerm a a' && sameTerm i i'
@@ -784,7 +811,9 @@ def pinnedSafe : List (String × (Term → Bool)) :=
    ("size(selectKeys([(1L, 10L), (3L, 30L), (5L, 50L)], [3L, 4L, 5L]))",
     fun t => sameTerm t selectKeysEx),
    ("size(mergeWith(\\(.arg0).(let .t.rv0 = .arg0 in +(.t.rv0, 1L)), [1L, 3L, 5L], [2L, 3L, 6L, 7L]))",
-    fun t => sameTerm t mergeWithEx)]
+    fun t => sameTerm t mergeWithEx),
+   ("let .t.rv0 = newArrayZ(3L)::[int] in let .t.rv0 = (.t.rv0)[arrayIndexFrom(1)] <- 7 in +(+((.t.rv0)[arrayIndexFrom(0)], (.t.rv0)[arrayIndexFrom(1)]), (.t.rv0)[arrayIndexFrom(2)])",
+    fun t => sameTerm t zeroedEx)]
 
 /--
 The loops `showFA` shows part of a fixed-length array with. `showFA` is a
@@ -913,6 +942,9 @@ partial def safeGaps : Term → List String
   | .anew n => "a newArray outside the functions proved to fill theirs" :: safeGaps n
   | .acut a n => "an unsafeSetLength outside the functions proved to set theirs" :: safeGaps a ++ safeGaps n
   | .fnew _ => ["a new fixed-length array (newPrim) outside the functions proved to fill theirs"]
+  -- (a zeroed array of a primitive type has nothing unwritten)
+  | .anewz _ n => safeGaps n
+  | .fnewz _ _ => []
   | .rnew _ => ["a new record (newPrim) outside the functions proved to fill theirs"]
 
 /--
@@ -920,35 +952,96 @@ The count of the test expressions that are programs of the safe subset with
 the registry: of the closed expressions the model types as the compiler does,
 those with nothing that `safeGaps` finds.
 -/
-def safeSubset (lines : Array String) (verbose : Bool) : IO UInt32 := do
-  let mut inSubset := 0
-  let mut notIn := 0
-  let mut outsideCount := 0
-  let mut kinds : Std.HashMap String Nat := {}
+def safeSubset (lines : Array String) (verbose : Bool) (accepted : Option (Array String) := none) :
+    IO UInt32 := do
+  -- what the exporter recorded of `option Safe` (HOBBES_LEAN_SAFE) for each
+  -- source: "yes", "retyped", or the refusal. One that was compiled more
+  -- than once keeps the worst of what it was given
+  let rank (v : String) : Nat := if v == "yes" then 0 else if v == "retyped" then 1 else 2
+  let mut recorded : Std.HashMap String String := {}
+  for line in accepted.getD #[] do
+    let entry : Option (String × String) := match parseSexp line.toList with
+      | .ok (.list [.atom "safe", .str src, .atom v], _) => some (src, v)
+      | .ok (.list [.atom "safe", .str src, .str why], _) => some (src, why)
+      | _ => none
+    if let some (src, v) := entry then
+      match recorded[src]? with
+      | some old => if rank v > rank old then recorded := recorded.insert src v
+      | none => recorded := recorded.insert src v
+  -- counts, for all the expressions and for each answer of the option:
+  -- in the subset, not in it, outside the model
+  let mut counts : Std.HashMap String (Nat × Nat × Nat) := {}
+  let mut kinds : Std.HashMap String (Std.HashMap String Nat) := {}
+  let mut refusals : Std.HashMap String Nat := {}
   for line in lines do
-    let .ok (s, _) := parseSexp line.toList
-      | outsideCount := outsideCount + 1
-    let .list [.atom "case", .str src, term, type, _] := s
-      | outsideCount := outsideCount + 1
-    match toTerm term, toTy type with
-    | .ok a, .ok t =>
-      if infer [] a != some t then outsideCount := outsideCount + 1
-      else
-        let gaps := (safeGaps a.erase).eraseDups
-        if gaps.isEmpty then
-          inSubset := inSubset + 1
-          if verbose then IO.println s!"safe        {src}"
+    let src := match parseSexp line.toList with
+      | .ok (.list (.atom _ :: .str src :: _), _) => src
+      | _ => ""
+    let answer : String := match recorded[src]? with
+      | some v => if rank v == 2 then "refused" else v
+      | none => "unrecorded"
+    if answer == "refused" then
+      let why := recorded.getD src ""
+      -- (a refusal names the place and, for a function a test defined, shows it)
+      let key :=
+        if why.startsWith "does not type" then "does not type (an array index gives an optional value, and the expression uses or assigns the element)"
+        else if (why.splitOn " is not allowed, its transitive closure").length > 1 then
+          -- a function of the boot scripts or of the test's own, refused for what it calls
+          let fn := ((((why.splitOn " is not allowed, its transitive closure").head!).splitOn " ").getLast?).getD ""
+          s!"calls {fn}, which reaches a name the option refuses"
         else
-          notIn := notIn + 1
-          if verbose then IO.println s!"not safe    {src}\n              {gaps}"
-          for g in gaps do kinds := kinds.insert g (kinds.getD g 0 + 1)
-    | _, _ => outsideCount := outsideCount + 1
+          let names := (why.splitOn " is not allowed").dropLast.map
+            (fun part => ((part.splitOn " ").getLast?).getD "")
+          "names " ++ ", ".intercalate names.eraseDups
+      refusals := refusals.insert key (refusals.getD key 0 + 1)
+    let mut verdict : Option (List String) := none
+    if let .ok (.list [.atom "case", .str _, term, type, _], _) := parseSexp line.toList then
+      match toTerm term, toTy type with
+      | .ok a, .ok t =>
+        if infer [] a == some t then verdict := some (safeGaps a.erase).eraseDups
+      | _, _ => pure ()
+    for cls in ["all", answer] do
+      let (i, n, o) := counts.getD cls (0, 0, 0)
+      match verdict with
+      | none => counts := counts.insert cls (i, n, o + 1)
+      | some gaps =>
+        if gaps.isEmpty then counts := counts.insert cls (i + 1, n, o)
+        else
+          counts := counts.insert cls (i, n + 1, o)
+          let mut k := kinds.getD cls {}
+          for g in gaps do k := k.insert g (k.getD g 0 + 1)
+          kinds := kinds.insert cls k
+    if verbose then
+      let note := if accepted.isSome && answer != "yes" then s!"   (option Safe: {answer})" else ""
+      match verdict with
+      | none => pure ()
+      | some gaps =>
+        if gaps.isEmpty then IO.println s!"safe        {src}{note}"
+        else IO.println s!"not safe    {src}{note}\n              {gaps}"
+  let byCount (m : Std.HashMap String Nat) :=
+    m.toArray.qsort (fun a b => a.2 > b.2 || (a.2 == b.2 && a.1 < b.1))
+  let report (cls : String) : IO Unit := do
+    let (i, n, o) := counts.getD cls (0, 0, 0)
+    IO.println s!"  {i} are in the safe subset with the registry"
+    IO.println s!"  {n} are not{if n == 0 then "" else ", for having (an expression can have several):"}"
+    for (why, c) in byCount (kinds.getD cls {}) do
+      IO.println s!"    {c}  {why}"
+    IO.println s!"  {o} are outside the model, or use names their test binds"
+  let total (cls : String) : Nat := let (i, n, o) := counts.getD cls (0, 0, 0); i + n + o
   IO.println s!"{lines.size} expressions"
-  IO.println s!"  {inSubset} are in the safe subset with the registry"
-  IO.println s!"  {notIn} are not{if notIn == 0 then "" else ", for having (an expression can have several):"}"
-  for (why, n) in kinds.toArray.qsort (fun a b => a.2 > b.2 || (a.2 == b.2 && a.1 < b.1)) do
-    IO.println s!"    {n}  {why}"
-  IO.println s!"  {outsideCount} are outside the model, or use names their test binds"
+  report "all"
+  if accepted.isSome then
+    IO.println s!"{total "yes"} of them are accepted under option Safe at the type they were compiled at"
+    report "yes"
+    IO.println s!"{total "retyped"} are accepted under option Safe at another type (an array index gives an optional value)"
+    report "retyped"
+    IO.println s!"{total "refused"} are refused under option Safe"
+    report "refused"
+    IO.println "  the refusals:"
+    for (why, c) in byCount refusals do
+      IO.println s!"    {c}  {why}"
+    if total "unrecorded" != 0 then
+      IO.println s!"{total "unrecorded"} have no record of what option Safe makes of them"
   return 0
 
 def checkLine (line : String) : Except String (String × Outcome) := do
@@ -1053,10 +1146,12 @@ partial def mutants : ATerm → List (String × ATerm)
   | .aidx k a i => sub a (.aidx k · i) ++ sub i (.aidx k a ·)
   | .alen a => sub a (.alen ·)
   | .anew A n => sub n (.anew A ·)
+  | .anewz p n => sub n (.anewz p ·)
   | .acell k R a i => sub a (.acell k R · i) ++ sub i (.acell k R a ·)
   | .aset k a i v => sub a (.aset k · i v) ++ sub i (.aset k a · v) ++ sub v (.aset k a i ·)
   | .acut a n => sub a (.acut · n) ++ sub n (.acut a ·)
   | .fnew _ _ => []
+  | .fnewz _ _ => []
   | .rnew _ => []
   | .flen a => sub a (.flen ·)
   | .fidx k a i => sub a (.fidx k · i) ++ sub i (.fidx k a ·)
@@ -1258,12 +1353,14 @@ partial def showTerm : ATerm → String
   | .aidx k a i => s!"({if k = .checked then "aidx" else "aidxU"} {showTerm a} {showTerm i})"
   | .alen a => s!"(alen {showTerm a})"
   | .anew A n => s!"(anew {showTy A} {showTerm n})"
+  | .anewz p n => s!"(anewz {primName p} {showTerm n})"
   | .acell k R a i =>
     s!"({if k = .checked then "acell" else "acellU"} {showTy (.record R)} {showTerm a} {showTerm i})"
   | .aset k a i v =>
     s!"({if k = .checked then "aset" else "asetU"} {showTerm a} {showTerm i} {showTerm v})"
   | .acut a n => s!"(acut {showTerm a} {showTerm n})"
   | .fnew A n => s!"(fnew {showTy A} {n})"
+  | .fnewz p n => s!"(rzero (farr {primName p} {n}))"
   | .rnew R => s!"(rnew {showTy (.record R)})"
   | .flen a => s!"(flen {showTerm a})"
   | .fidx k a i => s!"({if k = .checked then "fidx" else "fidxU"} {showTerm a} {showTerm i})"
@@ -2425,6 +2522,10 @@ def reasonKind (why : String) : String :=
   | none => why
 
 /-- The number after `flag` on the command line, or 0. -/
+def flagString (flag : String) : List String → Option String
+  | f :: v :: rest => if f == flag then some v else flagString flag (v :: rest)
+  | _ => none
+
 def flagValue (flag : String) : List String → Nat
   | f :: v :: rest => if f == flag then v.toNat?.getD 0 else flagValue flag (v :: rest)
   | _ => 0
@@ -3391,13 +3492,16 @@ def main (args : List String) : IO UInt32 := do
   if args.head? == some "--generate" then
     return ← generate (flagValue "--generate" args) (flagValue "--seed" args)
   let some path := args.head?
-    | IO.eprintln "usage: difftest cases.sexp [--verbose] [--min-agree N] [--expect-differ] [--mutate [--min-caught PERCENT]] [--safe-subset]\n       difftest --generate COUNT [--seed N]"
+    | IO.eprintln "usage: difftest cases.sexp [--verbose] [--min-agree N] [--expect-differ] [--mutate [--min-caught PERCENT]] [--safe-subset [--safe-accepted FILE]]\n       difftest --generate COUNT [--seed N]"
       return 2
   let lines := (← IO.FS.lines path).filter (fun l => !l.trim.isEmpty)
   if args.contains "--mutate" then
     return ← mutate path lines verbose (flagValue "--min-caught" args)
   if args.contains "--safe-subset" then
-    return ← safeSubset lines verbose
+    let accepted ← match flagString "--safe-accepted" args with
+      | some p => pure (some (← IO.FS.lines p))
+      | none => pure none
+    return ← safeSubset lines verbose accepted
   let mut agree := 0
   let mut agreeType := 0
   let mut agreeOpen := 0
