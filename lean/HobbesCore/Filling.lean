@@ -5,9 +5,15 @@ scripts shown so far to fill what it allocates (`HobbesCore/Registry.lean`,
 `HobbesCore/RegistryConcat.lean`, `HobbesCore/RegistryZip.lean`,
 `HobbesCore/RegistryClass.lean`, `HobbesCore/RegistrySlice.lean`,
 `HobbesCore/RegistryStream.lean`, `HobbesCore/RegistryList.lean`,
-`HobbesCore/RegistryFlatten.lean`).
+`HobbesCore/RegistryFlatten.lean`, `HobbesCore/RegistrySelectKeys.lean`,
+`HobbesCore/RegistryMerge.lean`, `HobbesCore/RegistryCMerge.lean`,
+`HobbesCore/RegistryMergeGroups.lean`).
 -/
 import HobbesCore.RegistryFlatten
+import HobbesCore.RegistrySelectKeys
+import HobbesCore.RegistryMerge
+import HobbesCore.RegistryCMerge
+import HobbesCore.RegistryMergeGroups
 
 namespace HobbesCore
 
@@ -15,7 +21,9 @@ namespace HobbesCore
 The functions that are shown to fill what they allocate. `zipWith`, `fmap` and
 `ffilterMMap` go by a class's methods: they are here at arrays, where
 `element` is a checked read, and for `apply` at a function and at a closure.
-The slice is the one of an array.
+The slice is the one of an array. `selectKeys`, `mergeWith`, `cmergeWith` and
+`mergeGroups` are the ones that cut their array to what they wrote (`unsafeSetLength`), at
+keys that are `long`.
 -/
 def Filling (F : Term) : Prop :=
   F = repeatFn ∨ F = rangeFn ∨ F = newBitvecFn ∨ F = reverseFn ∨ F = selectRangeFn ∨
@@ -24,14 +32,16 @@ def Filling (F : Term) : Prop :=
     F = zipWithG elementFn elementFn ∨
     F = fmapG applyFn elementFn ∨ F = fmapG applyCFn elementFn ∨
     F = ffilterMMapG applyFn elementFn ∨ F = ffilterMMapG applyCFn elementFn ∨
-    F = sliceFn ∨ F = takeSFn ∨ F = toArrayFn ∨ F = alflattenFn
+    F = sliceFn ∨ F = takeSFn ∨ F = toArrayFn ∨ F = alflattenFn ∨
+    F = selectKeysFn ∨ F = mergeWithFn ∨ F = cmergeWithFn ∨ F = mergeGroupsFn
 
 /--
 **A program whose only allocations are by `repeat`, `range`, `newBitvec`,
 `reverse`, `selectRange`, `map`, `mapIdx`, `scanl`, `select`, `unzip`,
 `mapRange`, `mapC`, `filterMap`, `concat`, `zipWith` of two arrays, a
-comprehension over an array, the slice of an array, `takeS`, `toArray` and
-`flatten` never reads what was not written.** A closed,
+comprehension over an array, the slice of an array, `takeS`, `toArray`,
+`flatten`, `selectKeys`, `mergeWith`, `cmergeWith` and `mergeGroups` never
+reads what was not written.** A closed,
 well-typed program with no `newArray` and no `newPrim` but those inside these
 functions, however long it runs, is never about to read a cell or a member
 that was not written. The functions it hands to them are its own, and so
@@ -40,19 +50,30 @@ under the same condition.
 theorem filling_programs_never_unwritten {μ' : Store} {e e' : Term} {T : Ty}
     (hs : Steps [] e μ' e') (ht : HasType [] [] e T) (he : e.Ok Filling) :
     ¬ Fault .unwritten μ' e' := by
-  have hR : ClosedFns Filling := fun F h => by
+  have hT : ClosedTerms Filling := fun F h => by
     rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-      rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+      rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
     all_goals first
       | exact ⟨fun _ => rfl, fun _ => rfl⟩
       | exact ⟨fun σ => by simp only [zipWithG, zipClo, unfolds],
           fun ξ => by simp only [zipWithG, zipClo, unfolds]⟩
+  have hK : ∀ F, Filling F → Keeps Filling F := keeps_of_rec (fun F h => by
+    rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
+      rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+    all_goals first
+      | exact fun n _ => selectKeys_Keeps.upTo n
+      | exact fun n _ => mergeGroups_Keeps.upTo n
+      | exact mergeWith_KeepsRec hT
+      | exact cmergeWith_KeepsRec hT
+      | exact keepsRec_of_body hT (cutOk_of_noCut _
+          (by first | rfl | decide | (simp [Term.noCut, zipWithG, zipClo, unfolds] <;> decide))))
+  have hR : ClosedFns Filling := fun F h => ⟨(hT F h).1, (hT F h).2, hK F h⟩
   have hap : applyFn.Ok Filling := .inr (by simp [Term.Ok])
   have hapc : applyCFn.Ok Filling := .inr (by simp [Term.Ok])
   have hel : elementFn.Ok Filling := .inr (by simp [Term.Ok])
   refine ok_never_unwritten (R := Filling) hR (fillsOwn_of_rec (fun F h => ?_)) hs ht he
   rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-    rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+    rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
   · exact repeat_FillsOwn.rec
   · exact range_FillsOwn.rec
   · exact newBitvec_FillsOwn.rec
@@ -76,5 +97,9 @@ theorem filling_programs_never_unwritten {μ' : Store} {e e' : Term} {T : Ty}
   · exact takeS_FillsOwnRec hR
   · exact toArray_FillsOwnRec hR
   · exact alflatten_FillsOwnRec hR
+  · exact selectKeys_FillsOwn.rec
+  · exact mergeWith_FillsOwnRec hR
+  · exact cmergeWith_FillsOwnRec hR
+  · exact mergeGroups_FillsOwn.rec
 
 end HobbesCore

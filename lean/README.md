@@ -92,15 +92,16 @@ About checked indexes (`HobbesCore/BoundsChecked.lean`):
 
 | Theorem | Statement |
 |---|---|
-| `checked_never_outOfBounds` | However long a program whose indexes are all checked runs, starting with an empty store, it is never about to read or write an array at an index the array does not have. This holds of every such program, typed or not. |
+| `checked_never_outOfBounds` | However long a program whose indexes are all checked runs, starting with an empty store, it is never about to read or write an array at an index the array does not have. This holds of every such program, typed or not. A program with an `unsafeSetLength` in it is not one of these: the model has that function (`Term.acut`), which makes an array its first `n` elements when it has that many, and for any other `n` leaves an array that says it has elements that are not its memory (`Fault.cutLength`). |
 | `checked_type_safety` | A closed, well-typed program whose indexes are all checked is a value, or takes another step, or fails in one of the other ways: Hobbes stops it with an error, or it reads what was never written. |
 | `checked_fails_only_with_an_error_or_unwritten` | So such a program fails in two ways only: Hobbes stops it with an error (an index outside an array, an array of negative length, a division or a shift that has no result), or it reads what was never written. |
 
 About the safe subset (`HobbesCore/Safe.lean`). `option Safe` withholds the
 functions that hand a program memory or let it reach memory that is not its
-own. The model has two of them: an index that is not compared with its
-array's length, and `newArray` and `newPrim`, which hand back memory with
-nothing written to it. A term with neither is safe (`Term.safe`).
+own. The model has three of them: an index that is not compared with its
+array's length; `unsafeSetLength`, which writes a length and compares it with
+nothing; and `newArray` and `newPrim`, which hand back memory with nothing
+written to it. A term with none of them is safe (`Term.safe`).
 
 | Theorem | Statement |
 |---|---|
@@ -116,6 +117,12 @@ nothing written to it. A term with neither is safe (`Term.safe`).
 | `slice_FillsOwnRec` (`HobbesCore/RegistrySlice.lean`), `takeS_FillsOwnRec` (`HobbesCore/RegistryStream.lean`) | And two loops that read through code they are handed: the slice of an array, `xs[i:e]`, whose loop is `selectElementsInto` with the function that reads `xs`, and `takeS(n, s)`, which opens the stream and reads both members of the pair that comes back. Each of those is the run of a term that cannot reach the array being filled. A slice whose ends are not a range within the array is a new empty array, and `takeS` of a negative `n` stops with an error. |
 | `toArray_FillsOwnRec`, `lfoldlInc_ends` (`HobbesCore/RegistryList.lean`) | And `toArray(xs)`, of whatever its type lets it be handed. That is less than `toArray_fills` asks: a list's cells are records read through any view, and since a record can be written to, a list can go round and have no end. `llength` of such a list has no end either, and a run that is still in it allocates nothing and reads only what is written. `lfoldlInc_ends` is the converse that makes that enough: if the walk that counts comes to a value, the list has an end, so the walk that fills is as long. A list of 2^63 elements or more has a length that does not read as it is: then the array is the shorter, and the checked write stops the second walk with an error at the first element past its end. |
 | `alflatten_FillsOwnRec`, `lfoldlLen_ends` (`HobbesCore/RegistryFlatten.lean`) | And `flatten` of a list of arrays, `alflatten(xss)`, in the same way. If the walk that adds the lengths comes to a value, `xss` is a list with an end, of arrays that each have every cell written (`lfoldlLen_ends`); if it does not, the run allocates nothing. The new array is sized by the sum as a `long`. Where that is not the sum, it is negative and `newArray` stops with an error, or the array is shorter than what there is to copy and the checked write of `copyRange` stops the second walk at the first cell past its end. |
+| `selectKeys_reaches` (`HobbesCore/RegistrySelectKeys.lean`) | `selectKeys(kvs, ks)`, at keys that are `long`, has a run from any store in which it is typed to one of three ends: a new array with every cell written, with every other array as it was; an error Hobbes reports; or a read of a cell that was not written, which happens only where `kvs` or `ks` has one. Its loop writes the pairs it selects to a new array as long as `ks` and then cuts that array to the number written (`unsafeSetLength`), so no cell of what it answers is left unwritten whatever the count. |
+| `selectKeys_FillsOwn`, `selectKeys_Keeps` | So `selectKeys` fills what it allocates, and keeps the arrays that were there: the two things a function needs to be one of the set (`ClosedFns`, which asks each function to keep where it used to ask for no `unsafeSetLength` in it). `selectKeys` is the twenty-fourth. |
+| `copyRange_reaches`, `mw_turn` (`HobbesCore/FillMerge.lean`), `mw_loop` (`HobbesCore/RegistryMerge.lean`) | `mergeWith(p, xs, ys)`, at keys that are `long`, a turn at a time. Its loop calls `p` on a cell of each array, writes one of the two cells to a new array as long as both together, and at the end of either copies what is left of the other (`copyRange`) and cuts the new array to the number written. `mw_turn` is what a turn does up to each call of `p` and from what the call came back with, in whatever store it left, as long as the loop's arguments, the two arrays and the new one are still there; nothing is assumed of `p`. `mw_loop` puts the turns together for any account of what a call of `p` does (`MwSpec`), so the loop is gone through once. |
+| `mergeWith_FillsOwnRec`, `mergeWith_KeepsRec` (`HobbesCore/RegistryMerge.lean`) | The two accounts: a call of `p` is a program's run from a store with an array being filled (`ok_call`), so `mergeWith` fills what it allocates; and it is a run that leaves every array that was there as long as it was, with what was written still written (`keeps_run`), so `mergeWith` keeps them too. Both are for runs of `n` steps, given every function of the set on shorter runs, as for `map`. `mergeWith` is the twenty-fifth, and the first that both calls a function it was handed and cuts its array. |
+| `cm_pair`, `cm_turn` (`HobbesCore/FillCMerge.lean`), `cmergeWith_FillsOwnRec`, `cmergeWith_KeepsRec` (`HobbesCore/RegistryCMerge.lean`) | And `cmergeWith(ak, as, bk, bs)`, the twenty-sixth, at keys that are `long`: the merge that pairs each element of one array with the last of the other. It is handed two functions and calls each once a turn. Each cell it writes is a record of two variants: a turn makes `just` of a cell, a record of the two members, and a copy of that in the next cell of the new array (`cm_pair`), and none of those can fail. A turn where one array is at its end calls neither function and still goes round, so the loop is counted by the cells left in both arrays. The two accounts of a call are the ones `mergeWith` uses (`mwSpec_fills`, `mwSpec_keeps`), once for each function. |
+| `mergeGroupsStep_runs` (`HobbesCore/FillMergeGroups.lean`), `mergeGroups_reaches`, `mergeGroups_FillsOwn`, `mergeGroups_Keeps` (`HobbesCore/RegistryMergeGroups.lean`) | And `mergeGroups(gxs, gys)`, the twenty-seventh, at keys that are `long`: the merge of two sequences of groups that `preJoinBy` ends with. Each turn writes one cell of a new array as long as both sequences together, a record of a key and two arrays (the group of each side, or a new empty array where a side has no group with that key), and the last turn cuts the array to the cells written. A cell is written whole, so no cell and no member of one is read before it is written. That each group has a `long` for a key and an array for its members is got from the type of the loop (`mergeGroupsStep_arg`). The run has the three ends `selectKeys` has: the new array with every cell written and nothing else changed, an error (the sum of the lengths is not a length an array can have), or a read of what was not written, only where a cell, a key or a group of `gxs` or `gys` was not. |
 
 This is the theorem for a program's own code. The functions of the boot
 scripts that a safe program calls and that allocate (`map`, `concat`, a
@@ -126,7 +133,8 @@ of what was not written: the subset admits a call of a function that is shown
 to be `FillsOwn`. `repeat`, `range`, `newBitvec`, `reverse`, `selectRange`,
 `map`, `mapIdx`, `scanl`, `select`, `unzip`, `mapRange`, `mapC`,
 `filterMap`, `concat`, `zipWith`, `fmap`, `ffilterMMap`, the slice of an
-array, `takeS`, `toArray` and `flatten` of a list of arrays are, so far.
+array, `takeS`, `toArray`, `flatten` of a list of arrays, `selectKeys`,
+`mergeWith`, `cmergeWith` and `mergeGroups` are, so far.
 
 What that rests on is that the compiled code makes the comparison the model
 says a checked index makes. `test/Arrays.C` tests that it does; Lean does not
@@ -163,6 +171,8 @@ use it for the loops of the boot scripts that fill a new array:
 | `select_fills_or_stops` | `select(xs, idxs)` runs to a new array with every cell written, or to where it stops with an error: at an element of `idxs` that is not an index of `xs`. |
 | `select_stops_only_with_an_error` | So the only way a run of `select` is ever about to fail is with an error that Hobbes reports: never by reading a cell that has not been written. |
 | `Steps.framed` | A run of a term that names none of a set of marked addresses, in a store where nothing outside the set names one, leaves every marked object as it was. |
+| `Steps.arrays` (`HobbesCore/Frame.lean`), `Steps.noCut` (`HobbesCore/NoCut.lean`) | No step but an `unsafeSetLength` shortens an array or leaves a cell of one unwritten that was written. So a run of a term with no `unsafeSetLength` in it, in a store that holds none, leaves every array as long as it was. A loop that sizes its new array by its source and reads the source's length again each time round needs that of the function it is handed. `option Safe` withholds `unsafeSetLength`; the theorems below about a function that is handed code ask for a store that holds none. |
+| `Step.kept_or_cut`, `keeps_run`, `ok_kept` (`HobbesCore/CutOk.lean`, `HobbesCore/Frame.lean`, `HobbesCore/Keeps.lean`) | The same for programs that call a function which cuts an array of its own. `Term.cutOk R` is a term with no `unsafeSetLength` in it but inside the functions of `R`, and a function `Keeps` when every run of a call of it that ends at a value has left each array that was there at least as long, with every written cell still written, and has put no `unsafeSetLength` in the store or in its answer. Where every function of `R` keeps, so does every run of code that is `cutOk R` (`keeps_run`), and so every run of an `Ok R` program (`ok_kept`): this is what the theorems above about a function that is handed code now get the handed code's good behaviour from. A function whose body has no `unsafeSetLength` keeps if the others do (`keepsRec_of_body`). |
 | `map_stops` | Every run of `map(f, xs)` that has stopped is at a new array with every cell written, or is about to fail in a call of `f` that cannot reach that array. |
 | `map_fails_only_in_the_function` | So `map` never fails itself: a failure a run of it comes to is one of a call of `f`. |
 | `mapRange_stops`, `mapRange_fails_only_in_the_function` | The same of `mapRange(f, i, e, xs)`, `map` over the elements of `xs` from index `i` up to `e`, for `0 ≤ i ≤ e`. Both ends are brought within `xs` first, so the new array has a cell for each element the loop reads. |
@@ -187,14 +197,14 @@ use it for the loops of the boot scripts that fill a new array:
 | `newIntoN_stops`, `newIntoN_tree_stops` | So of `\s. do { z = newPrim(); into(s, z); return z }` at a record with records inside it, which is `convert` there, and `readFrom` on a connection: every run that has stopped is at the new record, with every member written and every member of each record inside it, or is about to fail in the code for a member's value, which could not reach any of them. The second is for the members written out as a tree, with nothing assumed of the functions that fill the records inside. |
 | `newIntoN_fails_only_in_the_members` | So nothing reads a member of the record, or of a record inside it, that was not written. |
 
-The first twenty-three are the boot scripts' functions that this is proved of
+The rows above `newFilled_stops` are of the boot scripts' functions that this is proved of
 (`select` in `HobbesCore/FillStops.lean`, `map` in
 `HobbesCore/FillCalls.lean`, `mapRange` in `HobbesCore/FillMapRange.lean`, `fmap`, `mapC`, `mapIdx` and `scanl` in
 `HobbesCore/FillForeign.lean`, `zipWith` in `HobbesCore/FillZip.lean`, `filterMap` and `ffilterMMap` in
 `HobbesCore/FillFilter.lean`, `elements` in `HobbesCore/FillSlice.lean`, `takeS` in
 `HobbesCore/FillStream.lean`, `toArray` in `HobbesCore/FillList.lean`,
 `concat` in `HobbesCore/FillConcat.lean`, `alflatten` in
-`HobbesCore/FillFlatten.lean`, `newBitvec` in `HobbesCore/FillBitvec.lean`, `fixedRange` and `fmap` over a fixed-length array in `HobbesCore/FillFixed.lean`), and so the ones that allocate with `newArray`
+`HobbesCore/FillFlatten.lean`, `newBitvec` in `HobbesCore/FillBitvec.lean`, `fixedRange` and `fmap` over a fixed-length array in `HobbesCore/FillFixed.lean`, `selectKeys` in `HobbesCore/FillSelectKeys.lean`, `mergeWith` in `HobbesCore/FillMerge.lean`, `cmergeWith` in `HobbesCore/FillCMerge.lean`, `mergeGroups` in `HobbesCore/FillMergeGroups.lean`), and so the ones that allocate with `newArray`
 again, which does not fill the memory
 with zeros ([ALLOCATIONS.md](ALLOCATIONS.md) has the rest). `newFilled_stops`
 (`HobbesCore/FillRecord.lean`) is of a shape and not of one function: it is
@@ -1781,6 +1791,14 @@ to the member, and compiled code has the inner record's memory already.
 (What is to be proved next, and in what order, is in [ROADMAP.md](ROADMAP.md).)
 
 - **Assignment to anything but an array element or a record member.**
+- **`unsafeSetLength` to more than the array has.** The model has the
+  function for a length that is no more than the array's own, where it
+  leaves the first elements. The boot scripts use it that way, to cut an
+  array to the part a loop wrote; `selectKeys`, `mergeWith`, `cmergeWith` and
+  `mergeGroups` are the ones of those that are among the functions shown to fill what they
+  allocate. A storage file's
+  arrays are made with room and
+  grown by it; those are outside the model.
 - **`newPrim` at a type that is not a record or a fixed-length array**
   (a variant, a number). At those two it makes a value with nothing written
   to it, `rnew` and `fnew`, and reading a member or an element before it is

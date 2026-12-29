@@ -46,6 +46,7 @@ inductive ATerm where
   /-- A new array, with its element type. -/
   | anew (A : Ty) (n : ATerm)
   | aset (k : Bounds) (a i v : ATerm)
+  | acut (a n : ATerm)
   /-- A new fixed-length array, with its element type. -/
   | fnew (A : Ty) (n : Nat)
   /-- A new record, with the row of its members. -/
@@ -86,6 +87,7 @@ def ATerm.erase : ATerm → Term
   | .alen a => .alen a.erase
   | .anew _ n => .anew n.erase
   | .aset k a i v => .aset k a.erase i.erase v.erase
+  | .acut a n => .acut a.erase n.erase
   | .fnew _ n => .fnew n
   | .rnew R => .rnew R.labels
   | .flen a => .flen a.erase
@@ -245,6 +247,10 @@ def infer : Ctx → ATerm → Option Ty
     | some (.arr A), some ti, some tv =>
       if ti = .prim .long ∧ tv = A then some (.prim .unit) else none
     | _, _, _ => none
+  | Γ, .acut a n =>
+    match infer Γ a, infer Γ n with
+    | some (.arr _), some tn => if tn = .prim .long then some (.prim .unit) else none
+    | _, _ => none
   | _, .fnew A n => some (.farr A n)
   | _, .rnew R => if R.isRow then some (.record R) else none
   | Γ, .flen a =>
@@ -461,6 +467,15 @@ theorem infer_sound (a : ATerm) :
         subst hti
         subst htv
         exact .aset (iha _ _ ha) (ihi _ _ hi) (ihv _ _ hv)
+      · cases h
+    · cases h
+  | acut a n iha ihn =>
+    intro Γ T h
+    simp only [infer] at h
+    split at h
+    · next A tn ha hn =>
+      split at h
+      · next htn => cases h; subst htn; exact .acut (iha _ _ ha) (ihn _ _ hn)
       · cases h
     · cases h
   | fnew A n => intro Γ T h; simp only [infer] at h; cases h; exact .fnew

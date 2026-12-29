@@ -10,6 +10,7 @@ and the function and its argument name none of them. So however the call
 runs, it does not read or write the new array.
 -/
 import HobbesCore.FillLoops
+import HobbesCore.CutOk
 
 namespace HobbesCore
 
@@ -42,6 +43,7 @@ def Term.Clean (T : Nat → Prop) : Term → Prop
   | .argCons _ a b => a.Clean T ∧ b.Clean T
   | .rset a _ b => a.Clean T ∧ b.Clean T
   | .arrCons a b => a.Clean T ∧ b.Clean T
+  | .acut a b => a.Clean T ∧ b.Clean T
   | .aidx _ a b => a.Clean T ∧ b.Clean T
   | .fidx _ a b => a.Clean T ∧ b.Clean T
   | .unpack a b => a.Clean T ∧ b.Clean T
@@ -364,6 +366,11 @@ theorem Step.framed {μ μ' : Store} {e e' : Term} (h : Step μ e μ' e') :
       (.cons_some hc.2.2 .nil)
     obtain ⟨f2, e2⟩ := f1.setCell hc.1 c1.single
     exact ⟨trivial, f2, fun l hl => by rw [e2 l hl, e1 l hl]⟩
+  | cut hl _ _ =>
+    intro hc hf
+    obtain ⟨f1, e1⟩ := hf.setNth (o := .array _) hc.1
+      (fun v hv => (hf.clean _ _ hc.1 hl : CellsClean T _) v (List.mem_of_mem_take hv))
+    exact ⟨trivial, f1, e1⟩
   | newFarray =>
     intro _ hf
     obtain ⟨f1, n1, e1⟩ := hf.append (o := .farray _) (CellsClean.replicate _)
@@ -487,6 +494,14 @@ theorem Step.framed {μ μ' : Store} {e e' : Term} (h : Step μ e μ' e') :
     intro hc hf
     obtain ⟨h1, h2, h3⟩ := ih hc.2.2 hf
     exact ⟨⟨hc.1, hc.2.1, h1⟩, h2, h3⟩
+  | acutA _ ih =>
+    intro hc hf
+    obtain ⟨h1, h2, h3⟩ := ih hc.1 hf
+    exact ⟨⟨h1, hc.2⟩, h2, h3⟩
+  | acutN _ _ ih =>
+    intro hc hf
+    obtain ⟨h1, h2, h3⟩ := ih hc.2 hf
+    exact ⟨⟨hc.1, h1⟩, h2, h3⟩
   | fidxL _ ih =>
     intro hc hf
     obtain ⟨h1, h2, h3⟩ := ih hc.1 hf
@@ -738,17 +753,6 @@ theorem Steps.inv_asetV {μ μ' : Store} {k : Bounds} {a i t u : Term} (ha : Val
 
 /-! ## What no run undoes -/
 
-/-- An array as long as another, with every cell written that the other has written. -/
-def ArrLe (cs cs' : Cells) : Prop :=
-  cs'.length = cs.length ∧ ∀ m v, nth? cs m = some (some v) → ∃ v', nth? cs' m = some (some v')
-
-theorem ArrLe.refl (cs : Cells) : ArrLe cs cs := ⟨rfl, fun _ v h => ⟨v, h⟩⟩
-
-theorem ArrLe.trans {a b c : Cells} (h1 : ArrLe a b) (h2 : ArrLe b c) : ArrLe a c :=
-  ⟨h2.1.trans h1.1, fun m v h => by
-    obtain ⟨v', h'⟩ := h1.2 m v h
-    exact h2.2 m v' h'⟩
-
 theorem ArrLe.written {cs cs' : Cells} (h : ArrLe cs cs') (hw : Written cs) : Written cs' := by
   intro m hm
   obtain ⟨v, hv⟩ := hw m (by rw [← h.1]; exact hm)
@@ -801,105 +805,140 @@ theorem ArrLe.setNth {cs : Cells} {k : Nat} {v : Term} : ArrLe cs (setNth cs k (
   · rw [nth?_setNth_ne cs k m _ hm]; exact ⟨w, h⟩
 
 /--
-No step shortens an array or leaves a cell of one unwritten that was written:
-every array of the store is still there after it, as long, with at least the
-cells written.
+No step but an `unsafeSetLength` shortens an array or leaves a cell of one
+unwritten that was written: every array of the store is still there after it,
+as long, with at least the cells written.
 -/
-theorem Step.arrays {μ μ' : Store} {e e' : Term} (h : Step μ e μ' e') :
-    ∀ (l : Nat) (cs : Cells), nth? μ l = some (.array cs) →
-      ∃ cs', nth? μ' l = some (.array cs') ∧ ArrLe cs cs' := by
+theorem Step.kept_or_cut (R : Term → Prop) {μ μ' : Store} {e e' : Term} (h : Step μ e μ' e') :
+    Kept μ μ' ∨ e.cutOk R = false := by
   induction h with
-  | op1Eval _ => exact fun l cs hl => ⟨cs, hl, .refl cs⟩
-  | op2Eval _ => exact fun l cs hl => ⟨cs, hl, .refl cs⟩
-  | iteTrue => exact fun l cs hl => ⟨cs, hl, .refl cs⟩
-  | iteFalse => exact fun l cs hl => ⟨cs, hl, .refl cs⟩
-  | beta _ => exact fun l cs hl => ⟨cs, hl, .refl cs⟩
-  | betaFix _ => exact fun l cs hl => ⟨cs, hl, .refl cs⟩
-  | letV _ => exact fun l cs hl => ⟨cs, hl, .refl cs⟩
-  | projRead _ _ _ => exact fun l cs hl => ⟨cs, hl, .refl cs⟩
-  | caseHere _ => exact fun l cs hl => ⟨cs, hl, .refl cs⟩
-  | caseThere _ _ => exact fun l cs hl => ⟨cs, hl, .refl cs⟩
-  | read _ _ _ => exact fun l cs hl => ⟨cs, hl, .refl cs⟩
-  | length _ => exact fun l cs hl => ⟨cs, hl, .refl cs⟩
-  | fread _ _ _ => exact fun l cs hl => ⟨cs, hl, .refl cs⟩
-  | flength _ => exact fun l cs hl => ⟨cs, hl, .refl cs⟩
-  | unrollRoll _ => exact fun l cs hl => ⟨cs, hl, .refl cs⟩
-  | unpackPack _ => exact fun l cs hl => ⟨cs, hl, .refl cs⟩
-  | mkRecNil => exact fun l cs hl => ⟨cs, nth?_append_left _ _ _ _ hl, .refl cs⟩
-  | mkArgCons _ _ _ => exact fun l cs hl => ⟨cs, nth?_append_left _ _ _ _ hl, .refl cs⟩
-  | mkNil => exact fun l cs hl => ⟨cs, nth?_append_left _ _ _ _ hl, .refl cs⟩
-  | newArray _ => exact fun l cs hl => ⟨cs, nth?_append_left _ _ _ _ hl, .refl cs⟩
-  | newFarray => exact fun l cs hl => ⟨cs, nth?_append_left _ _ _ _ hl, .refl cs⟩
-  | newRecord => exact fun l cs hl => ⟨cs, nth?_append_left _ _ _ _ hl, .refl cs⟩
+  | op1Eval _ => exact .inl fun l cs hl => ⟨cs, hl, .refl cs⟩
+  | op2Eval _ => exact .inl fun l cs hl => ⟨cs, hl, .refl cs⟩
+  | iteTrue => exact .inl fun l cs hl => ⟨cs, hl, .refl cs⟩
+  | iteFalse => exact .inl fun l cs hl => ⟨cs, hl, .refl cs⟩
+  | beta _ => exact .inl fun l cs hl => ⟨cs, hl, .refl cs⟩
+  | betaFix _ => exact .inl fun l cs hl => ⟨cs, hl, .refl cs⟩
+  | letV _ => exact .inl fun l cs hl => ⟨cs, hl, .refl cs⟩
+  | projRead _ _ _ => exact .inl fun l cs hl => ⟨cs, hl, .refl cs⟩
+  | caseHere _ => exact .inl fun l cs hl => ⟨cs, hl, .refl cs⟩
+  | caseThere _ _ => exact .inl fun l cs hl => ⟨cs, hl, .refl cs⟩
+  | read _ _ _ => exact .inl fun l cs hl => ⟨cs, hl, .refl cs⟩
+  | length _ => exact .inl fun l cs hl => ⟨cs, hl, .refl cs⟩
+  | fread _ _ _ => exact .inl fun l cs hl => ⟨cs, hl, .refl cs⟩
+  | flength _ => exact .inl fun l cs hl => ⟨cs, hl, .refl cs⟩
+  | unrollRoll _ => exact .inl fun l cs hl => ⟨cs, hl, .refl cs⟩
+  | unpackPack _ => exact .inl fun l cs hl => ⟨cs, hl, .refl cs⟩
+  | mkRecNil => exact .inl fun l cs hl => ⟨cs, nth?_append_left _ _ _ _ hl, .refl cs⟩
+  | mkArgCons _ _ _ => exact .inl fun l cs hl => ⟨cs, nth?_append_left _ _ _ _ hl, .refl cs⟩
+  | mkNil => exact .inl fun l cs hl => ⟨cs, nth?_append_left _ _ _ _ hl, .refl cs⟩
+  | newArray _ => exact .inl fun l cs hl => ⟨cs, nth?_append_left _ _ _ _ hl, .refl cs⟩
+  | newFarray => exact .inl fun l cs hl => ⟨cs, nth?_append_left _ _ _ _ hl, .refl cs⟩
+  | newRecord => exact .inl fun l cs hl => ⟨cs, nth?_append_left _ _ _ _ hl, .refl cs⟩
   | mkRecCons _ _ _ hcopy =>
-    exact fun l cs hl => ⟨cs, nth?_append_left _ _ _ _ (hcopy.arrays l cs hl), .refl cs⟩
+    exact .inl fun l cs hl => ⟨cs, nth?_append_left _ _ _ _ (hcopy.arrays l cs hl), .refl cs⟩
   | mkInj _ hcopy =>
-    exact fun l cs hl => ⟨cs, nth?_append_left _ _ _ _ (hcopy.arrays l cs hl), .refl cs⟩
+    exact .inl fun l cs hl => ⟨cs, nth?_append_left _ _ _ _ (hcopy.arrays l cs hl), .refl cs⟩
   | mkCons _ _ hcopy =>
-    exact fun l cs hl => ⟨cs, nth?_append_left _ _ _ _ (hcopy.arrays l cs hl), .refl cs⟩
+    exact .inl fun l cs hl => ⟨cs, nth?_append_left _ _ _ _ (hcopy.arrays l cs hl), .refl cs⟩
   | projWrite _ _ hr _ _ hcopy =>
-    intro l cs hl
+    refine .inl fun l cs hl => ?_
     have hne := arr_ne hl hr (fun _ h => by cases h)
     exact ⟨cs, by rw [nth?_setCell_ne hne]; exact hcopy.arrays l cs hl, .refl cs⟩
   | fwrite _ hr _ _ hcopy =>
-    intro l cs hl
+    refine .inl fun l cs hl => ?_
     have hne := arr_ne hl hr (fun _ h => by cases h)
     exact ⟨cs, by rw [nth?_setCell_ne hne]; exact hcopy.arrays l cs hl, .refl cs⟩
   | @write _ _ l0 cs0 _ _ _ _ _ hl0 _ _ hcopy =>
-    intro l cs hl
+    refine .inl fun l cs hl => ?_
     by_cases hne : l = l0
     · subst hne
       rw [hl0] at hl; cases hl
       obtain ⟨v', rfl⟩ := hcopy.written_cell
       exact ⟨_, nth?_setCell_array (hcopy.arrays l _ hl0), ArrLe.setNth⟩
     · exact ⟨cs, by rw [nth?_setCell_ne hne]; exact hcopy.arrays l cs hl, .refl cs⟩
-  | op1 _ ih => exact ih
-  | op2L _ ih => exact ih
-  | ite _ ih => exact ih
-  | appL _ ih => exact ih
-  | let_ _ ih => exact ih
-  | recConsL _ ih => exact ih
-  | argConsL _ ih => exact ih
-  | proj _ ih => exact ih
-  | rsetE _ ih => exact ih
-  | inj _ ih => exact ih
-  | vcase _ ih => exact ih
-  | absurd _ ih => exact ih
-  | arrConsL _ ih => exact ih
-  | aidxL _ ih => exact ih
-  | alen _ ih => exact ih
-  | anew _ ih => exact ih
-  | asetA _ ih => exact ih
-  | fidxL _ ih => exact ih
-  | flen _ ih => exact ih
-  | fsetA _ ih => exact ih
-  | roll _ ih => exact ih
-  | unroll _ ih => exact ih
-  | rtail _ ih => exact ih
-  | pack _ ih => exact ih
-  | unpack _ ih => exact ih
-  | op2R _ _ ih => exact ih
-  | appR _ _ ih => exact ih
-  | recConsR _ _ ih => exact ih
-  | argConsR _ _ ih => exact ih
-  | rsetV _ _ ih => exact ih
-  | arrConsR _ _ ih => exact ih
-  | aidxR _ _ ih => exact ih
-  | asetI _ _ ih => exact ih
-  | fidxR _ _ ih => exact ih
-  | fsetI _ _ ih => exact ih
-  | asetV _ _ _ ih => exact ih
-  | fsetV _ _ _ ih => exact ih
+  | op1 _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
+  | op2L _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
+  | ite _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
+  | appL _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
+  | let_ _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
+  | recConsL _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
+  | argConsL _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
+  | proj _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
+  | rsetE _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
+  | inj _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
+  | vcase _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
+  | absurd _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
+  | arrConsL _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
+  | aidxL _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
+  | alen _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
+  | anew _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
+  | asetA _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
+  | fidxL _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
+  | flen _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
+  | fsetA _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
+  | roll _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
+  | unroll _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
+  | rtail _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
+  | pack _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
+  | unpack _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
+  | op2R _ _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
+  | appR _ _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
+  | recConsR _ _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
+  | argConsR _ _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
+  | rsetV _ _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
+  | arrConsR _ _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
+  | aidxR _ _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
+  | asetI _ _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
+  | fidxR _ _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
+  | fsetI _ _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
+  | asetV _ _ _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
+  | fsetV _ _ _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
+  | cut _ _ _ => exact .inr rfl
+  | acutA _ _ => exact .inr rfl
+  | acutN _ _ _ => exact .inr rfl
 
-theorem Steps.arrays {μ μ' : Store} {e e' : Term} (h : Steps μ e μ' e') :
+theorem Step.arrays_or_cut {μ μ' : Store} {e e' : Term} (h : Step μ e μ' e') :
+    (∀ (l : Nat) (cs : Cells), nth? μ l = some (.array cs) →
+      ∃ cs', nth? μ' l = some (.array cs') ∧ ArrLe cs cs') ∨ e.noCut = false := by
+  rcases h.kept_or_cut (fun _ => False) with h | h
+  · exact .inl h
+  · right
+    cases hn : e.noCut
+    · rfl
+    · rw [cutOk_of_noCut e hn] at h; cases h
+
+/-- A term that is written out has no `unsafeSetLength` in it. -/
+syntax "nocut" : tactic
+macro_rules | `(tactic| nocut) => `(tactic| first
+  | rfl
+  | (simp [Term.noCut, unfolds]; done)
+  | (simp_all [Term.noCut, unfolds]; done))
+
+/-- What a store that holds no `unsafeSetLength` has in a record's cell has none. -/
+theorem StoreNoCut.recCell {μ : Store} {a k : Nat} {ls : List String} {cs : Cells} {v : Term}
+    (h : StoreNoCut μ) (ha : nth? μ a = some (.record ls cs)) (hk : nth? cs k = some (some v)) :
+    v.noCut = true :=
+  cellsNoCut_nth cs k v (h a _ ha) hk
+
+/-- So no step of a term with no `unsafeSetLength` in it does. -/
+theorem Step.arrays {μ μ' : Store} {e e' : Term} (h : Step μ e μ' e') (hn : e.noCut = true) :
     ∀ (l : Nat) (cs : Cells), nth? μ l = some (.array cs) →
       ∃ cs', nth? μ' l = some (.array cs') ∧ ArrLe cs cs' := by
+  rcases h.arrays_or_cut with h | h
+  · exact h
+  · rw [hn] at h; cases h
+
+/-- Nor does a run of one, in a store that holds no such term. -/
+theorem Steps.arrays {μ μ' : Store} {e e' : Term} (h : Steps μ e μ' e') :
+    e.noCut = true → StoreNoCut μ → ∀ (l : Nat) (cs : Cells), nth? μ l = some (.array cs) →
+      ∃ cs', nth? μ' l = some (.array cs') ∧ ArrLe cs cs' := by
   induction h with
-  | refl => exact fun l cs hl => ⟨cs, hl, .refl cs⟩
+  | refl => exact fun _ _ l cs hl => ⟨cs, hl, .refl cs⟩
   | step hs _ ih =>
-    intro l cs hl
-    obtain ⟨cs1, h1, le1⟩ := hs.arrays l cs hl
-    obtain ⟨cs2, h2, le2⟩ := ih l cs1 h1
+    intro hn hμ l cs hl
+    obtain ⟨cs1, h1, le1⟩ := hs.arrays hn l cs hl
+    obtain ⟨hn', hμ'⟩ := hs.noCut hn hμ
+    obtain ⟨cs2, h2, le2⟩ := ih hn' hμ' l cs1 h1
     exact ⟨cs2, h2, le1.trans le2⟩
 
 /-! ## Runs that have stopped -/

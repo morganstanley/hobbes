@@ -503,6 +503,10 @@ inductive Term where
   /-- Write `v` as element `i` of the array `a`. `k` says whether `i` is
   compared with the length of `a` first. -/
   | aset (k : Bounds) (a i v : Term)
+  /-- Make `n` the number of elements of the array `a` (`unsafeSetLength`).
+  Nothing is compared: the compiled code writes `n` where the array keeps its
+  length. -/
+  | acut (a n : Term)
   /-- A new fixed-length array of `n` elements, none of them written yet
   (`newPrim` at the type `[:t|n:]`). -/
   | fnew (n : Nat)
@@ -553,6 +557,7 @@ def Term.rename : Term → (Nat → Nat) → Term
   | .alen a, ξ => .alen (a.rename ξ)
   | .anew n, ξ => .anew (n.rename ξ)
   | .aset k a i v, ξ => .aset k (a.rename ξ) (i.rename ξ) (v.rename ξ)
+  | .acut a n, ξ => .acut (a.rename ξ) (n.rename ξ)
   | .fnew n, _ => .fnew n
   | .rnew ls, _ => .rnew ls
   | .flen a, ξ => .flen (a.rename ξ)
@@ -595,6 +600,7 @@ def Term.subst : Term → (Nat → Term) → Term
   | .alen a, σ => .alen (a.subst σ)
   | .anew n, σ => .anew (n.subst σ)
   | .aset k a i v, σ => .aset k (a.subst σ) (i.subst σ) (v.subst σ)
+  | .acut a n, σ => .acut (a.subst σ) (n.subst σ)
   | .fnew n, _ => .fnew n
   | .rnew ls, _ => .rnew ls
   | .flen a, σ => .flen (a.subst σ)

@@ -279,6 +279,10 @@ theorem Step.det {μ μ1 : Store} {e e1 : Term} (h1 : Step μ e μ1 e1) :
   | flength hl => intro _ _ h2; cases h2 with
     | flength hl' => rw [hl] at hl'; cases hl'; exact ⟨rfl, rfl⟩
     | flen _ => value_steps
+  | cut hl _ _ => intro _ _ h2; cases h2 with
+    | cut hl' _ _ => rw [hl] at hl'; cases hl'; exact ⟨rfl, rfl⟩
+    | acutA _ => value_steps
+    | acutN _ _ => value_steps
   | fwrite hv hl hn hd hc => intro _ _ h2; cases h2 with
     | fwrite _ hl' _ hd' hc' =>
       rw [hl] at hl'; cases hl'
@@ -394,6 +398,14 @@ theorem Step.det {μ μ1 : Store} {e e1 : Term} (h1 : Step μ e μ1 e1) :
     | asetA _ => value_steps
     | asetI _ _ => value_steps
     | asetV _ _ h => obtain ⟨rfl, rfl⟩ := ih h; exact ⟨rfl, rfl⟩
+  | acutA hs ih => intro _ _ h2; cases h2 with
+    | cut _ _ _ => value_steps
+    | acutA h => obtain ⟨rfl, rfl⟩ := ih h; exact ⟨rfl, rfl⟩
+    | acutN hva _ => exact (hva.no_step hs).elim
+  | acutN _ _ ih => intro _ _ h2; cases h2 with
+    | cut _ _ _ => value_steps
+    | acutA _ => value_steps
+    | acutN _ h => obtain ⟨rfl, rfl⟩ := ih h; exact ⟨rfl, rfl⟩
   | fidxL _ ih => intro _ _ h2; cases h2 with
     | fread _ _ _ => value_steps
     | fidxL h => obtain ⟨rfl, rfl⟩ := ih h; exact ⟨rfl, rfl⟩
@@ -486,6 +498,14 @@ theorem Fault.no_step {q : FaultKind} {μ : Store} {e : Term} (hf : Fault q μ e
     | asetA _ => value_steps
     | asetI _ _ => value_steps
     | asetV _ _ h => exact hv.no_step h
+  | cutLength hl hn => intro _ _ hs; cases hs with
+    | cut hl' h0 hle =>
+      rw [hl] at hl'; cases hl'
+      cases hn with
+      | inl h => omega
+      | inr h => omega
+    | acutA _ => value_steps
+    | acutN _ _ => value_steps
   | freadIndex hl hn => intro _ _ hs; cases hs with
     | fread hl' h0 hc =>
       rw [hl] at hl'; cases hl'
@@ -624,6 +644,14 @@ theorem Fault.no_step {q : FaultKind} {μ : Store} {e : Term} (hf : Fault q μ e
     | asetA _ => value_fails
     | asetI _ _ => value_fails
     | asetV _ _ h => exact ih h
+  | acutA hf ih => intro _ _ hs; cases hs with
+    | cut _ _ _ => value_fails
+    | acutA h => exact ih h
+    | acutN hva _ => exact hva.no_fault hf
+  | acutN _ _ ih => intro _ _ hs; cases hs with
+    | cut _ _ _ => value_fails
+    | acutA _ => value_fails
+    | acutN _ h => exact ih h
   | fidxL _ ih => intro _ _ hs; cases hs with
     | fread _ _ _ => value_fails
     | fidxL h => exact ih h

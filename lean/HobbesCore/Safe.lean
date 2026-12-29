@@ -44,6 +44,7 @@ def Term.allocFree : Term → Bool
   | .alen a => a.allocFree
   | .anew _ => false
   | .aset _ a i v => a.allocFree && i.allocFree && v.allocFree
+  | .acut a n => a.allocFree && n.allocFree
   | .fnew _ => false
   | .rnew _ => false
   | .flen a => a.allocFree
@@ -97,6 +98,15 @@ theorem cellsFull_no_blank : ∀ (cs : Cells) (k : Nat),
   | some _ :: cs, k + 1, hc, h => by
     simp [cellsFull] at hc
     exact cellsFull_no_blank cs k hc.2 h
+
+theorem cellsFull_take : ∀ (cs : Cells) (k : Nat),
+    cellsFull cs = true → cellsFull (cs.take k) = true
+  | _, 0, _ => by simp [cellsFull]
+  | [], _ + 1, _ => rfl
+  | none :: _, _ + 1, h => by simp [cellsFull] at h
+  | some v :: cs, k + 1, h => by
+    simp [cellsFull] at h ⊢
+    exact ⟨h.1, cellsFull_take cs k h.2⟩
 
 theorem cellsFull_setNth : ∀ (cs : Cells) (k : Nat) (c : Option Term),
     cellsFull cs = true → cellsFull [c] = true → cellsFull (setNth cs k c) = true
@@ -311,6 +321,9 @@ theorem Step.allocFree {μ μ' : Store} {e e' : Term} (hs : Step μ e μ' e') :
     intro hc hμ; simp [Term.allocFree] at hc
     obtain ⟨h1, h2⟩ := hcp.full hμ (by simp [cellsFull, hc])
     exact ⟨rfl, h1.setCell h2⟩
+  | cut hl _ _ =>
+    intro _ hμ
+    exact ⟨rfl, hμ.set (by simpa [Obj.full] using cellsFull_take _ _ (hμ _ _ hl))⟩
   | newFarray => intro hc _; simp [Term.allocFree] at hc
   | newRecord => intro hc _; simp [Term.allocFree] at hc
   | fread hcs _ hk => intro _ hμ; exact ⟨cellsFull_nth _ _ _ (hμ _ _ hcs) hk, hμ⟩

@@ -5,6 +5,7 @@ The functions that are shown to fill what they allocate, in the sense of
 and the theorem for all of them are in `HobbesCore/RegistryCalls.lean`.
 -/
 import HobbesCore.Programs
+import HobbesCore.Keeps
 import HobbesCore.FillBitvec
 import HobbesCore.FillStops
 

@@ -7,6 +7,7 @@ file so that the proofs of the functions that fill an array
 (`HobbesCore/Fill*.lean`) can say what they leave in the store.
 -/
 import HobbesCore.Copy
+import HobbesCore.CutOk
 
 namespace HobbesCore
 
@@ -35,6 +36,7 @@ def Term.Ok (R : Term → Prop) : Term → Prop
   | .alen a => a.Ok R
   | .anew _ => False
   | .aset _ a i v => a.Ok R ∧ i.Ok R ∧ v.Ok R
+  | .acut _ _ => False
   | .fnew _ => False
   | .rnew _ => False
   | .flen a => a.Ok R
@@ -47,11 +49,16 @@ def Term.Ok (R : Term → Prop) : Term → Prop
   | .pack e => e.Ok R
   | .unpack e b => e.Ok R ∧ b.Ok R
 
-/-- The functions of the registry have no free variable. -/
+/-- The functions of the registry have no free variable, and each leaves the
+arrays that were there when it was called as long as they were. -/
 def ClosedFns (R : Term → Prop) : Prop :=
-  ∀ F, R F → (∀ σ : Nat → Term, F.subst σ = F) ∧ ∀ ξ : Nat → Nat, F.rename ξ = F
+  ∀ F, R F → (∀ σ : Nat → Term, F.subst σ = F) ∧ (∀ ξ : Nat → Nat, F.rename ξ = F) ∧
+    Keeps R F
 
 variable {R : Term → Prop}
+
+theorem ClosedFns.terms (hR : ClosedFns R) : ClosedTerms R :=
+  fun F h => ⟨(hR F h).1, (hR F h).2.1⟩
 
 theorem Term.Ok.rename (hR : ClosedFns R) (e : Term) :
     ∀ (ξ : Nat → Nat), e.Ok R → (e.rename ξ).Ok R := by
@@ -59,7 +66,7 @@ theorem Term.Ok.rename (hR : ClosedFns R) (e : Term) :
   | fixfn b ih =>
     intro ξ h
     rcases h with h | h
-    · rw [(hR _ h).2 ξ]; exact .inl h
+    · rw [(hR _ h).2.1 ξ]; exact .inl h
     · exact .inr (ih _ h)
   | _ => intro ξ h; simp only [Term.rename, Term.Ok] at h ⊢ <;> simp_all
 
@@ -195,9 +202,26 @@ theorem cellsOpt_setNth' : ∀ (cs : Cells) (k : Nat) (c : Option Term),
   | _, _, none, _, h => h.elim
   | cs, k, some v, hc, h => cellsOpt_setNth cs k v hc h.1
 
-/-!
-## Stores where everything is written, but for arrays that are being filled
--/
+/-- A term that is `Ok R` has no `unsafeSetLength` outside the functions of `R`. -/
+theorem Term.Ok.cutOk (e : Term) : e.Ok R → e.cutOk R = true := by
+  induction e with
+  | fixfn b ih =>
+    intro h
+    rcases h with h | h
+    · simp [Term.cutOk, h]
+    · simp [Term.cutOk, ih h]
+  | _ =>
+    intro h
+    first
+      | (simp only [Term.Ok] at h; done)
+      | (simp only [Term.Ok] at h; simp_all [Term.cutOk]; done)
+      | simp [Term.cutOk]
+
+theorem cellsOpt_cutOk : ∀ (cs : Cells), cellsOpt R cs → cellsCutOk R cs = true
+  | [], _ => rfl
+  | none :: cs, h => cellsOpt_cutOk cs h
+  | some v :: cs, h => by
+    simp [cellsCutOk, Term.Ok.cutOk v h.1, cellsOpt_cutOk cs h.2]
 
 /--
 Every member of every object in the store is written, but for the arrays at
@@ -208,6 +232,22 @@ def SoundM (R : Term → Prop) (T : Nat → Prop) (μ : Store) : Prop :=
   (∀ (l : Nat) (o : Obj), nth? μ l = some o →
     (¬ T l → o.ok R) ∧ (T l → o.ok R ∨ ∃ cs, o = .array cs ∧ cellsOpt R cs)) ∧
   ∀ l, T l → l < μ.length
+
+/-- Such a store holds no `unsafeSetLength` outside the functions of `R`. -/
+theorem SoundM.cutOk {T : Nat → Prop} {μ : Store} (hμ : SoundM R T μ) :
+    StoreCutOk R μ := by
+  intro l o hl
+  have ho : o.ok R ∨ ∃ cs, o = .array cs ∧ cellsOpt R cs := by
+    by_cases hT : T l
+    · exact (hμ.1 l o hl).2 hT
+    · exact .inl ((hμ.1 l o hl).1 hT)
+  rcases ho with ho | ⟨cs, rfl, hcs⟩
+  · cases o with
+    | array cs => exact cellsOpt_cutOk cs (cellsOk_opt cs ho)
+    | farray cs => exact cellsOpt_cutOk cs (cellsOk_opt cs ho)
+    | record ls cs => exact cellsOpt_cutOk cs (cellsOk_opt cs ho)
+    | variant l v => exact Term.Ok.cutOk v ho
+  · exact cellsOpt_cutOk cs hcs
 
 /-- Every member of every object in the store is written. -/
 abbrev Sound (R : Term → Prop) (μ : Store) : Prop := SoundM R (fun _ => False) μ

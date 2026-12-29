@@ -31,6 +31,7 @@ def Term.boundsChecked : Term → Bool
   | .alen a => a.boundsChecked
   | .anew n => n.boundsChecked
   | .aset k a i v => k = .checked && a.boundsChecked && i.boundsChecked && v.boundsChecked
+  | .acut _ _ => false
   | .fnew _ => true
   | .rnew _ => true
   | .flen a => a.boundsChecked
@@ -112,6 +113,9 @@ theorem boundsChecked_no_outOfBounds {q : FaultKind} {μ : Store} {e : Term} (h 
     intro hc; cases k
     · simp [Bounds.fault]
     · simp [Term.boundsChecked] at hc
+  | cutLength _ _ => intro hc; simp [Term.boundsChecked] at hc
+  | acutA _ _ => intro hc; simp [Term.boundsChecked] at hc
+  | acutN _ _ _ => intro hc; simp [Term.boundsChecked] at hc
   | readUnwritten _ _ _ => intro _; simp
   | freadUnwritten _ _ _ => intro _; simp
   | projUnwritten _ _ _ => intro _; simp
@@ -332,6 +336,9 @@ theorem Step.boundsChecked {μ μ' : Store} {e e' : Term} (hs : Step μ e μ' e'
     intro hc hμ; simp [Term.boundsChecked] at hc
     obtain ⟨h1, h2⟩ := hcp.checked hμ (by simp [cellsChecked, hc])
     exact ⟨rfl, h1.setCell h2⟩
+  | cut _ _ _ => intro hc; simp [Term.boundsChecked] at hc
+  | acutA _ _ => intro hc; simp [Term.boundsChecked] at hc
+  | acutN _ _ _ => intro hc; simp [Term.boundsChecked] at hc
   | unrollRoll _ => intro hc hμ; simp [Term.boundsChecked] at hc; exact ⟨hc, hμ⟩
   | unpackPack _ =>
     intro hc hμ; simp [Term.boundsChecked] at hc

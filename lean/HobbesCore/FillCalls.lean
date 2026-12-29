@@ -151,13 +151,13 @@ theorem amap_stops {f : Term} {xs ys n : Nat} (hfv : Value f) (hn : n < 2 ^ 63) 
       nth? μ xs = some (.array scs) → scs.length = n → Written scs →
       nth? μ ys = some (.array dcs) → dcs.length = n → i + k = n → FilledTo i dcs →
       Framed T μ → T ys → T a → ¬ T xs → f.Clean T →
-      StoreOk S μ → HasType S [] (.app amapFn (.loc a)) A →
+      StoreOk S μ → HasType S [] (.app amapFn (.loc a)) A → StoreNoCut μ →
       ∀ (μ' : Store) (e' : Term), Steps μ (.app amapFn (.loc a)) μ' e' → Stuck μ' e' →
         (∀ q, Fault q μ' e' → CallFault f ys q) ∧
         (Value e' → e' = .loc ys ∧ ∃ cs', nth? μ' ys = some (.array cs') ∧ Written cs')
   | 0, i, T, μ, a, S, A, scs, dcs, ha, hxs, hsl, hsw, hys, hdl, hik, hfill, hfr, hTys, hTa, hTxs,
       hfc, hok, ht => by
-    intro μ' e' h' hstuck
+    intro hnc μ' e' h' hstuck
     have hi : Int64.ofNat i = Int64.ofNat scs.length := by
       have : i = n := by omega
       rw [hsl, this]
@@ -172,7 +172,7 @@ theorem amap_stops {f : Term} {xs ys n : Nat} (hfv : Value f) (hn : n < 2 ^ 63) 
     | step hs _ => exact (Value.loc.no_step hs).elim
   | k + 1, i, T, μ, a, S, A, scs, dcs, ha, hxs, hsl, hsw, hys, hdl, hik, hfill, hfr, hTys, hTa, hTxs,
       hfc, hok, ht => by
-    intro μ' e' h' hstuck
+    intro hnc μ' e' h' hstuck
     have hi63 : i < 2 ^ 63 := by omega
     obtain ⟨hi0, hin⟩ := int64_ofNat_toInt hi63
     have hne : ¬ Int64.ofNat i = Int64.ofNat scs.length := by
@@ -213,7 +213,9 @@ theorem amap_stops {f : Term} {xs ys n : Nat} (hfv : Value f) (hn : n < 2 ^ 63) 
       have hav : nth? μv a = some (.record [".f0", ".f1", ".f2", ".f3"]
           [some f, some (.lit (.long (Int64.ofNat i))), some (.loc ys), some (.loc xs)]) := by
         rw [heq a hTa]; sto
-      obtain ⟨scs', hxsv, hle⟩ := hcb.arrays xs scs (by sto)
+      have hfn : f.noCut = true := hnc.recCell ha (k := 0) rfl
+      obtain ⟨scs', hxsv, hle⟩ := hcb.arrays (by simp [Term.noCut, hfn]) (hseg1.noCut (by nocut) hnc).2
+        xs scs (by sto)
       have hseg2 : ∃ μ2 a2, Steps μv (amapAt ys (Int64.ofNat i) a w) μ2 (.app amapFn (.loc a2)) ∧
           nth? μ2 a2 = some (.record [".f0", ".f1", ".f2", ".f3"]
             [some f, some (.lit (.long (Int64.ofNat i + 1))), some (.loc ys), some (.loc xs)]) ∧
@@ -248,7 +250,8 @@ theorem amap_stops {f : Term} {xs ys n : Nat} (hfv : Value f) (hn : n < 2 ^ 63) 
         (setNth dcs (Int64.ofNat i).toInt.toNat (some w')) ha2 hxs2 (hle.1.trans hsl)
         (hle.written hsw) hys2 (by rw [length_setNth]; exact hdl) (by omega) ?_ hfr2 (.inl hTys)
         (.inr ⟨hale, halt⟩) ?_ (Term.Clean.or f hfc (Term.Clean.mono (fun _ h => h.1) f hfcl))
-        hok2 ht2 μ' e' ((hfull.trans hseg2).past_stuck h' hstuck) hstuck
+        hok2 ht2 ((hfull.trans hseg2).noCut (by nocut) hnc).2 μ' e'
+        ((hfull.trans hseg2).past_stuck h' hstuck) hstuck
       · rw [hin]; exact hfill.set (by omega) w'
       · exact fun h => h.elim hTxs (fun h => Nat.not_le.mpr (nth?_lt _ _ _ hxsv) h.1)
     have h1 := hseg1.past_stuck h' hstuck
@@ -278,7 +281,7 @@ written.
 theorem map_stops {f : Term} {μ : Store} {a xs : Nat} {scs : Cells} {S : Ctx} {A : Ty}
     (hfv : Value f) (ha : nth? μ a = some (.record [".f0", ".f1"] [some f, some (.loc xs)]))
     (hxs : nth? μ xs = some (.array scs)) (hsw : Written scs) (hlt : scs.length < 2 ^ 63)
-    (hok : StoreOk S μ) (ht : HasType S [] (.app mapFn (.loc a)) A) :
+    (hok : StoreOk S μ) (ht : HasType S [] (.app mapFn (.loc a)) A) (hnc : StoreNoCut μ) :
     ∀ (μ' : Store) (e' : Term), Steps μ (.app mapFn (.loc a)) μ' e' → Stuck μ' e' →
       (∀ q, Fault q μ' e' → CallFault f μ.length q) ∧
       (Value e' → e' = .loc μ.length ∧ ∃ cs', nth? μ' μ.length = some (.array cs') ∧
@@ -315,15 +318,15 @@ theorem map_stops {f : Term} {μ : Store} {a xs : Nat} {scs : Cells} {S : Ctx} {
     (FilledTo.new _) hfr (.inr ⟨Nat.le_refl _, by omega⟩) (.inr ⟨by omega, hhi⟩)
     (fun h => h.elim id (fun h => Nat.not_le.mpr hxlt h.1))
     (Term.Clean.mono (fun _ h => h.elim False.elim (fun h => h.1)) f hfcl)
-    hok2 ht2 μ' e' (hseg.past_stuck h' hstuck) hstuck
+    hok2 ht2 (hseg.noCut (by nocut) hnc).2 μ' e' (hseg.past_stuck h' hstuck) hstuck
 
 /-- So `map` itself never fails: whatever failure a run of it comes to is one of a call of `f`. -/
 theorem map_fails_only_in_the_function {f : Term} {μ μ' : Store} {a xs : Nat} {scs : Cells}
     {S : Ctx} {A : Ty} {e' : Term} {q : FaultKind}
     (hfv : Value f) (ha : nth? μ a = some (.record [".f0", ".f1"] [some f, some (.loc xs)]))
     (hxs : nth? μ xs = some (.array scs)) (hsw : Written scs) (hlt : scs.length < 2 ^ 63)
-    (hok : StoreOk S μ) (ht : HasType S [] (.app mapFn (.loc a)) A)
+    (hok : StoreOk S μ) (ht : HasType S [] (.app mapFn (.loc a)) A) (hnc : StoreNoCut μ)
     (h : Steps μ (.app mapFn (.loc a)) μ' e') (hq : Fault q μ' e') : CallFault f μ.length q :=
-  (map_stops hfv ha hxs hsw hlt hok ht μ' e' h hq.stuck).1 q hq
+  (map_stops hfv ha hxs hsw hlt hok ht hnc μ' e' h hq.stuck).1 q hq
 
 end HobbesCore

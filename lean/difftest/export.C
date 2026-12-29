@@ -64,7 +64,8 @@
  *     written 'anewz', so that an expression that reads a zero it did not
  *     write can be told from one that reads what was never set), and an assignment
  *     to an array element or to a record member a write; any other assignment
- *     is outside the model;
+ *     is outside the model; unsafeSetLength(a, n) is the model's cut of an
+ *     array;
  *   - newPrim() at a fixed-length array type becomes a new array of that
  *     length, salength and saelem its length and an element, and an
  *     assignment to saelem a write;
@@ -664,6 +665,9 @@ std::string apply(const App* a, Scope& s) {
       }
       if (name == "saelem" && args.size() == 2) {
         return std::string(indexIsChecked() ? "(fidx " : "(fidxU ") + term(args[0], s) + " " + term(args[1], s) + ")";
+      }
+      if (name == "unsafeSetLength" && args.size() == 2) {
+        return "(acut " + term(args[0], s) + " " + term(args[1], s) + ")";
       }
       if ((name == "newArray" || name == "newArrayZ") && args.size() == 1) {
         const Func*  ft = is<Func>(typeOf(fn));
@@ -1689,6 +1693,9 @@ struct Back {
     }
     if (t.isList("alen", 2)) {
       return call("length", list(term(t.items[1])));
+    }
+    if (t.isList("acut", 3)) {
+      return call("unsafeSetLength", list(term(t.items[1]), term(t.items[2])));
     }
     if (t.isList("anew", 3)) {
       return assume(call("newArray", list(term(t.items[2]))), arrayty(type(t.items[1])), la);

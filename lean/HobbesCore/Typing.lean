@@ -98,6 +98,9 @@ inductive HasType : Ctx → Ctx → Term → Ty → Prop
   | aset {S Γ : Ctx} {k : Bounds} {a i v : Term} {A : Ty} :
       HasType S Γ a (.arr A) → HasType S Γ i (.prim .long) → HasType S Γ v A →
       HasType S Γ (.aset k a i v) (.prim .unit)
+  /-- `unsafeSetLength`: an array of any element type and a `long`. -/
+  | acut {S Γ : Ctx} {a n : Term} {A : Ty} :
+      HasType S Γ a (.arr A) → HasType S Γ n (.prim .long) → HasType S Γ (.acut a n) (.prim .unit)
   /-- A new fixed-length array can be of any element type; nothing is in it yet. -/
   | fnew {S Γ : Ctx} {n : Nat} {A : Ty} : HasType S Γ (.fnew n) (.farr A n)
   /-- A new record can be of any record type with those members; none is written yet. -/
