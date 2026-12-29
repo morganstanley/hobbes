@@ -183,11 +183,10 @@ void read(gzbuffer* in, storage::statements* stmts) {
 
     // the name is untrusted here and is treated as code downstream -- bound
     // as a symbol and spliced into hobbes source that gets compiled -- so it
-    // has to be an identifier, which is all a producer emits. (It is checked
-    // again in initStorageSession, see checkStatementTypes.)
-    if (!isValidStatementName(s.name)) {
-      throw std::runtime_error("rejected log session: statement name is not an identifier");
-    }
+    // has to be an identifier, which is all a producer emits, and none of the
+    // names that hog uses itself. (It is checked again in initStorageSession,
+    // see checkStatementTypes.)
+    checkStatementName(s.name);
 
     stmts->push_back(s);
   }
