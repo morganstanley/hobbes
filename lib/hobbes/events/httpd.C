@@ -4,6 +4,7 @@
 #include <hobbes/net.H>
 #include <hobbes/util/str.H>
 
+#include <atomic>
 #include <memory>
 #include <sstream>
 #include <stdexcept>
@@ -22,6 +23,11 @@
 #include <unistd.h>
 
 namespace hobbes {
+
+static std::atomic<size_t> httpRequestBodyLimit{size_t(64) * 1024 * 1024};
+
+size_t maxHTTPRequestBodyBytes() { return httpRequestBodyLimit.load(std::memory_order_relaxed); }
+void setMaxHTTPRequestBodyBytes(size_t n) { httpRequestBodyLimit.store(n, std::memory_order_relaxed); }
 
 namespace {
 
@@ -329,7 +335,6 @@ private:
   static constexpr size_t maxRequestLineBytes = 8192;
   static constexpr size_t maxHeaderBytes = 65536;
   static constexpr size_t maxHeaderCount = 100;
-  static constexpr size_t maxRequestBodyBytes = 64 * 1024 * 1024;
 
   // the headers are complete: authenticate, then dispatch now or read the
   // body they declare
@@ -346,7 +351,7 @@ private:
     // forever; parse strictly and hold it to a bound. A malformed or
     // over-limit value is refused; a well-formed 0 is a complete
     // request with no body and dispatches as it did before.
-    if (!str::parseNonNegative(*cl, maxRequestBodyBytes, &this->len)) {
+    if (!str::parseNonNegative(*cl, maxHTTPRequestBodyBytes(), &this->len)) {
       this->rejected = true;
       return false;
     }

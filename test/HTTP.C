@@ -1116,6 +1116,60 @@ TEST(HTTP, RejectsInvalidOrOversizedContentLengthWithoutDispatch) {
   }
 }
 
+namespace {
+// sets the request body limit for one test and restores it after
+struct HTTPBodyLimit {
+  size_t saved;
+  explicit HTTPBodyLimit(size_t n) : saved(maxHTTPRequestBodyBytes()) { setMaxHTTPRequestBodyBytes(n); }
+  ~HTTPBodyLimit() { setMaxHTTPRequestBodyBytes(this->saved); }
+};
+}
+
+TEST(HTTP, RequestBodyLimitCanBeSet) {
+  EXPECT_EQ(maxHTTPRequestBodyBytes(), size_t(64) * 1024 * 1024);
+
+  std::vector<std::string> bodies;
+  RegisteredHTTPListener listener(installHTTPD(0, &recordRequestBody, &bodies));
+  const auto headers = [](size_t n) { return "POST / HTTP/1.1\r\nContent-Length: " + std::to_string(n) + "\r\n\r\n"; };
+  // what comes of a request with a body of n bytes: is it given to the handler?
+  const auto dispatched = [&](size_t n) {
+    const size_t before = bodies.size();
+    const std::string body(n, 'x');
+    hi::FileDescriptor client(connectHTTPClient(listener.get()));
+    const std::string request = headers(n) + body;
+    EXPECT_EQ(send(client.get(), request.data(), request.size(), 0), static_cast<ssize_t>(request.size()));
+    for (int i = 0; i < 4 && bodies.size() == before; ++i) {
+      stepEventLoopBriefly();
+    }
+    EXPECT_TRUE(bodies.size() == before || bodies.back() == body);
+    return bodies.size() > before;
+  };
+
+  {
+    HTTPBodyLimit limit(16);
+    EXPECT_TRUE(dispatched(16));
+    EXPECT_FALSE(dispatched(17));
+
+    // a request whose headers were accepted keeps the limit it was accepted under
+    hi::FileDescriptor client(connectHTTPClient(listener.get()));
+    const std::string h = headers(10);
+    EXPECT_EQ(send(client.get(), h.data(), h.size(), 0), static_cast<ssize_t>(h.size()));
+    EXPECT_TRUE(stepEventLoop(1000)); // accept
+    EXPECT_TRUE(stepEventLoop(1000)); // read the headers
+    setMaxHTTPRequestBodyBytes(0);
+    const size_t before = bodies.size();
+    EXPECT_EQ(send(client.get(), "0123456789", 10, 0), static_cast<ssize_t>(10));
+    EXPECT_TRUE(stepEventLoop(1000));
+    EXPECT_EQ(bodies.size(), before + 1);
+    EXPECT_EQ(bodies.back(), std::string("0123456789"));
+
+    // 0 leaves only requests with no body
+    EXPECT_TRUE(dispatched(0));
+    EXPECT_FALSE(dispatched(1));
+  }
+  EXPECT_TRUE(dispatched(17));
+}
+
 TEST(HTTP, DispatchesAZeroLengthRequestBody) {
   int requests = 0;
   RegisteredHTTPListener listener(installHTTPD(0, &countRequest, &requests));
