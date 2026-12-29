@@ -66,3 +66,4 @@ import HobbesCore.RegistryStream
 import HobbesCore.RegistryList
 import HobbesCore.RegistryFlatten
 import HobbesCore.Filling
+import HobbesCore.ArithRange

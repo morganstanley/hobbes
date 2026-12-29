@@ -512,6 +512,8 @@ struct cwbitstream {
     arithn::code high = this->buffer->high;
     uint32_t     roll = this->buffer->roll;
 
+    // (the stored range is wider than any model's interval, see 'checkWriteState', so 'r' is and each symbol
+    //  has a code in it; lean/HobbesCore/ArithRange.lean, 'enc_narrow_ok', 'encStep_ok' and 'enc_exit')
     arithn::code r = high - low + 1;
 
     high = low + (r * chigh / cinterval) - 1;
@@ -938,6 +940,10 @@ struct crbitstream {
     }
   }
 
+  // (neither 'cinterval' nor 'r' is tested here or in 'svalue', as neither can be 0 and neither product can
+  //  wrap: 'cinterval' is from 1 to 2^14 by 'checkActiveFreqs', and the lookup after 'svalue' only finds a
+  //  symbol if 'value' is inside the range, which keeps the range from ever being empty -- this is proved
+  //  in lean/HobbesCore/ArithRange.lean, 'reach_ok', 'svalue_guard' and 'shift_divisors_ne_zero')
   void shift(arithn::code clow, arithn::code chigh, arithn::code cinterval) {
     arithn::code r = this->high - this->low + 1;
 
