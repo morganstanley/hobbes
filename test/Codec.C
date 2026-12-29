@@ -15,6 +15,8 @@
 namespace hobbes {
 long fdReadBlockLen(int, long);
 void fdRejectBlockTag(int, int);
+void readOrMark(int, char*, size_t);
+void writeOrMark(int, const char*, size_t);
 }
 
 using namespace hobbes;
@@ -44,9 +46,106 @@ void expectBlockLengthRejected(const void* data, size_t size, const std::string&
     EXPECT_TRUE(std::string(ex.what()).find(reason) != std::string::npos);
   }
   EXPECT_TRUE(rejected);
-  EXPECT_TRUE(unmarkBadFD(fd));
+  // nobody defers failures on this descriptor, so nothing is kept for it
+  EXPECT_FALSE(unmarkBadFD(fd));
   close(fd);
 }
+
+// a descriptor whose failures are deferred for as long as this lives
+struct DeferredFD {
+  int fd;
+  explicit DeferredFD(int fd) : fd(fd) { deferFDFailures(fd); }
+  ~DeferredFD() { stopDeferringFDFailures(this->fd); close(this->fd); }
+};
+}
+
+TEST(Codec, AFailedReadThrows) {
+  // four of the eight bytes of a long, and then the end of the stream
+  const int half = 7;
+  const int fd = pipeContaining(&half, sizeof(half));
+  long x = -1;
+  bool failed = false;
+  try {
+    readOrMark(fd, reinterpret_cast<char*>(&x), sizeof(x));
+  } catch (const std::exception&) {
+    failed = true;
+  }
+  EXPECT_TRUE(failed);
+  EXPECT_FALSE(unmarkBadFD(fd));
+  close(fd);
+
+#if !defined(__APPLE__)
+  // and through the compiled decode, which is how a call to a spawned process
+  // reads its reply: a pair whose second half never arrived is not a pair
+  // with a zero in it (not on macOS, see expectDecodeThrows)
+  cc compiler;
+  auto readPair = compiler.compileFn<const std::pair<long,long>*(int)>(
+    "fd", "readFrom(fd) :: (long*long)");
+  const long first = 42;
+  const int pfd = pipeContaining(&first, sizeof(first));
+  failed = false;
+  try {
+    static_cast<void>(readPair(pfd));
+  } catch (const std::exception&) {
+    failed = true;
+  }
+  EXPECT_TRUE(failed);
+  close(pfd);
+#endif
+}
+
+TEST(Codec, AFailedWriteThrows) {
+  int fds[2];
+  EXPECT_EQ(pipe(fds), 0);
+  close(fds[0]);
+  close(fds[1]);
+  const long x = 1;
+  bool failed = false;
+  try {
+    writeOrMark(fds[1], reinterpret_cast<const char*>(&x), sizeof(x));
+  } catch (const std::exception&) {
+    failed = true;
+  }
+  EXPECT_TRUE(failed);
+}
+
+TEST(Codec, AnOwnerCanDeferFailuresAndCollectThem) {
+  const int half = 7;
+  {
+    DeferredFD d(pipeContaining(&half, sizeof(half)));
+    EXPECT_FALSE(unmarkBadFD(d.fd));
+
+    // the read is filled with zeros and the failure is kept
+    long x = -1;
+    readOrMark(d.fd, reinterpret_cast<char*>(&x), sizeof(x));
+    EXPECT_EQ(x, 0L);
+    EXPECT_TRUE(unmarkBadFD(d.fd));
+    // collected once
+    EXPECT_FALSE(unmarkBadFD(d.fd));
+
+    // a refused length throws all the same, and is kept as well
+    bool rejected = false;
+    try {
+      static_cast<void>(fdReadBlockLen(d.fd, 8));
+    } catch (const std::exception&) {
+      rejected = true;
+    }
+    EXPECT_TRUE(rejected);
+    EXPECT_TRUE(unmarkBadFD(d.fd));
+  }
+
+  // a failure that was never collected goes with its descriptor: the next
+  // owner of the same number starts clean
+  int fd = pipeContaining(nullptr, 0);
+  deferFDFailures(fd);
+  long x = -1;
+  readOrMark(fd, reinterpret_cast<char*>(&x), sizeof(x));
+  stopDeferringFDFailures(fd);
+  EXPECT_FALSE(unmarkBadFD(fd));
+  deferFDFailures(fd);
+  EXPECT_FALSE(unmarkBadFD(fd));
+  stopDeferringFDFailures(fd);
+  close(fd);
 }
 
 TEST(Codec, BlockArrayLengthIsBoundedAndComplete) {
@@ -214,7 +313,7 @@ void expectDecodeThrows(R (*decode)(int), const std::string& wire, const std::st
     EXPECT_TRUE(std::string(ex.what()).find(reason) != std::string::npos);
   }
   EXPECT_TRUE(rejected);
-  EXPECT_TRUE(unmarkBadFD(fd));
+  EXPECT_FALSE(unmarkBadFD(fd));
   close(fd);
 }
 #endif
@@ -269,20 +368,24 @@ TEST(Codec, BlockArrayLengthIsBoundedInBytes) {
   expectBlockLengthRejected(&manyUnits, sizeof(manyUnits), "out of range", 0);
 }
 
-TEST(Codec, BlockTagRefusalMarksTheDescriptorAndThrows) {
+TEST(Codec, BlockTagRefusalThrowsAndIsKeptForAnOwnerThatDefers) {
   // what the prelude calls for a tag that names no constructor, called here
   // directly so that the exception crosses no compiled frame
-  const int fd = pipeContaining(nullptr, 0);
-  bool rejected = false;
-  try {
-    fdRejectBlockTag(fd, 7);
-  } catch (const std::exception& ex) {
-    rejected = true;
-    EXPECT_TRUE(std::string(ex.what()).find("tag is out of range: 7") != std::string::npos);
+  for (bool deferred : {false, true}) {
+    const int fd = pipeContaining(nullptr, 0);
+    if (deferred) deferFDFailures(fd);
+    bool rejected = false;
+    try {
+      fdRejectBlockTag(fd, 7);
+    } catch (const std::exception& ex) {
+      rejected = true;
+      EXPECT_TRUE(std::string(ex.what()).find("tag is out of range: 7") != std::string::npos);
+    }
+    EXPECT_TRUE(rejected);
+    EXPECT_EQ(unmarkBadFD(fd), deferred);
+    if (deferred) stopDeferringFDFailures(fd);
+    close(fd);
   }
-  EXPECT_TRUE(rejected);
-  EXPECT_TRUE(unmarkBadFD(fd));
-  close(fd);
 }
 
 TEST(Codec, RecordArrayLengthIsBoundedInBytes) {

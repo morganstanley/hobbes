@@ -2598,7 +2598,14 @@ int installNetREPL(const std::string &filepath, cc *c,
 Client::Client(const std::string &hostport)
     : hostport(hostport), eid(0), rbno(0), reno(0) {
   this->c = connectSocket(hostport);
-  fdwrite(this->c, net::netREPLVersion);
+  try {
+    fdwrite(this->c, net::netREPLVersion);
+  } catch (...) {
+    close(this->c);
+    throw;
+  }
+  // readValue asks about failures after each reply it decodes
+  deferFDFailures(this->c);
 }
 
 // the secret is checked before a connection is opened for it
@@ -2664,9 +2671,11 @@ Client::Client(const std::string &hostport, const net::NetREPLClientAuthenticato
     close(this->c);
     throw;
   }
+  deferFDFailures(this->c);
 }
 
 Client::~Client() {
+  stopDeferringFDFailures(this->c);
   if (this->protectedSocket) {
     auto& clients = protectedClients();
     std::lock_guard<std::mutex> lock(clients.mutex);

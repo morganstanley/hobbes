@@ -384,7 +384,27 @@ inline void fdwrite(int fd, const std::vector<T>& xs) {
   if (!xs.empty()) fdwrite(fd, &xs[0], xs.size());
 }
 
-// remove a 'bad' mark for an FD and return true iff it was previously marked bad
+// What compiled code does when a read or a write on a descriptor fails
+// (fdRead*/fdReadBlockLen/fdWrite*, the readFrom/writeTo of the prelude).
+//
+// It throws. A value is never made up for bytes that did not arrive.
+//
+// The owner of a descriptor can instead ask for failures on it to be kept for
+// it to collect: between deferFDFailures(fd) and stopDeferringFDFailures(fd) a
+// failed read is filled with zeros and a failed write is dropped, the failure
+// is recorded, and unmarkBadFD(fd) reports and clears the record. An owner
+// that defers must call unmarkBadFD after each decode and before it uses what
+// was decoded, and must stop deferring before it closes the descriptor.
+// hobbes::Client does this for its socket, because its readers and writers
+// run in compiled code with no frame of the Client around them.
+//
+// Refusals of what was read (a length out of range, a tag that names no
+// constructor) throw whether or not failures are deferred.
+void deferFDFailures(int fd);
+void stopDeferringFDFailures(int fd);
+
+// true iff a failure was recorded for 'fd' since it was last asked about;
+// always false for a descriptor whose failures are not deferred
 bool unmarkBadFD(int fd);
 
 // Serve the BlockCodec descriptor primitives (fdRead*/fdReadBlockLen/fdWrite*,

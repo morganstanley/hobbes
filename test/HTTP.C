@@ -6,6 +6,7 @@
 #include "../bin/hi/www.H"
 
 #include <cerrno>
+#include <csignal>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -1369,6 +1370,78 @@ TEST(HTTP, DefaultPageLeavesNothingInTheTypeMemo) {
   EXPECT_TRUE(memoOnly.expired());
 
   in.restore();
+}
+
+// A .hxp page writes its pieces to the client from compiled code. A client
+// that goes away part of the way through is ordinary, and the page runs on to
+// its end with what it cannot send dropped: the writes that fail are not
+// thrown through the page, which would leave standard output pointing at the
+// connection (and, on macOS, end the process).
+TEST(HTTP, APageRunsToItsEndWhenItsClientHasGone) {
+  ScratchDir s;
+  EXPECT_EQ(mkdir((s / "www").c_str(), 0700), 0);
+  EXPECT_EQ(mkdir((s / "www/htdocs").c_str(), 0700), 0);
+  // more than a socket will buffer, and then a piece after it
+  writeFile(s / "www/htdocs/big.hxp",
+            "<%= concat([\"0123456789abcdef\" | _ <- [0..524287]]) %><%= \"the end\" %>");
+
+  struct sigaction ignore {};
+  struct sigaction saved {};
+  ignore.sa_handler = SIG_IGN;
+  sigaction(SIGPIPE, &ignore, &saved);
+
+  struct stat outBefore {};
+  struct stat outAfter {};
+  bool tookSome = false;
+  std::string next;
+  {
+    WorkingDirectory in(s.path());
+    cc c;
+    hi::WWWServer www(0, &c, {"Safe"}, true, "s3cret");
+    const uint16_t port = boundIPv4Port(www.listener());
+    fstat(STDOUT_FILENO, &outBefore);
+
+    // a client that takes the first byte of the reply and then resets
+    std::atomic<bool> done{false};
+    std::thread client([&tookSome, &done, port]() {
+      const std::string request = "GET /big.hxp HTTP/1.0\r\nX-Hobbes-Proxy-Secret: s3cret\r\n\r\n";
+      hi::FileDescriptor c(socket(AF_INET, SOCK_STREAM, 0));
+      sockaddr_in address = {};
+      address.sin_family = AF_INET;
+      address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+      address.sin_port = htons(port);
+      timeval patience = {};
+      patience.tv_sec = 60;
+      setsockopt(c.get(), SOL_SOCKET, SO_RCVTIMEO, &patience, sizeof(patience));
+      char first = 0;
+      if (connect(c.get(), reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0 &&
+          send(c.get(), request.data(), request.size(), 0) == static_cast<ssize_t>(request.size())) {
+        tookSome = recv(c.get(), &first, 1, 0) == 1;
+      }
+      linger reset = {};
+      reset.l_onoff = 1;
+      reset.l_linger = 0;
+      setsockopt(c.get(), SOL_SOCKET, SO_LINGER, &reset, sizeof(reset));
+      c.reset();
+      done = true;
+    });
+    while (!done.load()) {
+      stepEventLoop(10, [&done]() { return done.load(); });
+    }
+    client.join();
+    // let the server come to the end of the reply it was writing
+    stepEventLoopBriefly();
+
+    fstat(STDOUT_FILENO, &outAfter);
+    // and it goes on to serve the next client
+    next = wholeAnswerTo(www.listener(), "GET / HTTP/1.0\r\n\r\n");
+    in.restore();
+  }
+  sigaction(SIGPIPE, &saved, nullptr);
+
+  EXPECT_TRUE(tookSome);
+  EXPECT_TRUE(outBefore.st_dev == outAfter.st_dev && outBefore.st_ino == outAfter.st_ino);
+  EXPECT_TRUE(next.find("<title>hi process</title>") != std::string::npos);
 }
 
 namespace {
