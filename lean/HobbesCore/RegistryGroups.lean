@@ -22,6 +22,7 @@ The keys are `long`. A new group's value is worked out before the group's
 cell is touched, so that the function is never called while a cell has one
 member written and not the other.
 -/
+import HobbesCore.InBounds
 import HobbesCore.FillGroups
 import HobbesCore.FillNested
 
@@ -219,7 +220,7 @@ and through a new group.
 structure FgSpec (R : Term → Prop) (r : Nat) (gby f : Term) (NN : Nat) (Base : Nat → Prop)
     (μ0 : Store) (V : Term → Prop) (P : Store → Prop) (Q : Store → Term → Prop) : Prop where
   step : ∀ μ e μ2 e2, Step μ e μ2 e2 → Q μ e
-  fault : ∀ q μ e, Fault q μ e → q ≠ .unwritten → Q μ e
+  fault : ∀ μ e, Fault .error μ e → Q μ e
   written : ∀ μ l cs, P μ → nth? μ l = some (.array cs) → ¬ Base l →
     Written cs ∨ ∀ μ' e', Fault .unwritten μ' e' → Q μ' e'
   recw : ∀ μ l ls cs k, P μ → nth? μ l = some (.record ls cs) → nth? cs k = some none →
@@ -270,10 +271,10 @@ theorem FgSpec.reaches (spec : FgSpec R r gby f NN Base μ0 V P Q) {m : Nat} {μ
   · exact k μ1 e1 S1 hφ hok1 ht1 m1 μ' e' (by omega) h1
 
 theorem FgSpec.at_fault (spec : FgSpec R r gby f NN Base μ0 V P Q) {m : Nat} {μ : Store}
-    {e : Term} {q : FaultKind} (hq : Fault q μ e) (hne : q ≠ .unwritten) : Good Q m μ e := by
+    {e : Term} (hq : Fault .error μ e) : Good Q m μ e := by
   intro m' μ' e' _ h'
   cases h' with
-  | refl => exact spec.fault _ _ _ hq hne
+  | refl => exact spec.fault _ _ hq
   | step hs _ => exact (hq.no_step hs).elim
 
 theorem FgSpec.at_unwritten (spec : FgSpec R r gby f NN Base μ0 V P Q) {m : Nat} {μ : Store}
@@ -1081,8 +1082,8 @@ theorem fgSpec_fills (hR : ClosedFns R) {NN : Nat}
       (fun μ1 => SoundM R (Marked T r) μ1)
       (fun μ1 e1 => ¬ Fault .unwritten μ1 e1 ∧ (Value e1 → e1.Ok R ∧ SoundM R T μ1)) :=
   { step := fun _ _ _ _ hst => ⟨fun hq => hq.no_step hst, fun hv' => (hv'.no_step hst).elim⟩
-    fault := fun _ _ _ hq hne =>
-      ⟨fun hq' => hne (hq.kind_unique hq'), fun hv' => (hv'.no_fault hq).elim⟩
+    fault := fun _ _ hq =>
+      ⟨fun hq' => (by cases hq.kind_unique hq'), fun hv' => (hv'.no_fault hq).elim⟩
     written := fun _ _ _ hP hl hB => .inl (cellsOk_written _ (hP.ok_of hl hB))
     recw := fun _ _ _ _ _ hP hl hc =>
       absurd hc (cellsOk_no_blank _ _ (hP.ok_rec hl (fun _ h => by cases h)))
@@ -1128,7 +1129,7 @@ theorem fgSpec_keeps (hT : ClosedTerms R) {n NN : Nat}
     FgSpec R r gby f NN (fun l => l = r) μ (fun v => v.cutOk R = true) (StoreCutOk R)
       (fun μ1 e1 => Value e1 → Kept μ μ1 ∧ e1.cutOk R = true ∧ StoreCutOk R μ1) :=
   { step := fun _ _ _ _ hst hv' => (hv'.no_step hst).elim
-    fault := fun _ _ _ hq _ hv' => (hv'.no_fault hq).elim
+    fault := fun _ _ hq hv' => (hv'.no_fault hq).elim
     written := fun _ _ _ _ _ _ => .inr (fun _ _ hq hv' => (hv'.no_fault hq).elim)
     recw := fun _ _ _ _ _ _ _ _ _ _ hq hv' => (hv'.no_fault hq).elim
     g := { tr := fun _ _ htr hP => htr.2.1 hP
@@ -1190,7 +1191,7 @@ theorem foldGroups_enter {S : Ctx} {μ : Store} {v : Term} {A : Ty} (hok : Store
           (∀ l, l < μ.length → nth? μf l = nth? μ l) ∧ μ.length < a ∧ a < μf.length ∧
           (∀ M, SoundM R M μ → SoundM R (Marked M μ.length) μf) ∧
           (StoreCutOk R μ → StoreCutOk R μf)) ∨
-        (∃ q, Fault q μf ef ∧ q ≠ .unwritten) ∨
+        (∃ q, Fault q μf ef ∧ q = .error) ∨
         (Fault .unwritten μf ef ∧ ∀ M, ¬ SoundM R M μ)) := by
   have ht0 := ht
   cases ht with
@@ -1322,7 +1323,7 @@ theorem foldGroups_FillsOwnRec (hR : ClosedFns R) : FillsOwnRec R foldGroupsFn :
     obtain ⟨X, hokX, htX⟩ := preservation (foldGroupsFn_callv hv) hok ht
     obtain ⟨μf, ef, hrun, hq⟩ := foldGroups_enter (R := R) hok hv ht
     rcases hq with ⟨b, j, ls, cs0, gby, f, z, xs, a, i0, i1, i2, i3, scs, hr, hb, hc0, hc1, hc2,
-      hc3, hgv, hfv, hzv, hxs, rfl, ha, hnew, hsame, hlo, hhi, hsnd, _⟩ | ⟨q, hq, hne⟩ | ⟨_, hno⟩
+      hc3, hgv, hfv, hzv, hxs, rfl, ha, hnew, hsame, hlo, hhi, hsnd, _⟩ | ⟨q, hq, rfl⟩ | ⟨_, hno⟩
     · have hcc : CellsClean T cs0 := hfr.clean b _ (hr.clean hcl) hb
       have hrec0 := hμ.ok_rec hb (fun _ h => by cases h)
       have hgok : gby.Ok R := cellsOk_nth _ _ _ hrec0 hc0
@@ -1352,7 +1353,7 @@ theorem foldGroups_FillsOwnRec (hR : ClosedFns R) : FillsOwnRec R foldGroupsFn :
         (fun l h => h.elim .inl (fun e => e ▸ .inr ⟨Nat.le_refl _, by omega⟩))
         (hsnd T hμ) (fun l cs hl h0 => ⟨cs, by rw [hsame l hl]; exact h0, .refl cs⟩)
         hok2 ht2 m2 μ' e' (Nat.le_refl _) h2
-    · exact fills_of_run hrun (.inr ⟨q, hq, hne⟩) μ' e' rest.steps
+    · exact fills_of_run hrun (.inr ⟨_, hq, fun e => by cases e⟩) μ' e' rest.steps
     · exact (hno T hμ).elim
 
 set_option maxHeartbeats 8000000 in
@@ -1373,7 +1374,7 @@ theorem foldGroups_KeepsRec (hT : ClosedTerms R) : KeepsRec R foldGroupsFn := by
     obtain ⟨X, hokX, htX⟩ := preservation (foldGroupsFn_callv hv) hok ht
     obtain ⟨μf, ef, hrun, hq⟩ := foldGroups_enter (R := R) hok hv ht
     rcases hq with ⟨b, j, ls, cs0, gby, f, z, xs, a, i0, i1, i2, i3, scs, hr, hb, hc0, hc1, hc2,
-      hc3, hgv, hfv, hzv, hxs, rfl, ha, hnew, hsame, hlo, hhi, _, hcut⟩ | ⟨q, hq, hne⟩ | ⟨hq, _⟩
+      hc3, hgv, hfv, hzv, hxs, rfl, ha, hnew, hsame, hlo, hhi, _, hcut⟩ | ⟨q, hq, rfl⟩ | ⟨hq, _⟩
     · have hgcut : gby.cutOk R = true := cellsCutOk_nth cs0 _ gby (hμ b _ hb) hc0
       have hfcut : f.cutOk R = true := cellsCutOk_nth cs0 _ f (hμ b _ hb) hc1
       have hzcut : z.cutOk R = true := cellsCutOk_nth cs0 _ z (hμ b _ hb) hc3
@@ -1412,6 +1413,119 @@ theorem foldGroups_KeepsRec (hT : ClosedTerms R) : KeepsRec R foldGroupsFn := by
       · exact (hw.no_step hst).elim
       · cases h2 with
         | refl => exact (hw.no_fault hq).elim
+        | step hs1 _ => exact (hq.no_step hs1).elim
+
+/--
+For the proof that the loop is never about to go outside an array: a call of
+either function is a run of code with no `unsafeSetLength` outside the
+functions of `R`, and where it has only checked indexes it stays inside its
+arrays, given that every function of `R` does on shorter runs.
+-/
+theorem fgSpec_inBounds (hT : ClosedTerms R) (hK : ∀ F, R F → Keeps R F) {n NN : Nat}
+    (ih : ∀ m, m < n → ∀ G, R G → InBoundsN R m G) (hNN : NN ≤ n) {gby f : Term}
+    (hgcut : gby.cutOk R = true) (hfcut : f.cutOk R = true) {μ : Store} :
+    FgSpec R r gby f NN (fun l => l = r) μ (fun v => v.cutOk R = true) (StoreCutOk R)
+      (fun μ1 e1 => e1.idxOk = true → ¬ Fault .outOfBounds μ1 e1) :=
+  { step := fun _ _ _ _ hst _ hq' => hq'.no_step hst
+    fault := fun _ _ hq _ hq' => by cases hq.kind_unique hq'
+    written := fun _ _ _ _ _ _ => .inr (fun _ _ hq _ hq' => by cases hq.kind_unique hq')
+    recw := fun _ _ _ _ _ _ _ _ _ _ hq _ hq' => by cases hq.kind_unique hq'
+    g := { tr := fun _ _ htr hP => htr.2.1 hP
+           move := fun _ _ _ _ _ _ _ _ hP hr hc hcopy => by
+             obtain ⟨h1, hc1⟩ := hcopy.cutOk hP
+               (by simp [cellsCutOk, cellsCutOk_nth _ _ _ (hP _ _ hr) hc])
+             exact h1.setCell hc1 }
+    vlit := fun _ => by simp [Term.cutOk]
+    vloc := fun _ => by simp [Term.cutOk]
+    cell := fun _ _ _ _ _ hP hl hc => cellsCutOk_nth _ _ _ (hP _ _ hl) hc
+    rcell := fun _ _ _ _ _ _ hP hl hc => cellsCutOk_nth _ _ _ (hP _ _ hl) hc
+    alloc := fun _ _ _ hP h => hP.alloc (allV_cutOk _ h)
+    call := by
+      intro fn m1 T1 C μc μ1 S1 A1 n1 e1 hfn hm1 hC hfr1 hcl1 hbase hP hok1 ht1 h1
+      have hfncut : fn.cutOk R = true := by rcases hfn with rfl | rfl <;> assumption
+      obtain ⟨B, ht0⟩ := hC.typed ht1
+      rcases StepsN.focus hC hok1 ht1 h1 with ⟨t', rfl, hrun', hnv⟩ |
+        ⟨j1, μv, w1, hj, hw1, hcb, hrest⟩
+      · refine .inl (fun hi hq' => ?_)
+        have hno := inBounds_runN hT (n := m1) (fun F hF => (hK F hF).upTo m1)
+          (fun F hF => ih m1 (by omega) F hF) hrun' (Nat.le_refl _) hok1 ht0
+          (by simp [Term.cutOk, hfncut]) hP (hC.idx _ hi)
+        obtain ⟨Sx, hokx, htx⟩ := hrun'.steps.preserves hok1 ht0
+        rcases progress hokx htx with hval | ⟨μ3, t3, hst⟩ | ⟨q, hq⟩
+        · exact hnv hval
+        · exact hq'.no_step (hC.step hst)
+        · cases (hC.fault hq).kind_unique hq'
+          exact hno hq
+      · obtain ⟨hk1, hwc, hsv⟩ := keeps_run hT hK hcb.steps hok1 ht0
+          (by simp [Term.cutOk, hfncut]) hP hw1
+        obtain ⟨hwcl, hfrv, heq⟩ := hcb.steps.framed hcl1 hfr1
+        obtain ⟨Sv, hokv, htv⟩ := (hC.steps hcb.steps).preserves hok1 ht1
+        exact .inr ⟨j1, μv, w1, Sv, hj, hw1, hrest, hsv, hfrv, heq, hk1, hokv, htv, hwcl, hwc,
+          hcb.steps.length_le hok1 ht0⟩
+    upd := fun _ _ _ _ _ _ _ hP hv hcopy => by
+      obtain ⟨h1, hc1⟩ := hcopy.cutOk hP (by simp [cellsCutOk, hv])
+      exact h1.setCell hc1
+    pair := fun _ _ _ _ _ _ _ _ _ hP _ _ _ _ _ hv _ _ hcopy => pair_cut hP hv hcopy
+    final := fun _ _ _ _ _ _ _ hq' => Value.loc.no_fault hq' }
+
+set_option maxHeartbeats 8000000 in
+/--
+`foldGroups` is never about to go outside an array, whatever it is handed, where its
+run has only checked indexes: the length it sets is no more than the array it
+made holds, and the functions it calls stay inside their arrays, given that every function of the registry does on shorter
+runs.
+-/
+theorem foldGroups_InBoundsRec (hT : ClosedTerms R) (hK : ∀ F, R F → Keeps R F) :
+    InBoundsRec R foldGroupsFn := by
+  intro n ih μ v S A hμ _ hv hok ht k μ' w hk hs hw hq'
+  haveI : Closed v := by
+    cases ht with
+    | app _ ha => exact ha.closedTm
+  cases hs with
+  | refl => exact hq'.no_step (foldGroupsFn_callv hv)
+  | @step k0 _ _ _ _ _ _ hs0 rest =>
+    obtain ⟨rfl, rfl⟩ := (foldGroupsFn_callv hv).det hs0
+    obtain ⟨X, hokX, htX⟩ := preservation (foldGroupsFn_callv hv) hok ht
+    obtain ⟨μf, ef, hrun, hq⟩ := foldGroups_enter (R := R) hok hv ht
+    rcases hq with ⟨b, j, ls, cs0, gby, f, z, xs, a, i0, i1, i2, i3, scs, hr, hb, hc0, hc1, hc2,
+      hc3, hgv, hfv, hzv, hxs, rfl, ha, hnew, hsame, hlo, hhi, _, hcut⟩ | ⟨q, hq, rfl⟩ | ⟨hq, _⟩
+    · have hgcut : gby.cutOk R = true := cellsCutOk_nth cs0 _ gby (hμ b _ hb) hc0
+      have hfcut : f.cutOk R = true := cellsCutOk_nth cs0 _ f (hμ b _ hb) hc1
+      have hzcut : z.cutOk R = true := cellsCutOk_nth cs0 _ z (hμ b _ hb) hc3
+      have hcl0 : CellsClean (fun l => μ.length ≤ l) cs0 := hok.closed hb
+      have hxlt := nth?_lt _ _ _ hxs
+      rcases StepsN.past hrun rest with ⟨μ2, e2, hst⟩ | ⟨m2, hm2, h2⟩
+      · exact (hq'.no_step hst).elim
+      obtain ⟨S2, hok2, ht2⟩ := hrun.preserves hokX htX
+      have hfr0 : Framed (fun _ => False) μ :=
+        ⟨fun l o _ h => Obj.Clean.mono (fun _ h => h.elim) (hok.closed h), fun _ h => h.elim⟩
+      have hfr2 := Framed.mark (μ2 := μf) hfr0 hok (by omega) (fun l hl _ => hsame l hl)
+      have spec := fgSpec_inBounds (r := μ.length) (μ := μ) hT hK (NN := k0 + 1) ih hk hgcut hfcut
+      have hcln : ∀ (t : Term), t.Clean (fun l => μ.length ≤ l) →
+          t.Clean (fun l => False ∨ (μ.length ≤ l ∧ l < μf.length)) := fun t h =>
+        Term.Clean.or t (Term.Clean.mono (fun _ h => h.elim) t h)
+          (Term.Clean.mono (fun _ h => h.1) t h)
+      exact fg_loop spec hgv hfv hzv hgcut hfcut hzcut (Nat.ne_of_lt hxlt) (Nat.ne_of_lt hxlt)
+        (m := m2) (by omega) scs.length 0 0 _ μf a S2 A scs (List.replicate scs.length none) ha
+        (by rw [hsame xs hxlt]; exact hxs) hnew (by omega) (Nat.zero_le _) (Nat.zero_le _)
+        (by rw [List.length_replicate]; omega) (FilledTo.new _) hfr2
+        (.inr ⟨Nat.le_refl _, by omega⟩) (.inr ⟨by omega, hhi⟩)
+        (fun h => h.elim id (fun h => Nat.not_le.mpr hxlt h.1))
+        (hcln gby (hcl0 gby (nth?_mem _ _ _ hc0))) (hcln f (hcl0 f (nth?_mem _ _ _ hc1)))
+        (hcln z (hcl0 z (nth?_mem _ _ _ hc3)))
+        (fun u hu => by simp [List.mem_replicate] at hu)
+        (fun l e => e ▸ .inr ⟨Nat.le_refl _, by omega⟩) (hcut hμ)
+        (fun l cs hl h0 => ⟨cs, by rw [hsame l hl]; exact h0, .refl cs⟩)
+        hok2 ht2 m2 μ' w (Nat.le_refl _) h2 hw hq'
+    · rcases StepsN.past hrun rest with ⟨μ2, e2, hst⟩ | ⟨m2, _, h2⟩
+      · exact (hq'.no_step hst).elim
+      · cases h2 with
+        | refl => cases hq.kind_unique hq'
+        | step hs1 _ => exact (hq.no_step hs1).elim
+    · rcases StepsN.past hrun rest with ⟨μ2, e2, hst⟩ | ⟨m2, _, h2⟩
+      · exact (hq'.no_step hst).elim
+      · cases h2 with
+        | refl => cases hq.kind_unique hq'
         | step hs1 _ => exact (hq.no_step hs1).elim
 
 end HobbesCore

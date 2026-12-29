@@ -135,7 +135,7 @@ theorem toArrayFn_call {μ : Store} {a : Nat} : Step μ (.app toArrayFn (.loc a)
 
 
 theorem EvalCtx.anew : EvalCtx (fun t => .anew t) :=
-  ⟨.anew, .anew, fun h => by cases h; exact ⟨_, by assumption⟩⟩
+  ⟨.anew, .anew, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩
 
 /-- The run of the part of a term that evaluates next, then the run of the rest. -/
 theorem Reaches.ctx {C : Term → Term} (hC : EvalCtx C) {μ : Store} {e : Term}

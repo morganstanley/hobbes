@@ -221,7 +221,7 @@ theorem copyRange_reaches {ys x : Nat} (hxy : x ≠ ys) :
           (∃ cs', nth? μ' ys = some (.array cs') ∧ cs'.length = cs.length ∧
             FilledTo (j + k) cs') ∧
           Tr R ys μ μ' ∧ (∀ l o, l ≠ ys → nth? μ l = some o → nth? μ' l = some o)) ∨
-        (∃ q, Fault q μ' e' ∧ q ≠ .unwritten) ∨ (Fault .unwritten μ' e' ∧ ¬ Written c))
+        (∃ q, Fault q μ' e' ∧ q = .error) ∨ (Fault .unwritten μ' e' ∧ ¬ Written c))
   | 0, si, j, μ, a, c, cs, ha, hx, hys, hsk, hjk, hfill => by
     have hs : si = c.length := by omega
     subst hs
@@ -293,7 +293,7 @@ theorem copyRange_reaches {ys x : Nat} (hxy : x ≠ ys) :
           · exact Reaches.done (.inr (.inl ⟨q, .let_ hq, hqn⟩))
           · exact Reaches.done (.inr (.inr ⟨.let_ hq, hnw⟩))
       · refine Reaches.done (.inr (.inl ⟨_, .let_ (Fault.writeIndex (k := .checked) hv (cs := cs) ?_
-          (.inr ?_)), fun e => by cases e⟩))
+          (.inr ?_)), rfl⟩))
         · sto
         · rw [hjn]; omega
 
@@ -301,7 +301,7 @@ theorem copyRange_reaches {ys x : Nat} (hxy : x ≠ ys) :
 def MwEnd (R : Term → Prop) (r : Nat) (scs ycs : Cells) (μ : Store) : Store → Term → Prop :=
   fun μ' e' =>
     (e' = .loc r ∧ (∃ dcs', nth? μ' r = some (.array dcs') ∧ Written dcs') ∧ Tr R r μ μ') ∨
-    (∃ q, Fault q μ' e' ∧ q ≠ .unwritten) ∨
+    (∃ q, Fault q μ' e' ∧ q = .error) ∨
     (Fault .unwritten μ' e' ∧ (¬ Written scs ∨ ¬ Written ycs))
 
 set_option maxHeartbeats 8000000 in
@@ -463,7 +463,7 @@ def MwNext (R : Term → Prop) (r : Nat) (f : Term) (xs ys xi yi ri : Nat) (dcs 
     a' < μ'.length ∧ Ext μ2 μw ∧ Ext (setCell μw r ri (some v')) μ' ∧
     ((xi' = xi + 1 ∧ yi' = yi) ∨ (xi' = xi ∧ yi' = yi + 1) ∨ (xi' = xi + 1 ∧ yi' = yi + 1)) ∧
     ri < dcs.length) ∨
-  (∃ q, Fault q μ' e' ∧ q ≠ .unwritten)
+  (∃ q, Fault q μ' e' ∧ q = .error)
 
 set_option maxHeartbeats 16000000 in
 /--
@@ -603,7 +603,7 @@ theorem mw_turn {f : Term} (hfv : Value f) {xs ys a xi yi ri : Nat} {μ : Store}
             omega
           case ext2 => grows
         · refine Reaches.done (.inr ⟨_, by flt (Fault.writeIndex (k := .checked) hsv hr2
-            (.inr (by rw [hrn]; omega))), fun e => by cases e⟩)
+            (.inr (by rw [hrn]; omega))), rfl⟩)
       · by_cases hlt2 : n2 < n1
         · -- the cell of the second array is the lesser
           adv
@@ -639,7 +639,7 @@ theorem mw_turn {f : Term} (hfv : Value f) {xs ys a xi yi ri : Nat} {μ : Store}
               omega
             case ext2 => grows
           · refine Reaches.done (.inr ⟨_, by flt (Fault.writeIndex (k := .checked) hsv hr2
-              (.inr (by rw [hrn]; omega))), fun e => by cases e⟩)
+              (.inr (by rw [hrn]; omega))), rfl⟩)
         · -- neither is: the cell of the second array is the one kept
           adv
           apply Reaches.typed; intro S2 hok2
@@ -674,7 +674,7 @@ theorem mw_turn {f : Term} (hfv : Value f) {xs ys a xi yi ri : Nat} {μ : Store}
               omega
             case ext2 => grows
           · refine Reaches.done (.inr ⟨_, by flt (Fault.writeIndex (k := .checked) hsv hr2
-              (.inr (by rw [hrn]; omega))), fun e => by cases e⟩)
+              (.inr (by rw [hrn]; omega))), rfl⟩)
 
 /-- A turn that comes to a cell of the first array that was not written. -/
 theorem mw_blank {f : Term} (hfv : Value f) {xs ys a xi yi ri : Nat} {μ : Store} {scs ycs : Cells} {S : Ctx}

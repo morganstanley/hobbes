@@ -5,6 +5,7 @@ store, whatever two functions it is handed: the loop of
 `HobbesCore/RegistryMerge.lean`, with what is known of a call of each of the
 two functions.
 -/
+import HobbesCore.InBounds
 import HobbesCore.FillCMerge
 
 namespace HobbesCore
@@ -72,7 +73,7 @@ theorem cm_loop (specF : MwSpec R r f NN Base μ0 P Q) (specG : MwSpec R r g NN 
       intro C μb Sb scsb ycsb mb eb μ3 e3 hrun3 hq3 hrest hmb hokb htb hfrb hab hxsb hysb hC hPb
         hKb
       rcases hq3 with ⟨a', xi', yi', la', lb', μc, v', rfl, ha', hr', htr, hsame, hlo, hhi, hext,
-        hext2, hcase, hrlt⟩ | ⟨q, hq, hne⟩
+        hext2, hcase, hrlt⟩ | ⟨q, hq, rfl⟩
       · rcases StepsN.past hrun3 hrest with ⟨μ4, e4, hst⟩ | ⟨m3, hm3, h3⟩
         · exact specF.step _ _ _ _ hst
         obtain ⟨S3, hok3, ht3⟩ := hrun3.preserves hokb htb
@@ -90,7 +91,7 @@ theorem cm_loop (specF : MwSpec R r f NN Base μ0 P Q) (specG : MwSpec R r g NN 
           (Term.Clean.or g hgc (Term.Clean.mono (fun _ h => h.1) g hgcl))
           (fun l h => .inl (hbase l h)) (specF.tr _ _ htr hPb) (hKb.tr htr) hok3 ht3
           m3 μ' e' (by omega) h3
-      · exact specF.at_fault hrun3 hq hne hrest
+      · exact specF.at_fault hrun3 hq hrest
     by_cases hxe : xi = scs.length
     · by_cases hye : yi = ycs.length
       · exact cm_loop_end specF ha hxs hys hr hxe hye hri hf hP hK hok ht h'
@@ -246,7 +247,7 @@ theorem cmergeWith_enter {S : Ctx} {μ : Store} {v : Term} {A : Ty} (hok : Store
           (∀ l, l < μ.length → nth? μf l = nth? μ l) ∧ μ.length ≤ r ∧ r < a ∧ a < μf.length ∧
           (∀ M, SoundM R M μ → SoundM R (Marked M r) μf) ∧
           (StoreCutOk R μ → StoreCutOk R μf)) ∨
-        (∃ q, Fault q μf ef ∧ q ≠ .unwritten) ∨
+        (∃ q, Fault q μf ef ∧ q = .error) ∨
         (Fault .unwritten μf ef ∧ ∀ M, ¬ SoundM R M μ)) := by
   have ht0 := ht
   cases ht with
@@ -345,7 +346,7 @@ theorem cmergeWith_enter {S : Ctx} {μ : Store} {v : Term} {A : Ty} (hok : Store
     case neg =>
       adv
       exact Reaches.done (.inr (.inl ⟨_, by flt (Fault.newNegative (by omega)),
-        fun e => by cases e⟩))
+        rfl⟩))
     adv
     refine Reaches.done (.inl ⟨b, j, ls, cs0, f, g, .loc μ.length,
       .loc (μ ++ [Obj.variant ".f0" (.lit .unit)]).length, xs, ys, _,
@@ -395,7 +396,7 @@ theorem cmergeWith_FillsOwnRec (hR : ClosedFns R) : FillsOwnRec R cmergeWithFn :
     obtain ⟨μf, ef, hrun, hq⟩ := cmergeWith_enter (R := R) hok hv ht
     rcases hq with ⟨b, j, ls, cs0, f, g, la, lb, xs, ys, a, r, n, i0, i1, i2, i3, scs, ycs, hr,
       hb, hc0, hc1, hc2, hc3, hxs, hys, rfl, ha, hnew, hsame, hrlo, hra, hhi, hsnd, _⟩ |
-      ⟨q, hq, hne⟩ | ⟨_, hno⟩
+      ⟨q, hq, rfl⟩ | ⟨_, hno⟩
     · have hcc : CellsClean T cs0 := hfr.clean b _ (hr.clean hcl) hb
       have hcs := hμ.ok_rec hb (fun _ h => by cases h)
       have hfok : f.Ok R := cellsOk_nth _ _ _ hcs hc0
@@ -429,7 +430,7 @@ theorem cmergeWith_FillsOwnRec (hR : ClosedFns R) : FillsOwnRec R cmergeWithFn :
         (hsnd T hμ)
         (fun l cs hl h0 => ⟨cs, by rw [hsame l (nth?_lt _ _ _ h0)]; exact h0, .refl cs⟩)
         hok2 ht2 m2 μ' e' (by omega) h2
-    · exact fills_of_run hrun (.inr ⟨q, hq, hne⟩) μ' e' rest.steps
+    · exact fills_of_run hrun (.inr ⟨_, hq, fun e => by cases e⟩) μ' e' rest.steps
     · exact (hno T hμ).elim
 
 set_option maxHeartbeats 8000000 in
@@ -452,7 +453,7 @@ theorem cmergeWith_KeepsRec (hT : ClosedTerms R) : KeepsRec R cmergeWithFn := by
     obtain ⟨μf, ef, hrun, hq⟩ := cmergeWith_enter (R := R) hok hv ht
     rcases hq with ⟨b, j, ls, cs0, f, g, la, lb, xs, ys, a, r, n', i0, i1, i2, i3, scs, ycs, hr,
       hb, hc0, hc1, hc2, hc3, hxs, hys, rfl, ha, hnew, hsame, hrlo, hra, hhi, _, hcut⟩ |
-      ⟨q, hq, hne⟩ | ⟨hq, _⟩
+      ⟨q, hq, rfl⟩ | ⟨hq, _⟩
     · have hfcut : f.cutOk R = true := cellsCutOk_nth cs0 _ f (hμ b _ hb) hc0
       have hgcut : g.cutOk R = true := cellsCutOk_nth cs0 _ g (hμ b _ hb) hc2
       have hcl0 : CellsClean (fun l => μ.length ≤ l) cs0 := hok.closed hb
@@ -491,6 +492,68 @@ theorem cmergeWith_KeepsRec (hT : ClosedTerms R) : KeepsRec R cmergeWithFn := by
       · exact (hw.no_step hst).elim
       · cases h2 with
         | refl => exact (hw.no_fault hq).elim
+        | step hs1 _ => exact (hq.no_step hs1).elim
+
+set_option maxHeartbeats 8000000 in
+/--
+`cmergeWith` is never about to go outside an array, whatever it is handed, where its
+run has only checked indexes: the length it sets is no more than the array it
+made holds, and the two functions it calls stay inside their arrays, given that every function of the registry does on shorter
+runs.
+-/
+theorem cmergeWith_InBoundsRec (hT : ClosedTerms R) (hK : ∀ F, R F → Keeps R F) :
+    InBoundsRec R cmergeWithFn := by
+  intro n ih μ v S A hμ _ hv hok ht k μ' w hk hs hw hq'
+  haveI : Closed v := by
+    cases ht with
+    | app _ ha => exact ha.closedTm
+  cases hs with
+  | refl => exact hq'.no_step (cmergeWithFn_callv hv)
+  | @step k0 _ _ _ _ _ _ hs0 rest =>
+    obtain ⟨rfl, rfl⟩ := (cmergeWithFn_callv hv).det hs0
+    obtain ⟨X, hokX, htX⟩ := preservation (cmergeWithFn_callv hv) hok ht
+    obtain ⟨μf, ef, hrun, hq⟩ := cmergeWith_enter (R := R) hok hv ht
+    rcases hq with ⟨b, j, ls, cs0, f, g, la, lb, xs, ys, a, r, n', i0, i1, i2, i3, scs, ycs, hr,
+      hb, hc0, hc1, hc2, hc3, hxs, hys, rfl, ha, hnew, hsame, hrlo, hra, hhi, _, hcut⟩ |
+      ⟨q, hq, rfl⟩ | ⟨hq, _⟩
+    · have hfcut : f.cutOk R = true := cellsCutOk_nth cs0 _ f (hμ b _ hb) hc0
+      have hgcut : g.cutOk R = true := cellsCutOk_nth cs0 _ g (hμ b _ hb) hc2
+      have hcl0 : CellsClean (fun l => μ.length ≤ l) cs0 := hok.closed hb
+      have hfcl : f.Clean (fun l => μ.length ≤ l) := hcl0 f (nth?_mem _ _ _ hc0)
+      have hgcl : g.Clean (fun l => μ.length ≤ l) := hcl0 g (nth?_mem _ _ _ hc2)
+      have hxlt := nth?_lt _ _ _ hxs
+      have hylt := nth?_lt _ _ _ hys
+      rcases StepsN.past hrun rest with ⟨μ2, e2, hst⟩ | ⟨m2, hm2, h2⟩
+      · exact (hq'.no_step hst).elim
+      obtain ⟨S2, hok2, ht2⟩ := hrun.preserves hokX htX
+      have hfr0 : Framed (fun _ => False) μ :=
+        ⟨fun l o _ h => Obj.Clean.mono (fun _ h => h.elim) (hok.closed h), fun _ h => h.elim⟩
+      have hfr2 := Framed.mark (μ2 := μf) hfr0 hok (by omega) (fun l hl _ => hsame l hl)
+      have specF := mwSpec_inBounds (r := r) (μ := μ) hT hK (NN := k0 + 1) ih hk hfcut
+      have specG := mwSpec_inBounds (r := r) (μ := μ) hT hK (NN := k0 + 1) ih hk hgcut
+      exact cm_loop specF specG (by omega) (by omega) (by omega) (by omega)
+        (scs.length + ycs.length) 0 0 0 _ μf a S2 A scs ycs (List.replicate n' none) la lb ha
+        (by rw [hsame xs hxlt]; exact hxs) (by rw [hsame ys hylt]; exact hys) hnew (by omega)
+        (Nat.zero_le _) (Nat.zero_le _) (Nat.zero_le _) (FilledTo.new _) hfr2
+        (.inr ⟨hrlo, by omega⟩) (.inr ⟨by omega, hhi⟩)
+        (fun h => h.elim id (fun h => Nat.not_le.mpr hxlt h.1))
+        (fun h => h.elim id (fun h => Nat.not_le.mpr hylt h.1))
+        (Term.Clean.or f (Term.Clean.mono (fun _ h => h.elim) f hfcl)
+          (Term.Clean.mono (fun _ h => h.1) f hfcl))
+        (Term.Clean.or g (Term.Clean.mono (fun _ h => h.elim) g hgcl)
+          (Term.Clean.mono (fun _ h => h.1) g hgcl))
+        (fun l e => e ▸ .inr ⟨hrlo, by omega⟩) (hcut hμ)
+        (fun l cs hl h0 => ⟨cs, by rw [hsame l (nth?_lt _ _ _ h0)]; exact h0, .refl cs⟩)
+        hok2 ht2 m2 μ' w (by omega) h2 hw hq'
+    · rcases StepsN.past hrun rest with ⟨μ2, e2, hst⟩ | ⟨m2, _, h2⟩
+      · exact (hq'.no_step hst).elim
+      · cases h2 with
+        | refl => cases hq.kind_unique hq'
+        | step hs1 _ => exact (hq.no_step hs1).elim
+    · rcases StepsN.past hrun rest with ⟨μ2, e2, hst⟩ | ⟨m2, _, h2⟩
+      · exact (hq'.no_step hst).elim
+      · cases h2 with
+        | refl => cases hq.kind_unique hq'
         | step hs1 _ => exact (hq.no_step hs1).elim
 
 end HobbesCore

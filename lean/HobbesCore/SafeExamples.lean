@@ -1,0 +1,204 @@
+/-
+# Programs of the safe subset with the registry
+
+`filling_safe_type_safety` is of a closed, well-typed program whose indexes
+are all checked and whose only `newArray`, `newPrim` and `unsafeSetLength` are
+inside the functions of `Filling`. These are three such programs, so that the
+theorem is not about nothing: each is a test expression as the compiler
+compiles it (`DiffTest.lean` holds the exported term to the one here), given
+its type by the model's checker, and shown to be in the subset.
+-/
+import HobbesCore.Filling
+import HobbesCore.Check
+
+namespace HobbesCore
+
+/-- `size(repeat(7L, 5L))`, as the compiler compiles it, with its types. -/
+def repeatExA : ATerm :=
+  (.alen (.app (.fixfn (.record (.rowCons ".f0" (.prim .long) (.rowCons ".f1" (.prim .long)
+    .rowNil))) (.arr (.prim .long)) (.app (.fixfn (.record (.rowCons ".f0" (.prim .long)
+    (.rowCons ".f1" (.prim .long) (.rowCons ".f2" (.arr (.prim .long)) .rowNil)))) (.arr (.prim
+    .long)) (.ite (.op2 (.cmp .eq .long) (.proj (.var 0) ".f1") (.alen (.proj (.var 0) ".f2")))
+    (.proj (.var 0) ".f2") (.let_ (.aset .checked (.proj (.var 0) ".f2") (.proj (.var 0) ".f1")
+    (.proj (.var 0) ".f0")) (.app (.var 2) (.argCons ".f0" (.proj (.var 1) ".f0") (.argCons ".f1"
+    (.op2 (.arith .add .long) (.proj (.var 1) ".f1") (.lit (.long 1))) (.argCons ".f2" (.proj
+    (.var 1) ".f2") .recNil))))))) (.argCons ".f0" (.proj (.var 0) ".f0") (.argCons ".f1" (.lit
+    (.long 0)) (.argCons ".f2" (.anew (.prim .long) (.proj (.var 0) ".f1")) .recNil)))))
+    (.argCons ".f0" (.lit (.long 7)) (.argCons ".f1" (.lit (.long 5)) .recNil))))
+
+/-- The same without its types: a call of `repeat`, which has no `unsafeSetLength`. -/
+def repeatEx : Term :=
+  .alen (.app repeatFn
+    (.argCons ".f0" (.lit (.long 7)) (.argCons ".f1" (.lit (.long 5)) .recNil)))
+
+theorem repeatEx_erase : repeatExA.erase = repeatEx := rfl
+
+theorem repeatEx_typed : HasType [] [] repeatEx (.prim .long) :=
+  repeatEx_erase ▸ infer_sound repeatExA [] _ (by decide)
+
+theorem repeatEx_safe : repeatEx.SafeWith Filling :=
+  ⟨by decide, .inl (show Filling repeatFn by simp [Filling]), by simp [Term.Ok]⟩
+
+/-- So wherever it has run to, it is a value, steps, or has stopped with an error. -/
+theorem repeatEx_runs {μ' : Store} {e' : Term} (hs : Steps [] repeatEx μ' e') :
+    (Value e' ∨ (∃ μ'' e'', Step μ' e' μ'' e'') ∨ Fault .error μ' e') ∧
+      ¬ Fault .outOfBounds μ' e' ∧ ¬ Fault .unwritten μ' e' :=
+  filling_safe_type_safety hs repeatEx_typed repeatEx_safe
+
+/-- `size(selectKeys([(1L, 10L), (3L, 30L), (5L, 50L)], [3L, 4L, 5L]))`, as the compiler compiles it, with its types. -/
+def selectKeysExA : ATerm :=
+  (.alen (.app (.fixfn (.record (.rowCons ".f0" (.arr (.record (.rowCons ".f0" (.prim .long)
+    (.rowCons ".f1" (.prim .long) .rowNil)))) (.rowCons ".f1" (.arr (.prim .long)) .rowNil)))
+    (.arr (.record (.rowCons ".f0" (.prim .long) (.rowCons ".f1" (.prim .long) .rowNil)))) (.let_
+    (.anew (.record (.rowCons ".f0" (.prim .long) (.rowCons ".f1" (.prim .long) .rowNil))) (.alen
+    (.proj (.var 0) ".f1"))) (.let_ (.app (.fixfn (.record (.rowCons ".f0" (.arr (.record
+    (.rowCons ".f0" (.prim .long) (.rowCons ".f1" (.prim .long) .rowNil)))) (.rowCons ".f1"
+    (.prim .long) (.rowCons ".f2" (.arr (.prim .long)) (.rowCons ".f3" (.prim .long) (.rowCons
+    ".f4" (.arr (.record (.rowCons ".f0" (.prim .long) (.rowCons ".f1" (.prim .long) .rowNil))))
+    (.rowCons ".f5" (.prim .long) .rowNil))))))) (.prim .long) (.ite (.ite (.op2 (.cmp .gte
+    .long) (.proj (.var 0) ".f1") (.alen (.proj (.var 0) ".f0"))) (.lit (.bool true)) (.op2 (.cmp
+    .gte .long) (.proj (.var 0) ".f3") (.alen (.proj (.var 0) ".f2")))) (.let_ (.acut (.proj
+    (.var 0) ".f4") (.proj (.var 0) ".f5")) (.proj (.var 1) ".f3")) (.ite (.op2 (.cmp .lt .long)
+    (.proj (.aidx .checked (.proj (.var 0) ".f0") (.proj (.var 0) ".f1")) ".f0") (.aidx .checked
+    (.proj (.var 0) ".f2") (.proj (.var 0) ".f3"))) (.app (.var 1) (.argCons ".f0" (.proj (.var
+    0) ".f0") (.argCons ".f1" (.op2 (.arith .add .long) (.proj (.var 0) ".f1") (.lit (.long 1)))
+    (.argCons ".f2" (.proj (.var 0) ".f2") (.argCons ".f3" (.proj (.var 0) ".f3") (.argCons ".f4"
+    (.proj (.var 0) ".f4") (.argCons ".f5" (.proj (.var 0) ".f5") .recNil))))))) (.ite (.op2
+    (.cmp .lt .long) (.aidx .checked (.proj (.var 0) ".f2") (.proj (.var 0) ".f3")) (.proj (.aidx
+    .checked (.proj (.var 0) ".f0") (.proj (.var 0) ".f1")) ".f0")) (.app (.var 1) (.argCons
+    ".f0" (.proj (.var 0) ".f0") (.argCons ".f1" (.proj (.var 0) ".f1") (.argCons ".f2" (.proj
+    (.var 0) ".f2") (.argCons ".f3" (.op2 (.arith .add .long) (.proj (.var 0) ".f3") (.lit (.long
+    1))) (.argCons ".f4" (.proj (.var 0) ".f4") (.argCons ".f5" (.proj (.var 0) ".f5")
+    .recNil))))))) (.let_ (.aset .checked (.proj (.var 0) ".f4") (.proj (.var 0) ".f5") (.aidx
+    .checked (.proj (.var 0) ".f0") (.proj (.var 0) ".f1"))) (.app (.var 2) (.argCons ".f0"
+    (.proj (.var 1) ".f0") (.argCons ".f1" (.op2 (.arith .add .long) (.proj (.var 1) ".f1") (.lit
+    (.long 1))) (.argCons ".f2" (.proj (.var 1) ".f2") (.argCons ".f3" (.op2 (.arith .add .long)
+    (.proj (.var 1) ".f3") (.lit (.long 1))) (.argCons ".f4" (.proj (.var 1) ".f4") (.argCons
+    ".f5" (.op2 (.arith .add .long) (.proj (.var 1) ".f5") (.lit (.long 1))) .recNil))))))))))))
+    (.argCons ".f0" (.proj (.var 1) ".f0") (.argCons ".f1" (.lit (.long 0)) (.argCons ".f2"
+    (.proj (.var 1) ".f1") (.argCons ".f3" (.lit (.long 0)) (.argCons ".f4" (.var 0) (.argCons
+    ".f5" (.lit (.long 0)) .recNil))))))) (.var 1)))) (.argCons ".f0" (.arrCons (.recCons ".f0"
+    (.lit (.long 1)) (.recCons ".f1" (.lit (.long 10)) .recNil)) (.arrCons (.recCons ".f0" (.lit
+    (.long 3)) (.recCons ".f1" (.lit (.long 30)) .recNil)) (.arrCons (.recCons ".f0" (.lit (.long
+    5)) (.recCons ".f1" (.lit (.long 50)) .recNil)) (.arrNil (.record (.rowCons ".f0" (.prim
+    .long) (.rowCons ".f1" (.prim .long) .rowNil))))))) (.argCons ".f1" (.arrCons (.lit (.long
+    3)) (.arrCons (.lit (.long 4)) (.arrCons (.lit (.long 5)) (.arrNil (.prim .long)))))
+    .recNil))))
+
+/-- The same without its types: a call of `selectKeys`, which cuts its array to the keys it found. -/
+def selectKeysEx : Term :=
+  .alen (.app selectKeysFn
+    (.argCons ".f0" (.arrCons (.recCons ".f0" (.lit (.long 1)) (.recCons ".f1" (.lit (.long 10))
+      .recNil)) (.arrCons (.recCons ".f0" (.lit (.long 3)) (.recCons ".f1" (.lit (.long 30))
+      .recNil)) (.arrCons (.recCons ".f0" (.lit (.long 5)) (.recCons ".f1" (.lit (.long 50))
+      .recNil)) .arrNil))) (.argCons ".f1" (.arrCons (.lit (.long 3)) (.arrCons (.lit (.long 4))
+      (.arrCons (.lit (.long 5)) .arrNil))) .recNil)))
+
+theorem selectKeysEx_erase : selectKeysExA.erase = selectKeysEx := rfl
+
+theorem selectKeysEx_typed : HasType [] [] selectKeysEx (.prim .long) :=
+  selectKeysEx_erase ▸ infer_sound selectKeysExA [] _ (by decide)
+
+theorem selectKeysEx_safe : selectKeysEx.SafeWith Filling :=
+  ⟨by decide, .inl (show Filling selectKeysFn by simp [Filling]), by simp [Term.Ok]⟩
+
+/-- So wherever it has run to, it is a value, steps, or has stopped with an error. -/
+theorem selectKeysEx_runs {μ' : Store} {e' : Term} (hs : Steps [] selectKeysEx μ' e') :
+    (Value e' ∨ (∃ μ'' e'', Step μ' e' μ'' e'') ∨ Fault .error μ' e') ∧
+      ¬ Fault .outOfBounds μ' e' ∧ ¬ Fault .unwritten μ' e' :=
+  filling_safe_type_safety hs selectKeysEx_typed selectKeysEx_safe
+
+/-- `size(mergeWith(\(.arg0).(let .t.rv0 = .arg0 in +(.t.rv0, 1L)), [1L, 3L, 5L], [2L, 3L, 6L, 7L]))`, as the compiler compiles it, with its types. -/
+def mergeWithExA : ATerm :=
+  (.alen (.app (.fixfn (.record (.rowCons ".f0" (.fn (.record (.rowCons ".f0" (.prim .long)
+    .rowNil)) (.prim .long)) (.rowCons ".f1" (.arr (.prim .long)) (.rowCons ".f2" (.arr (.prim
+    .long)) .rowNil)))) (.arr (.prim .long)) (.app (.fixfn (.record (.rowCons ".f0" (.fn (.record
+    (.rowCons ".f0" (.prim .long) .rowNil)) (.prim .long)) (.rowCons ".f1" (.arr (.prim .long))
+    (.rowCons ".f2" (.prim .long) (.rowCons ".f3" (.arr (.prim .long)) (.rowCons ".f4" (.prim
+    .long) (.rowCons ".f5" (.arr (.prim .long)) (.rowCons ".f6" (.prim .long) .rowNil))))))))
+    (.arr (.prim .long)) (.let_ (.op2 (.cmp .eq .long) (.proj (.var 0) ".f2") (.alen (.proj (.var
+    0) ".f1"))) (.let_ (.op2 (.cmp .eq .long) (.proj (.var 1) ".f4") (.alen (.proj (.var 1)
+    ".f3"))) (.ite (.ite (.var 1) (.var 0) (.lit (.bool false))) (.let_ (.acut (.proj (.var 2)
+    ".f5") (.proj (.var 2) ".f6")) (.proj (.var 3) ".f5")) (.ite (.var 0) (.let_ (.app (.fixfn
+    (.record (.rowCons ".f0" (.arr (.prim .long)) (.rowCons ".f1" (.prim .long) (.rowCons ".f2"
+    (.arr (.prim .long)) (.rowCons ".f3" (.prim .long) (.rowCons ".f4" (.prim .long)
+    .rowNil)))))) (.prim .unit) (.ite (.op2 (.cmp .gte .long) (.proj (.var 0) ".f3") (.proj (.var
+    0) ".f4")) (.lit .unit) (.let_ (.aset .checked (.proj (.var 0) ".f0") (.proj (.var 0) ".f1")
+    (.aidx .checked (.proj (.var 0) ".f2") (.proj (.var 0) ".f3"))) (.let_ (.app (.var 2)
+    (.argCons ".f0" (.proj (.var 1) ".f0") (.argCons ".f1" (.op2 (.arith .add .long) (.proj (.var
+    1) ".f1") (.lit (.long 1))) (.argCons ".f2" (.proj (.var 1) ".f2") (.argCons ".f3" (.op2
+    (.arith .add .long) (.proj (.var 1) ".f3") (.lit (.long 1))) (.argCons ".f4" (.proj (.var 1)
+    ".f4") .recNil)))))) (.lit .unit))))) (.argCons ".f0" (.proj (.var 2) ".f5") (.argCons ".f1"
+    (.proj (.var 2) ".f6") (.argCons ".f2" (.proj (.var 2) ".f1") (.argCons ".f3" (.proj (.var 2)
+    ".f2") (.argCons ".f4" (.alen (.proj (.var 2) ".f1")) .recNil)))))) (.let_ (.acut (.proj
+    (.var 3) ".f5") (.op2 (.arith .add .long) (.proj (.var 3) ".f6") (.op2 (.arith .sub .long)
+    (.alen (.proj (.var 3) ".f1")) (.proj (.var 3) ".f2")))) (.proj (.var 4) ".f5"))) (.ite (.var
+    1) (.let_ (.app (.fixfn (.record (.rowCons ".f0" (.arr (.prim .long)) (.rowCons ".f1" (.prim
+    .long) (.rowCons ".f2" (.arr (.prim .long)) (.rowCons ".f3" (.prim .long) (.rowCons ".f4"
+    (.prim .long) .rowNil)))))) (.prim .unit) (.ite (.op2 (.cmp .gte .long) (.proj (.var 0)
+    ".f3") (.proj (.var 0) ".f4")) (.lit .unit) (.let_ (.aset .checked (.proj (.var 0) ".f0")
+    (.proj (.var 0) ".f1") (.aidx .checked (.proj (.var 0) ".f2") (.proj (.var 0) ".f3"))) (.let_
+    (.app (.var 2) (.argCons ".f0" (.proj (.var 1) ".f0") (.argCons ".f1" (.op2 (.arith .add
+    .long) (.proj (.var 1) ".f1") (.lit (.long 1))) (.argCons ".f2" (.proj (.var 1) ".f2")
+    (.argCons ".f3" (.op2 (.arith .add .long) (.proj (.var 1) ".f3") (.lit (.long 1))) (.argCons
+    ".f4" (.proj (.var 1) ".f4") .recNil)))))) (.lit .unit))))) (.argCons ".f0" (.proj (.var 2)
+    ".f5") (.argCons ".f1" (.proj (.var 2) ".f6") (.argCons ".f2" (.proj (.var 2) ".f3")
+    (.argCons ".f3" (.proj (.var 2) ".f4") (.argCons ".f4" (.alen (.proj (.var 2) ".f3"))
+    .recNil)))))) (.let_ (.acut (.proj (.var 3) ".f5") (.op2 (.arith .add .long) (.proj (.var 3)
+    ".f6") (.op2 (.arith .sub .long) (.alen (.proj (.var 3) ".f3")) (.proj (.var 3) ".f4"))))
+    (.proj (.var 4) ".f5"))) (.let_ (.app (.proj (.var 2) ".f0") (.argCons ".f0" (.aidx .checked
+    (.proj (.var 2) ".f1") (.proj (.var 2) ".f2")) .recNil)) (.let_ (.app (.proj (.var 3) ".f0")
+    (.argCons ".f0" (.aidx .checked (.proj (.var 3) ".f3") (.proj (.var 3) ".f4")) .recNil))
+    (.ite (.op2 (.cmp .lt .long) (.var 1) (.var 0)) (.let_ (.aset .checked (.proj (.var 4) ".f5")
+    (.proj (.var 4) ".f6") (.aidx .checked (.proj (.var 4) ".f1") (.proj (.var 4) ".f2"))) (.app
+    (.var 6) (.argCons ".f0" (.proj (.var 5) ".f0") (.argCons ".f1" (.proj (.var 5) ".f1")
+    (.argCons ".f2" (.op2 (.arith .add .long) (.proj (.var 5) ".f2") (.lit (.long 1))) (.argCons
+    ".f3" (.proj (.var 5) ".f3") (.argCons ".f4" (.proj (.var 5) ".f4") (.argCons ".f5" (.proj
+    (.var 5) ".f5") (.argCons ".f6" (.op2 (.arith .add .long) (.proj (.var 5) ".f6") (.lit (.long
+    1))) .recNil))))))))) (.ite (.op2 (.cmp .lt .long) (.var 0) (.var 1)) (.let_ (.aset .checked
+    (.proj (.var 4) ".f5") (.proj (.var 4) ".f6") (.aidx .checked (.proj (.var 4) ".f3") (.proj
+    (.var 4) ".f4"))) (.app (.var 6) (.argCons ".f0" (.proj (.var 5) ".f0") (.argCons ".f1"
+    (.proj (.var 5) ".f1") (.argCons ".f2" (.proj (.var 5) ".f2") (.argCons ".f3" (.proj (.var 5)
+    ".f3") (.argCons ".f4" (.op2 (.arith .add .long) (.proj (.var 5) ".f4") (.lit (.long 1)))
+    (.argCons ".f5" (.proj (.var 5) ".f5") (.argCons ".f6" (.op2 (.arith .add .long) (.proj (.var
+    5) ".f6") (.lit (.long 1))) .recNil))))))))) (.let_ (.aset .checked (.proj (.var 4) ".f5")
+    (.proj (.var 4) ".f6") (.aidx .checked (.proj (.var 4) ".f3") (.proj (.var 4) ".f4"))) (.app
+    (.var 6) (.argCons ".f0" (.proj (.var 5) ".f0") (.argCons ".f1" (.proj (.var 5) ".f1")
+    (.argCons ".f2" (.op2 (.arith .add .long) (.proj (.var 5) ".f2") (.lit (.long 1))) (.argCons
+    ".f3" (.proj (.var 5) ".f3") (.argCons ".f4" (.op2 (.arith .add .long) (.proj (.var 5) ".f4")
+    (.lit (.long 1))) (.argCons ".f5" (.proj (.var 5) ".f5") (.argCons ".f6" (.op2 (.arith .add
+    .long) (.proj (.var 5) ".f6") (.lit (.long 1))) .recNil))))))))))))))))))) (.argCons ".f0"
+    (.proj (.var 0) ".f0") (.argCons ".f1" (.proj (.var 0) ".f1") (.argCons ".f2" (.lit (.long
+    0)) (.argCons ".f3" (.proj (.var 0) ".f2") (.argCons ".f4" (.lit (.long 0)) (.argCons ".f5"
+    (.anew (.prim .long) (.op2 (.arith .add .long) (.alen (.proj (.var 0) ".f1")) (.alen (.proj
+    (.var 0) ".f2")))) (.argCons ".f6" (.lit (.long 0)) .recNil))))))))) (.argCons ".f0" (.lam
+    (.record (.rowCons ".f0" (.prim .long) .rowNil)) (.let_ (.proj (.var 0) ".f0") (.op2 (.arith
+    .add .long) (.var 0) (.lit (.long 1))))) (.argCons ".f1" (.arrCons (.lit (.long 1)) (.arrCons
+    (.lit (.long 3)) (.arrCons (.lit (.long 5)) (.arrNil (.prim .long))))) (.argCons ".f2"
+    (.arrCons (.lit (.long 2)) (.arrCons (.lit (.long 3)) (.arrCons (.lit (.long 6)) (.arrCons
+    (.lit (.long 7)) (.arrNil (.prim .long)))))) .recNil)))))
+
+/-- The same without its types: a call of `mergeWith`, which cuts its array and calls the function it was handed. -/
+def mergeWithEx : Term :=
+  .alen (.app mergeWithFn
+    (.argCons ".f0" (.lam (.let_ (.proj (.var 0) ".f0") (.op2 (.arith .add .long) (.var 0) (.lit
+      (.long 1))))) (.argCons ".f1" (.arrCons (.lit (.long 1)) (.arrCons (.lit (.long 3))
+      (.arrCons (.lit (.long 5)) .arrNil))) (.argCons ".f2" (.arrCons (.lit (.long 2)) (.arrCons
+      (.lit (.long 3)) (.arrCons (.lit (.long 6)) (.arrCons (.lit (.long 7)) .arrNil))))
+      .recNil))))
+
+theorem mergeWithEx_erase : mergeWithExA.erase = mergeWithEx := rfl
+
+theorem mergeWithEx_typed : HasType [] [] mergeWithEx (.prim .long) :=
+  mergeWithEx_erase ▸ infer_sound mergeWithExA [] _ (by decide)
+
+theorem mergeWithEx_safe : mergeWithEx.SafeWith Filling :=
+  ⟨by decide, .inl (show Filling mergeWithFn by simp [Filling]), by simp [Term.Ok]⟩
+
+/-- So wherever it has run to, it is a value, steps, or has stopped with an error. -/
+theorem mergeWithEx_runs {μ' : Store} {e' : Term} (hs : Steps [] mergeWithEx μ' e') :
+    (Value e' ∨ (∃ μ'' e'', Step μ' e' μ'' e'') ∨ Fault .error μ' e') ∧
+      ¬ Fault .outOfBounds μ' e' ∧ ¬ Fault .unwritten μ' e' :=
+  filling_safe_type_safety hs mergeWithEx_typed mergeWithEx_safe
+
+end HobbesCore

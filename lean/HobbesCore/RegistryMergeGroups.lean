@@ -9,6 +9,7 @@ not written. Then come the two things the registry asks of a function: it
 fills the array it allocates, and it leaves every array that was in the store
 as long as it was.
 -/
+import HobbesCore.InBounds
 import HobbesCore.FillMergeGroups
 import HobbesCore.RegistrySelectKeys
 
@@ -291,5 +292,19 @@ theorem mergeGroups_Keeps : Keeps R mergeGroupsFn := by
   · cases hrest with
     | refl => exact (hw.no_fault hq).elim
     | step h _ => exact (hq.no_step h).elim
+
+/--
+`mergeGroups` is never about to go outside an array: its run from a call is the one
+that `mergeGroups_reaches` follows, to the new array, an error, or a read of what was
+not written, and the length it sets is no more than the array it made holds.
+-/
+theorem mergeGroups_InBounds : InBounds R mergeGroupsFn :=
+  inBounds_of_reaches (fun μ v S A hok hv ht => by
+    obtain ⟨μf, ef, hrun, hq⟩ := mergeGroups_reaches (R := R) hok hv ht
+    refine ⟨μf, ef, hrun, ?_⟩
+    rcases hq with ⟨_, rfl, _⟩ | hq | ⟨hq, _⟩
+    · exact .inl .loc
+    · exact .inr (.inl hq)
+    · exact .inr (.inr hq))
 
 end HobbesCore

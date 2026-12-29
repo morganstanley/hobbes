@@ -12,6 +12,7 @@ for the second, that a run of code with no `unsafeSetLength` of its own keeps
 every array (`keeps_runN`). In both the call cannot reach the new array or
 the loop's arguments, which were made after the function was (`Frame.lean`).
 -/
+import HobbesCore.InBounds
 import HobbesCore.FillMerge
 
 namespace HobbesCore
@@ -39,7 +40,7 @@ theorem KeptBelow.kept {μ0 μ μ' : Store} (h : KeptBelow r μ0 μ) (k : Kept �
 /--
 What a proof about the loop has to say of where a run of it can have got to,
 `Q`, and of the store, `P`: a run that can take a step, or that has stopped at
-a fault that is not a read of what was not written, is where it should be;
+an error, is where it should be;
 the arrays the loop reads are written, or a read of what was not written is
 where it should be; the store stays as it should through what the loop does
 to it; a call of the function either leaves the run where it should be or
@@ -49,7 +50,7 @@ run that ends with the new array written is where it should be.
 structure MwSpec (R : Term → Prop) (r : Nat) (f : Term) (NN : Nat) (Base : Nat → Prop)
     (μ0 : Store) (P : Store → Prop) (Q : Store → Term → Prop) : Prop where
   step : ∀ μ e μ2 e2, Step μ e μ2 e2 → Q μ e
-  fault : ∀ q μ e, Fault q μ e → q ≠ .unwritten → Q μ e
+  fault : ∀ μ e, Fault .error μ e → Q μ e
   written : ∀ μ l cs, P μ → nth? μ l = some (.array cs) → ¬ Base l →
     Written cs ∨ ∀ μ' e', Fault .unwritten μ' e' → Q μ' e'
   tr : ∀ μ μ', Tr R r μ μ' → P μ → P μ'
@@ -66,14 +67,14 @@ structure MwSpec (R : Term → Prop) (r : Nat) (f : Term) (NN : Nat) (Base : Nat
 variable {f : Term} {NN : Nat} {Base : Nat → Prop} {μ0 : Store} {P : Store → Prop}
   {Q : Store → Term → Prop}
 
-/-- A run that goes by way of a run to a fault that is not a read of what was not written. -/
+/-- A run that goes by way of a run to an error. -/
 theorem MwSpec.at_fault (spec : MwSpec R r f NN Base μ0 P Q) {μ μf μ' : Store} {e ef e' : Term}
-    {m : Nat} {q : FaultKind} (hrun : Steps μ e μf ef) (hq : Fault q μf ef) (hne : q ≠ .unwritten)
+    {m : Nat} (hrun : Steps μ e μf ef) (hq : Fault .error μf ef)
     (h' : StepsN m μ e μ' e') : Q μ' e' := by
   rcases StepsN.past hrun h' with ⟨μ2, e2, hst⟩ | ⟨m', _, h2⟩
   · exact spec.step _ _ _ _ hst
   · cases h2 with
-    | refl => exact spec.fault _ _ _ hq hne
+    | refl => exact spec.fault _ _ hq
     | step hs _ => exact (hq.no_step hs).elim
 
 /-- A run that goes by way of a run to a read of what was not written. -/
@@ -98,12 +99,12 @@ theorem mw_loop_end (spec : MwSpec R r f NN Base μ0 P Q) {xs ys : Nat}
     (hend : xi = scs.length ∨ yi = ycs.length) {m : Nat} {μ' : Store} {e' : Term}
     (h' : StepsN m μ (.app mergeWithStep (.loc a)) μ' e') : Q μ' e' := by
   obtain ⟨μf, ef, hrun, hq⟩ := mw_end (R := R) ha hxs hys hr hxr hyr hxi hyi hri hf hend S A hok ht
-  rcases hq with ⟨rfl, ⟨dcs', hr', hw'⟩, htr⟩ | ⟨q, hq, hne⟩ | ⟨hq, hnw⟩
+  rcases hq with ⟨rfl, ⟨dcs', hr', hw'⟩, htr⟩ | ⟨q, hq, rfl⟩ | ⟨hq, hnw⟩
   · rcases StepsN.past hrun h' with ⟨μ2, e2, hst⟩ | ⟨m', _, h2⟩
     · exact spec.step _ _ _ _ hst
     · obtain ⟨rfl, rfl⟩ := h2.of_value .loc
       exact spec.final _ _ (spec.tr _ _ htr hP) hr' hw' (hK.tr htr)
-  · exact spec.at_fault hrun hq hne h'
+  · exact spec.at_fault hrun hq h'
   · rcases spec.written _ _ _ hP hxs hBx with hWx | hQ
     · rcases spec.written _ _ _ hP hys hBy with hWy | hQ
       · exact (hnw.elim (fun h => h hWx) (fun h => h hWy)).elim
@@ -220,7 +221,7 @@ theorem mw_loop (spec : MwSpec R r f NN Base μ0 P Q) (hfv : Value f) {xs ys : N
         obtain ⟨μ3, e3, hrun3, hq3⟩ :=
           hfin μw n2 scs2 ycs2 dcs x2 y2 haw hxsw hcx2 hysw hcy2 hrw hf Sw A hokw htw
         rcases hq3 with ⟨a', xi', yi', μc, v', rfl, ha', hr', htr, hsame, hlo, hhi, hext, hext2,
-          hcase, hrlt⟩ | ⟨q, hq, hne⟩
+          hcase, hrlt⟩ | ⟨q, hq, rfl⟩
         · rcases StepsN.past hrun3 hrest2 with ⟨μ4, e4, hst⟩ | ⟨m3, hm3, h3⟩
           · exact spec.step _ _ _ _ hst
           obtain ⟨S3, hok3, ht3⟩ := hrun3.preserves hokw htw
@@ -240,7 +241,7 @@ theorem mw_loop (spec : MwSpec R r f NN Base μ0 P Q) (hfv : Value f) {xs ys : N
             (Term.Clean.or f hfc (Term.Clean.mono (fun _ h => h.1) f hfcl))
             (fun l h => .inl (hbase l h)) (spec.tr _ _ htr hPw) (hKw.tr htr) hok3 ht3
             m3 μ' e' (by omega) h3
-        · exact spec.at_fault hrun3 hq hne hrest2
+        · exact spec.at_fault hrun3 hq hrest2
 
 /-! ## What is known of a call, for each of the two proofs -/
 
@@ -254,8 +255,8 @@ theorem mwSpec_fills (hR : ClosedFns R) {NN : Nat}
     MwSpec R r f NN (Marked T r) μ0 (fun μ1 => SoundM R (Marked T r) μ1)
       (fun μ1 e1 => ¬ Fault .unwritten μ1 e1 ∧ (Value e1 → e1.Ok R ∧ SoundM R T μ1)) :=
   { step := fun _ _ _ _ hst => ⟨fun hq => hq.no_step hst, fun hv' => (hv'.no_step hst).elim⟩
-    fault := fun _ _ _ hq hne =>
-      ⟨fun hq' => hne (hq.kind_unique hq'), fun hv' => (hv'.no_fault hq).elim⟩
+    fault := fun _ _ hq =>
+      ⟨fun hq' => (by cases hq.kind_unique hq'), fun hv' => (hv'.no_fault hq).elim⟩
     written := fun _ _ _ hP hl hB => .inl (cellsOk_written _ (hP.ok_of hl hB))
     tr := fun _ _ htr hP => htr.1 _ hP
     call := by
@@ -281,7 +282,7 @@ theorem mwSpec_keeps (hT : ClosedTerms R) {n NN : Nat}
     MwSpec R r f NN (fun l => l = r) μ (StoreCutOk R)
       (fun μ1 e1 => Value e1 → Kept μ μ1 ∧ e1.cutOk R = true ∧ StoreCutOk R μ1) :=
   { step := fun _ _ _ _ hst hv' => (hv'.no_step hst).elim
-    fault := fun _ _ _ hq _ hv' => (hv'.no_fault hq).elim
+    fault := fun _ _ hq hv' => (hv'.no_fault hq).elim
     written := fun _ _ _ _ _ _ => .inr (fun _ _ hq hv' => (hv'.no_fault hq).elim)
     tr := fun _ _ htr hP => htr.2.1 hP
     call := by
@@ -346,7 +347,7 @@ theorem mergeWith_enter {S : Ctx} {μ : Store} {v : Term} {A : Ty} (hok : StoreO
           (∀ l, l < μ.length → nth? μf l = nth? μ l) ∧ μ.length < a ∧ a < μf.length ∧
           (∀ M, SoundM R M μ → SoundM R (Marked M μ.length) μf) ∧
           (StoreCutOk R μ → StoreCutOk R μf)) ∨
-        (∃ q, Fault q μf ef ∧ q ≠ .unwritten) ∨
+        (∃ q, Fault q μf ef ∧ q = .error) ∨
         (Fault .unwritten μf ef ∧ ∀ M, ¬ SoundM R M μ)) := by
   have ht0 := ht
   cases ht with
@@ -425,7 +426,7 @@ theorem mergeWith_enter {S : Ctx} {μ : Store} {v : Term} {A : Ty} (hok : StoreO
     case neg =>
       adv
       exact Reaches.done (.inr (.inl ⟨_, by flt (Fault.newNegative (by omega)),
-        fun e => by cases e⟩))
+        rfl⟩))
     adv
     refine Reaches.done (.inl ⟨b, j, ls, cs0, f, xs, ys, _,
       (Int64.ofNat scs.length + Int64.ofNat ycs.length).toInt.toNat, _, _, _, scs, ycs, hr, hb, hc0, hc1,
@@ -468,7 +469,7 @@ theorem mergeWith_FillsOwnRec (hR : ClosedFns R) : FillsOwnRec R mergeWithFn := 
     obtain ⟨X, hokX, htX⟩ := preservation (mergeWithFn_callv hv) hok ht
     obtain ⟨μf, ef, hrun, hq⟩ := mergeWith_enter (R := R) hok hv ht
     rcases hq with ⟨b, j, ls, cs0, f, xs, ys, a, n, i0, i1, i2, scs, ycs, hr, hb, hc0, hc1, hc2,
-      hfv, hxs, hys, rfl, ha, hnew, hsame, hlo, hhi, hsnd, _⟩ | ⟨q, hq, hne⟩ | ⟨_, hno⟩
+      hfv, hxs, hys, rfl, ha, hnew, hsame, hlo, hhi, hsnd, _⟩ | ⟨q, hq, rfl⟩ | ⟨_, hno⟩
     · have hcc : CellsClean T cs0 := hfr.clean b _ (hr.clean hcl) hb
       have hfok : f.Ok R := cellsOk_nth _ _ _ (hμ.ok_rec hb (fun _ h => by cases h)) hc0
       have hfc : f.Clean T := hcc f (nth?_mem _ _ _ hc0)
@@ -495,7 +496,7 @@ theorem mergeWith_FillsOwnRec (hR : ClosedFns R) : FillsOwnRec R mergeWithFn := 
         (fun l h => h.elim .inl (fun e => e ▸ .inr ⟨Nat.le_refl _, by omega⟩))
         (hsnd T hμ) (fun l cs hl h0 => ⟨cs, by rw [hsame l hl]; exact h0, .refl cs⟩)
         hok2 ht2 m2 μ' e' (by omega) h2
-    · exact fills_of_run hrun (.inr ⟨q, hq, hne⟩) μ' e' rest.steps
+    · exact fills_of_run hrun (.inr ⟨_, hq, fun e => by cases e⟩) μ' e' rest.steps
     · exact (hno T hμ).elim
 
 set_option maxHeartbeats 8000000 in
@@ -516,7 +517,7 @@ theorem mergeWith_KeepsRec (hT : ClosedTerms R) : KeepsRec R mergeWithFn := by
     obtain ⟨X, hokX, htX⟩ := preservation (mergeWithFn_callv hv) hok ht
     obtain ⟨μf, ef, hrun, hq⟩ := mergeWith_enter (R := R) hok hv ht
     rcases hq with ⟨b, j, ls, cs0, f, xs, ys, a, n', i0, i1, i2, scs, ycs, hr, hb, hc0, hc1, hc2,
-      hfv, hxs, hys, rfl, ha, hnew, hsame, hlo, hhi, _, hcut⟩ | ⟨q, hq, hne⟩ | ⟨hq, _⟩
+      hfv, hxs, hys, rfl, ha, hnew, hsame, hlo, hhi, _, hcut⟩ | ⟨q, hq, rfl⟩ | ⟨hq, _⟩
     · have hfcut : f.cutOk R = true := cellsCutOk_nth cs0 _ f (hμ b _ hb) hc0
       have hfcl : f.Clean (fun l => μ.length ≤ l) :=
         (hok.closed hb : CellsClean _ _) f (nth?_mem _ _ _ hc0)
@@ -550,6 +551,99 @@ theorem mergeWith_KeepsRec (hT : ClosedTerms R) : KeepsRec R mergeWithFn := by
       · exact (hw.no_step hst).elim
       · cases h2 with
         | refl => exact (hw.no_fault hq).elim
+        | step hs1 _ => exact (hq.no_step hs1).elim
+
+/--
+For the proof that the loop is never about to go outside an array: a call of
+`f` is a run of code with no `unsafeSetLength` outside the functions of `R`,
+and where it has only checked indexes it stays inside its arrays, given that
+every function of `R` does on shorter runs.
+-/
+theorem mwSpec_inBounds (hT : ClosedTerms R) (hK : ∀ F, R F → Keeps R F) {n NN : Nat}
+    (ih : ∀ m, m < n → ∀ G, R G → InBoundsN R m G) (hNN : NN ≤ n) {f : Term}
+    (hfcut : f.cutOk R = true) {μ : Store} :
+    MwSpec R r f NN (fun l => l = r) μ (StoreCutOk R)
+      (fun μ1 e1 => e1.idxOk = true → ¬ Fault .outOfBounds μ1 e1) :=
+  { step := fun _ _ _ _ hst _ hq' => hq'.no_step hst
+    fault := fun _ _ hq _ hq' => by cases hq.kind_unique hq'
+    written := fun _ _ _ _ _ _ => .inr (fun _ _ hq _ hq' => by cases hq.kind_unique hq')
+    tr := fun _ _ htr hP => htr.2.1 hP
+    call := by
+      intro m1 T1 C μc μ1 S1 A1 n1 e1 hm1 hC hfr1 hcl1 hbase hP hok1 ht1 h1
+      obtain ⟨B, ht0⟩ := hC.typed ht1
+      rcases StepsN.focus hC hok1 ht1 h1 with ⟨t', rfl, hrun', hnv⟩ |
+        ⟨j1, μv, w1, hj, hw1, hcb, hrest⟩
+      · refine .inl (fun hi hq' => ?_)
+        have hno := inBounds_runN hT (n := m1) (fun F hF => (hK F hF).upTo m1)
+          (fun F hF => ih m1 (by omega) F hF) hrun' (Nat.le_refl _) hok1 ht0
+          (by simp [Term.cutOk, hfcut]) hP (hC.idx _ hi)
+        obtain ⟨Sx, hokx, htx⟩ := hrun'.steps.preserves hok1 ht0
+        rcases progress hokx htx with hval | ⟨μ3, t3, hst⟩ | ⟨q, hq⟩
+        · exact hnv hval
+        · exact hq'.no_step (hC.step hst)
+        · cases (hC.fault hq).kind_unique hq'
+          exact hno hq
+      · obtain ⟨hk1, hwc, hsv⟩ := keeps_run hT hK hcb.steps hok1 ht0
+          (by simp [Term.cutOk, hfcut]) hP hw1
+        obtain ⟨_, hfrv, heq⟩ := hcb.steps.framed hcl1 hfr1
+        obtain ⟨Sv, hokv, htv⟩ := (hC.steps hcb.steps).preserves hok1 ht1
+        exact .inr ⟨j1, μv, w1, Sv, hj, hw1, hrest, hsv, hfrv, heq, hk1, hokv, htv⟩
+    final := fun _ _ _ _ _ _ _ hq' => Value.loc.no_fault hq' }
+
+set_option maxHeartbeats 8000000 in
+/--
+`mergeWith` is never about to go outside an array, whatever it is handed, where its
+run has only checked indexes: the length it sets is no more than the array it
+made holds, and the function it calls stays inside its arrays, given that every function of the registry does on shorter
+runs.
+-/
+theorem mergeWith_InBoundsRec (hT : ClosedTerms R) (hK : ∀ F, R F → Keeps R F) :
+    InBoundsRec R mergeWithFn := by
+  intro n ih μ v S A hμ _ hv hok ht k μ' w hk hs hw hq'
+  haveI : Closed v := by
+    cases ht with
+    | app _ ha => exact ha.closedTm
+  cases hs with
+  | refl => exact hq'.no_step (mergeWithFn_callv hv)
+  | @step k0 _ _ _ _ _ _ hs0 rest =>
+    obtain ⟨rfl, rfl⟩ := (mergeWithFn_callv hv).det hs0
+    obtain ⟨X, hokX, htX⟩ := preservation (mergeWithFn_callv hv) hok ht
+    obtain ⟨μf, ef, hrun, hq⟩ := mergeWith_enter (R := R) hok hv ht
+    rcases hq with ⟨b, j, ls, cs0, f, xs, ys, a, n', i0, i1, i2, scs, ycs, hr, hb, hc0, hc1, hc2,
+      hfv, hxs, hys, rfl, ha, hnew, hsame, hlo, hhi, _, hcut⟩ | ⟨q, hq, rfl⟩ | ⟨hq, _⟩
+    · have hfcut : f.cutOk R = true := cellsCutOk_nth cs0 _ f (hμ b _ hb) hc0
+      have hfcl : f.Clean (fun l => μ.length ≤ l) :=
+        (hok.closed hb : CellsClean _ _) f (nth?_mem _ _ _ hc0)
+      have hxlt := nth?_lt _ _ _ hxs
+      have hylt := nth?_lt _ _ _ hys
+      rcases StepsN.past hrun rest with ⟨μ2, e2, hst⟩ | ⟨m2, hm2, h2⟩
+      · exact (hq'.no_step hst).elim
+      obtain ⟨S2, hok2, ht2⟩ := hrun.preserves hokX htX
+      have hfr0 : Framed (fun _ => False) μ :=
+        ⟨fun l o _ h => Obj.Clean.mono (fun _ h => h.elim) (hok.closed h), fun _ h => h.elim⟩
+      have hfr2 := Framed.mark (μ2 := μf) hfr0 hok (by omega) (fun l hl _ => hsame l hl)
+      have spec := mwSpec_inBounds (r := μ.length) (μ := μ) hT hK (NN := k0 + 1) ih hk hfcut
+      exact mw_loop spec hfv (Nat.ne_of_lt hxlt) (Nat.ne_of_lt hylt) (Nat.ne_of_lt hxlt)
+        (Nat.ne_of_lt hylt) (scs.length + ycs.length) 0 0 0 _ μf a S2 A scs ycs
+        (List.replicate n' none) ha (by rw [hsame xs hxlt]; exact hxs)
+        (by rw [hsame ys hylt]; exact hys) hnew (by omega) (Nat.zero_le _) (Nat.zero_le _)
+        (Nat.zero_le _) (FilledTo.new _) hfr2 (.inr ⟨Nat.le_refl _, by omega⟩)
+        (.inr ⟨by omega, hhi⟩) (fun h => h.elim id (fun h => Nat.not_le.mpr hxlt h.1))
+        (fun h => h.elim id (fun h => Nat.not_le.mpr hylt h.1))
+        (Term.Clean.or f (Term.Clean.mono (fun _ h => h.elim) f hfcl)
+          (Term.Clean.mono (fun _ h => h.1) f hfcl))
+        (fun l e => e ▸ .inr ⟨Nat.le_refl _, by omega⟩) (hcut hμ)
+        (fun l cs hl h0 => ⟨cs, by rw [hsame l hl]; exact h0, .refl cs⟩)
+        hok2 ht2 m2 μ' w (by omega) h2 hw hq'
+    · rcases StepsN.past hrun rest with ⟨μ2, e2, hst⟩ | ⟨m2, _, h2⟩
+      · exact (hq'.no_step hst).elim
+      · cases h2 with
+        | refl => cases hq.kind_unique hq'
+        | step hs1 _ => exact (hq.no_step hs1).elim
+    · rcases StepsN.past hrun rest with ⟨μ2, e2, hst⟩ | ⟨m2, _, h2⟩
+      · exact (hq'.no_step hst).elim
+      · cases h2 with
+        | refl => cases hq.kind_unique hq'
         | step hs1 _ => exact (hq.no_step hs1).elim
 
 end HobbesCore

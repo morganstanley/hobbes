@@ -479,6 +479,7 @@ partial def sameTerm : Term → Term → Bool
   | .let_ e b, .let_ e' b' => sameTerm e e' && sameTerm b b'
   | .recNil, .recNil => true
   | .arrNil, .arrNil => true
+  | .arrCons e a, .arrCons e' a' => sameTerm e e' && sameTerm a a'
   | .argCons l e r, .argCons l' e' r' => l == l' && sameTerm e e' && sameTerm r r'
   | .proj e l, .proj e' l' => l == l' && sameTerm e e'
   | .aidx k a i, .aidx k' a' i' => k == k' && sameTerm a a' && sameTerm i i'
@@ -774,6 +775,18 @@ def pinnedGroups : List (String × (Term → Bool)) :=
       | _ => false)]
 
 /--
+The programs `HobbesCore/SafeExamples.lean` shows to be of the safe subset
+with the registry: each is the whole term the compiler compiles the expression
+to, so the examples are of programs there are.
+-/
+def pinnedSafe : List (String × (Term → Bool)) :=
+  [("size(repeat(7L, 5L))", fun t => sameTerm t repeatEx),
+   ("size(selectKeys([(1L, 10L), (3L, 30L), (5L, 50L)], [3L, 4L, 5L]))",
+    fun t => sameTerm t selectKeysEx),
+   ("size(mergeWith(\\(.arg0).(let .t.rv0 = .arg0 in +(.t.rv0, 1L)), [1L, 3L, 5L], [2L, 3L, 6L, 7L]))",
+    fun t => sameTerm t mergeWithEx)]
+
+/--
 The loops `showFA` shows part of a fixed-length array with. `showFA` is a
 method of a class, and at each type what the compiler puts for it is the
 instance's function, whose own code is the call below: at `char` of
@@ -812,7 +825,7 @@ def pinnedShow : List (String × (Term → Bool)) :=
       | _ => false)]
 
 def pinned : List (String × (Term → Bool)) :=
-  pinnedArrays ++ pinnedGroups ++ pinnedShow ++ pinnedRecords
+  pinnedArrays ++ pinnedGroups ++ pinnedShow ++ pinnedRecords ++ pinnedSafe
 
 /--
 An exported expression with the numbers taken out of the names the compiler
@@ -854,6 +867,89 @@ def checkPinned (lines : Array String) : IO Bool := do
       ok := false
   if ok then IO.println s!"{pinned.length} pinned terms are the ones the proofs are about"
   return ok
+
+/-! ## The safe subset with the registry
+
+`filling_safe_type_safety` is of a program whose indexes are all checked and
+whose only `newArray`, `newPrim` and `unsafeSetLength` are inside the functions
+of `Filling`. `--safe-subset` counts how many of the test expressions are such
+programs, and what keeps the others out. It is a measurement: nothing fails on
+it.
+-/
+
+/-- The functions of `Filling`. -/
+def fillingFns : List Term :=
+  [repeatFn, rangeFn, newBitvecFn, reverseFn, selectRangeFn, mapFn, mapIdxFn, scanlFn, selectFn,
+   unzipFn, mapRangeFn, mapCFn, filterMapFn, concatFn, zipWithG elementFn elementFn,
+   fmapG applyFn elementFn, fmapG applyCFn elementFn, ffilterMMapG applyFn elementFn,
+   ffilterMMapG applyCFn elementFn, sliceFn, takeSFn, toArrayFn, alflattenFn, selectKeysFn,
+   mergeWithFn, cmergeWithFn, mergeGroupsFn, zipFn, selectKeysFromFn, foldGroupsFn,
+   foldGroupsCFn, showSAElemsFn, fixedCAStrFn]
+
+/-- An index that is not checked, by what it does. -/
+def uncheckedGap (what : String) : Bounds → List String
+  | .checked => []
+  | .unchecked => [s!"an unchecked {what}"]
+
+/--
+What keeps a term out of the safe subset with the registry: each unchecked
+index, and each `newArray`, `newPrim` and `unsafeSetLength` that is not inside
+a function of `Filling`. None, where `Term.SafeWith Filling` holds of the term.
+-/
+partial def safeGaps : Term → List String
+  | .var _ | .lit _ | .recNil | .arrNil | .loc _ => []
+  | .op1 _ a | .lam a | .proj a _ | .inj _ a | .absurd a | .alen a | .flen a | .roll a
+  | .unroll a | .rtail a | .pack a => safeGaps a
+  | .op2 _ a b | .app a b | .let_ a b | .recCons _ a b | .argCons _ a b | .rset a _ b
+  | .arrCons a b | .unpack a b => safeGaps a ++ safeGaps b
+  | .ite a b c | .vcase a _ b c => safeGaps a ++ safeGaps b ++ safeGaps c
+  | .fixfn b => if fillingFns.any (sameTerm (.fixfn b)) then [] else safeGaps b
+  | .aidx k a i => uncheckedGap "read of an array" k ++ safeGaps a ++ safeGaps i
+  | .acell k _ a i => uncheckedGap "write to a member of an array's element" k ++ safeGaps a ++ safeGaps i
+  | .aset k a i v => uncheckedGap "write to an array" k ++ safeGaps a ++ safeGaps i ++ safeGaps v
+  | .fidx k a i => uncheckedGap "read of a fixed-length array" k ++ safeGaps a ++ safeGaps i
+  | .fset k a i v =>
+    uncheckedGap "write to a fixed-length array" k ++ safeGaps a ++ safeGaps i ++ safeGaps v
+  | .anew n => "a newArray outside the functions proved to fill theirs" :: safeGaps n
+  | .acut a n => "an unsafeSetLength outside the functions proved to set theirs" :: safeGaps a ++ safeGaps n
+  | .fnew _ => ["a new fixed-length array (newPrim) outside the functions proved to fill theirs"]
+  | .rnew _ => ["a new record (newPrim) outside the functions proved to fill theirs"]
+
+/--
+The count of the test expressions that are programs of the safe subset with
+the registry: of the closed expressions the model types as the compiler does,
+those with nothing that `safeGaps` finds.
+-/
+def safeSubset (lines : Array String) (verbose : Bool) : IO UInt32 := do
+  let mut inSubset := 0
+  let mut notIn := 0
+  let mut outsideCount := 0
+  let mut kinds : Std.HashMap String Nat := {}
+  for line in lines do
+    let .ok (s, _) := parseSexp line.toList
+      | outsideCount := outsideCount + 1
+    let .list [.atom "case", .str src, term, type, _] := s
+      | outsideCount := outsideCount + 1
+    match toTerm term, toTy type with
+    | .ok a, .ok t =>
+      if infer [] a != some t then outsideCount := outsideCount + 1
+      else
+        let gaps := (safeGaps a.erase).eraseDups
+        if gaps.isEmpty then
+          inSubset := inSubset + 1
+          if verbose then IO.println s!"safe        {src}"
+        else
+          notIn := notIn + 1
+          if verbose then IO.println s!"not safe    {src}\n              {gaps}"
+          for g in gaps do kinds := kinds.insert g (kinds.getD g 0 + 1)
+    | _, _ => outsideCount := outsideCount + 1
+  IO.println s!"{lines.size} expressions"
+  IO.println s!"  {inSubset} are in the safe subset with the registry"
+  IO.println s!"  {notIn} are not{if notIn == 0 then "" else ", for having (an expression can have several):"}"
+  for (why, n) in kinds.toArray.qsort (fun a b => a.2 > b.2 || (a.2 == b.2 && a.1 < b.1)) do
+    IO.println s!"    {n}  {why}"
+  IO.println s!"  {outsideCount} are outside the model, or use names their test binds"
+  return 0
 
 def checkLine (line : String) : Except String (String × Outcome) := do
   let (s, _) ← parseSexp line.toList
@@ -3295,11 +3391,13 @@ def main (args : List String) : IO UInt32 := do
   if args.head? == some "--generate" then
     return ← generate (flagValue "--generate" args) (flagValue "--seed" args)
   let some path := args.head?
-    | IO.eprintln "usage: difftest cases.sexp [--verbose] [--min-agree N] [--expect-differ] [--mutate [--min-caught PERCENT]]\n       difftest --generate COUNT [--seed N]"
+    | IO.eprintln "usage: difftest cases.sexp [--verbose] [--min-agree N] [--expect-differ] [--mutate [--min-caught PERCENT]] [--safe-subset]\n       difftest --generate COUNT [--seed N]"
       return 2
   let lines := (← IO.FS.lines path).filter (fun l => !l.trim.isEmpty)
   if args.contains "--mutate" then
     return ← mutate path lines verbose (flagValue "--min-caught" args)
+  if args.contains "--safe-subset" then
+    return ← safeSubset lines verbose
   let mut agree := 0
   let mut agreeType := 0
   let mut agreeOpen := 0

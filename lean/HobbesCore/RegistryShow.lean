@@ -19,6 +19,7 @@ the first; the second stops at a `'\0'` and sets the array's length to what
 it wrote. The ends are the caller's and are any two numbers: the read of the
 fixed-length array is checked, and an `e` before `i` is refused by `newArray`.
 -/
+import HobbesCore.InBounds
 import HobbesCore.RegistryCalls
 import HobbesCore.FillFixed
 import HobbesCore.RegistrySelectKeys
@@ -860,5 +861,19 @@ theorem fixedCAStr_Keeps : Keeps R fixedCAStrFn := by
   · cases hrest with
     | refl => exact (hw.no_fault hq).elim
     | step h _ => exact (hq.no_step h).elim
+
+/--
+`fixedCAStr` is never about to go outside an array: its run from a call is the one
+that `fixedCAStr_reaches` follows, to the new array, an error, or a read of what was
+not written, and the length it sets is no more than the array it made holds.
+-/
+theorem fixedCAStr_InBounds : InBounds R fixedCAStrFn :=
+  inBounds_of_reaches (fun μ v S A hok hv ht => by
+    obtain ⟨μf, ef, hrun, hq⟩ := fixedCAStr_reaches (R := R) hok hv ht
+    refine ⟨μf, ef, hrun, ?_⟩
+    rcases hq with ⟨_, rfl, _⟩ | hq | ⟨hq, _⟩
+    · exact .inl .loc
+    · exact .inr (.inl hq)
+    · exact .inr (.inr hq))
 
 end HobbesCore
