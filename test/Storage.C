@@ -7341,9 +7341,15 @@ TEST(Storage, NoPrimitiveIsLoadedAsACppType) {
   arithmeticTypesNames<
     bool, char, signed char, unsigned char, wchar_t, char16_t, char32_t,
     short, unsigned short, int, unsigned int, long, unsigned long, long long, unsigned long long,
-    int128_t, float, double, long double
+    float, double, long double
   >(c, &names, &storedInPlace);
   pointedToAs<void>(c, &names);
+
+  // (an int128 is a primitive too, but not every C++ runtime can say what a
+  //  pointer to one is called: this is what the demangler calls it)
+  EXPECT_TRUE(is<Prim>(lift<int128_t, true>::type(c)) != nullptr);
+  names.insert("__int128");
+  names.insert("__int128 const");
 
   // a std::string is known by one name however it is pointed to, but what a
   // pointer to a pointer points to has the name that the demangler gives it

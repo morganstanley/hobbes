@@ -288,8 +288,11 @@ std::set<std::string> namesNeverStoredInPlace() {
   addThoseLiftedAsPrimitives<
     void, bool, char, signed char, unsigned char, wchar_t, char16_t, char32_t,
     short, unsigned short, int, unsigned int, long, unsigned long, long long, unsigned long long,
-    int128_t, float, double, long double
+    float, double, long double
   >(&names);
+
+  // (not every C++ runtime has the type information that names this one)
+  names.insert("__int128");
   return names;
 }
 
