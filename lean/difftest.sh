@@ -103,6 +103,15 @@ if [ -n "$checked" ]; then
   echo "== the type check in the exporter's process"
   tail -n 1 "$out/tests.log"
   lake exe difftest "$out/tests.sexp" --types --against "$out/verdicts.txt"
+  # the switch that has a program's compilers check what they compile
+  # (lean/difftest/leanswitch.H), by its tests and then in hi
+  echo "== the type check as a switch of the compiler"
+  (cd "$out" && "$build/hobbes-lean-export" --tests LeanSwitch > "$out/leanswitch.log" 2>&1) ||
+    { cat "$out/leanswitch.log"; echo "the tests of the switch failed"; exit 1; }
+  printf 'x = 5\nx + 1\n[y*2|y<-[1,2,3]]\n:q\n' | HOBBES_LEAN_CHECK=report "$build/hi" -s > "$out/hi.log" 2>&1 || true
+  tail -n 1 "$out/hi.log"
+  grep -q "^the model's type check: 2 typed as the compiler typed them, 0 outside the model, 0 typed otherwise$" "$out/hi.log" ||
+    { cat "$out/hi.log"; echo "hi was expected to have the model type the two expressions it compiled"; exit 1; }
 fi
 
 # what an agreement is worth: see "--mutate" in lean/README.md

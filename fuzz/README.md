@@ -12,6 +12,11 @@ harness here:
 | `fuzz-typecheck-expr`| source text on through type inference, constraint resolution, match compilation and lowering to LLVM IR (`cc::verifyCodeForExpr`, or `cc::verifyCodeForFn` for an input that uses one of the function arguments the harness offers; nothing is evaluated, and no machine code is made) |
 | `fuzz-hog-session`   | `hog`'s live transaction stream (`storage::Transaction`, read by the JIT-compiled `HStoreRead` instances in `bin/hog/boot/read.hob`) |
 
+One more harness is built only where it is asked for, and looks for
+something else: `fuzz-lean-check` compiles source text and has the Lean
+model of the language (`lean/`) type check what was compiled. See
+[The compiler against the Lean model](#the-compiler-against-the-lean-model).
+
 For all of them, throwing an exception on malformed input is the expected
 behavior; the harnesses catch those. What fuzzing hunts for is memory
 unsafety — out-of-bounds access, overflow-driven size math — which is why
@@ -230,6 +235,84 @@ Replaying a reproducer (works in both build modes):
 ```bash
 ./build-fuzz/fuzz/fuzz-fregion-reader crash-abc123
 ```
+
+## The compiler against the Lean model
+
+`fuzz-lean-check` (`fuzz_lean_check.C`) compiles each input as
+`fuzz-typecheck-expr` does and then on to machine code, which is never run.
+Every function compiled is written in the terms of the Lean model in `lean/`
+and the model's type check has to derive the type the compiler gave it
+(`lean/README.md`, "The type check in the compiler's process"). An input the
+two type differently is a bug in the compiler or in the model, and the
+harness ends the process there, so the fuzzer keeps it as a crash. An input
+that does not compile, or that uses something the model does not have, is
+passed over. It is not one of the harnesses OSS-Fuzz builds
+(`oss-fuzz-build.sh`): it needs a Lean toolchain.
+
+```bash
+(cd lean && lake build HobbesCore:static HobbesCheck:static)
+F="-O1 -fno-omit-frame-pointer -gline-tables-only -fsanitize=address -fsanitize-address-use-after-scope -fsanitize=fuzzer-no-link"
+echo 'add_compile_options(-Wno-error)' > /tmp/overrides.cmake
+CC=clang CXX=clang++ cmake -B build-fuzz -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_C_FLAGS="$F" -DCMAKE_CXX_FLAGS="$F" -DCMAKE_PROJECT_hobbes_INCLUDE=/tmp/overrides.cmake \
+  -DLLVM_DIR=/usr/lib/llvm-18/lib/cmake/llvm -DBUILD_FUZZERS=ON -DFUZZING_ENGINE_LIB=-fsanitize=fuzzer \
+  -DHOBBES_LEAN_CHECK=ON
+cmake --build build-fuzz --target fuzz-lean-check
+mkdir -p work && build-fuzz/fuzz/fuzz-lean-check work fuzz/corpus/lean-check fuzz/corpus/typecheck-expr \
+  -dict=fuzz/parse-expr.dict -max_len=256 -rss_limit_mb=3500 -max_total_time=300
+```
+
+When it stops it says how many expressions the model typed as the compiler
+did and how many were outside the model. `ctest -R fuzz-lean-check-corpus`
+replays `corpus/lean-check/` in a build that has the harness.
+
+**The Lean runtime under AddressSanitizer.** The Lean runtime is a shared
+library with its own allocator (mimalloc), its own copy of part of the
+unwinder, and a handler for `SIGSEGV` that it uses to report stack overflow.
+None of it is built with a sanitizer. On Ubuntu 24.04 x86-64 with Clang 18
+and Lean 4.22 the two ran in one process without a report from either:
+
+| Run | Inputs | Expressions checked | Time | Memory at its most |
+|---|---|---|---|---|
+| `corpus/typecheck-expr` and three more seeds, once each | 41 | 17 typed, 0 outside | 2 min 15 s | 1.5 GB |
+| Fuzzing from those, `-max_total_time=300` | 12545 | 128 typed, 0 outside | 5 min 3 s | 1.3 GB |
+
+No input was typed otherwise. Three things make it work, and are what to
+look at if it stops working:
+
+* Clang links the ASan runtime into the executable, so its `malloc` is the
+  one the program and `libhobbes` use. Lean's objects are allocated by its
+  own allocator inside its shared library, which ASan does not see: a
+  mistake in the model's compiled code or in the Lean runtime is not
+  reported. The harness looks for memory errors in the compiler and the term
+  writer, and for a disagreement about a type.
+* `libgcc_s` is named before the Lean runtime on the link line
+  (`CMakeLists.txt`), so that C++ exceptions are thrown with one unwinder.
+  Without that every exception the compiler throws at a malformed input ends
+  the process with `terminate called recursively`.
+* The harness's one compiler is made when the static variable that holds it
+  is (`compilerSlot` in `fuzz_lean_check.C`), as in `fuzz_typecheck_expr.C`.
+  Made afterwards, it was destroyed at exit after LLVM's own static state,
+  and the process ended with a segmentation fault in
+  `llvm::LLVMContext::removeModule`. That was the order of destruction in
+  the harness, with or without Lean in the process.
+
+**Without the Lean runtime in the process.** Where a sanitizer and the Lean
+runtime cannot share a process, configure with `-DHOBBES_LEAN_FUZZ_LINES=ON`
+in place of `-DHOBBES_LEAN_CHECK=ON`. The harness then links nothing of Lean
+and has to be given a file to write each distinct expression to, which the
+model checks afterwards:
+
+```bash
+HOBBES_LEAN_FUZZ_LINES=lines.sexp build-fuzz/fuzz/fuzz-lean-check work fuzz/corpus/lean-check -max_total_time=120
+(cd lean && lake exe difftest ../lines.sexp --types)
+```
+
+The harness with the check linked in does the same when the variable is set,
+and that is how this path was run: two minutes gave 5890 inputs and 33
+lines, all 33 typed as the compiler typed them. What is lost this way is the
+input: a line the model types otherwise has the source text of its
+expression in it, and the fuzzer has not kept it as a crash.
 
 ## Running a campaign
 
