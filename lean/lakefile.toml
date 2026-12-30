@@ -4,6 +4,11 @@ defaultTargets = ["HobbesCore"]
 [[lean_lib]]
 name = "HobbesCore"
 
+# the type check of one exported expression, which the exporter can have
+# linked in (HOBBES_LEAN_CHECK in CMakeLists.txt, lean/difftest/leancheck.C)
+[[lean_lib]]
+name = "HobbesCheck"
+
 # checks the compiler's view of its test expressions against the model
 # (see difftest.sh)
 [[lean_exe]]

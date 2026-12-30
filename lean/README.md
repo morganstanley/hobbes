@@ -390,6 +390,8 @@ many as it needs.
 | `HobbesCore/ArithRange.lean` | That the arithmetic coder of compressed series never divides by 0, in its own 32-bit arithmetic; apart from the calculus (see [The divisions of the arithmetic coder](#the-divisions-of-the-arithmetic-coder)) |
 | `docgen/Rules.lean`, `gen-doc.sh` | Generate `doc/en/language/typerules.rst` from the rules |
 | `DiffTest.lean`, `difftest/`, `difftest.sh` | Check the compiler against the model |
+| `HobbesCheck.lean`, `difftest/leancheck.C` | The type check of one exported expression as a library, and the call of it from C++ (see [The type check in the compiler's process](#the-type-check-in-the-compilers-process)) |
+| `difftest/termwriter.C`, `difftest/leanswitch.C`, `difftest/hicheck.C` | The writer of the model's terms that the exporter and the check share, the switch that has every compiled function checked, and the switch in `hi` |
 
 Each typing rule is the declarative reading of one case of `expTypeInfF` in
 `lib/hobbes/lang/typeinf.C`:
@@ -621,6 +623,129 @@ lists each one. This measures the check and
 not the exporter: a translation that is wrong the same way everywhere, or
 wrong about a form the tests do not use, is not something it can show. Nor
 does it cover the expressions that are checked for their type alone.
+
+### The type check in the compiler's process
+
+`difftest.sh` has the model check a file after the tests have run. The same
+type check can be made where an expression is compiled, in the process that
+compiles it. `HobbesCheck.lean` is the part of the comparison that reads a
+line of the exporter's file and runs `infer` on it, as a library with one
+entry point for C (`hobbes_lean_check`, a line in and a line out), and
+`difftest/leancheck.C` starts the Lean runtime and calls it:
+
+```bash
+(cd lean && lake build HobbesCore:static HobbesCheck:static)
+cmake -B build -DHOBBES_LEAN_CHECK=ON -DCMAKE_BUILD_TYPE=Release -DLLVM_DIR=/usr/lib/llvm-18/lib/cmake/llvm
+cmake --build build --target hobbes-lean-export
+HOBBES_LEAN_EXPORT=cases.sexp HOBBES_LEAN_CHECK_OUT=verdicts.txt build/hobbes-lean-export --tests Arrays
+(cd lean && lake exe difftest ../cases.sexp --types --against ../verdicts.txt)
+```
+
+The option is off unless it is asked for, and without it nothing of Lean is
+needed to build anything. With it, the exporter has each line checked as it
+writes it and writes the answer to the file `HOBBES_LEAN_CHECK_OUT` names:
+`typed` where `infer` gives the compiler's type, which `infer_sound` makes a
+derivation in the model; `mistyped` with the model's type, or `untyped`,
+where it does not, and the run then fails; `outside` with the reason where
+part of the expression has no counterpart in the model. `difftest --types
+--against` checks that each answer is the one the model gives the line out
+of the exporter's process, and fits what the comparison says of it.
+`difftest.sh` does both for a build that has the option on.
+
+What it costs, on the expressions of two groups of tests (a release build on
+an x86-64 machine, each expression checked once):
+
+| | `Structs` | `Arrays` |
+|---|---|---|
+| Expressions | 139 | 423 |
+| Typed at the compiler's type | 138 | 387 |
+| Outside the model | 1 | 36 |
+| Time for one, median | 0.10 ms | 0.27 ms |
+| 95th percentile | 3.2 ms | 1.6 ms |
+| Longest after the first | 5.0 ms | 4.2 ms |
+| The first, which starts the Lean runtime | 39 ms | 47 ms |
+| All of them | 0.10 s | 0.24 s |
+| Memory at its most, without the library | 108 MB | 132 MB |
+| With it linked, and no check made | 122 MB | 144 MB |
+| With every expression checked | 185 MB | 207 MB |
+
+The time is for reading the line, translating it and `infer`; the evaluation
+that `difftest` also makes is not part of it. The verdicts were the same as
+`difftest`'s for every expression.
+
+The Lean runtime comes as a shared library with its own allocator and
+unwinder in it, and it exports part of the unwinder. A C++ program that
+links it has to have `libgcc_s` found first, or its own exceptions are thrown
+with a mixture of the two and end the program; `CMakeLists.txt` names it
+first.
+
+#### The check as a library, and in `hi`
+
+With the option on, the build has one more library, `hobbes-leancheck`: the
+writer of the model's terms (`difftest/termwriter.C`, which the exporter
+shares), the call into Lean (`difftest/leancheck.C`) and a switch
+(`difftest/leanswitch.H`). The switch is one call:
+
+```c++
+#include "lean/difftest/leanswitch.H"
+
+hobbes_lean::checkCompiledFunctions(hobbes_lean::OnDifference::Report);
+// every function any hobbes::cc compiles from here on is written in the
+// model's terms and type checked by the model
+hobbes_lean::CheckTotals t = hobbes_lean::checkTotals();   // typed, outside, differ
+hobbes_lean::stopCheckingCompiledFunctions();
+```
+
+It is built on `cc::observeCompiledFunctions`, so it sees what the exporter
+sees: the typed tree each function's code was generated from. Nothing is run
+for it, so a function that the comparison would evaluate is only typed. A
+process has one observer; the switch takes its place, and gives the place
+back when it is stopped. `OnDifference` says what follows an expression the
+model types otherwise or cannot type: it is counted (`Count`), also written
+to standard error with the model's answer and the expression as it was
+given to the model (`Report`), or the process ends there (`Abort`). A
+compiler made before the switch was turned on has kept no record of the
+functions it generated for type class instances, and what it compiles with
+one of those is counted as outside the model.
+
+`libhobbes` and `libhobbes-pic` never have any of this in them: a program
+gets the check by linking `hobbes-leancheck` beside them, which only a build
+with the option on can do. Two things keep it so. Configuring fails if
+either library is given the check or the Lean runtime to link, and the test
+`hobbes-lib-has-no-lean` (`cmake/NoLeanInLib.cmake`), which every build has,
+fails if either archive defines a symbol of the Lean runtime, of the model
+or of the `hobbes_lean` namespace. Without the option `hi` and `libhobbes.a`
+are the same files, byte for byte, as before the library existed.
+
+`hi` in a build with the option on has the switch, and leaves it off unless
+the environment asks:
+
+```bash
+$ printf 'x = 5\nx + 1\n[y*2|y<-[1,2,3]]\n:q\n' | HOBBES_LEAN_CHECK=report build/hi -s 2>&1 | tail -1
+the model's type check: 2 typed as the compiler typed them, 0 outside the model, 0 typed otherwise
+```
+
+`HOBBES_LEAN_CHECK` is `count`, `report` or `abort`, as above; the first two
+print the line of totals when `hi` exits. A definition (`x = 5`) is not
+compiled through `cc::compileFn` and is not counted. On 200 expressions
+piped to `hi` (each `sum([x*i|x<-[1,2,3,4]]) + i` for a different `i`), a
+run took 5.0 to 6.2 s with the variable unset and 5.1 to 5.8 s with `count`,
+which is within what one run differs from the next, and memory at its most
+went from 103 MB to 168 MB. All 200 were typed as the compiler typed them.
+
+`difftest.sh` runs the group `LeanSwitch` (`difftest/leanswitchtest.C`),
+which has the answers for a typed, a mistyped, an untyped, an outside and a
+malformed line checked, and the switch counted on expressions compiled in
+the test, and it runs the `hi` session above.
+
+#### Under a fuzzer
+
+`fuzz-lean-check` (`fuzz/fuzz_lean_check.C`) is a libFuzzer harness that
+compiles each input and ends the process at the first one the model types
+otherwise. `fuzz/README.md` has how to build and run it, and what was found
+of the Lean runtime under AddressSanitizer: they run in one process, and the
+harness also has a way to write the lines out for `difftest --types` to
+check afterwards, for a build where they do not.
 
 ### How many test expressions are in the safe subset
 
