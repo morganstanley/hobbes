@@ -26,7 +26,9 @@ on an index into an array: ``xs[i]`` and ``xs[i] <- v`` compare ``i`` with
 the length of ``xs``, and ``saelem(xs, i)`` and ``saelem(xs, i) <- v`` with
 the length a fixed-length array's type gives, and raise an error for an
 index the array does not have, unless the compiler was told to leave that
-out (``cc::checkArrayBounds(false)``). ``element(x, i)`` compares ``i`` with
+out (``cc::checkArrayBounds(false)``). Under ``Safe`` an index is compared
+whatever the compiler was told, where it is read and where it is assigned
+to. ``element(x, i)`` compares ``i`` with
 the length of a ``<std.string>`` or a ``<std.string_view>``, with where a C
 string ends, and with the length a pointer was paired with. The length of a
 ``std::string_view`` is the one C++ gave it. The length in a
