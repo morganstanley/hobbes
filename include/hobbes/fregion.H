@@ -2726,6 +2726,7 @@ template <typename T>
 
     uint64_t curNodeRef;  // the batch node we're currently reading
     uint64_t nextNodeRef; // the next batch node after this one
+    size_t   nodesFollowed = 0; // the nodes moved on to since the reader was made
 
     static const binding& loadBinding(imagefile* f, const std::string& seqname) {
       auto b = f->bindings.find(seqname);
@@ -2843,6 +2844,14 @@ template <typename T>
             if (++steps > maxSteps) {
               throw std::runtime_error("series node links form a cycle");
             }
+            // the same holds of the nodes followed over the reader's whole
+            // life, and not only of those followed to find one value: nodes
+            // that link in a circle and have values in their batches gave a
+            // value at every call, and a loop of calls did not end. A series
+            // is read forward only, so no node is followed twice, and the
+            // count is held against the file as it is now (a reader may be
+            // following a writer that is still adding nodes).
+            ensureLinksEndInFile(this->f, ++this->nodesFollowed, 3*sizeof(uint64_t), "series node");
             loadReadState(this->nextNodeRef);
             if (canRead()) {
               return true;
