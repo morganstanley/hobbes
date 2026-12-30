@@ -2211,6 +2211,9 @@ CVarDefs unpackCaptureVars(const std::string& strVar, const std::string& arrayVa
 
   if (table->second.simulated) {
     // SPANS = regexCaptureSpansOf(T, regexCaptureChars(cs, 0, size(cs), newArray(size(cs))))
+    // (the array is not filled with zeros first: regexCaptureChars writes each
+    // of its size(cs) elements before it returns it, which is proved of this
+    // call in lean/HobbesCore/FillCaptureChars.lean)
     result.push_back(CVarDef(spansVar,
       fncall(
         var("regexCaptureSpansOf", rootLA),
@@ -2222,7 +2225,7 @@ CVarDefs unpackCaptureVars(const std::string& strVar, const std::string& arrayVa
               var(arrayVar, rootLA),
               constant(static_cast<long>(0), rootLA),
               len,
-              assume(fncall(var("newArrayZ", rootLA), list(len), rootLA), arrayty(primty("char")), rootLA)
+              assume(fncall(var("newArray", rootLA), list(len), rootLA), arrayty(primty("char")), rootLA)
             ),
             rootLA
           )
@@ -2231,7 +2234,7 @@ CVarDefs unpackCaptureVars(const std::string& strVar, const std::string& arrayVa
       )
     ));
   } else {
-  // SPANS = regexCaptureSpans(T, regexCaptureTrace(cs, size(cs), 0, T, newArray(size(cs)+1)))
+  // SPANS = regexCaptureSpans(T, regexCaptureTrace(cs, size(cs), 0, T, newArrayZ(size(cs)+1)))
   result.push_back(CVarDef(spansVar,
     fncall(
       var("regexCaptureSpans", rootLA),

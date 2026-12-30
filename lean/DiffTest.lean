@@ -767,8 +767,20 @@ def pinnedWhere : List (String × (Term → Bool)) :=
       | .alen (.app f _) => sameTerm f selectBFn
       | _ => false)]
 
+/--
+The call the compiler writes to copy the characters a regex's capture groups
+are found in (`unpackCaptureVars` in `lang/pat/regex.C`), whole: the loop, and
+the new array and both lengths taken from the one array.
+-/
+def pinnedCapture : List (String × (Term → Bool)) :=
+  [("let .t1.rv0 = ['a', 'b', 'c']::[char] in size(regexCaptureChars(.t1.rv0, 0L, size(.t1.rv0), newArray(size(.t1.rv0))))",
+    fun t => match t with
+      | .let_ _ (.alen c) => sameTerm c (regexCaptureCharsOf (.var 0))
+      | _ => false)]
+
 def pinned : List (String × (Term → Bool)) :=
-  pinnedArrays ++ pinnedGroups ++ pinnedShow ++ pinnedRecords ++ pinnedSafe ++ pinnedWhere ++ pinnedKeys
+  pinnedArrays ++ pinnedGroups ++ pinnedShow ++ pinnedRecords ++ pinnedSafe ++ pinnedWhere ++ pinnedKeys ++
+    pinnedCapture
 
 /--
 An exported expression with the numbers taken out of the names the compiler
@@ -2872,6 +2884,73 @@ def typecodec (path : String) (verbose : Bool) (minAgree : Nat) : IO UInt32 := d
     return 1
   return 0
 
+/--
+Has the model's reader of an expression's bytes read each buffer the group
+`LeanExprCodec` wrote (`lean/difftest/exprcodec.C`). The bytes `encode` gave
+an expression have to be read to their end, and writing what was read has to
+give those bytes. Any other buffer has to be read exactly when `decode` read
+it, with the same bytes written for what was read, or refused for the reason
+`decode` refused it. Set apart are the buffers `decode` refused for what
+they describe and not for their bytes (a `switch` whose cases are not all
+there or name a value twice, a type refused for what it says), which the
+model has no check of, and those with the kind of a quoted expression (`0e 00 00 00`) in them
+where the two differ: the model does not read the expression a type quotes.
+-/
+def exprCodecCheck (path : String) (minAgree : Nat) : IO UInt32 := do
+  let lines := (← IO.FS.lines path).filter (fun l => !l.trim.isEmpty)
+  let mut written := 0
+  let mut same := 0
+  let mut agree := 0
+  let mut refused := 0
+  let mut refusedRead := 0
+  let mut quoted := 0
+  let mut differ := 0
+  let rec quotes : List UInt8 → Bool
+    | 14 :: 0 :: 0 :: 0 :: _ => true
+    | _ :: r => quotes r
+    | [] => false
+  let word : Except TypeCodec.Err ExprCodec.Expr → String
+    | .ok _ => "ok"
+    | .error .truncated => "truncated"
+    | .error .malformed => "malformed"
+    | .error .tooDeep => "deep"
+    | .error .count => "count"
+  for l in lines do
+    let ws := (l.trim.drop 1 |>.dropRight 1).splitOn " "
+    let report (why : String) : IO Unit := IO.println s!"DIFFER {why}: {l.take 300}"
+    match ws with
+    | ["enc", hex] =>
+      match unhex hex >>= fun bs => (ExprCodec.decodeFrom bs TypeCodec.maxDecodeNesting 0).toOption.map (bs, ·) with
+      | some (bs, e, n) =>
+        if n == bs.length && ExprCodec.encode e == bs then written := written + 1
+        else report "the model writes other bytes for what it read"; differ := differ + 1
+      | none => report "the model does not read it"; differ := differ + 1
+    | "dec" :: hex :: outcome :: again =>
+      match unhex hex with
+      | none => report "unreadable"; differ := differ + 1
+      | some bs =>
+        let mine := ExprCodec.decode bs
+        if outcome == "refused" then
+          refused := refused + 1
+          if word mine == "ok" then refusedRead := refusedRead + 1
+        else if word mine == outcome then
+          match mine with
+          | .ok e =>
+            if some (ExprCodec.encode e) == (if again == ["same"] then some bs else again.head? >>= unhex) then
+              same := same + 1
+            else if quotes bs then quoted := quoted + 1
+            else report "the model writes other bytes for what it read"; differ := differ + 1
+          | .error _ => agree := agree + 1
+        else if quotes bs then quoted := quoted + 1
+        else report s!"the model says {word mine}"; differ := differ + 1
+    | _ => report "unreadable"; differ := differ + 1
+  IO.println s!"{lines.size} lines: {written} expressions written by encode and read back to the same bytes; of the buffers, {same} read by both to the same bytes, {agree} refused by both for the same reason, {differ} differ, {refused} refused for what they describe ({refusedRead} of them read by the model), {quoted} set apart for a quoted expression"
+  if differ != 0 then return 1
+  if written + same + agree < minAgree then
+    IO.eprintln s!"only {written + same + agree} agree, fewer than the {minAgree} expected"
+    return 1
+  return 0
+
 /-- Bytes as hex digits. -/
 def hexOf (bs : List UInt8) : String :=
   let d (n : Nat) : Char := if n < 10 then Char.ofNat (48 + n) else Char.ofNat (87 + n)
@@ -2959,6 +3038,106 @@ def fregionCheck (path : String) (verbose : Bool) (minAgree : Nat) : IO UInt32 :
   if differ != 0 then return 1
   if read + refusedAlike + checks < minAgree then
     IO.eprintln s!"only {read + refusedAlike + checks} agree, fewer than the {minAgree} expected"
+    return 1
+  return 0
+
+/-- A refusal as `lean/difftest/fregionvalues.C` writes it. -/
+def showRefusal : FRegion.Refusal → String
+  | .data off sz => s!"refused data {off} {sz}"
+  | .count pos esz n => s!"refused count {pos} {esz} {n}"
+  | .capacity c => s!"refused capacity {c}"
+  | .length n => s!"refused length {n}"
+  | .batchSize => "refused batchsize"
+  | .batchCount c => s!"refused batchcount {c}"
+  | .cycle => "refused cycle"
+
+/-- The range a reader leaves mapped: the last it mapped. -/
+def showMapped : Except FRegion.Refusal NetFrame.Reads → String
+  | .error e => showRefusal e
+  | .ok r => match r.getLast? with
+    | some (off, len) => s!"ok {off} {len}"
+    | none => "ok"
+
+/-- The batch each value of a series is read out of, for up to so many
+values, and how the reading ends. -/
+def seriesVals (fb : List UInt8) (bsz bsize : Nat) : Nat → FRegion.SState → List Nat × String
+  | 0, _ => ([], "more")
+  | k + 1, s =>
+    match FRegion.seriesNext fb bsz bsize s with
+    | none => ([], "fuel")
+    | some (.error e) => ([], showRefusal e)
+    | some (.ok (_, _, false)) => ([], "end")
+    | some (.ok (_, s', true)) =>
+      let (l, e) := seriesVals fb bsz bsize k s'
+      ((s'.batch.map (·.1)).getD 0 :: l, e)
+
+/-- What the model's reader of the kind makes of a file at a place, written
+as `lean/difftest/fregionvalues.C` writes it. -/
+def showStored (fb : List UInt8) : String → List Nat → String
+  | "value", [pos, sz] => showMapped (FRegion.loadValue fb pos sz)
+  | "array", [pos, e] => showMapped (FRegion.loadCounted fb true true pos e)
+  | "sarray", [pos, e] => showMapped (FRegion.loadCounted fb true true pos e)
+  | "seq", [pos, e] => showMapped (FRegion.loadCounted fb true false pos e)
+  | "darray", [pos, e] => showMapped (FRegion.loadDArray fb true pos e)
+  | "series", [pos, e, bsize] =>
+    match FRegion.seriesOpen fb pos e bsize with
+    | .error r => "vals " ++ showRefusal r
+    | .ok (_, s, bsz) =>
+      let (l, ending) := seriesVals fb bsz bsize 40 s
+      let runs := l.foldl (fun (acc : List (Nat × Nat)) b => match acc with
+        | (b', k) :: rest => if b' == b then (b', k + 1) :: rest else (b, 1) :: acc
+        | [] => [(b, 1)]) []
+      "vals " ++ String.join (runs.reverse.map fun (b, k) => s!"{b}*{k} ") ++ ending
+  | _, _ => "?"
+
+/--
+Has the model's readers of stored values read each file the group
+`LeanFRegionValues` wrote (`lean/difftest/fregionvalues.C`), with the word
+each case changes, at the place the case names, and compares what each maps
+or how it refuses with what the reader itself did.
+-/
+def fregionValuesCheck (path : String) (minAgree : Nat) : IO UInt32 := do
+  let lines := (← IO.FS.lines path).filter (fun l => !l.trim.isEmpty)
+  let mut images : Std.HashMap String (List UInt8) := {}
+  let mut key := ""
+  let mut fb : List UInt8 := []
+  let mut mapped := 0
+  let mut refused := 0
+  let mut series := 0
+  let mut batches := 0
+  let mut differ := 0
+  for l in lines do
+    match l.splitOn " = ", (l.splitOn " = ").head!.splitOn " " with
+    | _, ["image", id, hex] =>
+      match unhex hex with
+      | some bs => images := images.insert id bs
+      | none => IO.println s!"DIFFER unreadable image {id}"; differ := differ + 1
+    | [_, theirs], ["batch", e, bsize] =>
+      let mine := match FRegion.batchBytes (e.toNat?.getD 0) (bsize.toNat?.getD 0) with
+        | .ok n => toString n
+        | .error r => showRefusal r
+      if mine == theirs then batches := batches + 1
+      else differ := differ + 1; IO.println s!"DIFFER {l}\n  the model: {mine}"
+    | [_, theirs], "case" :: id :: off :: v :: kind :: args =>
+      if key != s!"{id} {off} {v}" then
+        let base := images[id]?.getD []
+        let at' := off.toNat?.getD 0
+        let v' := v.toNat?.getD 0
+        fb := base.take at' ++ (List.range 8).map (fun i => UInt8.ofNat (v' / 256 ^ i % 256)) ++ base.drop (at' + 8)
+        key := s!"{id} {off} {v}"
+      let mine := showStored fb kind (args.map (·.toNat?.getD 0))
+      if mine != theirs then
+        differ := differ + 1
+        IO.println s!"DIFFER {l.take 300}\n  the model: {mine.take 300}"
+      else if kind == "series" then series := series + 1
+      else if mine.startsWith "ok" then mapped := mapped + 1
+      else refused := refused + 1
+    | _, _ => IO.println s!"DIFFER unreadable: {l.take 100}"; differ := differ + 1
+  IO.println s!"{mapped + refused + series + differ} readings of a stored value: {mapped} mapped the same range, {refused} refused for the same reason, {series} series read the same, {differ} differ"
+  IO.println s!"{batches} batch sizes the same"
+  if differ != 0 then return 1
+  if mapped + refused + series + batches < minAgree then
+    IO.eprintln s!"only {mapped + refused + series + batches} agree, fewer than the {minAgree} expected"
     return 1
   return 0
 
@@ -4375,11 +4554,21 @@ def main (args : List String) : IO UInt32 := do
       | IO.eprintln "usage: difftest --typecodec FILE [--verbose] [--min-agree N]"
         return 2
     return ← typecodec path verbose minAgree
+  if args.head? == some "--exprcodec" then
+    let some path := args[1]?
+      | IO.eprintln "usage: difftest --exprcodec FILE [--min-agree N]"
+        return 2
+    return ← exprCodecCheck path minAgree
   if args.head? == some "--fregion" then
     let some path := args[1]?
       | IO.eprintln "usage: difftest --fregion FILE [--verbose] [--min-agree N]"
         return 2
     return ← fregionCheck path verbose minAgree
+  if args.head? == some "--fregionvalues" then
+    let some path := args[1]?
+      | IO.eprintln "usage: difftest --fregionvalues FILE [--min-agree N]"
+        return 2
+    return ← fregionValuesCheck path minAgree
   if args.head? == some "--netframe" then
     let some path := args[1]?
       | IO.eprintln "usage: difftest --netframe FILE [--min-agree N]"

@@ -338,6 +338,25 @@ echo "== lengths before compressed bytes"
   { tail -5 "$out/uncompresslen.log"; exit 1; }
 lake exe difftest --uncompresslen "$out/uncompresslen.txt" --min-agree 25000
 
+echo "== expressions on the wire"
+# what decode makes of the bytes of some expressions, and of those bytes cut
+# short and changed, a byte at a time and a length or a count at a time,
+# against the model's reader (the floor is as above)
+(cd "$out" && HOBBES_LEAN_EXPRCODEC="$out/exprcodec.txt" \
+  "$build/hobbes-lean-export" --tests LeanExprCodec > "$out/exprcodec.log" 2>&1) ||
+  { tail -5 "$out/exprcodec.log"; exit 1; }
+lake exe difftest --exprcodec "$out/exprcodec.txt" --min-agree 45500
+
+echo "== stored values"
+# what the readers of a stored value, an array and a series map or refuse, in
+# files the writers wrote and with one count, capacity or link changed at a
+# time, against the model's readers (the floor is a little under what they
+# agree on)
+(cd "$out" && HOBBES_LEAN_FREGIONVALUES="$out/fregionvalues.txt" \
+  "$build/hobbes-lean-export" --tests LeanFRegionValues > "$out/fregionvalues.log" 2>&1) ||
+  { tail -5 "$out/fregionvalues.log"; exit 1; }
+lake exe difftest --fregionvalues "$out/fregionvalues.txt" --min-agree 7400
+
 echo "== prelude equality"
 # pairs of values of types made at random, compared with ===: the model has
 # to call the same pairs equal
