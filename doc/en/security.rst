@@ -1129,6 +1129,17 @@ record it fills in is one that nothing else refers to). With
 ``Safe`` off the assignment is allowed, and keeping no such name across it is
 up to the code.
 
+An element of an array can be assigned under ``Safe``: ``xs[i] <- v``, and
+with it ``xs[i].f <- v`` and ``xss[i][j] <- v``. Reading ``xs[i]`` under
+``Safe`` gives an optional value, empty when ``i`` is outside the array. The
+place an assignment names is not read that way: it is the index the compiler
+checks against the array's length, so an assignment outside the array stops
+with an error and writes nothing. What is assigned is under the same rule as
+any other assignment (the variant case above). An array that code under
+``Safe`` can name, it can therefore change, as it already could the members
+of a record it can name; that includes arrays and records bound globally in
+the compiler it runs in, which every session of that compiler shares.
+
 It is **not** a security boundary. The language gives many routes to raw
 memory, files and the network that are not on the list, and modules can
 adjust the list with ``{-# SAFE name #-}``/``{-# UNSAFE name #-}`` pragmas.

@@ -1229,8 +1229,27 @@ struct makeSafe : public switchExprC<ExprPtr> {
 
   // (marked, so that what may not be assigned over under Safe is refused when
   //  the assignment is compiled and its type is known: see func.H)
+  //
+  // The place assigned to is kept a place. An index read under Safe gives an
+  // optional value (atm, below), which is nothing to assign to: 'xs[i] <- v'
+  // did not type, and so no array could be written to under Safe at all. On
+  // the way to the place assigned, an index stays the index the compiler
+  // checks against the array's length, which stops with an error when it is
+  // out of range, and a field stays a field. What the array, the record and
+  // the index are worked out from is translated as any other expression is.
+  ExprPtr assignedPlace(const ExprPtr &e) const {
+    if (const AIndex *ai = is<AIndex>(e)) {
+      return ExprPtr(new AIndex(assignedPlace(ai->array()),
+                                switchOf(ai->index(), *this), ai->la()));
+    } else if (const Proj *pj = is<Proj>(e)) {
+      return ExprPtr(
+          new Proj(assignedPlace(pj->record()), pj->field(), pj->la()));
+    }
+    return switchOf(e, *this);
+  }
+
   ExprPtr with(const Assign *v) const override {
-    return ExprPtr(new Assign(switchOf(v->left(), *this),
+    return ExprPtr(new Assign(assignedPlace(v->left()),
                               fncall(var(safeAssignMarker(), v->la()),
                                      list(switchOf(v->right(), *this)),
                                      v->la()),

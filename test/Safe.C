@@ -394,3 +394,37 @@ TEST(Safe, FunctionsProvedToFillTheirArraysAreAccepted) {
   expectSafeRejects("takeSInto",     "takeSInto(1, iterateS(1L, \\x.x+1L), [1L], 0L)");
   expectSafeRejects("bvInit",        "bvInit([0X00], 0L, 0X00)");
 }
+
+// An array can be written to under Safe. Reading 'xs[i]' there gives an
+// optional value, which is nothing to assign to, and the place assigned was
+// translated as a read: 'xs[i] <- v' did not type. The place is now kept an
+// index, the one the compiler checks against the array's length.
+TEST(Safe, AnArrayElementCanBeAssigned) {
+  auto safe = [](const std::string& expr) {
+    return hobbes::translateExprWithOpts(std::vector<std::string>{"Safe"}, c().readExpr(expr));
+  };
+  auto run = [&](const std::string& expr) { return c().compileFn<bool()>(safe(expr))(); };
+
+  EXPECT_TRUE(run("do { xs = [1,2,3]; xs[1] <- 7; return xs == [1,7,3] }"));
+  // an index worked out from something
+  EXPECT_TRUE(run("do { xs = [1L,2L,3L]; xs[size(xs) - 1L] <- 9L; return xs == [1L,2L,9L] }"));
+  // a member of a record in an array, and an element of an array in an array
+  EXPECT_TRUE(run("do { rs = [{a=1,b=2L},{a=3,b=4L}]; rs[1].a <- 5; return rs == [{a=1,b=2L},{a=5,b=4L}] }"));
+  EXPECT_TRUE(run("do { xss = [[1,2],[3,4]]; xss[1][0] <- 8; return xss == [[1,2],[8,4]] }"));
+  // a read is still optional: the element has to be taken out of it
+  EXPECT_TRUE(run("do { xs = [1,2,3]; xs[0] <- (case xs[2] of |0:_ = 0, 1:x = x|); return xs == [3,2,3] }"));
+  EXPECT_EXCEPTION(c().compileFn<bool()>(safe("do { xs = [1,2,3]; xs[0] <- xs[2]; return true }")));
+
+  // what cannot be assigned over under Safe cannot be as an element either:
+  // a variant that holds a record in place (doc/en/security.rst)
+  EXPECT_EXCEPTION(c().compileFn<bool()>(safe(
+    "do { xs = [|s={p=\"ab\"}|, |n=1L|] :: [|s:{p:[char]},n:long|]; xs[0] <- |n=4096L|; return true }")));
+
+#if !defined(__APPLE__)
+  // outside the array the write stops with an error and writes nothing
+  // (not on macOS: the error is thrown through compiled code, see Arrays.C)
+  EXPECT_EXCEPTION(run("do { xs = [1,2,3]; xs[3] <- 7; return true }"));
+  EXPECT_EXCEPTION(run("do { xs = [1,2,3]; xs[0-1] <- 7; return true }"));
+  EXPECT_EXCEPTION(run("do { xss = [[1,2],[3,4]]; xss[2][0] <- 8; return true }"));
+#endif
+}
