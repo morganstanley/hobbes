@@ -558,6 +558,7 @@ source's length again each time round, needs of the function it was handed.
 theorem ok_kept (hR : ClosedFns R) {T : Nat → Prop} {μ μ' : Store} {t w : Term} {S : Ctx}
     {A : Ty} (hs : Steps μ t μ' w) (hw : Value w) (he : t.Ok R) (hμ : SoundM R T μ)
     (hok : StoreOk S μ) (ht : HasType S [] t A) : Kept μ μ' :=
-  (keeps_run hR.terms (fun F h => (hR F h).2.2) hs hok ht (Term.Ok.cutOk t he) hμ.cutOk hw).1
+  (keeps_run hR.terms (fun F h => (hR F h).2.2.1) hs hok ht (Term.Ok.cutOk hR.cuts t he)
+    (hμ.cutOk hR.cuts) hw).1
 
 end HobbesCore

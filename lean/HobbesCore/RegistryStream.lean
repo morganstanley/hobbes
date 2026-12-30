@@ -95,7 +95,7 @@ theorem takeSInto_fillsOwn (hR : ClosedFns R) {ys NN : Nat} {T0 : Nat → Prop}
     rcases StepsN.past hseg1 h' with ⟨μ2, e2, hst⟩ | ⟨m1, hm1, h1⟩
     · exact ⟨fun hq => hq.no_step hst, fun hv => (hv.no_step hst).elim⟩
     rcases ok_call hR (fun G hG => hrec m1 (by omega) G hG) (EvalCtx.let_ (tsBody a)) hfrc
-        (t0 := .app openSFn (.loc c)) ⟨Code.clean_any openSFn T, hnc⟩ ⟨openSFn_ok, trivial⟩ hsT
+        (t0 := .app openSFn (.loc c)) ⟨Code.clean_any openSFn T, hnc⟩ (.inl ⟨openSFn_ok, trivial⟩) hsT
         hok1 ht1 h1 with ⟨hnf, hnv⟩ | ⟨j1, μv, w, Sv, hj1, hw, _, hrest, hwc, hwok, hsvv, hfrv,
           heq, hokv, htv⟩
     · exact ⟨hnf, fun hv => (hnv hv).elim⟩

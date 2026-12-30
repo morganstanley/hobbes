@@ -747,7 +747,65 @@ def pinnedArrays : List (String × (Term → Bool)) :=
       | .flen (.app f _) => sameTerm f (fixedFmapG applyFn 4)
       | _ => false)]
 
-/-- The chains that fill a new record. -/
+/-!
+The family of `HobbesCore/RegistryInto.lean` (`IntoFam`): `newInto` with the
+code for each member's value given by what it puts around the source
+(`Wrap`). Whether a function is one is found by reading the members off its
+chain, building `newInto` from them, and comparing that with the function,
+exactly.
+-/
+
+/-- The code for a member's value, read off a term: what is around `src`. -/
+partial def wrapOf (src : Term) (t : Term) : Option Wrap :=
+  if sameTerm t src then some .hole else
+  match t with
+  | .proj a l => (wrapOf src a).map (Wrap.proj · l)
+  | .op1 o a => (wrapOf src a).map (Wrap.op1 o ·)
+  | .app f (.argCons _ a .recNil) => (wrapOf src a).map (Wrap.call f ·)
+  | .app f (.argCons _ g (.argCons _ a .recNil)) => (wrapOf src a).map (Wrap.callWith f g ·)
+  | _ => none
+
+/-- The members of a chain (`intoFn`), read off it. -/
+partial def chainOf : Term → Option (List (String × Wrap))
+  | .fixfn (.lit .unit) => some []
+  | .fixfn (.let_ (.rset _ l v) (.let_ (.app next _) _)) => do
+    let w ← wrapOf (.proj (.var 0) ".f0") v
+    let rest ← chainOf next
+    pure ((l, w) :: rest)
+  | _ => none
+
+/-- `Heads`, of the labels of a chain's members. -/
+def headsB (ls : List String) : Nat → List String → Bool
+  | _, [] => true
+  | k, l :: rest => idx? (viewLabels ls k) l == some 0 && headsB ls (k + 1) rest
+
+/--
+The members a function is `newInto` of, where it is `newInto tup ls
+(wrapMembers ws)` for some `tup`, with `Heads ls 0` of the members and as many
+labels as members: all of `IntoFam` but what it asks of the functions in the
+members' code.
+-/
+def intoFamOf (f : Term) : Option (List (String × Wrap)) :=
+  match f with
+  | .fixfn (.let_ (.let_ _ (.rnew ls)) (.let_ (.app chain _) _)) =>
+    match chainOf chain with
+    | some ws =>
+      if [false, true].any (fun tup => sameTerm f (newInto tup ls (wrapMembers ws))) &&
+          headsB ls 0 (ws.map (·.1)) && ls.length == ws.length then some ws else none
+    | none => none
+  | _ => none
+
+/-- The functions in the code for a member's value. -/
+def wrapFns : Wrap → List Term
+  | .hole => []
+  | .proj w _ | .op1 _ w => wrapFns w
+  | .call f w => f :: wrapFns w
+  | .callWith f g w => f :: g :: wrapFns w
+
+/--
+The chains that fill a new record. The first four are also read as functions
+of the family (`intoFamOf`), which is how the safe subset takes them.
+-/
 def pinnedRecords : List (String × (Term → Bool)) :=
   [-- `convert` at a record, a member at a time by its name
    ("convert({a = 3S, b = 4})::{ a:int, b:long }.b", fun t =>
@@ -755,16 +813,17 @@ def pinnedRecords : List (String × (Term → Bool)) :=
       | .proj (.app f _) _ =>
         isNewInto false ["a", "b"]
           [("a", fun t => .op1 (.conv .s2i) (.proj t "a")),
-           ("b", fun t => .op1 (.conv .i2l) (.proj t "b"))] f
+           ("b", fun t => .op1 (.conv .i2l) (.proj t "b"))] f && (intoFamOf f).isSome
       | _ => false),
    -- `flip`, each member the array of the member of that name in the records
    ("size(flip([{a = 1, b = 2L}, {a = 3, b = 4L}]).b)", fun t =>
       match t with
-      | .alen (.proj (.app f _) _) => isNewInto false ["a", "b"] (flipMembers ["a", "b"]) f
+      | .alen (.proj (.app f _) _) => isNewInto false ["a", "b"] (flipMembers ["a", "b"]) f && (intoFamOf f).isSome
       | _ => false),
    ("size(flip([{a = 1, b = 2L, c = 3S}, {a = 3, b = 4L, c = 5S}]).c)", fun t =>
       match t with
-      | .alen (.proj (.app f _) _) => isNewInto false ["a", "b", "c"] (flipMembers ["a", "b", "c"]) f
+      | .alen (.proj (.app f _) _) =>
+        isNewInto false ["a", "b", "c"] (flipMembers ["a", "b", "c"]) f && (intoFamOf f).isSome
       | _ => false),
    -- and at a tuple, a member at a time in order
    ("convert((3S, 4, 5L))::(int * long * long)..f1", fun t =>
@@ -773,7 +832,7 @@ def pinnedRecords : List (String × (Term → Bool)) :=
         isNewInto true [".f0", ".f1", ".f2"]
           [(".f0", fun t => .op1 (.conv .s2i) (.proj t ".f0")),
            (".f0", fun t => .op1 (.conv .i2l) (.proj t ".f0")),
-           (".f0", fun t => .proj t ".f0")] f
+           (".f0", fun t => .proj t ".f0")] f && (intoFamOf f).isSome
       | _ => false),
    -- and at a record with a record inside it, which is filled in place
    ("convert({a = {x = 1S, y = 2}, b = 4})::{ a:{ x:int, y:long }, b:long }.a.y", fun t =>
@@ -1005,7 +1064,7 @@ translates to another type are run as well, as the option translates them,
 and one of those that differs from the compiled code does fail it.
 -/
 
-/-- The functions of `Filling`. -/
+/-- The functions of `Filling0`: the registry but for its family. -/
 def fillingFns : List Term :=
   [repeatFn, rangeFn, newBitvecFn, reverseFn, selectRangeFn, mapFn, mapIdxFn, scanlFn, selectFn,
    unzipFn, mapRangeFn, mapCFn, filterMapFn, concatFn, zipWithG elementFn elementFn,
@@ -1019,6 +1078,15 @@ def fillingFns : List Term :=
   -- (`range` at `int`)
   [rangeIFn]
 
+/--
+Whether a term is one of the calls of the registry: `fixedRange` at a type
+`[:long|n:]`, which is `initFixedRange` called with a new fixed-length array.
+-/
+def isFillingCall : Term → Bool
+  | .app f (.argCons l (.let_ u (.fnew n)) r) =>
+    decide (n < 2 ^ 63) && sameTerm (.app f (.argCons l (.let_ u (.fnew n)) r)) (fixedRangeTm n)
+  | _ => false
+
 /-- An index that is not checked, by what it does. -/
 def uncheckedGap (what : String) : Bounds → List String
   | .checked => []
@@ -1027,29 +1095,55 @@ def uncheckedGap (what : String) : Bounds → List String
 /--
 What keeps a term out of the safe subset with the registry: each unchecked
 index, and each `newArray`, `newPrim` and `unsafeSetLength` that is not inside
-a function of `Filling`. None, where `Term.SafeWith Filling` holds of the term.
+a function of the registry or a call that is in it. `fam` says which functions
+are of the registry's family.
 -/
-partial def safeGaps : Term → List String
+partial def safeGapsWith (fam : Term → Bool) : Term → List String
   | .var _ | .lit _ | .recNil | .arrNil | .loc _ => []
   | .op1 _ a | .lam a | .proj a _ | .inj _ a | .absurd a | .alen a | .flen a | .roll a
-  | .unroll a | .rtail a | .pack a => safeGaps a
-  | .op2 _ a b | .app a b | .let_ a b | .recCons _ a b | .argCons _ a b | .rset a _ b
-  | .arrCons a b | .unpack a b => safeGaps a ++ safeGaps b
-  | .ite a b c | .vcase a _ b c => safeGaps a ++ safeGaps b ++ safeGaps c
-  | .fixfn b => if fillingFns.any (sameTerm (.fixfn b)) then [] else safeGaps b
-  | .aidx k a i => uncheckedGap "read of an array" k ++ safeGaps a ++ safeGaps i
-  | .acell k _ a i => uncheckedGap "write to a member of an array's element" k ++ safeGaps a ++ safeGaps i
-  | .aset k a i v => uncheckedGap "write to an array" k ++ safeGaps a ++ safeGaps i ++ safeGaps v
-  | .fidx k a i => uncheckedGap "read of a fixed-length array" k ++ safeGaps a ++ safeGaps i
+  | .unroll a | .rtail a | .pack a => safeGapsWith fam a
+  | .op2 _ a b | .let_ a b | .recCons _ a b | .argCons _ a b | .rset a _ b
+  | .arrCons a b | .unpack a b => safeGapsWith fam a ++ safeGapsWith fam b
+  | .app a b => if isFillingCall (.app a b) then [] else safeGapsWith fam a ++ safeGapsWith fam b
+  | .ite a b c | .vcase a _ b c => safeGapsWith fam a ++ safeGapsWith fam b ++ safeGapsWith fam c
+  | .fixfn b => if fillingFns.any (sameTerm (.fixfn b)) || fam (.fixfn b) then [] else safeGapsWith fam b
+  | .aidx k a i => uncheckedGap "read of an array" k ++ safeGapsWith fam a ++ safeGapsWith fam i
+  | .acell k _ a i => uncheckedGap "write to a member of an array's element" k ++ safeGapsWith fam a ++ safeGapsWith fam i
+  | .aset k a i v => uncheckedGap "write to an array" k ++ safeGapsWith fam a ++ safeGapsWith fam i ++ safeGapsWith fam v
+  | .fidx k a i => uncheckedGap "read of a fixed-length array" k ++ safeGapsWith fam a ++ safeGapsWith fam i
   | .fset k a i v =>
-    uncheckedGap "write to a fixed-length array" k ++ safeGaps a ++ safeGaps i ++ safeGaps v
-  | .anew n => "a newArray outside the functions proved to fill theirs" :: safeGaps n
-  | .acut a n => "an unsafeSetLength outside the functions proved to set theirs" :: safeGaps a ++ safeGaps n
+    uncheckedGap "write to a fixed-length array" k ++ safeGapsWith fam a ++ safeGapsWith fam i ++ safeGapsWith fam v
+  | .anew n => "a newArray outside the functions proved to fill theirs" :: safeGapsWith fam n
+  | .acut a n => "an unsafeSetLength outside the functions proved to set theirs" :: safeGapsWith fam a ++ safeGapsWith fam n
   | .fnew _ => ["a new fixed-length array (newPrim) outside the functions proved to fill theirs"]
   -- (a zeroed array of a primitive type has nothing unwritten)
-  | .anewz _ n => safeGaps n
+  | .anewz _ n => safeGapsWith fam n
   | .fnewz _ _ => []
   | .rnew _ => ["a new record (newPrim) outside the functions proved to fill theirs"]
+
+/-- A term with no free variable that is a function: renaming every variable changes nothing. -/
+def isClosedFn (f : Term) : Bool :=
+  (match f with
+   | .fixfn _ | .lam _ => true
+   | _ => false) && sameTerm (f.rename (· + 1)) f
+
+/--
+Whether a function is of the registry's family (`IntoFam (FnOk Filling0)`): it
+is `newInto` of members whose code calls only closed functions with nothing
+that keeps them out of the safe subset with the functions of `Filling0`.
+-/
+def isIntoFam (f : Term) : Bool :=
+  match intoFamOf f with
+  | some ws =>
+    ws.all (fun p => (wrapFns p.2).all (fun g =>
+      isClosedFn g && (safeGapsWith (fun _ => false) g).isEmpty))
+  | none => false
+
+/--
+What keeps a term out of the safe subset with the registry. None, where
+`Term.SafeWith Filling` holds of the term.
+-/
+def safeGaps : Term → List String := safeGapsWith isIntoFam
 
 /-- Whether a function occurs in a term (as `sameTerm` has it). -/
 partial def callsFn (f : Term) : Term → Bool

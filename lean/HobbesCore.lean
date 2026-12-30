@@ -90,7 +90,10 @@ import HobbesCore.SafeExamples
 import HobbesCore.FillWhere
 import HobbesCore.FillWhereLoop
 import HobbesCore.RegistryRangeInt
+import HobbesCore.RegistryFixed
 import HobbesCore.SafeIndex
 import HobbesCore.RegistryWhere
+import HobbesCore.Unreached
+import HobbesCore.RegistryInto
 import HobbesCore.Filling
 import HobbesCore.ArithRange

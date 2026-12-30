@@ -352,7 +352,7 @@ theorem zipLoop_fillsOwn (hR : ClosedFns R) {el1 el2 : Term} [Code el1] [Code el
         (.argCons ".f1" (.app el2 (.argCons ".f0" yv
           (.argCons ".f1" (.lit (.long (Int64.ofNat i))) .recNil))) .recNil)))
       ⟨hfc1, ⟨Code.clean_any el1 _, hnc⟩, ⟨Code.clean_any el2 _, hyc1, trivial, trivial⟩, trivial⟩
-      ⟨hfok, ⟨hel1, trivial⟩, ⟨hel2, hyok, trivial, trivial⟩, trivial⟩ hsT hok1 ht1 h1
+      (.inl ⟨hfok, (.inl ⟨hel1, trivial⟩), (.inl ⟨hel2, hyok, trivial, trivial⟩), trivial⟩) hsT hok1 ht1 h1
     with ⟨hnf, hnv⟩ | ⟨j, μv, w, Sv, hj, hw, hcb, hrest, _, hwok, hsv, hfrv, heq, hokv, htv⟩
   · -- the run is in `element` or in `f`
     exact ⟨hnf, fun hv => (hnv hv).elim⟩
@@ -491,9 +491,7 @@ theorem zipWith_FillsOwnRec (hR : ClosedFns R) {el1 el2 : Term} [Code el1] [Code
     have hxlt := nth?_lt _ _ _ hxs
     have hylt := nth?_lt _ _ _ hys
     have hzok : (zipLam el1 el2).Ok R := by
-      simp only [zipLam, Term.Ok]
-      exact ⟨trivial, trivial, trivial, trivial, trivial, trivial, trivial, trivial,
-        ⟨hel1, trivial, trivial, trivial⟩, ⟨hel2, trivial, trivial, trivial⟩, trivial⟩
+      simp [zipLam, Term.Ok, hel1, hel2]
     cases h' with
     | refl =>
       exact ⟨fun hq => hq.no_step (zipWithG_callv hv), fun hv' => by cases hv'⟩

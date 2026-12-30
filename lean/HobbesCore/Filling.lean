@@ -10,7 +10,8 @@ scripts shown so far to fill what it allocates (`HobbesCore/Registry.lean`,
 `HobbesCore/RegistryMergeGroups.lean`, `HobbesCore/RegistryMembers.lean`,
 `HobbesCore/RegistryGroups.lean`, `HobbesCore/RegistryGroupsC.lean`,
 `HobbesCore/RegistryShow.lean`, `HobbesCore/RegistryWhere.lean`,
-`HobbesCore/RegistryRangeInt.lean`).
+`HobbesCore/RegistryRangeInt.lean`, `HobbesCore/RegistryFixed.lean`,
+`HobbesCore/RegistryInto.lean`).
 -/
 import HobbesCore.RegistryFlatten
 import HobbesCore.RegistrySelectKeys
@@ -23,6 +24,8 @@ import HobbesCore.RegistryGroupsC
 import HobbesCore.RegistryShow
 import HobbesCore.RegistryWhere
 import HobbesCore.RegistryRangeInt
+import HobbesCore.RegistryFixed
+import HobbesCore.RegistryInto
 
 namespace HobbesCore
 
@@ -43,9 +46,11 @@ by a count of the bits set in a bit vector and cut it to what they wrote; the
 table of bit counts they count with is written out in them. `selectKeys` and
 `selectKeysFrom` are in it at keys of every type that has an order (`selectKeysG P`,
 `selectKeysFromG P`), the ones at `long` under their own names as well. `range` is in
-it at `long` and at `int` (`rangeFn`, `rangeIFn`).
+it at `long` and at `int` (`rangeFn`, `rangeIFn`). The last is not a function: `fixedRange`
+at a type `[:long|n:]` is the call `fixedRangeTm n`, of `initFixedRange` with `newPrim()`
+where its argument is, and it is that call that is in the registry.
 -/
-def Filling (F : Term) : Prop :=
+def Filling0 (F : Term) : Prop :=
   F = repeatFn ∨ F = rangeFn ∨ F = newBitvecFn ∨ F = reverseFn ∨ F = selectRangeFn ∨
     F = mapFn ∨ F = mapIdxFn ∨ F = scanlFn ∨ F = selectFn ∨ F = unzipFn ∨
     F = mapRangeFn ∨ F = mapCFn ∨ F = filterMapFn ∨ F = concatFn ∨
@@ -56,13 +61,28 @@ def Filling (F : Term) : Prop :=
     F = selectKeysFn ∨ F = mergeWithFn ∨ F = cmergeWithFn ∨ F = mergeGroupsFn ∨
     F = zipFn ∨ F = selectKeysFromFn ∨ F = foldGroupsFn ∨
     F = foldGroupsCFn ∨ F = showSAElemsFn ∨ F = fixedCAStrFn ∨ F = whereBFn ∨ F = selectBFn ∨
-    (∃ P, F = selectKeysG P) ∨ (∃ P, F = selectKeysFromG P) ∨ F = rangeIFn
+    (∃ P, F = selectKeysG P) ∨ (∃ P, F = selectKeysFromG P) ∨ F = rangeIFn ∨
+    (∃ n, n < 2 ^ 63 ∧ F = fixedRangeTm n)
+
+/--
+The registry: the functions above, and the family of
+`HobbesCore/RegistryInto.lean`, which is `convert` and `flip` at a record
+(`newInto`) where the code for each member's value is an operator, a member,
+or a call of a closed function that is `Ok` with the functions above and has
+only checked indexes.
+-/
+def Filling (F : Term) : Prop := Filling0 F ∨ IntoFam (FnOk Filling0) F
+
+theorem Filling.of0 {F : Term} (h : Filling0 F) : Filling F := .inl h
 
 /-- The functions of the registry have no free variable. -/
 theorem filling_closedTerms : ClosedTerms Filling := fun F h => by
+  rcases h with h | hf
+  case inr =>
+    exact hf.closed (fun _ h => h.code)
   rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-    rfl | rfl | rfl | rfl | rfl | rfl | rfl | ⟨P, rfl⟩ | ⟨P, rfl⟩ | rfl
+    rfl | rfl | rfl | rfl | rfl | rfl | rfl | ⟨P, rfl⟩ | ⟨P, rfl⟩ | rfl | ⟨n, hn, rfl⟩
   all_goals first
     | exact ⟨fun _ => rfl, fun _ => rfl⟩
     | exact ⟨selectKeysG_subst P, selectKeysG_rename P⟩
@@ -73,6 +93,24 @@ theorem filling_closedTerms : ClosedTerms Filling := fun F h => by
     | exact ⟨whereBFn_subst, whereBFn_rename⟩
     | exact ⟨selectBFn_subst, selectBFn_rename⟩
 
+/-- What is in the registry has no `unsafeSetLength` outside its functions. -/
+theorem filling_cuts : ∀ F, Filling F → F.cutOk Filling = true := fun F h => by
+  have h0 := h
+  rcases h with h | hf
+  case inr =>
+    obtain ⟨tup, ls, ws, _, _, _, rfl⟩ := hf
+    exact cutOk_of_fix h0
+  rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
+    rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
+    rfl | rfl | rfl | rfl | rfl | rfl | rfl | ⟨P, rfl⟩ | ⟨P, rfl⟩ | rfl | ⟨n, hn, rfl⟩
+  all_goals first
+    | exact fixedRangeTm_cutOk n
+    | exact cutOk_of_fix h0
+
+/-- So a function in the code for a member's value has none outside the registry's. -/
+theorem fnOk_cutOk (f : Term) (h : FnOk Filling0 f) : f.cutOk Filling = true :=
+  Term.Ok.cutOk filling_cuts f (Term.Ok.mono (fun _ => Filling.of0) f h.ok)
+
 /--
 Each function of the registry leaves the arrays that were in the store as long
 as they were: the ten that set a length (`unsafeSetLength`) set the one of
@@ -81,10 +119,15 @@ the array they made, and the others have none.
 theorem filling_keeps : ∀ F, Filling F → Keeps Filling F :=
   have hT := filling_closedTerms
   keeps_of_rec (fun F h => by
+    rcases h with h | hf
+    case inr =>
+      obtain ⟨b, rfl, hb⟩ := hf.body fnOk_cutOk
+      exact keepsRec_of_body hT hb
     rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
       rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-      rfl | rfl | rfl | rfl | rfl | rfl | rfl | ⟨P, rfl⟩ | ⟨P, rfl⟩ | rfl
+      rfl | rfl | rfl | rfl | rfl | rfl | rfl | ⟨P, rfl⟩ | ⟨P, rfl⟩ | rfl | ⟨n, hn, rfl⟩
     all_goals first
+      | exact fun m _ => fixedRangeTm_Keeps.upTo m
       | exact fun n _ => (selectKeysG_Keeps P).upTo n
       | exact fun n _ => (selectKeysFromG_Keeps P).upTo n
       | exact fun n _ => selectKeys_Keeps.upTo n
@@ -114,10 +157,15 @@ theorem filling_inBounds : ∀ F, Filling F → InBounds Filling F :=
   have hT := filling_closedTerms
   have hK := filling_keeps
   inBounds_of_rec (fun F h => by
+    rcases h with h | hf
+    case inr =>
+      obtain ⟨b, rfl, hb⟩ := hf.body fnOk_cutOk
+      exact inBoundsRec_of_body hT hK hb
     rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
       rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-      rfl | rfl | rfl | rfl | rfl | rfl | rfl | ⟨P, rfl⟩ | ⟨P, rfl⟩ | rfl
+      rfl | rfl | rfl | rfl | rfl | rfl | rfl | ⟨P, rfl⟩ | ⟨P, rfl⟩ | rfl | ⟨n, hn, rfl⟩
     all_goals first
+      | exact fun m _ => fixedRangeTm_InBounds.upTo m
       | exact fun n _ => (selectKeysG_InBounds P).upTo n
       | exact fun n _ => (selectKeysFromG_InBounds P).upTo n
       | exact fun n _ => selectKeys_InBounds.upTo n
@@ -135,13 +183,36 @@ theorem filling_inBounds : ∀ F, Filling F → InBounds Filling F :=
                     | exact zipFn_noCut)))
 
 /--
+The one call in the registry, `fixedRange`, run as it stands, fills what it
+allocates. The rest are functions, which are values.
+-/
+theorem filling_runsOwn : ∀ F, Filling F → RunsOwn Filling F := fun F h => by
+  have h0 := h
+  rcases h with h | hf
+  case inr =>
+    obtain ⟨b, rfl, _⟩ := hf.body fnOk_cutOk
+    exact runsOwn_of_value .fixfn (.inl h0)
+  rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
+    rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
+    rfl | rfl | rfl | rfl | rfl | rfl | rfl | ⟨P, rfl⟩ | ⟨P, rfl⟩ | rfl | ⟨n, hn, rfl⟩
+  all_goals first
+    | exact fixedRange_RunsOwn hn
+    | exact runsOwn_of_value .fixfn (.inl h0)
+
+/-- The registry is closed, and each thing in it is what `ClosedFns` asks. -/
+theorem filling_closedFns : ClosedFns Filling := fun F h =>
+  ⟨(filling_closedTerms F h).1, (filling_closedTerms F h).2, filling_keeps F h,
+    filling_cuts F h, filling_runsOwn F h⟩
+
+/--
 **A program whose only allocations are by `repeat`, `range`, `newBitvec`,
 `reverse`, `selectRange`, `map`, `mapIdx`, `scanl`, `select`, `unzip`,
 `mapRange`, `mapC`, `filterMap`, `concat`, `zipWith` of two arrays, a
 comprehension over an array, the slice of an array, `takeS`, `toArray`,
 `flatten`, `selectKeys`, `selectKeysFrom`, `mergeWith`, `cmergeWith`,
 `mergeGroups`, `foldGroups`, `foldGroupsC`, `showSAElems`, `fixedCAStr`, `whereB`,
-`selectB` of an array and `zip` of two arrays never reads what was not written.** A closed, well-typed program with no `newArray` and no
+`selectB` of an array, `zip` of two arrays, `fixedRange`, and `convert` and `flip` at a
+record with no record inside it never reads what was not written.** A closed, well-typed program with no `newArray` and no
 `newPrim` but those inside these functions, however long it runs, is never about to read a cell or a member
 that was not written. The functions it hands to them are its own, and so
 under the same condition.
@@ -151,14 +222,18 @@ theorem filling_programs_never_unwritten {μ' : Store} {e e' : Term} {T : Ty}
     ¬ Fault .unwritten μ' e' := by
   have hT : ClosedTerms Filling := filling_closedTerms
   have hK : ∀ F, Filling F → Keeps Filling F := filling_keeps
-  have hR : ClosedFns Filling := fun F h => ⟨(hT F h).1, (hT F h).2, hK F h⟩
+  have hR : ClosedFns Filling := filling_closedFns
   have hap : applyFn.Ok Filling := .inr (by simp [Term.Ok])
   have hapc : applyCFn.Ok Filling := .inr (by simp [Term.Ok])
   have hel : elementFn.Ok Filling := .inr (by simp [Term.Ok])
   refine ok_never_unwritten (R := Filling) hR (fillsOwn_of_rec (fun F h => ?_)) hs ht he
+  rcases h with h | hf
+  case inr =>
+    exact hf.fillsOwnRec hR (fun _ h => h.code)
+      (fun f h => Term.Ok.mono (fun _ => Filling.of0) f h.ok)
   rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-      rfl | rfl | rfl | rfl | rfl | rfl | ⟨P, rfl⟩ | ⟨P, rfl⟩ | rfl
+      rfl | rfl | rfl | rfl | rfl | rfl | ⟨P, rfl⟩ | ⟨P, rfl⟩ | rfl | ⟨n, hn, rfl⟩
   · exact repeat_FillsOwn.rec
   · exact range_FillsOwn.rec
   · exact newBitvec_FillsOwn.rec
@@ -197,14 +272,19 @@ theorem filling_programs_never_unwritten {μ' : Store} {e e' : Term} {T : Ty}
   · exact (selectKeysG_FillsOwn P).rec
   · exact (selectKeysFromG_FillsOwn P).rec
   · exact rangeI_FillsOwn.rec
+  · exact fixedRangeTm_FillsOwn.rec
 
 /-- Every index in the functions of the registry is a checked one. -/
 theorem filling_idxOk : ∀ F, Filling F → F.idxOk = true := fun F h => by
+  rcases h with h | hf
+  case inr =>
+    exact hf.idxOk (fun _ h => h.idx)
   rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-    rfl | rfl | rfl | rfl | rfl | rfl | rfl | ⟨P, rfl⟩ | ⟨P, rfl⟩ | rfl
+    rfl | rfl | rfl | rfl | rfl | rfl | rfl | ⟨P, rfl⟩ | ⟨P, rfl⟩ | rfl | ⟨n, hn, rfl⟩
   all_goals first
     | rfl
+    | exact fixedRangeTm_idxOk n
     | decide
     | (unfold zipFn zipRClo; rfl)
     | exact whereBFn_idxOk
@@ -245,7 +325,7 @@ theorem filling_safe_type_safety {μ' : Store} {e e' : Term} {T : Ty} (hs : Step
     (ht : HasType [] [] e T) (hsafe : e.SafeWith Filling) :
     (Value e' ∨ (∃ μ'' e'', Step μ' e' μ'' e'') ∨ Fault .error μ' e') ∧
       ¬ Fault .outOfBounds μ' e' ∧ ¬ Fault .unwritten μ' e' := by
-  have hb := filling_programs_never_outOfBounds hs ht hsafe.1 (Term.Ok.cutOk e hsafe.2)
+  have hb := filling_programs_never_outOfBounds hs ht hsafe.1 (Term.Ok.cutOk filling_cuts e hsafe.2)
   have hu := filling_programs_never_unwritten hs ht hsafe.2
   refine ⟨?_, hb, hu⟩
   rcases type_safety hs ht with hv | hstep | ⟨q, hq⟩

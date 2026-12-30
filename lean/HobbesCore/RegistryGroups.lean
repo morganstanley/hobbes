@@ -1103,12 +1103,12 @@ theorem fgSpec_fills (hR : ClosedFns R) {NN : Nat}
       have hsT : SoundM R T1 μc :=
         hP.grow hbase hfr1.bound (fun l o _ hn hl => (hP.1 l o hl).1 hn)
       obtain ⟨B, ht0⟩ := hC.typed ht1
-      rcases ok_call hR (fun G hG => hrec m1 (by omega) G hG) hC hfr1 hcl1 ⟨hfnok, trivial⟩
+      rcases ok_call hR (fun G hG => hrec m1 (by omega) G hG) hC hfr1 hcl1 (.inl ⟨hfnok, trivial⟩)
           hsT hok1 ht1 h1 with
         ⟨hnf, hnv⟩ | ⟨j1, μv, w, Sv, hj, hw, hcb, hrest, hwc, hwok, hsv, hfrv, heq, hokv, htv⟩
       · exact .inl ⟨hnf, fun hv' => (hnv hv').elim⟩
       · exact .inr ⟨j1, μv, w, Sv, hj, hw, hrest, hsv.restore hP hbase heq, hfrv, heq,
-          ok_kept hR hcb hw ⟨hfnok, trivial⟩ hsT hok1 ht0, hokv, htv, hwc, hwok,
+          ok_kept hR hcb hw (.inl ⟨hfnok, trivial⟩) hsT hok1 ht0, hokv, htv, hwc, hwok,
           hcb.length_le hok1 ht0⟩
     upd := fun _ _ _ _ _ _ _ hP hv hcopy => by
       obtain ⟨h1, hc1⟩ := hcopy.ok hP ⟨hv, trivial⟩

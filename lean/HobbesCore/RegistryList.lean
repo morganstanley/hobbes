@@ -507,7 +507,7 @@ theorem toArray_FillsOwnRec (hR : ClosedFns R) : FillsOwnRec R toArrayFn := by
         have hclean : (Term.app llengthFn (.argCons ".f0" (.proj v ".f0") .recNil)).Clean T :=
           ⟨hlc, hcl, trivial⟩
         have hokt : (Term.app llengthFn (.argCons ".f0" (.proj v ".f0") .recNil)).Ok R :=
-          ⟨llengthFn_ok, hvok, trivial⟩
+          (.inl ⟨llengthFn_ok, hvok, trivial⟩)
         rcases ok_call hR (fun G hG => hrec m0 (by omega) G hG) EC hfr
             (t0 := .app llengthFn (.argCons ".f0" (.proj v ".f0") .recNil)) hclean hokt hμ hok1
             ht1 rest with ⟨hnf, hnv⟩ | ⟨j1, μv, w, Sv, _, hw, hcb, _⟩
