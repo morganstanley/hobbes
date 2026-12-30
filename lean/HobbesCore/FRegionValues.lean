@@ -281,13 +281,15 @@ theorem nodeAt_ok {fb : Bytes} {n : Nat} {x : Nat × Nat × Nat} (h : nodeAt fb 
     exact mapBytes_ok hb (by omega)
 
 /-- What `rseries` holds: the node it is at, the batch it has mapped (where
-it is and the count it has), the node after, and how many of the batch's
-values it has read. -/
+it is and the count it has), the node after, how many of the batch's values
+it has read, and how many nodes it has gone on to since it was made
+(`nodesFollowed`). -/
 structure SState where
   cur : Nat
   batch : Option (Nat × Nat)
   next : Nat
   idx : Nat
+  followed : Nat := 0
   deriving DecidableEq, Repr
 
 /-- `rseries::loadReadState`, for a batch of `bsz` bytes that holds `bsize`
@@ -297,13 +299,13 @@ def loadNode (fb : Bytes) (bsz bsize n : Nat) : Except Refusal (Reads × SState)
   match nodeAt fb n with
   | .error e => .error e
   | .ok (tag, bref, nxt) =>
-    if tag = 0 then .ok ([(n, 24)], ⟨n, none, 0, 0⟩)
+    if tag = 0 then .ok ([(n, 24)], ⟨n, none, 0, 0, 0⟩)
     else
       match mapBytes fb bref bsz with
       | .error e => .error e
       | .ok bs =>
         if fromLE (bs.take 8) > bsize then .error (.batchCount (fromLE (bs.take 8)))
-        else .ok ([(n, 24), (bref, bsz)], ⟨n, some (bref, fromLE (bs.take 8)), nxt, 0⟩)
+        else .ok ([(n, 24), (bref, bsz)], ⟨n, some (bref, fromLE (bs.take 8)), nxt, 0, 0⟩)
 
 /-- `rseries::isNullNode`. -/
 def isNull (fb : Bytes) (n : Nat) : Except Refusal Bool :=
@@ -327,23 +329,26 @@ def canRead (s : SState) : Bool :=
 
 /-- The loop of `rseries::ensureReadability` that walks on from a batch with
 nothing left to read: past nodes whose batches are empty, to a batch with a
-value, to a node with no batch or to the end, counting its steps. The model
-gives it a number of turns, and it is nothing if they run out. -/
+value, to a node with no batch or to the end, counting its steps. `steps`
+is the nodes the reader has gone on to since it was made, and the state the
+walk gives holds that count as it then is: the code counts the steps of one
+call as well, which are never more. The model gives the walk a number of
+turns, and it is nothing if they run out. -/
 def walk (fb : Bytes) (bsz bsize : Nat) :
     Nat → Nat → SState → Option (Except Refusal (Reads × SState))
   | 0, _, _ => none
   | fuel + 1, steps, s =>
-    if s.next = 0 then some (.ok ([], s))
+    if s.next = 0 then some (.ok ([], { s with followed := steps }))
     else
       match isNull fb s.next with
       | .error e => some (.error e)
-      | .ok true => some (.ok ([(s.next, 24)], s))
+      | .ok true => some (.ok ([(s.next, 24)], { s with followed := steps }))
       | .ok false =>
         if linksEndInFile fb.length (steps + 1) 24 then
           match loadNode fb bsz bsize s.next with
           | .error e => some (.error e)
           | .ok (r, s') =>
-            if canRead s' then some (.ok ((s.next, 24) :: r, s'))
+            if canRead s' then some (.ok ((s.next, 24) :: r, { s' with followed := steps + 1 }))
             else
               match walk fb bsz bsize fuel (steps + 1) s' with
               | none => none
@@ -361,9 +366,11 @@ def seriesNext (fb : Bytes) (bsz bsize : Nat) (s : SState) :
     | none =>
       match loadNode fb bsz bsize s.cur with
       | .error e => some (.error e)
-      | .ok (r, s') => some (.ok (r, { s' with idx := s'.idx + (if canRead s' then 1 else 0) }, canRead s'))
+      | .ok (r, s') =>
+        some (.ok (r, { s' with idx := s'.idx + (if canRead s' then 1 else 0), followed := s.followed },
+          canRead s'))
     | some _ =>
-      match walk fb bsz bsize (fb.length / 24 + 3) 0 s with
+      match walk fb bsz bsize (fb.length / 24 + 3) s.followed s with
       | none => none
       | some (.error e) => some (.error e)
       | some (.ok (r, s')) => some (.ok (r, { s' with idx := s'.idx + (if canRead s' then 1 else 0) }, canRead s'))
@@ -490,6 +497,75 @@ theorem walk_ends (fb : Bytes) (bsz bsize : Nat) :
               · simp
         · simp
 
+/-- A walk by a reader that has already gone on to as many nodes as the
+file has room for goes on to no other: it finds the end, or it is refused. -/
+theorem walk_spent (fb : Bytes) (bsz bsize : Nat) (fuel steps : Nat) (s : SState)
+    (hs : 1 + fb.length / 24 < steps) :
+    walk fb bsz bsize (fuel + 1) steps s ≠ none ∧
+      ∀ r s', walk fb bsz bsize (fuel + 1) steps s = some (.ok (r, s')) →
+        Within fb r ∧ r.length ≤ 1 ∧ s'.followed = steps := by
+  unfold walk
+  split
+  · refine ⟨by simp, ?_⟩
+    intro r s' h
+    injection h with h; injection h with h; injection h with h1 h2; subst h1; subst h2
+    exact ⟨trivial, by simp, rfl⟩
+  · split
+    · refine ⟨by simp, ?_⟩
+      intro r s' h
+      cases h
+    · rename_i hnull
+      refine ⟨by simp, ?_⟩
+      intro r s' h
+      injection h with h; injection h with h; injection h with h1 h2; subst h1; subst h2
+      exact ⟨⟨isNull_ok hnull, trivial⟩, by simp, rfl⟩
+    · split
+      · rename_i hl
+        have hl' : steps + 1 ≤ 1 + fb.length / 24 := by simpa [linksEndInFile] using hl
+        omega
+      · refine ⟨by simp, ?_⟩
+        intro r s' h
+        cases h
+
+/-- **The count of nodes gone on to only grows, and stays within what the
+file has room for**: the state a walk gives has gone on to at least as many
+nodes as the walk started from, and to no more than one for each node the
+file has room for, and one, if it started within that. -/
+theorem walk_followed (fb : Bytes) (bsz bsize : Nat) :
+    ∀ (fuel steps : Nat) (s : SState) (r : Reads) (s' : SState),
+      walk fb bsz bsize fuel steps s = some (.ok (r, s')) →
+      steps ≤ s'.followed ∧ (steps ≤ 1 + fb.length / 24 → s'.followed ≤ 1 + fb.length / 24) := by
+  intro fuel
+  induction fuel with
+  | zero => intro steps s r s' h; cases h
+  | succ fuel ih =>
+    intro steps s r s' h
+    unfold walk at h
+    split at h
+    · injection h with h; injection h with h; injection h with _ h2; subst h2
+      exact ⟨Nat.le_refl _, fun hb => hb⟩
+    · split at h
+      · cases h
+      · injection h with h; injection h with h; injection h with _ h2; subst h2
+        exact ⟨Nat.le_refl _, fun hb => hb⟩
+      · split at h
+        · rename_i hl
+          have hl' : steps + 1 ≤ 1 + fb.length / 24 := by simpa [linksEndInFile] using hl
+          split at h
+          · cases h
+          · rename_i r1 s1 hload
+            split at h
+            · injection h with h; injection h with h; injection h with _ h2; subst h2
+              exact ⟨by simp, fun _ => hl'⟩
+            · split at h
+              · cases h
+              · cases h
+              · rename_i r2 s2 hrec
+                have hr := ih (steps + 1) s1 r2 s2 hrec
+                injection h with h; injection h with h; injection h with _ h2; subst h2
+                exact ⟨by omega, fun _ => hr.2 hl'⟩
+        · cases h
+
 /-- **Getting to the next value of a series maps nothing outside the file**
 and no more ranges than three for each node the file has room for, and
 one. -/
@@ -511,9 +587,12 @@ theorem seriesNext_ok (fb : Bytes) (bsz bsize : Nat) (s : SState) (r : Reads) (s
       · cases h
       · cases h
       · rename_i r1 s1 hw
-        have hr := walk_ok fb bsz bsize h8 _ 0 s r1 s1 (by omega) hw
         injection h with h; injection h with h; injection h with h1 _; subst h1
-        exact ⟨hr.1, by omega⟩
+        by_cases hf : s.followed ≤ 1 + fb.length / 24
+        · have hr := walk_ok fb bsz bsize h8 _ s.followed s r1 s1 hf hw
+          exact ⟨hr.1, by omega⟩
+        · have hr := (walk_spent fb bsz bsize (fb.length / 24 + 2) s.followed s (by omega)).2 r1 s1 hw
+          exact ⟨hr.1, by omega⟩
 
 /-- **Getting to the next value of a series ends**, for every file. -/
 theorem seriesNext_ends (fb : Bytes) (bsz bsize : Nat) (s : SState) :
@@ -525,9 +604,61 @@ theorem seriesNext_ends (fb : Bytes) (bsz bsize : Nat) (s : SState) :
     · split <;> simp
     · split
       · rename_i hnone
-        exact absurd hnone (walk_ends fb bsz bsize _ 0 s (by omega) (by omega))
+        by_cases hf : s.followed ≤ 1 + fb.length / 24
+        · exact absurd hnone (walk_ends fb bsz bsize _ s.followed s hf (by omega))
+        · exact absurd hnone (walk_spent fb bsz bsize (fb.length / 24 + 2) s.followed s (by omega)).1
       · simp
       · simp
+
+/-- **A reader of a series goes on to no more nodes, over all the values it
+is asked for, than the file has room for, and one.** Each call leaves the
+count of nodes gone on to where it was or higher, and within that bound if
+it was within it; a reader starts with none (`seriesOpen_followed`). So
+nodes whose links come back to a node already read, with values in their
+batches, are read for a bounded number of nodes and then refused, however
+many values are asked for. -/
+theorem seriesNext_followed (fb : Bytes) (bsz bsize : Nat) (s : SState) (r : Reads) (s' : SState)
+    (b : Bool) (h : seriesNext fb bsz bsize s = some (.ok (r, s', b))) :
+    s.followed ≤ s'.followed ∧
+      (s.followed ≤ 1 + fb.length / 24 → s'.followed ≤ 1 + fb.length / 24) := by
+  unfold seriesNext at h
+  split at h
+  · injection h with h; injection h with h; injection h with _ h2; injection h2 with h2 _; subst h2
+    exact ⟨Nat.le_refl _, fun hb => hb⟩
+  · split at h
+    · split at h
+      · cases h
+      · injection h with h; injection h with h; injection h with _ h2; injection h2 with h2 _; subst h2
+        exact ⟨Nat.le_refl _, fun hb => hb⟩
+    · split at h
+      · cases h
+      · cases h
+      · rename_i r1 s1 hw
+        injection h with h; injection h with h; injection h with _ h2; injection h2 with h2 _; subst h2
+        exact walk_followed fb bsz bsize _ s.followed s r1 s1 hw
+
+/-- A reader that has just been made has gone on to no node. -/
+theorem seriesOpen_followed (fb : Bytes) (pos esz bsize : Nat) (r : Reads) (s : SState) (bsz : Nat)
+    (h : seriesOpen fb pos esz bsize = .ok (r, s, bsz)) : s.followed = 0 := by
+  unfold seriesOpen at h
+  split at h
+  · cases h
+  · split at h
+    · cases h
+    · split at h
+      · cases h
+      · rename_i r1 s1 hload
+        injection h with h; injection h with _ h2; injection h2 with h2 _; subst h2
+        unfold loadNode at hload
+        split at hload
+        · cases hload
+        · split at hload
+          · injection hload with hload; injection hload with _ h2; subst h2; rfl
+          · split at hload
+            · cases hload
+            · split at hload
+              · cases hload
+              · injection hload with hload; injection hload with _ h2; subst h2; rfl
 
 /-- **Opening a series maps nothing outside the file**: the word that says
 where the first node is, the node, and its batch. -/

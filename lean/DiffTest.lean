@@ -3059,7 +3059,8 @@ def showMapped : Except FRegion.Refusal NetFrame.Reads → String
     | none => "ok"
 
 /-- The batch each value of a series is read out of, for up to so many
-values, and how the reading ends. -/
+values (the caller gives more than a reader can come to, which goes on to
+a node for each the file has room for and one), and how the reading ends. -/
 def seriesVals (fb : List UInt8) (bsz bsize : Nat) : Nat → FRegion.SState → List Nat × String
   | 0, _ => ([], "more")
   | k + 1, s =>
@@ -3083,7 +3084,7 @@ def showStored (fb : List UInt8) : String → List Nat → String
     match FRegion.seriesOpen fb pos e bsize with
     | .error r => "vals " ++ showRefusal r
     | .ok (_, s, bsz) =>
-      let (l, ending) := seriesVals fb bsz bsize 40 s
+      let (l, ending) := seriesVals fb bsz bsize ((fb.length / 24 + 2) * (bsize + 1)) s
       let runs := l.foldl (fun (acc : List (Nat × Nat)) b => match acc with
         | (b', k) :: rest => if b' == b then (b', k + 1) :: rest else (b, 1) :: acc
         | [] => [(b, 1)]) []
@@ -3510,6 +3511,125 @@ def netframeCheck (path : String) (minAgree : Nat) : IO UInt32 := do
   if differ != 0 then return 1
   if whole + need + invalid + steps + read + refused + frames < minAgree then
     IO.eprintln s!"only {whole + need + invalid + steps + read + refused + frames} agree, fewer than the {minAgree} expected"
+    return 1
+  return 0
+
+/-- A type as `lean/difftest/netreply.C` writes it. -/
+partial def parseReplyTy : List String → Option (NetReply.Ty × List String)
+  | "p" :: k :: rest => some (.prim k.toNat!, rest)
+  | "s" :: c :: rest => some (.str c.toNat!, rest)
+  | "a" :: e :: c :: rest => some (.arr e.toNat! c.toNat!, rest)
+  | "v" :: c :: rest => do
+    let (t, rest) ← parseReplyTy rest
+    some (.vec t c.toNat!, rest)
+  | "m" :: rest => do
+    let (k, rest) ← parseReplyTy rest
+    let (v, rest) ← parseReplyTy rest
+    some (.map k v, rest)
+  | "P" :: rest => do
+    let (a, rest) ← parseReplyTy rest
+    let (b, rest) ← parseReplyTy rest
+    some (.pair a b, rest)
+  | "V" :: rest => do
+    let (c, rest) ← parseReplyTy rest
+    let (r, rest) ← parseReplyTy rest
+    some (.alt c r, rest)
+  | "." :: rest => some (.void, rest)
+  | _ => none
+
+/-- The pairs read for a map, as the `std::map` they were put in has them:
+in the order of their keys (numbers of four bytes, with a sign, or of none),
+and one for a key: each pair is put over the one before it with the same
+key, by `read` and by `accum` alike. A map inside a map, an array or a
+structure is taken the same way. -/
+partial def replyMapNorm : NetReply.Ty → NetReply.Val → NetReply.Val
+  | .map _ t, v =>
+    let key : NetReply.Val → Int := fun p =>
+      match p with
+      | .pair (.raw k) _ =>
+        let n := HobbesCore.TypeCodec.fromLE k
+        if n < 2 ^ 31 then (n : Int) else (n : Int) - 2 ^ 32
+      | _ => 0
+    let inner : NetReply.Val → NetReply.Val := fun p =>
+      match p with
+      | .pair k x => .pair k (replyMapNorm t x)
+      | p => p
+    let kept := v.items.reverse.foldl
+      (fun acc p => if acc.any (fun q => key q == key p) then acc else acc ++ [inner p]) []
+    NetReply.Val.ofList (kept.toArray.qsort (fun a b => key a < key b)).toList
+  | .vec t _, v => NetReply.Val.ofList (v.items.map (replyMapNorm t))
+  | .pair a b, .pair x y => .pair (replyMapNorm a x) (replyMapNorm b y)
+  | _, v => v
+
+/--
+Has the model read each reply the group `LeanNetReply` wrote
+(`lean/difftest/netreply.C`): with `read` the replies a client waited for,
+with `run` those that arrived in parts and were read by `accum`, and with
+`readDefReply` the replies to a definition. It compares what was read (as
+the bytes its writer writes for it), how many bytes were left unread, the
+size a string or an array of numbers was left with, and the calls of
+`accum` made, with what the client did.
+-/
+def netReplyCheck (path : String) (minAgree : Nat) : IO UInt32 := do
+  let lines := (← IO.FS.lines path).filter (fun l => !l.trim.isEmpty)
+  let mut read := 0
+  let mut closed := 0
+  let mut refused := 0
+  let mut differ := 0
+  for l in lines do
+    let parts := l.splitOn " | "
+    let theirs := parts.getLastD ""
+    let sized (t : NetReply.Ty) (n : Nat) : String :=
+      match t with
+      | .str _ => toString n
+      | .arr elem _ => toString (n / elem)
+      | _ => "-"
+    let mine : Option String :=
+      match (parts.headD "").splitOn " " with
+      | "D" :: h :: _ => (unhex h).map fun bs =>
+        match NetReply.readDefReply bs with
+        | .ok (.ctor 0 (.raw e)) rest _ _ => s!"err {hexOf e} {rest.length}"
+        | .ok _ rest _ _ => s!"ok {rest.length}"
+        | .closed _ _ => "closed 0"
+        | .refused rest _ _ => s!"refused {rest.length}"
+      | "B" :: ty => do
+        let (t, _) ← parseReplyTy ty
+        let bs ← unhex (parts.getD 1 "")
+        some (match NetReply.read t bs with
+          | .ok v rest r _ => s!"ok {hexOf (NetReply.wr t none (replyMapNorm t v))} {rest.length} {sized t r}"
+          | .closed r _ => s!"closed 0 {sized t r}"
+          | .refused rest r _ => s!"refused {rest.length} {sized t r}")
+      | "A" :: ty => do
+        let (t, _) ← parseReplyTy ty
+        let f := parts.getD 1 ""
+        let arrivals ← if f == "-" then some [] else (f.splitOn ",").mapM unhex
+        let elem := match t with
+          | .arr e _ => e
+          | _ => 1
+        let (o, calls) := NetReply.run t arrivals (NetReply.init t) [] 0
+        some (match o with
+          | .done v rest =>
+            let n := match v with
+              | .raw b => b.length
+              | _ => 0
+            s!"ok {hexOf (NetReply.wr t none (replyMapNorm t v))} {rest.length} {sized t n} {calls}"
+          | .closed z => s!"closed 0 {sized t (elem * z)} {calls}"
+          | .refused rest => s!"refused {rest.length} {sized t 0} {calls}"
+          | .more _ _ => "more")
+      | _ => none
+    match mine with
+    | none => differ := differ + 1; IO.println s!"DIFFER unreadable: {l.take 100}"
+    | some mine =>
+      if mine != theirs then
+        differ := differ + 1
+        IO.println s!"DIFFER {l.take 300}\n  the model: {mine.take 200}"
+      else if mine.startsWith "closed" then closed := closed + 1
+      else if mine.startsWith "refused" then refused := refused + 1
+      else read := read + 1
+  IO.println s!"{lines.size} replies: {read} read the same, with the same bytes left; {closed} end early for both; {refused} refused by both; {differ} differ"
+  if differ != 0 then return 1
+  if read + closed + refused < minAgree then
+    IO.eprintln s!"only {read + closed + refused} agree, fewer than the {minAgree} expected"
     return 1
   return 0
 
@@ -4139,6 +4259,49 @@ def uncompressLenCheck (path : String) (minAgree : Nat) : IO UInt32 := do
   return 0
 
 /--
+For each array the group `LeanUncompress` gave `uncompressBytes`
+(`lean/difftest/uncompress.C`), whether the model's `uncompressBytes`, under
+the same limit and with zlib's recorded answer for its `inflate`, gives the
+bytes the compiler's gave. Asked of any source or room but the recorded
+ones, the `inflate` here answers with bytes the compiler gives nowhere.
+-/
+def uncompressCheck (path : String) (minAgree : Nat) : IO UInt32 := do
+  let lines := (← IO.FS.lines path).filter (fun l => !l.trim.isEmpty)
+  let unhexOr (s : String) : Option (List UInt8) := if s == "-" then some [] else unhex s
+  let stray : List UInt8 := List.replicate 7 0xee
+  let mut agree := 0
+  let mut differ := 0
+  let mut empty := 0
+  let mut short := 0
+  for l in lines do
+    let got : Option (Bool × Nat × Nat) :=
+      match l.splitOn " " with
+      | ["u", cap, inp, taken, room, rc, zout, size, out] => do
+        let inp ← unhexOr inp
+        let out ← unhexOr out
+        let room ← room.toNat?
+        let src := inp.drop (← taken.toNat?)
+        let zout ← unhexOr zout
+        let inflate : Uncompress.Inflate := fun s r =>
+          if rc != "-" && s == src && r == room then (if rc == "0" then some zout else none)
+          else some stray
+        let m := Uncompress.uncompressBytes inflate (← cap.toNat?) inp
+        some (m == out && out.length == (← size.toNat?), out.length, room)
+      | _ => none
+    match got with
+    | some (true, n, room) =>
+      agree := agree + 1
+      if n == 0 then empty := empty + 1
+      else if n < room then short := short + 1
+    | _ => differ := differ + 1; IO.println s!"DIFFER {l.take 200}"
+  IO.println s!"{agree + differ} arrays decompressed: {agree} the same ({empty} empty, {short} shorter than the length read), {differ} differ"
+  if differ != 0 then return 1
+  if agree < minAgree then
+    IO.eprintln s!"only {agree} agree, fewer than the {minAgree} expected"
+    return 1
+  return 0
+
+/--
 For each graph of joins by nothing `findEpsClosure` was given
 (`lean/difftest/epswalk.C`), whether the model's walk (`Regex.walkRun`)
 stops within a turn for each state entered, each join followed and each
@@ -4594,6 +4757,11 @@ def main (args : List String) : IO UInt32 := do
       | IO.eprintln "usage: difftest --netrecord FILE [--min-agree N]"
         return 2
     return ← netRecordCheck path minAgree
+  if args.head? == some "--netreply" then
+    let some path := args[1]?
+      | IO.eprintln "usage: difftest --netreply FILE [--min-agree N]"
+        return 2
+    return ← netReplyCheck path minAgree
   if args.head? == some "--rangecut" then
     let some path := args[1]?
       | IO.eprintln "usage: difftest --rangecut FILE [--min-agree N]"
@@ -4617,6 +4785,11 @@ def main (args : List String) : IO UInt32 := do
       | IO.eprintln "usage: difftest --uncompresslen FILE [--min-agree N]"
         return 2
     return ← uncompressLenCheck path minAgree
+  if args.head? == some "--uncompress" then
+    let some path := args[1]?
+      | IO.eprintln "usage: difftest --uncompress FILE [--min-agree N]"
+        return 2
+    return ← uncompressCheck path minAgree
   if args.head? == some "--dfafn" then
     let some path := args[1]?
       | IO.eprintln "usage: difftest --dfafn FILE [--min-agree N]"
