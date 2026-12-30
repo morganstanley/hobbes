@@ -64,9 +64,20 @@
  *   (safe "source" retyped)
  *   (safe "source" "why it is refused")
  *
+ * and, once, what the option makes of each name the model's terms for memory
+ * that is not written or not checked are written from:
+ *
+ *   (deny "name" refused)
+ *   (deny "name" "the name the option has in its place")
+ *   (deny "name" accepted)
+ *
  * 'retyped' is an expression the option accepts at another type than the
  * one its test compiled it at: the option has an array index give an
- * optional value (it writes 'elementM' for 'element').
+ * optional value (it writes 'elementM' for 'element'). It is also an
+ * expression that assigns to an element of an array, where its test's
+ * compiler was told not to compare indexes: the option compares the indexes
+ * of the place assigned whatever the compiler was told, so what it accepts
+ * is again not what the test compiled.
  *
  * The tests compile without the option. For this the expression is put
  * through the option's translation (translateExprWithOpts, which refuses the
@@ -474,6 +485,33 @@ struct WithoutPointerLengthPairs {
   WithoutPointerLengthPairs& operator=(const WithoutPointerLengthPairs&) = delete;
 };
 
+// whether an expression has an assignment to a place that an array index is
+// on the way to (xs[i] <- v, xs[i].f <- v, xss[i][j] <- v)
+bool placeHasIndex(const ExprPtr& e) {
+  if (is<AIndex>(e) != nullptr) {
+    return true;
+  } else if (const Proj* pj = is<Proj>(e)) {
+    return placeHasIndex(pj->record());
+  } else if (const Assump* as = is<Assump>(e)) {
+    return placeHasIndex(as->expr());
+  }
+  return false;
+}
+struct assignsThroughAnIndexF : public switchExprTyFn {
+  mutable bool found = false;
+  ExprPtr with(const Assign* v) const override {
+    if (placeHasIndex(v->left())) {
+      this->found = true;
+    }
+    return switchExprTyFn::with(v);
+  }
+};
+bool assignsThroughAnIndex(const ExprPtr& e) {
+  assignsThroughAnIndexF f;
+  switchOf(e, f);
+  return f.found;
+}
+
 std::string refusedUnderSafe(const cc::CompiledFunction& cf, ExprPtr* retyped, MonoTypePtr* retypedAs) {
   std::string refusal;
   ExprPtr     safe;
@@ -499,6 +537,16 @@ std::string refusedUnderSafe(const cc::CompiledFunction& cf, ExprPtr* retyped, M
   WithoutPointerLengthPairs withheld(cf.compiler);
   try {
     cf.compiler->unsweetenExpression(frame, assume(body, cf.resultType, cf.source->la()));
+    // an assignment under the option compares every index on the way to the
+    // place it assigns, whatever the compiler was told (cexpr.C). A compiler
+    // that was told not to compare indexes compiled the test's expression
+    // without those comparisons, so there the expression the option accepts
+    // is not the one the test compiled, and it is compiled as well
+    if (!cf.compiler->checkArrayBounds() && assignsThroughAnIndex(safe)) {
+      *retypedAs = cf.resultType;
+      *retyped   = safe;
+      return "retyped";
+    }
     return "";
   } catch (std::exception&) {
   }
@@ -514,6 +562,37 @@ std::string refusedUnderSafe(const cc::CompiledFunction& cf, ExprPtr* retyped, M
     return "retyped";
   } catch (std::exception& ex) {
     return std::string("does not type: ") + ex.what();
+  }
+}
+
+// what option Safe makes of a name on its own: the names the model's terms
+// for memory that is not written, lengths that are set and indexes that are
+// not checked are written from (termwriter.C), and two it has no reason to
+// refuse. Written once to the file HOBBES_LEAN_SAFE names:
+//
+//   (deny "name" refused)       the option refuses it
+//   (deny "name" "other")       the option has the name 'other' in its place
+//   (deny "name" accepted)      the option leaves it as it is
+void exportDenied() {
+  for (const char* name : {"newArray", "newPrim", "newPrimZ", "unsafeSetLength", "saelem", "saacopy", "element", "salength", "length"}) {
+    std::string made;
+    try {
+      std::string refusal;
+      ExprPtr     safe = translateExprWithOpts(std::vector<std::string>{"Safe"}, var(name, LexicalAnnotation::null()), [&refusal](const std::string& why) { refusal = why; });
+      const Var*  v    = is<Var>(safe);
+      if (!refusal.empty()) {
+        made = "refused";
+      } else if (v != nullptr && v->value() != name) {
+        made = quote(v->value());
+      } else if (v != nullptr) {
+        made = "accepted";
+      } else {
+        made = quote("not a name");
+      }
+    } catch (std::exception&) {
+      made = "refused";
+    }
+    exported().safe << "(deny " << quote(name) << " " << made << ")" << std::endl;
   }
 }
 
@@ -1255,6 +1334,7 @@ struct Watch {
         std::cerr << safe << ": cannot write\n";
         std::exit(2);
       }
+      exportDenied();
     }
     const char* members = std::getenv("HOBBES_LEAN_MEMBERS");
     if (path != nullptr && *path != '\0' && members != nullptr && *members != '\0') {
