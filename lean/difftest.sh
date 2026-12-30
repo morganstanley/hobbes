@@ -46,7 +46,9 @@ else
 fi
 
 # (hi and mock-proc are what some of the tests launch)
-cmake --build "$build" --target hobbes-lean-export hi mock-proc --parallel "$(getconf _NPROCESSORS_ONLN)"
+# (set HOBBES_LEAN_JOBS to build with that many compilers at once, where one
+#  for every processor would take more memory than the machine has)
+cmake --build "$build" --target hobbes-lean-export hi mock-proc --parallel "${HOBBES_LEAN_JOBS:-$(getconf _NPROCESSORS_ONLN)}"
 
 # the tests leave files where they run. Whether they pass is the test suite's
 # business and not this script's: what is checked here is what they compiled
@@ -78,6 +80,15 @@ lake exe difftest --generate "$generate" --seed "$seed" > "$out/generated.sexp"
   HOBBES_LEAN_GENERATED_OUT="$out/generated.txt" \
   "$build/hobbes-lean-export" --tests LeanGenerated > "$out/generated.log" 2>&1) || generated_failed=1
 
+# the check of changed terms is the longest and reads the same file as the
+# two before it, so it runs beside them (HOBBES_LEAN_SERIAL=1 runs it after
+# them, for a machine short of memory). What it prints is shown in its place.
+mutate() { lake exe difftest "$out/tests.sexp" --mutate --min-caught 70 > "$out/mutate.log" 2>&1; }
+if [ -z "${HOBBES_LEAN_SERIAL:-}" ]; then
+  mutate &
+  mutate_pid=$!
+fi
+
 echo "== test expressions"
 # the floor is below the number that agree today; raise it as the model grows
 lake exe difftest "$out/tests.sexp" --min-agree 900 --pinned
@@ -88,7 +99,14 @@ lake exe difftest "$out/tests.sexp" --safe-subset --safe-accepted "$out/safe.sex
 echo "== changed terms"
 # how many one-place changes to the exported terms the check notices, which is
 # what an agreement is worth: see "--mutate" in lean/README.md
-lake exe difftest "$out/tests.sexp" --mutate --min-caught 70
+mutate_failed=0
+if [ -n "${mutate_pid:-}" ]; then
+  wait "$mutate_pid" || mutate_failed=1
+else
+  mutate || mutate_failed=1
+fi
+cat "$out/mutate.log"
+[ "$mutate_failed" -eq 0 ] || exit 1
 
 echo "== terms read back and compiled again"
 count() { grep -c "^($1 " "$out/roundtrip.txt" || true; }

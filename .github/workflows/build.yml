@@ -134,7 +134,7 @@ jobs:
       - name: Build hobbes
         run: |
           mkdir -p build && cd build
-          CC=clang CXX=clang++ cmake ..
+          CC=clang CXX=clang++ cmake -DCMAKE_BUILD_TYPE=Release ..
           VERBOSE=1 make -j2
       - name: Test hobbes
         run: |
@@ -166,7 +166,7 @@ jobs:
       - name: Build hobbes
         run: |
           mkdir -p build && cd build
-          CC=clang CXX=clang++ cmake ..
+          CC=clang CXX=clang++ cmake -DCMAKE_BUILD_TYPE=Release ..
           VERBOSE=1 make -j2
       - name: Test hobbes
         run: |
@@ -313,7 +313,7 @@ jobs:
       - name: Build hobbes
         run: |
           mkdir -p build && cd build
-          CC=clang CXX=clang++ cmake ..
+          CC=clang CXX=clang++ cmake -DCMAKE_BUILD_TYPE=Release ..
           VERBOSE=1 make -j2
       - name: Test hobbes
         run: |
