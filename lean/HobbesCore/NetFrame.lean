@@ -559,4 +559,78 @@ theorem recvSizes_ends (elem n : Nat) : ∀ (fuel got : Nat), got < n → n - go
         simp only [List.mem_cons, List.not_mem_nil, or_false] at hs
         omega
 
+/-! ### A frame sent to `hog`
+
+`receiveFrame` in `bin/hog/netconnection.C` reads a frame the same way: eight
+bytes of length, which is refused above a limit, and then that many bytes. -/
+
+/-- The loop of `receiveFrame`: the sizes the buffer is given in turn, from
+`got` bytes up to the `n` claimed, where the peer sends `sent` bytes after the
+length and then no more. The read that runs out is the last. -/
+def frameSizes (sent n : Nat) : Nat → Nat → List Nat
+  | 0, _ => []
+  | fuel + 1, got =>
+    if got < n then
+      (got + claimedLengthStep 1 got n) ::
+        (if got + claimedLengthStep 1 got n ≤ sent then
+          frameSizes sent n fuel (got + claimedLengthStep 1 got n)
+        else [])
+    else []
+
+/-- `receiveFrame`: nothing if the length is refused, or the sizes the buffer
+is given. -/
+def frame (limit sent n : Nat) : Option (List Nat) :=
+  if n ≤ limit then some (frameSizes sent n n 0) else none
+
+/-- The buffer is never larger than what was sent and one step more. -/
+theorem frameSizes_held (sent n : Nat) : ∀ (fuel got : Nat), got ≤ sent →
+    ∀ s ∈ frameSizes sent n fuel got, s ≤ sent + maxStepBytes
+  | 0, _, _, s, hs => by simp [frameSizes] at hs
+  | fuel + 1, got, h, s, hs => by
+    have hb : claimedLengthStep 1 got n ≤ maxStepBytes := by
+      unfold claimedLengthStep maxStepBytes
+      omega
+    by_cases hlt : got < n
+    · simp only [frameSizes, if_pos hlt, List.mem_cons] at hs
+      rcases hs with hs | hs
+      · omega
+      · by_cases hd : got + claimedLengthStep 1 got n ≤ sent
+        · rw [if_pos hd] at hs
+          exact frameSizes_held sent n fuel _ hd s hs
+        · rw [if_neg hd] at hs
+          cases hs
+    · simp only [frameSizes, if_neg hlt] at hs
+      cases hs
+
+/-- **What is held for a frame is in proportion to what was sent of it**: no
+more than that and 64K, whatever length was claimed. -/
+theorem frame_held (limit sent n : Nat) (ss : List Nat) (h : frame limit sent n = some ss) :
+    ∀ s ∈ ss, s ≤ sent + maxStepBytes := by
+  unfold frame at h
+  split at h
+  · cases h
+    exact frameSizes_held sent n n 0 (Nat.zero_le _)
+  · cases h
+
+/-- Where all of the bytes claimed are sent, the loop is that of `recvSized`. -/
+theorem frameSizes_whole (sent n : Nat) (hn : n ≤ sent) : ∀ (fuel got : Nat),
+    frameSizes sent n fuel got = recvSizes 1 n fuel got
+  | 0, _ => rfl
+  | fuel + 1, got => by
+    by_cases hlt : got < n
+    · have hl := claimedLengthStep_le 1 got n (Nat.le_of_lt hlt)
+      simp only [frameSizes, recvSizes, if_pos hlt, if_pos (Nat.le_trans hl hn)]
+      rw [frameSizes_whole sent n hn fuel _]
+    · simp only [frameSizes, recvSizes, if_neg hlt]
+
+/-- **A frame that is sent whole is read whole**: the last size the buffer is
+given is the length claimed. -/
+theorem frame_whole (limit sent n : Nat) (hpos : 0 < n) (hl : n ≤ limit) (hn : n ≤ sent) :
+    ∃ ss, frame limit sent n = some ss ∧ ss.getLast? = some n := by
+  refine ⟨frameSizes sent n n 0, ?_, ?_⟩
+  · unfold frame
+    rw [if_pos hl]
+  · rw [frameSizes_whole sent n hn]
+    exact (recvSizes_ends 1 n n 0 hpos (Nat.le_refl _)).1
+
 end HobbesCore.NetFrame

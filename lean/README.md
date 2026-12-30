@@ -1206,6 +1206,7 @@ a cursor of its own.
 | `scan`, with `scanField` | `scanRequestFrame`, with its `fixed` and `sized` |
 | `parse`, with `parseField` | the cursor of `processNetREPLRequest`: `readPrim`, `readStr` and `readBlob`, with `need` |
 | `claimedLengthStep`, `recvSizes` | `claimedLengthStep` and the loop of `recvSized` (`include/hobbes/net.H`) |
+| `frame`, with `frameSizes` | `receiveFrame` (`bin/hog/netconnection.C`), which reads what a producer sends to `hog -s` |
 
 | Theorem | Statement |
 |---|---|
@@ -1219,6 +1220,8 @@ a cursor of its own.
 | `claimedLengthStep_pos`, `claimedLengthStep_le` | Reading a string or an array whose length the peer gave first, room is made for at least one value more while any are to come, and never past the length given. |
 | `claimedLengthStep_bytes` | Room is made for at most 64K at a time (or one value, if one is larger): a peer that gives a length and sends nothing has no more than that held for it. |
 | `recvSizes_ends` | The loop that makes the room ends at the length given, in no more turns than there are values. |
+| `frame_held` | The buffer that `hog` reads a frame into is never larger than what was sent of the frame and 64K more, whatever length was claimed. (This is its size: what a `std::vector` reserves as it grows is up to about twice that.) |
+| `frame_whole` | A frame within the limit that is sent whole is read whole. |
 
 A length is eight bytes and the model's numbers have no upper end, where
 the C++ has `size_t`. The scan adds a length to an offset only after it has
@@ -1240,7 +1243,10 @@ buffer, and has the model's cursor read every request called whole. Of
 25,886 buffers the two agree on all: 4,678 whole requests of the same
 length, 20,323 short by the same number of bytes, and 885 that start with
 no request. It also takes 8,000 steps of `claimedLengthStep`, for values of
-1, 3, 8 and 100,000 bytes, and gets the same number each time.
+1, 3, 8 and 100,000 bytes, and gets the same number each time. And it reads
+2,000 frames that `hog`'s `receiveIntoBuffer` was sent, by a peer that sends
+all, some or none of what it claims: the model refuses the same ones, and
+gives the buffer the same sizes in turn.
 
 ## The handshake of a network listener
 

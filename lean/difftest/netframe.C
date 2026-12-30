@@ -17,17 +17,29 @@
  *
  *   step SIZE HAVE CLAIMED STEP
  *
- * 'difftest --netframe' has the model scan each buffer and take each step,
- * and compares.
+ * And it has hog's receiveIntoBuffer (bin/hog/netconnection.C) read frames from
+ * a peer that sends some or all of what it claims, and writes the size that the
+ * buffer had at each read of the frame's body, or that its length was refused:
+ *
+ *   frame LIMIT CLAIMED SENT SIZE...
+ *   frame LIMIT CLAIMED SENT refused
+ *
+ * 'difftest --netframe' has the model scan each buffer, take each step and
+ * read each frame, and compares.
  */
 #include <hobbes/hobbes.H>
 #include <hobbes/net.H>
 #include "test.H"
+#include "../../bin/hog/netconnection.H"
 
+#include <algorithm>
+#include <cerrno>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace hobbes {
 // (in lib/hobbes/ipc/net.C, and in no header)
@@ -90,6 +102,67 @@ struct Maker {
     ++this->lines;
   }
 };
+
+// a peer that claims a frame of one length and sends 'sent' bytes of it, and
+// that notes how large the buffer it is read into was at each read
+class ClaimingPeer : public hog::NetConnection {
+public:
+  ClaimingPeer(uint64_t claimed, size_t sent, const std::vector<uint8_t>* into) : claimed(claimed), left(sent), into(into) {}
+
+  bool send(const void*, size_t) override { return false; }
+  bool sendFile(int) override { return false; }
+  bool receive(void* dst, size_t size) override {
+    if (!this->toldLength) {
+      this->toldLength = true;
+      if (size != sizeof(this->claimed)) {
+        return false;
+      }
+      std::memcpy(dst, &this->claimed, size);
+      return true;
+    }
+    this->sizes.push_back(this->into->size());
+    // each read is of all the room that was just made
+    this->fills = this->fills && static_cast<uint8_t*>(dst) + size == this->into->data() + this->into->size();
+    if (size > this->left) {
+      errno = 0;
+      return false;
+    }
+    std::memset(dst, 1, size);
+    this->left -= size;
+    return true;
+  }
+  std::string remoteHost() override { return "test"; }
+  int remotePort() override { return 0; }
+
+  std::vector<size_t> sizes;
+  bool                fills = true;
+private:
+  uint64_t                    claimed;
+  size_t                      left;
+  const std::vector<uint8_t>* into;
+  bool                        toldLength = false;
+};
+
+// one frame read by hog, as a line; false if it was not read as it should be
+bool frameLine(std::ostream& out, uint64_t limit, uint64_t claimed, size_t sent) {
+  std::vector<uint8_t> buffer(7); // (what it held before is not kept)
+  ClaimingPeer peer(claimed, sent, &buffer);
+  bool read = true;
+  try {
+    hog::receiveIntoBuffer(peer, &buffer, limit);
+  } catch (const std::runtime_error&) {
+    read = false;
+  }
+  out << "frame " << limit << " " << claimed << " " << sent;
+  if (claimed > limit && !read && peer.sizes.empty()) {
+    out << " refused";
+  }
+  for (size_t s : peer.sizes) {
+    out << " " << s;
+  }
+  out << "\n";
+  return peer.fills && read == (claimed <= limit && claimed <= sent) && (!read || buffer.size() == claimed);
+}
 
 } // namespace
 
@@ -154,6 +227,26 @@ TEST(LeanNetFrame, Written) {
     out << "step 8 " << have << " " << n << " " << hobbes::net::claimedLengthStep<double>(have, n) << "\n";
     out << "step 100000 " << have << " " << n << " " << hobbes::net::claimedLengthStep<Big>(have, n) << "\n";
   }
+
+  // what hog makes of a frame: lengths near nothing, near a multiple of a step
+  // and as large as they come, with none, some or all of the bytes behind them
+  const uint64_t stepBytes = hobbes::net::maxClaimedLengthStepBytes;
+  bool framesRead = true;
+  for (unsigned int i = 0; i < 2000; ++i) {
+    uint64_t claimed = 0;
+    switch (m.next() % 4) {
+    case 0:  claimed = m.next() % 50; break;
+    case 1:  claimed = (1 + m.next() % 4) * stepBytes + m.next() % 3 - 1; break;
+    case 2:  claimed = (static_cast<uint64_t>(1) << (m.next() % 64)) + m.next(); break;
+    default: claimed = static_cast<uint64_t>(m.next()) * 8; break;
+    }
+    const uint64_t some = m.next() % 3 == 0 ? (m.next() % 5) * stepBytes : static_cast<uint64_t>(m.next()) * 8;
+    const size_t   sent = static_cast<size_t>(m.next() % 4 == 0 ? 0 : m.next() % 2 == 0 ? std::min(claimed, 5 * stepBytes) : std::min(claimed, some));
+    // (a limit at the length, one below it, hog's own, or none to speak of)
+    const uint64_t limits[] = { claimed, claimed == 0 ? 0 : claimed - 1, hog::defaultMaxSegmentBytes, static_cast<uint64_t>(-1) };
+    framesRead = frameLine(out, limits[m.next() % 4], claimed, sent) && framesRead;
+  }
+  EXPECT_TRUE(framesRead);
   out.flush();
   EXPECT_TRUE(static_cast<bool>(out));
   EXPECT_TRUE(m.lines > 20000);
