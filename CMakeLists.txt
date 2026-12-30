@@ -193,6 +193,7 @@ endif()
 # hobbes, say): the test suite is about a quarter of the build
 option(BUILD_TESTING "Build the test suite (hobbes-test and mock-proc)" ON)
 
+option(HOBBES_LEAN_CHECK "Link the Lean model's type check into hobbes-lean-export (needs Lean, and 'lake build HobbesCore:static HobbesCheck:static' in lean/)" OFF)
 option(BUILD_FUZZERS "Build fuzzing harnesses (libFuzzer with Clang, standalone runners otherwise)" OFF)
 # standalone runners even where libFuzzer is available, with the rest of the
 # build left as it would be without the fuzzers: the harnesses then link
@@ -288,6 +289,43 @@ if(BUILD_TESTING)
   target_link_libraries(hobbes-lean-export PRIVATE hobbes hog-core)
   if(NOT HOBBES_FILESYSTEM_IN_LIBSTDCXX)
     target_link_libraries(hobbes-lean-export PRIVATE stdc++fs)
+  endif()
+  # with HOBBES_LEAN_CHECK, the model's type check is linked in, and the
+  # exporter can have each expression it writes checked in its own process
+  # (lean/difftest/leancheck.H). The check is the Lean code of lean/, compiled
+  # to two static libraries by
+  #   (cd lean && lake build HobbesCore:static HobbesCheck:static)
+  # and the Lean runtime is the toolchain's shared one. LEAN_SYSROOT is what
+  # 'lean --print-prefix' says, run in lean/ so that it is the toolchain
+  # lean/lean-toolchain names
+  target_sources(hobbes-lean-export PRIVATE lean/difftest/leancheck.C)
+  if(HOBBES_LEAN_CHECK)
+    if(NOT LEAN_SYSROOT)
+      execute_process(COMMAND lean --print-prefix WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/lean
+        OUTPUT_VARIABLE LEAN_SYSROOT OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE lean_prefix_failed)
+      if(lean_prefix_failed)
+        message(FATAL_ERROR "HOBBES_LEAN_CHECK needs Lean: 'lean --print-prefix' failed in ${CMAKE_SOURCE_DIR}/lean (or set LEAN_SYSROOT)")
+      endif()
+    endif()
+    set(HOBBES_LEAN_LIBDIR ${CMAKE_SOURCE_DIR}/lean/.lake/build/lib CACHE PATH "Where lake put libHobbesCheck.a and libHobbesCore.a")
+    # (the libraries need not be there yet when this is configured:
+    # lean/difftest.sh builds them before it builds the exporter)
+    target_compile_definitions(hobbes-lean-export PRIVATE HOBBES_LEAN_CHECK)
+    # (lean.h is C, and not written to this project's warnings)
+    set_source_files_properties(lean/difftest/leancheck.C PROPERTIES COMPILE_OPTIONS "-isystem;${LEAN_SYSROOT}/include")
+    target_link_directories(hobbes-lean-export PRIVATE ${LEAN_SYSROOT}/lib/lean)
+    # libleanshared.so has its own unwinder inside it and exports part of it
+    # (_Unwind_RaiseException and some of what goes with it). Found before
+    # libgcc_s, those would be what libstdc++ throws this program's exceptions
+    # with, mixed with the rest of libgcc's, and the first exception thrown
+    # would end the program. So libgcc_s is named first, and kept
+    if(UNIX AND NOT APPLE)
+      target_link_libraries(hobbes-lean-export PRIVATE -Wl,--push-state,--no-as-needed gcc_s -Wl,--pop-state)
+    endif()
+    target_link_libraries(hobbes-lean-export PRIVATE
+      ${HOBBES_LEAN_LIBDIR}/libHobbesCheck.a ${HOBBES_LEAN_LIBDIR}/libHobbesCore.a
+      Init_shared leanshared_1 leanshared)
+    set_property(TARGET hobbes-lean-export APPEND PROPERTY BUILD_RPATH ${LEAN_SYSROOT}/lib/lean)
   endif()
   # One ctest test per test group, each in a process of its own, rather than one
   # test that runs every group in a single process.

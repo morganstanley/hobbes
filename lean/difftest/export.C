@@ -48,6 +48,15 @@
  * uses it, under the name of the member and the instance: (case ...) with no
  * value if it is closed, (open ...) if it uses names from outside it.
  *
+ * With HOBBES_LEAN_CHECK_OUT naming a file, and the program built with the
+ * model's type check linked in (cmake -DHOBBES_LEAN_CHECK=ON, leancheck.H),
+ * each line is checked by the model as it is written, in this process, and
+ * the verdict is written there: one a line, in the order of the lines of
+ * HOBBES_LEAN_EXPORT. A line the model gives another type than the
+ * compiler's, or none, makes the run fail. HOBBES_LEAN_CHECK_TIMES names a
+ * file for the nanoseconds each check took. 'difftest FILE --types --against
+ * VERDICTS' checks that the verdicts are the ones lean/DiffTest.lean gives.
+ *
  * With HOBBES_LEAN_SAFE naming another file, whether each expression would
  * be accepted under 'option Safe' is written there:
  *
@@ -124,10 +133,13 @@
 #include <hobbes/hobbes.H>
 #include <hobbes/lang/preds/class.H>
 #include "test.H"
+#include "leancheck.H"
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <functional>
@@ -1202,10 +1214,59 @@ Export& exported() {
   return e;
 }
 
+// the model's type check of each line written, made in this process
+// (leancheck.H), where HOBBES_LEAN_CHECK_OUT names a file for the verdicts:
+// one a line, in the order of the lines of HOBBES_LEAN_EXPORT.
+// HOBBES_LEAN_CHECK_TIMES names a file for how long each took, in
+// nanoseconds. A line the model gives another type than the compiler's, or
+// none, is a failure of the run
+struct Checked {
+  bool          on = false;
+  std::ofstream out;
+  std::ofstream times;
+  size_t        count  = 0;
+  size_t        differ = 0;
+
+  void line(const std::string& l) {
+    auto        t0      = std::chrono::steady_clock::now();
+    std::string verdict = hobbes_lean::leanCheck(l);
+    auto        t1      = std::chrono::steady_clock::now();
+    out << verdict << std::endl;
+    if (times.is_open()) {
+      times << std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count() << "\n";
+    }
+    ++count;
+    if (verdict.compare(0, 5, "typed") != 0 && verdict.compare(0, 8, "outside ") != 0) {
+      std::cerr << "the model's type check: " << verdict << "\n  " << l << std::endl;
+      ++differ;
+    }
+  }
+
+  ~Checked() {
+    if (on) {
+      out.flush();
+      times.flush();
+      std::cerr << "the model's type check, in this process: " << count << " expressions, " << differ
+                << " not at the compiler's type" << std::endl;
+      if (differ != 0) {
+        // (the tests have run and reported; this is the only place left to fail)
+        std::_Exit(1);
+      }
+    }
+  }
+};
+Checked& checked() {
+  static Checked c;
+  return c;
+}
+
 void write(const std::string& line) {
   // (the same expression is often compiled many times over)
   if (exported().written.insert(line).second) {
     exported().out << line << std::endl;
+    if (checked().on) {
+      checked().line(line);
+    }
   }
 }
 
@@ -2067,6 +2128,23 @@ struct Watch {
         std::exit(2);
       }
       cc::observeCompiledFunctions(&exportFunction);
+    }
+    const char* check = std::getenv("HOBBES_LEAN_CHECK_OUT");
+    if (path != nullptr && *path != '\0' && check != nullptr && *check != '\0') {
+      if (!hobbes_lean::leanCheckLinked()) {
+        std::cerr << "HOBBES_LEAN_CHECK_OUT: this program was built without the model's type check (cmake -DHOBBES_LEAN_CHECK=ON)\n";
+        std::exit(2);
+      }
+      checked().out.open(check, std::ios::out | std::ios::trunc);
+      if (!checked().out) {
+        std::cerr << check << ": cannot write\n";
+        std::exit(2);
+      }
+      const char* times = std::getenv("HOBBES_LEAN_CHECK_TIMES");
+      if (times != nullptr && *times != '\0') {
+        checked().times.open(times, std::ios::out | std::ios::trunc);
+      }
+      checked().on = true;
     }
     const char* safe = std::getenv("HOBBES_LEAN_SAFE");
     if (path != nullptr && *path != '\0' && safe != nullptr && *safe != '\0') {

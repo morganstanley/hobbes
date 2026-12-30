@@ -390,6 +390,7 @@ many as it needs.
 | `HobbesCore/ArithRange.lean` | That the arithmetic coder of compressed series never divides by 0, in its own 32-bit arithmetic; apart from the calculus (see [The divisions of the arithmetic coder](#the-divisions-of-the-arithmetic-coder)) |
 | `docgen/Rules.lean`, `gen-doc.sh` | Generate `doc/en/language/typerules.rst` from the rules |
 | `DiffTest.lean`, `difftest/`, `difftest.sh` | Check the compiler against the model |
+| `HobbesCheck.lean`, `difftest/leancheck.C` | The type check of one exported expression as a library, and the call of it from C++ (see [The type check in the compiler's process](#the-type-check-in-the-compilers-process)) |
 
 Each typing rule is the declarative reading of one case of `expTypeInfF` in
 `lib/hobbes/lang/typeinf.C`:
@@ -621,6 +622,62 @@ lists each one. This measures the check and
 not the exporter: a translation that is wrong the same way everywhere, or
 wrong about a form the tests do not use, is not something it can show. Nor
 does it cover the expressions that are checked for their type alone.
+
+### The type check in the compiler's process
+
+`difftest.sh` has the model check a file after the tests have run. The same
+type check can be made where an expression is compiled, in the process that
+compiles it. `HobbesCheck.lean` is the part of the comparison that reads a
+line of the exporter's file and runs `infer` on it, as a library with one
+entry point for C (`hobbes_lean_check`, a line in and a line out), and
+`difftest/leancheck.C` starts the Lean runtime and calls it:
+
+```bash
+(cd lean && lake build HobbesCore:static HobbesCheck:static)
+cmake -B build -DHOBBES_LEAN_CHECK=ON -DCMAKE_BUILD_TYPE=Release -DLLVM_DIR=/usr/lib/llvm-18/lib/cmake/llvm
+cmake --build build --target hobbes-lean-export
+HOBBES_LEAN_EXPORT=cases.sexp HOBBES_LEAN_CHECK_OUT=verdicts.txt build/hobbes-lean-export --tests Arrays
+(cd lean && lake exe difftest ../cases.sexp --types --against ../verdicts.txt)
+```
+
+The option is off unless it is asked for, and without it nothing of Lean is
+needed to build anything. With it, the exporter has each line checked as it
+writes it and writes the answer to the file `HOBBES_LEAN_CHECK_OUT` names:
+`typed` where `infer` gives the compiler's type, which `infer_sound` makes a
+derivation in the model; `mistyped` with the model's type, or `untyped`,
+where it does not, and the run then fails; `outside` with the reason where
+part of the expression has no counterpart in the model. `difftest --types
+--against` checks that each answer is the one the model gives the line out
+of the exporter's process, and fits what the comparison says of it.
+`difftest.sh` does both for a build that has the option on.
+
+What it costs, on the expressions of two groups of tests (a release build on
+an x86-64 machine, each expression checked once):
+
+| | `Structs` | `Arrays` |
+|---|---|---|
+| Expressions | 139 | 423 |
+| Typed at the compiler's type | 138 | 387 |
+| Outside the model | 1 | 36 |
+| Time for one, median | 0.10 ms | 0.27 ms |
+| 95th percentile | 3.2 ms | 1.6 ms |
+| Longest after the first | 5.0 ms | 4.2 ms |
+| The first, which starts the Lean runtime | 39 ms | 47 ms |
+| All of them | 0.10 s | 0.24 s |
+| Memory at its most, without the library | 108 MB | 132 MB |
+| With it linked, and no check made | 122 MB | 144 MB |
+| With every expression checked | 185 MB | 207 MB |
+
+The time is for reading the line, translating it and `infer`; the evaluation
+that `difftest` also makes is not part of it. The verdicts were the same as
+`difftest`'s for every expression.
+
+The Lean runtime comes as a shared library with its own allocator and
+unwinder in it, and it exports part of the unwinder. A C++ program that
+links it has to have `libgcc_s` found first, or its own exceptions are thrown
+with a mixture of the two and end the program; `CMakeLists.txt` names it
+first. This is the exporter only: nothing here is linked into `libhobbes`,
+`hi` or `hog`.
 
 ### How many test expressions are in the safe subset
 

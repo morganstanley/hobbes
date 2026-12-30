@@ -45,6 +45,15 @@ else
   trap 'rm -rf "$out"' EXIT
 fi
 
+# where the build has the model's type check linked into the exporter
+# (cmake -DHOBBES_LEAN_CHECK=ON), the exporter checks each expression in its
+# own process as it writes it, and the libraries it links have to be there
+checked=
+if grep -q '^HOBBES_LEAN_CHECK:BOOL=ON' "$build/CMakeCache.txt" 2>/dev/null; then
+  checked=1
+  (cd "$root/lean" && lake build HobbesCore:static HobbesCheck:static)
+fi
+
 # (hi and mock-proc are what some of the tests launch)
 cmake --build "$build" --target hobbes-lean-export hi mock-proc --parallel "$(getconf _NPROCESSORS_ONLN)"
 
@@ -54,6 +63,7 @@ cmake --build "$build" --target hobbes-lean-export hi mock-proc --parallel "$(ge
 # and whether option Safe would accept each expression, for the count of the safe subset)
 (cd "$out" && HOBBES_LEAN_EXPORT="$out/tests.sexp" HOBBES_LEAN_RESOLUTIONS="$out/resolutions.sexp" \
   HOBBES_LEAN_MEMBERS="$out/members.sexp" HOBBES_LEAN_SAFE="$out/safe.sexp" \
+  HOBBES_LEAN_CHECK_OUT="${checked:+$out/verdicts.txt}" \
   "$build/hobbes-lean-export" > "$out/tests.log" 2>&1) ||
   echo "(some tests failed while their expressions were written: see hobbes-test)"
 (cd "$out" && HOBBES_LEAN_EXPORT="$out/divergences.sexp" HOBBES_LEAN_DIVERGENCES="$root/lean/difftest/divergences.txt" \
@@ -87,6 +97,14 @@ lake exe difftest "$out/tests.sexp" --safe-subset --safe-accepted "$out/safe.sex
 
 echo "== changed terms"
 # how many one-place changes to the exported terms the check notices, which is
+# what the exporter was told in its own process, by the check linked into
+# it, has to be what the model says here of each expression
+if [ -n "$checked" ]; then
+  echo "== the type check in the exporter's process"
+  tail -n 1 "$out/tests.log"
+  lake exe difftest "$out/tests.sexp" --types --against "$out/verdicts.txt"
+fi
+
 # what an agreement is worth: see "--mutate" in lean/README.md
 lake exe difftest "$out/tests.sexp" --mutate --min-caught 70
 
