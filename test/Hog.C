@@ -571,6 +571,68 @@ TEST(Hog, FramePastRuntimeLimitIsRejected) {
   );
 }
 
+TEST(Hog, FrameLengthDoesNotReserveMemory) {
+  // a claim of the largest frame allowed, with little or nothing behind it
+  for (size_t sent : {size_t(0), size_t(100 * 1024)}) {
+    std::vector<uint8_t> input;
+    appendValue(&input, hog::defaultMaxSegmentBytes);
+    input.resize(input.size() + sent);
+
+    BufferConnection connection(std::move(input));
+    std::vector<uint8_t> result;
+    EXPECT_EXCEPTION_MSG(hog::receiveIntoBuffer(connection, &result), std::runtime_error, "failed to receive frame body");
+    EXPECT_TRUE(result.capacity() <= 1024 * 1024);
+  }
+}
+
+TEST(Hog, FramesOfManyPiecesAreReceivedWhole) {
+  const size_t piece = 64 * 1024;
+  std::vector<uint8_t> reused;
+  // (the last is smaller than the one before it, whose buffer it reuses)
+  for (size_t n : {size_t(0), piece - 1, piece, piece + 1, 3 * piece + 17, size_t(5)}) {
+    std::string body(n, '\0');
+    for (size_t i = 0; i < n; ++i) {
+      body[i] = static_cast<char>(i % 251);
+    }
+
+    BufferConnection intoBuffer(body);
+    hog::receiveIntoBuffer(intoBuffer, &reused);
+    EXPECT_TRUE(std::string(reused.begin(), reused.end()) == body);
+
+    BufferConnection asString(body);
+    EXPECT_TRUE(hog::receiveString(asString) == body);
+  }
+}
+
+TEST(Hog, GroupNameHasItsOwnLimit) {
+  // the most that is asked for in one read
+  class LargestRead : public BufferConnection {
+  public:
+    LargestRead(std::vector<uint8_t> data, size_t* largest) : BufferConnection(std::move(data)), largest(largest) {}
+    bool receive(void* dst, size_t size) override {
+      *this->largest = std::max(*this->largest, size);
+      return BufferConnection::receive(dst, size);
+    }
+  private:
+    size_t* largest;
+  };
+
+  const auto largestRead = [](uint64_t nameSize) {
+    std::vector<uint8_t> input;
+    appendFrame(&input, std::vector<uint8_t>(nameSize, 'g'));
+
+    size_t largest = 0;
+    useOwnStatFile();
+    auto* sessions = hog::makeSessionGroup(false);
+    hog::runRecvConnection(sessions, std::make_unique<LargestRead>(std::move(input), &largest), "./$GROUP/", hog::defaultMaxSegmentBytes);
+    hog::destroySessionGroup(sessions);
+    return largest;
+  };
+
+  EXPECT_EQ(largestRead(hog::maxGroupNameBytes), size_t(hog::maxGroupNameBytes));
+  EXPECT_EQ(largestRead(hog::maxGroupNameBytes + 1), sizeof(uint64_t)); // only the length is read
+}
+
 TEST(Hog, InflatedDataUsesRuntimeLimit) {
   hog::InflatedByteCounter counter(3);
   counter.add(2);

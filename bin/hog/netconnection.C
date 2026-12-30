@@ -155,37 +155,51 @@ void sendString(NetConnection& c, const std::string& str) {
   if (!ok) { throw std::runtime_error("sendString failed: " + receiveError()); }
 }
 
-void receiveIntoBuffer(NetConnection& c, std::vector<uint8_t>* dst, uint64_t maxFrameBytes)
-{
+// read a frame (a 64-bit length and then that many bytes) into 'dst'
+//
+// The length arrives before any of the data behind it, so a peer can claim a
+// size that it will never send. A claim past the limit is refused outright, and
+// one within it is trusted no further than the data that follows: 'dst' grows a
+// piece at a time as that data arrives, so what a connection holds is in
+// proportion to what was sent on it (as in readSized in batchrecv.C).
+template <typename C>
+static void receiveFrame(NetConnection& c, C* dst, uint64_t maxFrameBytes) {
   uint64_t size = 0;
-  const bool hok = c.receive(&size, sizeof(size));
-  if (!hok) { throw std::runtime_error("receiveIntoBuffer failed to get size: " + receiveError()); }
-
-  // the length prefix arrives before any of the data behind it, so a sender
-  // can claim a size it will never send. The sender steps a segment at ~10MB
-  // of log data and compresses it, so a frame past this bound is not a batch
-  // this receiver could have produced; refuse it rather than reserving the
-  // memory on a promise.
+  if (!c.receive(&size, sizeof(size))) {
+    throw std::runtime_error("failed to receive frame size: " + receiveError());
+  }
   if (size > maxFrameBytes) {
-    throw std::runtime_error("receiveIntoBuffer rejected a " + std::to_string(size) + " byte frame (max " + std::to_string(maxFrameBytes) + ")");
+    throw std::runtime_error("rejected a " + std::to_string(size) + " byte frame (max " + std::to_string(maxFrameBytes) + ")");
   }
 
-  dst->resize(size);
-  const bool bok = c.receive(dst->data(), size);
-  if (!bok) { throw std::runtime_error("receiveIntoBuffer failed to get body: " + receiveError()); }
+  dst->clear();
+  for (uint64_t k = 0; k < size; ) {
+    const size_t j = static_cast<size_t>(std::min<uint64_t>(size - k, 64 * 1024));
+    dst->resize(k + j);
+    if (!c.receive(&(*dst)[k], j)) {
+      throw std::runtime_error("failed to receive frame body: " + receiveError());
+    }
+    k += j;
+  }
+}
+
+void receiveIntoBuffer(NetConnection& c, std::vector<uint8_t>* dst, uint64_t maxFrameBytes)
+{
+  receiveFrame(c, dst, maxFrameBytes);
 }
 
 std::vector<uint8_t> receiveBuffer(NetConnection& c, uint64_t maxFrameBytes)
 {
   std::vector<uint8_t> buffer;
-  receiveIntoBuffer(c, &buffer, maxFrameBytes);
+  receiveFrame(c, &buffer, maxFrameBytes);
   return buffer;
 }
 
 std::string receiveString(NetConnection& c, uint64_t maxFrameBytes)
 {
-  std::vector<uint8_t> buffer(receiveBuffer(c, maxFrameBytes));
-  return std::string(buffer.begin(), buffer.end());
+  std::string str;
+  receiveFrame(c, &str, maxFrameBytes);
+  return str;
 }
 
 } // namespace hog
