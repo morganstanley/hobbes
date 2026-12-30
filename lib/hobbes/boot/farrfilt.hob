@@ -22,6 +22,7 @@ newBitvec n = do {
   bvInit(r, 1L, 0X00);
   return (convert(r) :: bitvec)
 }
+{-# SAFE newBitvec #-}
 
 bvLength :: bitvec -> long
 bvLength bv =
@@ -157,6 +158,7 @@ selectRange xs lo hi = do {
   if (length(r) > 0L) then selectRStep(xs, r, 0L, nlo, nhi) else ();
   return r
 }
+{-# SAFE selectRange #-}
 
 selectKeyStep :: (Ord k k) => ([k*v], long, [k], long, [k*v], long) -> long
 selectKeyStep kvs i ks j r w =
@@ -186,7 +188,7 @@ selectKeysFrom kvs ks i = do {
   n = selectKeyStep(kvs, 0L, ks, i, r, 0L);
   return (n,r)
 }
-{-# UNSAFE selectKeysFrom #-}
+{-# SAFE selectKeysFrom #-}
 
 // [doc] returns an array of the elements that satisfy the predicate
 //  [eg] filter(\x. x > 5, [1..10]) == [6,7,8,9,10]

@@ -44,6 +44,8 @@ import HobbesCore.TypeCodec
 import HobbesCore.ReflectCodec
 import HobbesCore.FRegion
 import HobbesCore.Layout
+import HobbesCore.ConsRecord
+import HobbesCore.ConsVariant
 import HobbesCore.NetFrame
 import HobbesCore.NetHandshake
 import HobbesCore.NetRecord

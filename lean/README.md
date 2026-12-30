@@ -669,10 +669,12 @@ that was doing other work). Three things come of it:
 
 - The option refuses a name wherever it is written, and a function whose
   definition reaches one unless the function is marked `SAFE`. `newArrayZ`
-  and `newPrimZ` are on its list, and so are five functions of the boot
-  scripts that are shown here to fill what they allocate: `newBitvec`,
-  `selectRange`, `mapRange`, `takeS` and `selectKeysFrom` are refused by
-  name, where `repeat`, `map` and `selectKeys` are not.
+  and `newPrimZ` are on its list. When this was measured so were five
+  functions of the boot scripts that are shown here to fill what they
+  allocate: `newBitvec`, `selectRange`, `mapRange`, `takeS` and
+  `selectKeysFrom` were refused by name, where `repeat`, `map` and
+  `selectKeys` were not. The five are marked `SAFE` now, on the strength of
+  those proofs; the loops they call are still refused.
 - The option has an array index give an optional value (`element` is
   written `elementM`), so `[1,2,3][1]` has the type `(() + int)` under it,
   and an expression that uses the element, or assigns to it, has another
@@ -1422,6 +1424,120 @@ structs would be stepped through at the wrong stride. So every struct that
 a test binds, or a program, is checked against the C++ compiler's layout
 when it is bound.
 
+## A record or variant type taken apart
+
+`recordTail(r)` and `tupleTail(p)` are compiled to nothing: the tail of a
+record is the record's own pointer, at another type (`rtail` in the
+calculus, which `type_safety` covers). `variantLiftTail(t)` is a cast the
+same way. Which type the tail has is decided before the calculus, by a
+constraint: `ConsRecord` says a record type is a first member and a tail
+(`lib/hobbes/lang/preds/consrecord.C`), and `ConsVariant` the same of a
+variant type (`consvariant.C`). So what those constraints accept is what a
+read through a tail can see, and the calculus takes it on trust.
+`HobbesCore/ConsRecord.lean` and `HobbesCore/ConsVariant.lean` model the
+two tests and prove what they have to guarantee.
+
+A record type there is a list of members, each with a name, a type and an
+offset, the hidden members (named `.p...`) among them; a variant type is a
+list of constructors with their numbers. A member's type is a primitive
+type, unit, an array, a fixed-length array, a C++ object or a type variable.
+
+| Lean | C++ |
+|---|---|
+| `make` | `Record::make`, with `withResolvedMemoryLayout`: the offsets, or no type where an offset given is not the layout's |
+| `tailOf`, `vTailOf` | `Record::tailType`, `Variant::tailType`: the first member in sight is hidden and every member stays where it is |
+| `headMem`, `vHead` | `Record::headMember`, `Variant::headMember` |
+| `satisfied`, `vSatisfied` | `RecordDeconstructor::satisfied`, `VariantDeconstructor::satisfied` |
+| `consRec`, `consVar` | `Record::make` and `Variant::make` of a head and a tail (`consMember`) |
+| `RecC.subst` | `Constraint::update` |
+
+A constraint is read one of two ways. Read forward, a type is taken apart,
+and its tail is the type itself seen another way. Read backward, a type is
+made of a head and a tail, and is laid out or numbered afresh. The model
+has two tests: `satisfiedStrict` asks that the tail in the constraint is
+`tailOf` the record in full, hidden members and offsets and all, and
+`satisfiedLenient` asks that the two have the same members in sight, by
+name and type. `satisfied` is the strict test forward and the lenient one
+backward.
+
+A tail in the constraint that is not a record type has to be a type of no
+size. Read forward, the record's tail then has to be no record type either:
+it is the unit that is left when no member is in sight after the first. So
+`()` is the tail of `{a:int}`, and not of `{a:(), b:()}`, whose tail is the
+record type `{.pa:(), b:()}`. Read backward, any tail of no size will do
+(`hasTail` in `consrecord.C`).
+
+| Theorem | Statement |
+|---|---|
+| `tailOf_same` | The tail of a record type has a member for each member of the record, of the same type at the same offset. |
+| `strict_sound` | If the strict test accepts a constraint, then a pointer to the record read at the tail's type has at every address what the tail's type says is there: each member of the tail is a member of the record, of the same type at the same address. The two types have the same size. |
+| `strict_read` | For a record that is not a tuple: the member a name in sight stands for in the tail's type is the member that name stands for in the record's type. |
+| `lenient_unsound` | The lenient test accepts `{b:long}` as the tail of `{a:int, b:long}`, both laid out as the compiler lays them out. Read at that type, a pointer to the record has a `long` at offset 0, where the record has its `int` and four bytes of padding. The strict test refuses it. |
+| `ground_stable` | A constraint with no type variable in it is the same constraint after any substitution, so an answer to it can be kept. |
+| `open_unstable` | A constraint with a type variable that both tests accept, and a type for the variable (a C++ object held in place) with which both refuse it: the record gives its first member as the pointer to the object, and the constraint says the object. An answer to a constraint with a type variable is not one to keep. |
+| `consRec_visible` | Read backward: when the tail has no hidden member of the head's name, the record made has the head and then the tail's members in sight, by name and type. Nothing is said of where they are, and `made_moves` has a member of the tail at another offset in the record made. |
+| `vstrict_sound` | If the strict test accepts a constraint on a variant type, then the tail's type puts a constructor's value at the offset the variant's type does, the two have the same size, and the constructor a number stands for in the tail's type is the constructor it stands for in the variant's, with the same type. |
+| `vlenient_unsound` | Comparing the constructors in sight after numbering them again (`normalizeCtorIDs`) accepts `\|b:long\|` as the tail of `\|a:int, b:long\|`, where the number 0 is `b` in the one and `a` in the other; and `\|b:int\|` as the tail of `\|a:long, b:int\|`, where the value is 4 bytes in for the one and 8 for the other. |
+| `vground_stable`, `vopen_unstable` | As for records. |
+| `consVar_normalize` | Read backward: the variant made has the tail's constructors in sight after its first, by name and type and in order, numbered again (`vmade_moves`). |
+
+`strict_sound` and `strict_read` are about a record type that `make` leaves
+as it is (`Made`), with no two members in sight of one name, and
+`vstrict_sound` about a variant type whose constructors in sight have
+different numbers. The first is checked of every type in the stage below;
+the other two are what the constructors of `Record` and `Variant` and the
+parser see to, and are not checked here.
+
+The stage `record and variant types taken apart` of `difftest.sh` ties the
+model to the C++. The group `LeanConsRecord` (`lean/difftest/consrecord.C`)
+makes every record and tuple type of up to three members, each in sight or
+hidden, of four types (so with and without padding between them), every
+such variant type with its constructors numbered from 0 and from 3, and
+some more by hand: wider members, the tails of tails, tuples with a hidden
+member, records of units, C++ objects held in place, type variables and
+offsets given. For each it asks `satisfied()` about the type's own tail and
+about tails that only look like it: the members in sight alone, laid out
+afresh; the tail with a hidden member of another type of the same size, or
+of another name; with a member in sight of another type; with a member
+fewer or more; a constructor with another number; unit; a wrong head type
+or label; each read forward and backward. Every constraint is a new one, so
+that no answer kept with an earlier one is given. It also writes what
+`tailType()` makes of each type, what `Record::make` makes of members with
+and without offsets given, what record or variant is made of a head and
+each tail, and some constraints before and after a substitution.
+`difftest --consrecord` has the model answer each line:
+
+| | Cases |
+|---|---|
+| Constraints on a record type answered as the compiler answers, with the same tail of the type | 21,544 |
+| Constraints on a variant type likewise | 18,356 |
+| Lists of members laid out, or refused, as `Record::make` does | 713 |
+| Records made of a head and a tail as the compiler makes them | 6,005 |
+| Variants made of a constructor and a tail likewise | 5,348 |
+| Constraints the same after a substitution | 48 |
+| Differ | 0 |
+| Outside the model (a record or variant inside a member's type) | 92 |
+
+Of the constraints read forward, 4,092 are ones the lenient test accepts
+and the strict test refuses: the tail has the same members or constructors
+in sight and is not the type's tail. With `satisfied()` comparing only what
+is in sight, whichever way a constraint is read, the stage reports those
+4,092 as differing; so the stage does tell the two tests apart.
+
+A tail that differs from the type's own in an offset alone is not among the
+cases for types without type variables, because there is no such type:
+`Record::make` refuses members whose offsets are not the layout's (the
+`make` lines have some). With a type variable the offsets are kept as
+given, and those cases are there.
+
+What is not covered: the order in which type inference refines and tests a
+constraint (`refine`, and where an answer is kept with a constraint while
+its types are still being decided), which is why `open_unstable` is a
+statement about the test and not about a program; the other kinds of
+constraint that are not class constraints (`HasField`, `Data`, `SizeOf`,
+...); and a member whose type is itself a record or a variant, which the
+model has no notation for and the stage counts as outside it.
+
 ## Matches
 
 `HobbesCore/Match.lean` is about what a `match` is compiled to
@@ -2067,7 +2183,10 @@ its allocation lemma for one object at a time.
   functions in the differential test, checked against the compiler, with
   no theorem about them. A constraint of those kinds on an expression, not
   on an instance, is modelled only as the member and constructor lookups
-  in `proj` and `inj`.
+  in `proj` and `inj`. The test of a constraint that takes a record or
+  variant type apart is modelled and proved sound by itself (see
+  [A record or variant type taken apart](#a-record-or-variant-type-taken-apart)),
+  and when inference asks it is not.
 - **That the search finds every resolution.** `resolve?` is proved to find
   only resolutions. Nothing says that it finds one where there is one, or
   that a constraint has only one; that it chooses as the compiler does is
