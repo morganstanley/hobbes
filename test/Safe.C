@@ -41,6 +41,7 @@ TEST(Safe, safeModeDeniesHiProcessAndFileSystemPrimitives) {
   expectSafeRejects("fdReadLine", "fdReadLine(3)");
   expectSafeRejects("linkTarget", "linkTarget(\"/tmp/x\")");
   expectSafeRejects("slurpFile",  "slurpFile(\"/tmp/x\")");
+  expectSafeRejects("runPath",    "runPath()");
 }
 
 // 'element' is not denied outright -- Safe rewrites it to elementM, which
