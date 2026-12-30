@@ -669,10 +669,12 @@ that was doing other work). Three things come of it:
 
 - The option refuses a name wherever it is written, and a function whose
   definition reaches one unless the function is marked `SAFE`. `newArrayZ`
-  and `newPrimZ` are on its list, and so are five functions of the boot
-  scripts that are shown here to fill what they allocate: `newBitvec`,
-  `selectRange`, `mapRange`, `takeS` and `selectKeysFrom` are refused by
-  name, where `repeat`, `map` and `selectKeys` are not.
+  and `newPrimZ` are on its list. When this was measured so were five
+  functions of the boot scripts that are shown here to fill what they
+  allocate: `newBitvec`, `selectRange`, `mapRange`, `takeS` and
+  `selectKeysFrom` were refused by name, where `repeat`, `map` and
+  `selectKeys` were not. The five are marked `SAFE` now, on the strength of
+  those proofs; the loops they call are still refused.
 - The option has an array index give an optional value (`element` is
   written `elementM`), so `[1,2,3][1]` has the type `(() + int)` under it,
   and an expression that uses the element, or assigns to it, has another
