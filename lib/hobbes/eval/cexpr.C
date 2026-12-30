@@ -178,7 +178,21 @@ public:
     }
 
     if (!isUnit(rty)) {
-      llvm::Value* lhs = compileRef(v->left());
+      // An assignment written under Safe compares each index on the way to
+      // the place it assigns with its array's length, whatever
+      // cc::checkArrayBounds says, as an index read under Safe is (elementM).
+      llvm::Value* lhs = nullptr;
+      {
+        struct Checked {
+          jitcc* c;
+          bool   was;
+          Checked(jitcc* c, bool always) : c(c), was(c->checkArrayBounds()) { if (always) { c->checkArrayBounds(true); } }
+          ~Checked() { this->c->checkArrayBounds(this->was); }
+          Checked(const Checked&) = delete;
+          Checked& operator=(const Checked&) = delete;
+        } checked(this->c, assignedUnderSafe(v->right()));
+        lhs = compileRef(v->left());
+      }
       llvm::Value* rhs = compile(v->right());
 
       withContext([&](auto&) {

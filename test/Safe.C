@@ -431,6 +431,32 @@ TEST(Safe, AnArrayElementCanBeAssigned) {
 #endif
 }
 
+// A compiler can be told not to compare indexes with lengths
+// (cc::checkArrayBounds). Under Safe the place assigned to is compared anyway,
+// as an index that is read is.
+TEST(Safe, AnAssignedElementIsCheckedWhateverTheCompilerWasTold) {
+  cc u;
+  u.checkArrayBounds(false);
+  auto run = [&u](const std::string& expr) {
+    return u.compileFn<bool()>(hobbes::translateExprWithOpts(std::vector<std::string>{"Safe"}, u.readExpr(expr)))();
+  };
+
+  EXPECT_TRUE(run("do { xs = [1,2,3]; xs[2] <- 7; return xs == [1,2,7] }"));
+  EXPECT_TRUE(run("do { rs = [{a=1,b=2L},{a=3,b=4L}]; rs[1].a <- 5; return rs == [{a=1,b=2L},{a=5,b=4L}] }"));
+  EXPECT_TRUE(run("do { xss = [[1,2],[3,4]]; xss[1][0] <- 8; return xss == [[1,2],[8,4]] }"));
+
+#if !defined(__APPLE__)
+  // (not on macOS: the error is thrown through compiled code, see Arrays.C)
+  EXPECT_EXCEPTION(run("do { xs = [1,2,3]; xs[3] <- 7; return true }"));
+  EXPECT_EXCEPTION(run("do { xs = [1,2,3]; xs[0-1] <- 7; return true }"));
+  // every index on the way to the place, not only the last
+  EXPECT_EXCEPTION(run("do { rs = [{a=1,b=2L},{a=3,b=4L}]; rs[2].a <- 5; return true }"));
+  EXPECT_EXCEPTION(run("do { xss = [[1,2],[3,4]]; xss[2][0] <- 8; return true }"));
+  EXPECT_EXCEPTION(run("do { xss = [[1,2],[3,4]]; xss[1][2] <- 8; return true }"));
+#endif
+  EXPECT_FALSE(u.checkArrayBounds());
+}
+
 // How many digits of a float are shown is one setting for the whole process, in
 // a record that can be written to.
 TEST(Safe, safeModeCannotSetHowFloatsAreShown) {
