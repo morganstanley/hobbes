@@ -3,6 +3,7 @@
 #include <hobbes/util/time.H>
 #include <hobbes/util/codec.H>
 #include "www.H"
+#include <exception>
 #include <fstream>
 
 #include <sys/types.h>
@@ -22,7 +23,7 @@ namespace hi {
 // not leave stdout at its client, for later output to go to.
 class StdoutTo {
 public:
-  explicit StdoutTo(int fd) : saved(::dup(STDOUT_FILENO)) {
+  explicit StdoutTo(int fd) : saved(::dup(STDOUT_FILENO)), throwing(std::uncaught_exceptions()) {
     // (where stdout is closed there is nothing to save, and it is closed again)
     if (!this->saved.valid() && errno != EBADF) {
       throw std::runtime_error("Failed to save stdout: " + std::string(strerror(errno)));
@@ -39,11 +40,18 @@ public:
   // it would go out with whatever is printed next -- to the console, or in a
   // reply to somebody else. So it is thrown away while stdout is still this
   // client's.
+  //
+  // Where the reply threw, what it had printed and not yet sent is thrown away
+  // with it rather than sent ahead of the error: the client is told that the
+  // reply failed, and gets no more of the half that was made than had already
+  // gone (the status line, and whatever a flush or a full buffer sent).
   ~StdoutTo() {
-    try {
-      std::cout << std::flush;
-    } catch (...) {
-      // (std::cout throws only if it was asked to; it is cleared below)
+    if (std::uncaught_exceptions() == this->throwing) {
+      try {
+        std::cout << std::flush;
+      } catch (...) {
+        // (std::cout throws only if it was asked to; it is cleared below)
+      }
     }
 #ifdef BUILD_LINUX
     __fpurge(stdout);
@@ -69,6 +77,7 @@ private:
   }
 
   FileDescriptor saved;
+  int            throwing; // exceptions under way when this was made
 };
 
 // blocking write shorthand

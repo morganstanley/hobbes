@@ -1000,7 +1000,7 @@ What a client can make the server do before it is authenticated is bounded,
 not prevented: each connection can make it hold a request line of up to 8KB
 and headers of up to 64KB before the authenticator runs, and nothing more if
 the authenticator declines. A listener without an authenticator reads the
-declared body, up to 64MB per connection, for anyone who can connect
+declared body, up to 64 MiB per connection, for anyone who can connect
 (``setMaxHTTPRequestBodyBytes`` in ``hobbes/events/httpd.H`` changes that for
 the process; ``0`` admits only requests with no body). There is
 no limit on the number of connections and no timeout on an idle or slow one,

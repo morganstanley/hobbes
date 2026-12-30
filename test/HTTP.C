@@ -1509,7 +1509,7 @@ TEST(HTTP, AReplyThatThrowsPutsStdoutBack) {
   ScratchDir s;
   EXPECT_EQ(mkdir((s / "www").c_str(), 0700), 0);
   EXPECT_EQ(mkdir((s / "www/htdocs").c_str(), 0700), 0);
-  writeFile(s / "www/htdocs/fails.hxp", "before <%= show(throwsInAReply()) %> after");
+  writeFile(s / "www/htdocs/fails.hxp", "before <% _ = putStr(\"printed\") %><%= show(throwsInAReply()) %> after");
 
   struct stat outBefore {};
   fstat(STDOUT_FILENO, &outBefore);
@@ -1537,6 +1537,8 @@ TEST(HTTP, AReplyThatThrowsPutsStdoutBack) {
       const std::string reply = ask(what);
       EXPECT_TRUE(stdoutIsBack());
       EXPECT_TRUE(reply.find("this reply has failed") != std::string::npos);
+      // (what the page had printed and not yet sent is not sent ahead of the error)
+      EXPECT_TRUE(reply.find("printed") == std::string::npos);
       if (i == 0) {
         open = openDescriptors();
       }
