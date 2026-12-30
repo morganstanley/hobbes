@@ -3031,7 +3031,8 @@ TEST(Hog, AFileWhoseSeriesHaveOtherTypesIsNotGoneOnWith) {
   const MonoTypePtr likeItsLog = Variant::make({Variant::Member("x", primty("int"), 0)});
 
   const auto leftBehind = [](const std::string& d, const std::vector<std::pair<std::string, MonoTypePtr>>& series) {
-    std::filesystem::create_directories(d);
+    // (without the '/' that d ends with: given that, GCC 8 makes nothing and reports no error)
+    std::filesystem::create_directories(std::filesystem::path(d).parent_path());
     cc c;
     writer w(d + "-0.log");
     for (const auto& s : series) {
