@@ -89,6 +89,7 @@ import HobbesCore.RegistryShow
 import HobbesCore.SafeExamples
 import HobbesCore.FillWhere
 import HobbesCore.FillWhereLoop
+import HobbesCore.RegistryRangeInt
 import HobbesCore.SafeIndex
 import HobbesCore.RegistryWhere
 import HobbesCore.Filling

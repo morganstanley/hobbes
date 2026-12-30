@@ -223,19 +223,34 @@ where
     | _ => pure .recNil
 
 /--
+`repeat` (`farray.hob`) at the element type `A`, with its types: the term
+`repeatFn` of `HobbesCore/FillLoops.lean` is this one without them.
+-/
+def repeatA (A : Ty) : ATerm :=
+  let args : Ty := .record (.rowCons ".f0" A (.rowCons ".f1" (.prim .long) .rowNil))
+  let loop : Ty := .record (.rowCons ".f0" A (.rowCons ".f1" (.prim .long)
+    (.rowCons ".f2" (.arr A) .rowNil)))
+  .fixfn args (.arr A) (.app (.fixfn loop (.arr A)
+    (.ite (.op2 (.cmp .eq .long) (.proj (.var 0) ".f1") (.alen (.proj (.var 0) ".f2")))
+      (.proj (.var 0) ".f2")
+      (.let_ (.aset .checked (.proj (.var 0) ".f2") (.proj (.var 0) ".f1") (.proj (.var 0) ".f0"))
+        (.app (.var 2) (.argCons ".f0" (.proj (.var 1) ".f0") (.argCons ".f1"
+          (.op2 (.arith .add .long) (.proj (.var 1) ".f1") (.lit (.long 1)))
+          (.argCons ".f2" (.proj (.var 1) ".f2") .recNil)))))))
+    (.argCons ".f0" (.proj (.var 0) ".f0") (.argCons ".f1" (.lit (.long 0))
+      (.argCons ".f2" (.anew A (.proj (.var 0) ".f1")) .recNil))))
+
+/--
 What `newArrayZ(n)` gives at an element type that is a record of zeros `z`:
-a new array with `z` written to each cell, by a loop over its cells. (The
-model's own term for a zeroed array, `Term.anewz`, is for primitive element
-types; this says the same of a record without being a term the theorems about
-allocation cover.)
+`repeat(z, n)`, an array with a copy of the record of zeros in each cell.
+(The model's own term for a zeroed array, `Term.anewz`, is for primitive
+element types. `repeat` is one of the functions proved to fill what they
+allocate, so a program that makes a zeroed array of records is one the
+theorems about allocation cover; it used to be read as a `newArray` and a
+loop written out here, which they do not.)
 -/
 def zeroFilled (A : Ty) (z n : ATerm) : ATerm :=
-  -- in the loop: variable 0 is the index, 1 the loop, 2 the array
-  let fill : ATerm := .fixfn (.prim .long) (.prim .unit)
-    (.ite (.op2 (.cmp .gte .long) (.var 0) (.alen (.var 2))) (.lit .unit)
-      (.let_ (.aset .checked (.var 2) (.var 0) z)
-        (.app (.var 2) (.op2 (.arith .add .long) (.var 1) (.lit (.long 1))))))
-  .let_ (.anew A n) (.let_ (.app fill (.lit (.long 0))) (.var 1))
+  .app (repeatA A) (.argCons ".f0" z (.argCons ".f1" n .recNil))
 
 /-- The members of a row, in order. -/
 def rowMembers : Ty → List (String × Ty)
@@ -891,6 +906,37 @@ def pinnedShow : List (String × (Term → Bool)) :=
       | _ => false)]
 
 /--
+`selectKeys` and `selectKeysFrom` at keys that are not `long`: the same two
+loops with the comparison of the key type in them. And `range` at `int`.
+-/
+def pinnedKeys : List (String × (Term → Bool)) :=
+  [("size(range(2147483647, neg(2147483647)))",
+    fun t =>
+      match t with
+      | .alen (.app f _) => sameTerm f rangeIFn
+      | _ => false),
+   ("size(selectKeys([(1, 10L), (3, 30L), (5, 50L)], [3, 4, 5]))",
+    fun t =>
+      match t with
+      | .alen (.app f _) => sameTerm f (selectKeysG .int)
+      | _ => false),
+   ("size(selectKeys([('a', 1L), ('c', 3L), ('e', 5L)], ['c', 'd', 'e']))",
+    fun t =>
+      match t with
+      | .alen (.app f _) => sameTerm f (selectKeysG .char)
+      | _ => false),
+   ("size(selectKeysFrom([(1, 10L), (3, 30L), (5, 50L)], [1, 3, 4, 5], 1L)..f1)",
+    fun t =>
+      match t with
+      | .alen (.proj (.app f _) _) => sameTerm f (selectKeysFromG .int)
+      | _ => false),
+   ("size(selectKeysFrom([('a', 1L), ('c', 3L)], ['a', 'c'], 0L)..f1)",
+    fun t =>
+      match t with
+      | .alen (.proj (.app f _) _) => sameTerm f (selectKeysFromG .char)
+      | _ => false)]
+
+/--
 `whereB` and `selectB`, with the table of bit counts they read written into
 them (the exporter writes the constant `nybBCounts` where it is named).
 -/
@@ -905,7 +951,7 @@ def pinnedWhere : List (String × (Term → Bool)) :=
       | _ => false)]
 
 def pinned : List (String × (Term → Bool)) :=
-  pinnedArrays ++ pinnedGroups ++ pinnedShow ++ pinnedRecords ++ pinnedSafe ++ pinnedWhere
+  pinnedArrays ++ pinnedGroups ++ pinnedShow ++ pinnedRecords ++ pinnedSafe ++ pinnedWhere ++ pinnedKeys
 
 /--
 An exported expression with the numbers taken out of the names the compiler
@@ -966,7 +1012,12 @@ def fillingFns : List Term :=
    fmapG applyFn elementFn, fmapG applyCFn elementFn, ffilterMMapG applyFn elementFn,
    ffilterMMapG applyCFn elementFn, sliceFn, takeSFn, toArrayFn, alflattenFn, selectKeysFn,
    mergeWithFn, cmergeWithFn, mergeGroupsFn, zipFn, selectKeysFromFn, foldGroupsFn,
-   foldGroupsCFn, showSAElemsFn, fixedCAStrFn, whereBFn, selectBFn]
+   foldGroupsCFn, showSAElemsFn, fixedCAStrFn, whereBFn, selectBFn] ++
+  -- (`selectKeys` and `selectKeysFrom` at keys of the other types that have an order)
+  [Prim.char, .byte, .short, .int, .int128, .float, .double].flatMap
+    (fun p => [selectKeysG p, selectKeysFromG p]) ++
+  -- (`range` at `int`)
+  [rangeIFn]
 
 /-- An index that is not checked, by what it does. -/
 def uncheckedGap (what : String) : Bounds → List String

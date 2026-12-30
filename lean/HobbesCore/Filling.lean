@@ -9,7 +9,8 @@ scripts shown so far to fill what it allocates (`HobbesCore/Registry.lean`,
 `HobbesCore/RegistryMerge.lean`, `HobbesCore/RegistryCMerge.lean`,
 `HobbesCore/RegistryMergeGroups.lean`, `HobbesCore/RegistryMembers.lean`,
 `HobbesCore/RegistryGroups.lean`, `HobbesCore/RegistryGroupsC.lean`,
-`HobbesCore/RegistryShow.lean`, `HobbesCore/RegistryWhere.lean`).
+`HobbesCore/RegistryShow.lean`, `HobbesCore/RegistryWhere.lean`,
+`HobbesCore/RegistryRangeInt.lean`).
 -/
 import HobbesCore.RegistryFlatten
 import HobbesCore.RegistrySelectKeys
@@ -21,6 +22,7 @@ import HobbesCore.RegistryGroups
 import HobbesCore.RegistryGroupsC
 import HobbesCore.RegistryShow
 import HobbesCore.RegistryWhere
+import HobbesCore.RegistryRangeInt
 
 namespace HobbesCore
 
@@ -29,8 +31,8 @@ The functions that are shown to fill what they allocate. `zipWith`, `fmap` and
 `ffilterMMap` go by a class's methods: they are here at arrays, where
 `element` is a checked read, and for `apply` at a function and at a closure.
 The slice is the one of an array. `selectKeys`, `selectKeysFrom`, `mergeWith`, `cmergeWith` and
-`mergeGroups` are the ones that cut their array to what they wrote (`unsafeSetLength`), at
-keys that are `long`. `zip` is the one of two arrays; its array is one of
+`mergeGroups` are the ones that cut their array to what they wrote (`unsafeSetLength`), the
+last three at keys that are `long`. `zip` is the one of two arrays; its array is one of
 pairs, and it writes each cell a member at a time. `foldGroups` and `foldGroupsC`
 (the one whose key function is a closure) are at keys that are `long`; they write their pairs a
 member at a time and cut their array to the groups they found. `showSAElems` and
@@ -38,7 +40,10 @@ member at a time and cut their array to the groups they found. `showSAElems` and
 is handed the function that shows an element, and the second, at `char`, cuts its
 array at a `'\0'`. `whereB` and `selectB` (the one of an array) make their array
 by a count of the bits set in a bit vector and cut it to what they wrote; the
-table of bit counts they count with is written out in them.
+table of bit counts they count with is written out in them. `selectKeys` and
+`selectKeysFrom` are in it at keys of every type that has an order (`selectKeysG P`,
+`selectKeysFromG P`), the ones at `long` under their own names as well. `range` is in
+it at `long` and at `int` (`rangeFn`, `rangeIFn`).
 -/
 def Filling (F : Term) : Prop :=
   F = repeatFn ∨ F = rangeFn ∨ F = newBitvecFn ∨ F = reverseFn ∨ F = selectRangeFn ∨
@@ -50,15 +55,18 @@ def Filling (F : Term) : Prop :=
     F = sliceFn ∨ F = takeSFn ∨ F = toArrayFn ∨ F = alflattenFn ∨
     F = selectKeysFn ∨ F = mergeWithFn ∨ F = cmergeWithFn ∨ F = mergeGroupsFn ∨
     F = zipFn ∨ F = selectKeysFromFn ∨ F = foldGroupsFn ∨
-    F = foldGroupsCFn ∨ F = showSAElemsFn ∨ F = fixedCAStrFn ∨ F = whereBFn ∨ F = selectBFn
+    F = foldGroupsCFn ∨ F = showSAElemsFn ∨ F = fixedCAStrFn ∨ F = whereBFn ∨ F = selectBFn ∨
+    (∃ P, F = selectKeysG P) ∨ (∃ P, F = selectKeysFromG P) ∨ F = rangeIFn
 
 /-- The functions of the registry have no free variable. -/
 theorem filling_closedTerms : ClosedTerms Filling := fun F h => by
   rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-    rfl | rfl | rfl | rfl | rfl | rfl | rfl
+    rfl | rfl | rfl | rfl | rfl | rfl | rfl | ⟨P, rfl⟩ | ⟨P, rfl⟩ | rfl
   all_goals first
     | exact ⟨fun _ => rfl, fun _ => rfl⟩
+    | exact ⟨selectKeysG_subst P, selectKeysG_rename P⟩
+    | exact ⟨selectKeysFromG_subst P, selectKeysFromG_rename P⟩
     | exact ⟨fun σ => by simp only [zipWithG, zipClo, unfolds],
         fun ξ => by simp only [zipWithG, zipClo, unfolds]⟩
     | exact ⟨fun σ => by simp only [zipFn, unfolds], fun ξ => by simp only [zipFn, unfolds]⟩
@@ -75,8 +83,10 @@ theorem filling_keeps : ∀ F, Filling F → Keeps Filling F :=
   keeps_of_rec (fun F h => by
     rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
       rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-      rfl | rfl | rfl | rfl | rfl | rfl | rfl
+      rfl | rfl | rfl | rfl | rfl | rfl | rfl | ⟨P, rfl⟩ | ⟨P, rfl⟩ | rfl
     all_goals first
+      | exact fun n _ => (selectKeysG_Keeps P).upTo n
+      | exact fun n _ => (selectKeysFromG_Keeps P).upTo n
       | exact fun n _ => selectKeys_Keeps.upTo n
       | exact fun n _ => selectKeysFrom_Keeps.upTo n
       | exact fun n _ => fixedCAStr_Keeps.upTo n
@@ -106,8 +116,10 @@ theorem filling_inBounds : ∀ F, Filling F → InBounds Filling F :=
   inBounds_of_rec (fun F h => by
     rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
       rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-      rfl | rfl | rfl | rfl | rfl | rfl | rfl
+      rfl | rfl | rfl | rfl | rfl | rfl | rfl | ⟨P, rfl⟩ | ⟨P, rfl⟩ | rfl
     all_goals first
+      | exact fun n _ => (selectKeysG_InBounds P).upTo n
+      | exact fun n _ => (selectKeysFromG_InBounds P).upTo n
       | exact fun n _ => selectKeys_InBounds.upTo n
       | exact fun n _ => selectKeysFrom_InBounds.upTo n
       | exact fun n _ => fixedCAStr_InBounds.upTo n
@@ -146,7 +158,7 @@ theorem filling_programs_never_unwritten {μ' : Store} {e e' : Term} {T : Ty}
   refine ok_never_unwritten (R := Filling) hR (fillsOwn_of_rec (fun F h => ?_)) hs ht he
   rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-      rfl | rfl | rfl | rfl | rfl | rfl
+      rfl | rfl | rfl | rfl | rfl | rfl | ⟨P, rfl⟩ | ⟨P, rfl⟩ | rfl
   · exact repeat_FillsOwn.rec
   · exact range_FillsOwn.rec
   · exact newBitvec_FillsOwn.rec
@@ -182,12 +194,15 @@ theorem filling_programs_never_unwritten {μ' : Store} {e e' : Term} {T : Ty}
   · exact fixedCAStr_FillsOwn.rec
   · exact whereBFn_FillsOwn.rec
   · exact selectBFn_FillsOwn.rec
+  · exact (selectKeysG_FillsOwn P).rec
+  · exact (selectKeysFromG_FillsOwn P).rec
+  · exact rangeI_FillsOwn.rec
 
 /-- Every index in the functions of the registry is a checked one. -/
 theorem filling_idxOk : ∀ F, Filling F → F.idxOk = true := fun F h => by
   rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-    rfl | rfl | rfl | rfl | rfl | rfl | rfl
+    rfl | rfl | rfl | rfl | rfl | rfl | rfl | ⟨P, rfl⟩ | ⟨P, rfl⟩ | rfl
   all_goals first
     | rfl
     | decide

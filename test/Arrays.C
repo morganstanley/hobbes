@@ -921,6 +921,22 @@ TEST(Arrays, SelectKeysFromWritesWhatItKeeps) {
   EXPECT_EQ(c().compileFn<long()>("do { kvs = [(1L, 10L), (3L, 30L)]; ks = [3L, 4L, 5L]; r = selectKeysFrom(kvs, ks, 0L); return length(kvs) * 10L + length(ks) }")(), 23L);
 }
 
+// selectKeys and selectKeysFrom at keys that are not long: the proof is of
+// the loop at keys of any type that has an order, and the first expression
+// at each type is one its term is pinned to (lean/HobbesCore/FillSelectKeys.lean)
+TEST(Arrays, SelectKeysAtKeysOfOtherTypes) {
+  EXPECT_EQ(c().compileFn<long()>("size(selectKeys([(1, 10L), (3, 30L), (5, 50L)], [3, 4, 5]))")(), 2L);
+  EXPECT_TRUE(c().compileFn<bool()>("selectKeys([(1, 10L), (3, 30L), (5, 50L)], [3, 4, 5]) == [(3, 30L), (5, 50L)]")());
+  EXPECT_EQ(c().compileFn<long()>("size(selectKeys([('a', 1L), ('c', 3L), ('e', 5L)], ['c', 'd', 'e']))")(), 2L);
+  EXPECT_TRUE(c().compileFn<bool()>("selectKeys([('a', 1L), ('c', 3L), ('e', 5L)], ['c', 'd', 'e']) == [('c', 3L), ('e', 5L)]")());
+  EXPECT_EQ(c().compileFn<long()>("size(selectKeysFrom([(1, 10L), (3, 30L), (5, 50L)], [1, 3, 4, 5], 1L).1)")(), 2L);
+  EXPECT_TRUE(c().compileFn<bool()>("selectKeysFrom([(1, 10L), (3, 30L), (5, 50L)], [1, 3, 4, 5], 1L) == (4L, [(3, 30L), (5, 50L)])")());
+  EXPECT_EQ(c().compileFn<long()>("size(selectKeysFrom([('a', 1L), ('c', 3L)], ['a', 'c'], 0L).1)")(), 2L);
+  // keys that are not found, and none to look for
+  EXPECT_EQ(c().compileFn<long()>("size(selectKeys([(1, 10L), (3, 30L)], [0, 2, 4]))")(), 0L);
+  EXPECT_EQ(c().compileFn<long()>("size(selectKeys([('a', 1L)], [] :: [char]))")(), 0L);
+}
+
 // foldGroups keeps a group for each key in a new array as long as the
 // sequence, sorted by key, and sets the array's length to how many groups
 // it found (lean/HobbesCore/RegistryGroups.lean); the first expression is the
