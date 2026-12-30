@@ -1044,6 +1044,8 @@ A value that stops arriving is not decoded either.  If the stream ends, or the r
 
 `decompress` has a limit of its own.  Given input whose header claims an output longer than `hobbes::maxDecompressBytes()` (256 MiB by default, set with `hobbes::setMaxDecompressBytes(n)`), it allocates nothing for that output and returns an empty array, as it does for any input it cannot decompress.  It does not raise an error.
 
+Type inference has a limit too, on how deeply a type may nest before unifying it or substituting into it is refused with a `std::runtime_error`: `hobbes::maxInferenceRecursionDepth()`, 2000 by default, set with `hobbes::setMaxInferenceRecursionDepth(n)`.  It keeps a deep type from running the native stack out, which cannot be caught, so raise it only as far as the smallest stack that expressions are compiled on allows.  `0` refuses every type.
+
 ## Comprehensions <a name="comprehensions"></a>
 
 Whether we are running queries directly against application bindings, against out-of-band live/historical data, or as prepared remote queries, we will eventually need to sort, join, group, filter, and transform data.  Traditionally we might think of SQL queries for problems like this, but hobbes (inspired as it is by Haskell) uses [comprehensions](https://en.wikipedia.org/wiki/List_comprehension) and basic functions.
