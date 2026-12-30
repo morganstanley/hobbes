@@ -312,4 +312,49 @@ theorem indexEx_stops : ∃ μ e, Steps [] indexEx μ e ∧ Fault .error μ e :=
   exact Fault.readIndex (k := .checked) (cs := [some (.lit (.int 1)), some (.lit (.int 2)),
     some (.lit (.int 3))]) (by rfl) (.inr (by decide))
 
+/-!
+## A variant's tail taken as the variant
+
+`variantLiftTail` takes a value of a variant without its first constructors
+as a value of the variant. The compiler leaves a cast for it; here it is
+`Term.vlift`, which is the value it was. `DiffTest.lean` holds what the
+exporter writes for the expression below to this term, and its value to what
+the compiled code returns.
+-/
+
+/-- `case (variantLiftTail(|b=5|)::|a:char,b:int|) of |a=0,b=b+1|`, with its types. -/
+def vliftExA : ATerm :=
+  .vcase
+    (.vlift (.rowCons "a" (.prim .char) (.rowCons "b" (.prim .int) .rowNil))
+      (.inj (.rowCons "b" (.prim .int) .rowNil) "b" (.lit (.int 5))))
+    "a" (.lit (.int 0))
+    (.vcase (.var 0) "b" (.op2 (.arith .add .int) (.var 0) (.lit (.int 1)))
+      (.absurd (.prim .int) (.var 0)))
+
+/-- The same without its types. -/
+def vliftEx : Term := vliftExA.erase
+
+theorem vliftEx_typed : HasType [] [] vliftEx (.prim .int) :=
+  infer_sound vliftExA [] _ (by decide)
+
+/-- It is in the safe subset: taking a variant as one of more constructors
+reads and writes nothing. -/
+theorem vliftEx_safe : vliftEx.safe = true := by decide
+
+theorem vliftEx_safeWith : vliftEx.SafeWith Filling :=
+  ⟨by decide, by simp [vliftEx, vliftExA, ATerm.erase, Term.Ok]⟩
+
+/-- So wherever it has run to, it is a value, steps, or has stopped with an error. -/
+theorem vliftEx_runs {μ' : Store} {e' : Term} (hs : Steps [] vliftEx μ' e') :
+    Value e' ∨ (∃ μ'' e'', Step μ' e' μ'' e'') ∨ Fault .error μ' e' :=
+  safe_type_safety hs vliftEx_typed vliftEx_safe
+
+/-- The constructor is the one it was made with, and its payload is there: it runs to 6. -/
+theorem vliftEx_value : ∃ μ, Steps [] vliftEx μ (.lit (.int 6)) :=
+  ⟨(run 40 [] vliftEx).1, by
+    have h := run_steps 40 [] vliftEx
+    have hv : (run 40 [] vliftEx).2 = .lit (.int 6) := by rfl
+    rw [hv] at h
+    exact h⟩
+
 end HobbesCore

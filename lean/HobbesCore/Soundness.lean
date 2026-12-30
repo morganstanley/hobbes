@@ -161,6 +161,7 @@ theorem HasType.tsubst {S Γ : Ctx} {e : Term} {T : Ty} (h : HasType S Γ e T) :
     intro σ
     rw [Ty.subst0_subst]
     exact .unroll (ih σ)
+  | vlift hr _ ih => intro σ; exact .vlift (Ty.rowSub_subst σ _ _ hr) (ih σ)
   | pack _ ih =>
     intro σ
     have h := ih σ
@@ -230,6 +231,7 @@ theorem HasType.weakenStore {S Γ : Ctx} {e : Term} {T : Ty} (h : HasType S Γ e
   | locVar hl hf => intro X; exact .locVar (lookup_append_left X hl) hf
   | roll _ ih => intro X; exact .roll (ih X)
   | unroll _ ih => intro X; exact .unroll (ih X)
+  | vlift hr _ ih => intro X; exact .vlift hr (ih X)
   | rtail hr _ ih => intro X; exact .rtail hr (ih X)
   | pack _ ih => intro X; exact .pack (ih X)
   | unpack _ _ ihe ihb =>
@@ -304,6 +306,7 @@ theorem HasType.rename {S Γ : Ctx} {e : Term} {T : Ty} (h : HasType S Γ e T) :
   | locVar hl hf => intro Δ ξ hξ; exact .locVar hl hf
   | roll _ ih => intro Δ ξ hξ; exact .roll (ih ξ hξ)
   | unroll _ ih => intro Δ ξ hξ; exact .unroll (ih ξ hξ)
+  | vlift hr _ ih => intro Δ ξ hξ; exact .vlift hr (ih ξ hξ)
   | rtail hr _ ih => intro Δ ξ hξ; exact .rtail hr (ih ξ hξ)
   | pack _ ih => intro Δ ξ hξ; exact .pack (ih ξ hξ)
   | unpack _ _ ihe ihb =>
@@ -379,6 +382,7 @@ theorem HasType.subst {S Γ : Ctx} {e : Term} {T : Ty} (h : HasType S Γ e T) :
   | locVar hl hf => intro Δ σ hσ; exact .locVar hl hf
   | roll _ ih => intro Δ σ hσ; exact .roll (ih σ hσ)
   | unroll _ ih => intro Δ σ hσ; exact .unroll (ih σ hσ)
+  | vlift hr _ ih => intro Δ σ hσ; exact .vlift hr (ih σ hσ)
   | rtail hr _ ih => intro Δ σ hσ; exact .rtail hr (ih σ hσ)
   | pack _ ih => intro Δ σ hσ; exact .pack (ih σ hσ)
   | unpack _ _ ihe ihb =>
@@ -575,6 +579,12 @@ theorem canon_var {S Γ : Ctx} {v : Term} {R : Ty} (hv : Value v)
     cases ht with
     | locVar hl hf => exact ⟨_, _, _, rfl, hl, hf⟩
   | _ => cases ht
+
+/-- A value of variant type has every variant type with the constructors of that one. -/
+theorem value_vlift {S Γ : Ctx} {v : Term} {R R' : Ty} (hv : Value v) (hr : R.rowSub R' = true)
+    (ht : HasType S Γ v (.variant R)) : HasType S Γ v (.variant R') := by
+  obtain ⟨_, _, _, rfl, hl, hf⟩ := canon_var hv ht
+  exact .locVar hl (Ty.rowSub_field R hr hf)
 
 /-- No value has the variant type with no constructors. -/
 theorem no_empty_variant {S Γ : Ctx} {v : Term} (hv : Value v)
@@ -1816,6 +1826,12 @@ theorem progress_aux {S Γ : Ctx} {e : Term} {T : Ty} (ht : HasType S Γ e T) :
       exact .inr (.inl ⟨_, _, .unrollRoll hv'⟩)
     · exact .inr (.inl ⟨_, _, .unroll hs⟩)
     · exact .inr (.inr ⟨_, .unroll hb⟩)
+  | vlift _ _ ih =>
+    intro μ hΓ hok
+    rcases ih μ hΓ hok with hv | ⟨_, _, hs⟩ | ⟨_, hb⟩
+    · exact .inr (.inl ⟨_, _, .vliftV hv⟩)
+    · exact .inr (.inl ⟨_, _, .vlift hs⟩)
+    · exact .inr (.inr ⟨_, .vlift hb⟩)
   | pack _ ih =>
     intro μ hΓ hok
     rcases ih μ hΓ hok with hv | ⟨_, _, hs⟩ | ⟨_, hb⟩
@@ -2261,6 +2277,11 @@ theorem preservation {μ μ' : Store} {e e' : Term} (hs : Step μ e μ' e') :
     cases ht with
     | unroll h =>
       exact pres_same hok (roll_inv h)
+  | vliftV hv =>
+    intro S T hok ht
+    cases ht with
+    | vlift hr h =>
+      exact pres_same hok (value_vlift hv hr h)
   | unpackPack _ =>
     intro S T hok ht
     cases ht with
@@ -2465,6 +2486,12 @@ theorem preservation {μ μ' : Store} {e e' : Term} (hs : Step μ e μ' e') :
     | unroll he =>
       obtain ⟨X, hok', h'⟩ := ih hok he
       exact ⟨X, hok', .unroll h'⟩
+  | vlift _ ih =>
+    intro S T hok ht
+    cases ht with
+    | vlift hr he =>
+      obtain ⟨X, hok', h'⟩ := ih hok he
+      exact ⟨X, hok', .vlift hr h'⟩
   | rtail _ ih =>
     intro S T hok ht
     cases ht with

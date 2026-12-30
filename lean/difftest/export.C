@@ -1171,6 +1171,12 @@ struct Back {
     if (t.isList("rtail", 2)) {
       throw NoWayBack("the tail of a record");
     }
+    // (the compiler's type for the tail keeps the numbers its constructors have in the whole
+    // variant, |b(1):int|, and the model's type for it has their names alone: read back at
+    // that type, |b:int|, the tail is another type to the compiler and does not unify)
+    if (t.isList("vlift", 3)) {
+      throw NoWayBack("a variant taken as one of more constructors");
+    }
     if (t.isList("roll", 3)) {
       return assume(call(".cast", list(term(t.items[2]))), type(t.items[1]), la);
     }

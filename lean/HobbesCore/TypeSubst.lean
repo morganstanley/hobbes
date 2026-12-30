@@ -274,6 +274,38 @@ theorem Ty.field?_subst (σ : Nat → Ty) {l : String} {A : Ty} (r : Ty)
     have h' : (none : Option Ty) = some A := h
     cases h'
 
+/-- A member of a row is a member, at the same type, of a row that has every member of it. -/
+theorem Ty.rowSub_field : ∀ (R : Ty) {R' : Ty} {l : String} {A : Ty},
+    R.rowSub R' = true → R.field? l = some A → R'.field? l = some A
+  | .rowCons l' t r, R', l, A, h, hf => by
+    have h' : (decide (R'.field? l' = some t) && r.rowSub R') = true := h
+    rw [Bool.and_eq_true, decide_eq_true_eq] at h'
+    by_cases hl : l = l'
+    · subst hl
+      rw [Ty.field?_cons_eq] at hf
+      cases hf
+      exact h'.1
+    · rw [Ty.field?_cons_ne t r hl] at hf
+      exact Ty.rowSub_field r h'.2 hf
+  | .rowNil, _, _, _, _, hf => (Ty.rowNil_field? hf).elim
+  | .prim _, _, _, _, h, _ | .var _, _, _, _, h, _ | .fn _ _, _, _, _, h, _
+  | .arr _, _, _, _, h, _ | .farr _ _, _, _, _, h, _ | .record _, _, _, _, h, _
+  | .variant _, _, _, _, h, _ | .mu _, _, _, _, h, _ | .ex _, _, _, _, h, _
+  | .ptr _, _, _, _, h, _ => by cases h
+
+/-- A row that has every member of another still has after substitution. -/
+theorem Ty.rowSub_subst (σ : Nat → Ty) : ∀ (R R' : Ty),
+    R.rowSub R' = true → (R.subst σ).rowSub (R'.subst σ) = true
+  | .rowCons l t r, R', h => by
+    have h' : (decide (R'.field? l = some t) && r.rowSub R') = true := h
+    rw [Bool.and_eq_true, decide_eq_true_eq] at h'
+    show (decide ((R'.subst σ).field? l = some (t.subst σ)) && (r.subst σ).rowSub (R'.subst σ)) = true
+    rw [Bool.and_eq_true, decide_eq_true_eq]
+    exact ⟨Ty.field?_subst σ R' h'.1, Ty.rowSub_subst σ r R' h'.2⟩
+  | .rowNil, _, _ => rfl
+  | .prim _, _, h | .var _, _, h | .fn _ _, _, h | .arr _, _, h | .farr _ _, _, h
+  | .record _, _, h | .variant _, _, h | .mu _, _, h | .ex _, _, h | .ptr _, _, h => by cases h
+
 /-- A row is still a row after substitution, with the same labels. -/
 theorem Ty.isRow_subst (σ : Nat → Ty) (r : Ty) (h : r.isRow = true) :
     (r.subst σ).isRow = true ∧ (r.subst σ).labels = r.labels := by

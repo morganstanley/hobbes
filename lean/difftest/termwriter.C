@@ -81,6 +81,24 @@ std::string modelType(const MonoTypePtr& t, TyEnv& tenv) {
     if (p->representation() && !is<TAbs>(p->representation())) {
       return modelType(p->representation(), tenv);
     }
+    // the variant of no constructors, which is what is left of a variant when its
+    // constructors have been taken one at a time (Variant::tailType in lang/type.C)
+    if (!p->representation() && p->name() == "void") {
+      return "(variant)";
+    }
+    throw Outside("the type " + show(t));
+  }
+  if (const TApp* ap = is<TApp>(t)) {
+    const Prim* f = is<Prim>(ap->fn());
+    // a storage file is what a C++ object is to the model: a name, here the whole type
+    if (f != nullptr && f->name() == "file") {
+      return "(ptr " + quote(show(t)) + ")";
+    }
+    // a type that a name with arguments was given to is the type it names
+    MonoTypePtr r = repTypeStep(t);
+    if (!(*r == *t)) {
+      return modelType(r, tenv);
+    }
     throw Outside("the type " + show(t));
   }
   // (a witness only where an unpack is open: elsewhere [:char|1:] is the array it says)
@@ -93,19 +111,14 @@ std::string modelType(const MonoTypePtr& t, TyEnv& tenv) {
   if (const Array* a = is<Array>(t)) {
     return "(arr " + modelType(a->type(), tenv) + ")";
   }
-  // a fixed-length array carries its length in its type. One of no elements is a unit to
-  // the compiler, with no address, and is left out
+  // a fixed-length array carries its length in its type
   if (const FixedArray* fa = is<FixedArray>(t)) {
     const TLong* n = is<TLong>(fa->length());
     if (n == nullptr) {
       throw Outside("a fixed-length array whose length is not a number");
     }
-    if (n->value() <= 0) {
-      throw Outside("a fixed-length array of no elements");
-    }
-    // (nor one of elements of no size, which are read without having been written)
-    if (isUnit(fa->type())) {
-      throw Outside("a fixed-length array of elements of no size");
+    if (n->value() < 0) {
+      throw Outside("a fixed-length array of fewer than no elements");
     }
     return "(farr " + modelType(fa->type(), tenv) + " " + std::to_string(n->value()) + ")";
   }
@@ -131,9 +144,16 @@ std::string modelType(const MonoTypePtr& t, TyEnv& tenv) {
     return s + ")";
   }
   if (const Variant* v = is<Variant>(t)) {
-    std::string s = "(variant";
+    // (a variant without its first constructors is typed as the variant with those
+    // hidden, under names that begin '.p': Variant::tailType in lang/type.C. Nothing
+    // makes a value with a hidden constructor, and the model's type has the ones left)
+    std::string s      = "(variant";
+    bool        hidden = true;
     for (const auto& m : v->members()) {
-      s += " (" + quote(m.selector) + " " + modelType(m.type, tenv) + ")";
+      hidden = hidden && m.selector.substr(0, 2) == ".p";
+      if (!hidden) {
+        s += " (" + quote(m.selector) + " " + modelType(m.type, tenv) + ")";
+      }
     }
     return s + ")";
   }
@@ -153,6 +173,50 @@ std::string modelType(const MonoTypePtr& t, TyEnv& tenv) {
     return "(mu " + body + ")";
   }
   throw Outside("the type " + show(t));
+}
+
+// whether a type is a record, or a name for one. A reference into a storage file has
+// members to the compiler too (its file, 'r.t'), and is a number to the model
+bool isRecord(MonoTypePtr t) {
+  for (size_t steps = 0; steps < 64; ++steps) {
+    if (is<Record>(t) != nullptr) {
+      return true;
+    }
+    const Prim* p = is<Prim>(t);
+    if (p != nullptr && p->representation() && is<TAbs>(p->representation()) == nullptr) {
+      t = p->representation();
+    } else if (is<TApp>(t) != nullptr) {
+      MonoTypePtr r = repTypeStep(t);
+      if (*r == *t) {
+        return false;
+      }
+      t = r;
+    } else {
+      return false;
+    }
+  }
+  return false;
+}
+
+// whether the constructors of 'from' that are not hidden are constructors of 'to', in
+// the same places with the same payloads: a value of the one is then a value of the other
+bool liftsTo(const Variant& from, const Variant& to) {
+  if (from.members().size() != to.members().size()) {
+    return false;
+  }
+  bool hidden = true;
+  for (size_t i = 0; i < from.members().size(); ++i) {
+    const auto& f = from.members()[i];
+    const auto& t = to.members()[i];
+    hidden = hidden && f.selector.substr(0, 2) == ".p";
+    if (f.id != t.id || !(*f.type == *t.type)) {
+      return false;
+    }
+    if (!hidden && f.selector != t.selector) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /*
@@ -528,7 +592,16 @@ std::string apply(const App* a, Scope& s) {
             return term(args[0], s);
           }
         }
-        throw Outside("a cast other than roll or unroll");
+        // a variant without its first constructors, taken as the whole variant
+        // (variantLiftTail): the constructor and its payload are what they were
+        if (ft != nullptr && ft->parameters().size() == 1) {
+          const Variant* from = is<Variant>(ft->parameters()[0]);
+          const Variant* to   = is<Variant>(ft->result());
+          if (from != nullptr && to != nullptr && liftsTo(*from, *to)) {
+            return "(vlift " + modelType(ft->result(), s.tenv) + " " + term(args[0], s) + ")";
+          }
+        }
+        throw Outside("a cast other than roll, unroll or a variant as one of more constructors");
       }
       if (name == "length" && args.size() == 1 && is<Array>(typeOf(args[0])) != nullptr) {
         return "(alen " + term(args[0], s) + ")";
@@ -562,6 +635,11 @@ std::string apply(const App* a, Scope& s) {
         }
         // a new fixed-length array has its elements, none of them written
         const FixedArray* fat = (ft == nullptr || name != "newPrim") ? nullptr : is<FixedArray>(ft->result());
+        // (but elements of no size are read without having been written: there is one value
+        // such an element can be, and the model's array has it in every element)
+        if (fat != nullptr && isUnit(fat->type())) {
+          return "(let " + term(args[0], s) + " (rzero " + modelType(ft->result(), s.tenv) + "))";
+        }
         if (fat != nullptr) {
           std::string ty = modelType(ft->result(), s.tenv);   // (farr T n)
           return "(let " + term(args[0], s) + " (fnew" + ty.substr(5) + ")";
@@ -688,10 +766,13 @@ bool zeroable(const MonoTypePtr& t) {
     }
     return true;
   }
-  // (the model writes each element's zero out, so not an array of very many)
+  // (an array of a primitive type is one term of the model's whatever its length; at
+  // another type the model writes each element's zero out, so not an array of very many)
   if (const FixedArray* fa = is<FixedArray>(t)) {
     const TLong* n = is<TLong>(fa->length());
-    return n != nullptr && n->value() > 0 && n->value() <= 256 && zeroable(fa->type());
+    if (n != nullptr && n->value() == 0) { return true; }   // (nothing to have a zero of)
+    return n != nullptr && n->value() > 0 && zeroable(fa->type()) &&
+           (is<Prim>(fa->type()) != nullptr || n->value() <= 8192);
   }
   return false;
 }
@@ -765,6 +846,9 @@ std::string term(const ExprPtr& ae, Scope& s) {
     return out;
   }
   if (const Proj* p = is<Proj>(e)) {
+    if (!isRecord(typeOf(p->record()))) {
+      throw Outside("a member of something that is not a record");
+    }
     return "(proj " + term(p->record(), s) + " " + quote(p->field()) + ")";
   }
   if (const MkVariant* v = is<MkVariant>(e)) {
@@ -827,6 +911,9 @@ std::string term(const ExprPtr& ae, Scope& s) {
           return std::string("(rset (") + (indexIsChecked() ? "acell " : "acellU ") + modelType(typeOf(rec), s.tenv) + " " +
                  term(cell->array(), s) + " " + term(cell->index(), s) + ") " + quote(member->field()) + " " + term(as->right(), s) + ")";
         }
+      }
+      if (!isRecord(typeOf(member->record()))) {
+        throw Outside("a member of something that is not a record");
       }
       return "(rset " + term(member->record(), s) + " " + quote(member->field()) + " " + term(as->right(), s) + ")";
     }

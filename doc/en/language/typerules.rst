@@ -424,6 +424,16 @@ For a variant, ``S`` gives the type with the one constructor it was made with. I
    -------------------------
    Γ ⊢ unroll(e) : T[^t.T/t]
 
+``vlift``
+
+A variant is a variant of any constructors that include its own, each with the payload type it had (``variantLiftTail``).
+
+.. code-block:: text
+
+   every member of R is in R'     Γ ⊢ e : |R|
+   ------------------------------------------
+   Γ ⊢ variantLiftTail(e) : |R'|
+
 ``pack``
 
 ``W`` is the hidden witness type.
@@ -934,6 +944,16 @@ As for an array: an element that is a record, a variant or a fixed-length array 
    ---------------------
    unroll(roll(v))  ⟶  v
 
+``vliftV``
+
+A variant taken as one of more constructors is the variant it was.
+
+.. code-block:: text
+
+   v is a value
+   ------------------------
+   variantLiftTail(v)  ⟶  v
+
 ``unpackPack``
 
 .. code-block:: text
@@ -1309,6 +1329,14 @@ A new zeroed fixed-length array of ``n`` elements has ``n`` cells, each the zero
    μ | e  ⟶  μ' | e'
    ---------------------------------
    μ | unroll(e)  ⟶  μ' | unroll(e')
+
+``vlift``
+
+.. code-block:: text
+
+   μ | e  ⟶  μ' | e'
+   ---------------------------------------------------
+   μ | variantLiftTail(e)  ⟶  μ' | variantLiftTail(e')
 
 ``rtail``
 
@@ -1810,6 +1838,14 @@ An array of 2^63 elements cannot be made: no machine has the memory, and its len
    e fails
    ---------------
    unroll(e) fails
+
+``vlift``
+
+.. code-block:: text
+
+   e fails
+   ------------------------
+   variantLiftTail(e) fails
 
 ``rtail``
 

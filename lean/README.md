@@ -331,6 +331,8 @@ About type classes (`HobbesCore/Classes.lean`):
 | `knot_typed` | Members that use one another, tied into one recursive function, have the members' types and no longer use one another's names. |
 | `resolve_sound` | An expression typed with the names of its constraints, with what the constraints resolve to put for the names, is a closed term of the same type that the core rules accept. |
 | `resolve?_sound`, `resolve?_typed` | What the search `resolve?` finds is a resolution, so the same holds of an expression resolved by it. |
+| `resolve?_no`, `resolve?_complete`, `resolve?_decides` | Among classes whose instances are all plain (`World.plainOn`), a search that ends without an instance ends so only where there is no resolution: constraints that have a resolution are resolved by every search that ends. It is not so in every world (`Unfound.twice_no`, `under_no`, `ungiven_no`, `endless_stuck`). |
+| `refute_sound`, `refute_none` | In any world, a constraint that the check `refute` rules out has no resolution, and the search finds none for it. |
 
 These are about class constraints alone, and about a search that looks for
 an instance by matching types: see [Type classes](#type-classes).
@@ -369,6 +371,7 @@ many as it needs.
 | `HobbesCore/EvalComplete.lean` | The evaluator takes every step there is |
 | `HobbesCore/Checked.lean` | The two together |
 | `HobbesCore/Classes.lean` | Type classes: what resolving a constraint is (`Resolves`), a search that does it (`resolve?`), and that the result types |
+| `HobbesCore/ClassesComplete.lean` | Where the search finds an instance whenever there is one, four worlds where it does not, and a check that a constraint has no resolution |
 | `HobbesCore/Examples.lean` | A few closed terms |
 | `HobbesCore/StringLiteral.lean` | Writing a string as a literal and reading it back; apart from the calculus (see [String literals](#string-literals)) |
 | `HobbesCore/TypeCodec.lean` | The bytes a type is written as, and the reading of them; apart from the calculus (see [Type descriptions](#type-descriptions)) |
@@ -422,6 +425,7 @@ Each typing rule is the declarative reading of one case of `expTypeInfF` in
 | `fnewz` | `newPrimZ()` at a type `[:p\|n:]`, `p` primitive: every element holds the zero of `p` | the type of the built-in `newPrimZ` |
 | `rnew` | `newPrim()` at a record type | the type of the built-in `newPrim` |
 | `rtail` | `recordTail(r)`, `tupleTail(p)`: the same record from its second member on, not a copy; a tuple's members are numbered from zero again | `Record::tailType` (`lang/type.C`), `recTail` (`eval/func.C`) |
+| `vlift` | `variantLiftTail(v)`: a variant without its first constructors as the whole variant, or any variant as one with those constructors and more; the value it was | `ConsVariant` (`lang/preds/consvariant.C`), which leaves a cast (`eval/func.C`) |
 | `flen` | `salength(a)` | the type of the built-in `salength` |
 | `fidx` | `saelem(a, i)`, checked or not | the type of the built-in `saelem` |
 | `fset` | `saelem(a, i) <- v`, checked or not | `with(Assign*)`, where the left side is an element of a fixed-length array |
@@ -487,29 +491,92 @@ xss)`) is written as the function of its arguments that applies it.
 This checks the core rules on real compiler output. It does not check
 constraint resolution itself.
 
-Today the tests compile 3,628 distinct expressions:
+Today the tests compile 3,647 distinct expressions:
 
 | | Expressions |
 |---|---|
-| Agree on type and value | 689 |
-| Agree on type; the result is not a primitive value to compare | 632 |
-| Agree on type; uses names its test binds, so there is nothing to run | 1,819 |
+| Agree on type and value | 711 |
+| Agree on type; the result is not a primitive value to compare | 663 |
+| Agree on type; uses names its test binds, so there is nothing to run | 2,201 |
 | Differ | 0 |
-| Outside the model | 488 |
+| Outside the model | 72 |
 
-Of the 488 outside the model, 323 are at a type the model does not have,
-mostly a storage file's, and 49 use a cast other than `roll` or `unroll`
-(`unsafeCast`). Forty pass a C++ object as one of its base classes (see
-below), sixteen are at a fixed-length array of no elements or of elements of
-no size, seven want a zeroed value of a long fixed-length array, four assign
-to a variable, and twenty-seven stop with an error when they are run, as they
-are meant to. Six allocate more than 10,000 objects in the model, whose
-store is a list that every step walks: the comparison does not run a term
-that far. One takes the tail of a record with padding written between its
-members, which the model's records do not have. Eight make a variant at a
-type the model does not have, and one has functions defined in terms of each
-other. None is there for reading a zero that `newArrayZ` put in an array:
-those agree now (see [Zeroed allocations](#zeroed-allocations)).
+Of the 72 outside the model, thirty-four stop with an error when they are
+run, as they are meant to, and one stops in the model past the end of an
+array at an index the compiler was told not to compare. Nine allocate more
+than 10,000 objects in the model, whose store is a list that every step
+walks: the comparison does not run a term that far. Eight make a variant at
+a type the model does not have, eight use a name the model has nothing for,
+four assign to a variable, three are at a type the model does not have, and
+two have functions defined in terms of each other. Two want a zeroed
+fixed-length array of variants, which have no zero in the model. One takes
+the tail of a record with padding written between its members, which the
+model's records do not have. None is there for reading a zero that
+`newArrayZ` put in an array: those agree now (see
+[Zeroed allocations](#zeroed-allocations)).
+
+A fixed-length array is in the comparison at any length. A zeroed one of a
+primitive type is one term of the model's (`fnewz`) however long it is, and
+one of records has a zero written to each element, up to 8,192 elements. One
+of no elements is a new array with nothing to write, and one of elements of
+no size (`[:()|3L:]`), whose elements the compiler reads without having
+written them, is the array with the one value such an element has in each.
+What is not done is to run the model wherever the compiled code ran: the
+model's array is a list, a write to it makes the list again, and a hundred
+million elements would not fit in memory. So an expression with a
+fixed-length array of more than a million elements has its type checked and
+is not run (`cellCap`), and a run with arrays of more than 1,024 elements
+stops once its steps have cost more than a fixed amount in elements
+(`workCap`: fifty thousand steps with an array of a hundred thousand). Either
+says so, as something outside the model; no test expression is stopped by
+either today. The check of changed terms leaves out expressions with an
+array of more than 1,024 elements, since it runs each of an expression's
+changes. Before this, sixty expressions were outside the model for a zeroed
+fixed-length array of more than 256 elements or of none (35) or for one of
+no elements or of elements of no size (25).
+
+Before the model had the types and the rule of the next paragraphs, 449 of
+3,592 were outside it: 325 at a type it did not have (all but a few of them
+a storage file's, a reference into one, or the variant of no constructors)
+and 49 at a cast other than `roll` or `unroll`, every one of them
+`variantLiftTail`. Those are typed now, and the ones with nothing free in
+them are run. What the compiler does with a member of a reference into a
+file (`r.t`, its file) is still outside the model, as "a member of something
+that is not a record".
+
+A storage file's type (`file`) is a name to the model, as a C++ type is: the
+whole type, with what the file holds, so that two files of different
+contents are different types. Everything done with a file is done by a
+function its test binds (`load`, `store`, the prelude's own readers), which
+the model types as a variable and does not run. A reference into a file
+(`t@f`) is the `long` it is stored as, a place in the file; that the place
+holds a `t` is what `load` says, and the model takes `load` at its type. A
+type a name with arguments was given to (`carray a n`, `fseq a n`, `darray
+a`) is the type it names, by one step of the compiler's own reduction
+(`repTypeStep`).
+
+`void` is the variant with no constructors, which is what is left of a
+variant when its constructors have been taken off one at a time
+(`Variant::tailType`). The model has that type already, with the rule that
+nothing is a value of it (`absurd`). A variant without its first
+constructors is typed by the compiler as the variant with those hidden,
+under names that begin `.p`, so that the constructors left keep their
+numbers. The model's constructors are names, and its type for a tail has the
+ones that are left. `variantLiftTail` takes a value of a tail as a value of
+the variant; the compiler leaves a cast for it. In the model it is the term
+`vlift`, with a rule (a variant is a variant of any constructors that
+include its own, each at the payload type it had) and a step (it is the
+value it was). The exporter writes one only where the compiler's two types
+are a variant and that variant with a first part hidden, constructor for
+constructor with the same numbers and payloads; any other cast is still
+outside the model.
+
+`unsafeCast` is not a cast of that kind and is not in the calculus. An
+expression that uses it is written with `unsafeCast` as one of the names it
+takes from outside, a variable at the function type the compiler gave it
+there, and is checked for its type and not run. Nothing is claimed of what
+it returns, and no such expression is in the safe subset, which has closed
+terms only.
 
 A type a test binds from C++ (`<std.string>`, `<char>`) is in the model as a
 name (`Ty.ptr`). The model has no value of such a type and no operator on
@@ -1009,6 +1076,76 @@ members become one recursive function from unit to the record of them all
 search takes every constraint whose types are all known to hold while it asks
 for what the instance needs.
 
+### Whether the search finds every instance
+
+`resolve?_sound` says that what the search finds is a resolution. The other
+direction, that it finds one whenever there is one, is false as it stands.
+`HobbesCore/ClassesComplete.lean` has four worlds (`Unfound`), each with a
+constraint, a resolution of it, and a proof that no search finds one:
+
+| World | Why the search finds nothing | Proved |
+|---|---|---|
+| `twice` | Two declared instances are for the same types. The search wants the declared instance for a constraint's types to be the only one. | `twice_no`: no instance, at any fuel |
+| `under` | An instance's pattern has a variable under a recursive type. A match looks for the same type there, not for the variable. | `under_no`: no instance, at any fuel from 3 |
+| `ungiven` | An instance needs a constraint with a variable that neither its pattern nor a dependency of a class gives. A resolution may take any type for it, and the search has none. | `ungiven_no`: no instance, at any fuel from 3 |
+| `endless` | The search for what the first generator needs does not end. The search then has no answer, and does not go on to the second generator, which needs nothing. | `endless_stuck`: no answer, at any fuel |
+
+What is true is proved in two parts.
+
+**Plain instances.** An instance is plain (`Inst.plain`) when matching its
+pattern is all the search needs to find its types: it takes no record or
+variant type apart and asks for no function of types, each of its variables
+is in its pattern where a match looks for one (`Ty.binds`; not under a
+recursive or existential type or in a fixed-length array, `Ty.matchable`),
+its types have no other variable, and, if it has no variable at all, it
+needs nothing. `World.plainOn W S` says of some classes `S` that every
+instance of one of them is plain and needs only constraints of them, and
+that no two declared instances are for the same types. Then:
+
+- `resolve?_no`: a search for constraints of those classes that ends without
+  an instance ends so only where the constraints have no resolution.
+- `resolve?_complete`: so constraints that have a resolution are resolved by
+  every search that ends, that is, that does not run out of fuel.
+- `resolve?_decides`: so a search that ends finds a resolution if and only if
+  there is one.
+
+The proof follows the search: with every variable bound by the match
+(`Ty.match?_agree`), each constraint the instance needs is asked once with
+all its types known, and a resolution of it is found or the search does not
+end, by induction on the fuel. A resolution may take a constraint to hold at
+other points than the search does; the search takes more to hold, never
+fewer, and that is all the induction needs (`Within`). The instance the
+search uses need not be the one of the resolution it was given: where two
+generators would both do, it uses the first.
+
+That the search ends is a hypothesis, and `endless` is why it has to be one:
+nothing proves that a search ends, and a run of it shows whether it did.
+There is also no bound on the fuel in terms of the resolution, for the same
+reason: the search may spend its fuel on an instance the resolution does not
+use.
+
+**A check that there is no resolution.** The prelude's instances over every
+record and variant type are not plain, and for them the search's ending
+without an instance proves nothing by itself. `refute` is a second, simpler
+function, which says of a constraint that it has no resolution at all, and
+`refute_sound` proves it right in every world, with no hypothesis. It goes
+through every instance of the class, in no order, and wants each ruled out
+by something that holds of every resolution: the pattern does not match the
+types, two types the instance wants the same cannot be, a function of types
+it asks for gives nothing or something else, two types it wants apart are
+the same, or a constraint it needs has no resolution, by the same check. It
+takes nothing from the places where the search looks for a type
+(`Inst.guesses`), which say nothing about what a resolution is. A constraint
+can be given to it with only some of its types, and then what it says is for
+every constraint with those. `refute_none` puts the two together: a
+constraint that `refute` rules out has no resolution, and so no search finds
+one.
+
+`difftest --resolutions` runs both on what the compiler resolved, as below:
+it says of each constraint whether its class is in a plain part of its
+world, and runs `refute` on each constraint the search found no instance
+for.
+
 ### Checking the choice of instance
 
 `difftest.sh` also checks that search against the compiler. While the tests
@@ -1021,11 +1158,28 @@ it chooses with the one the compiler chose. Over the test suite:
 
 | | Constraints |
 |---|---|
-| Resolve to the instance the compiler chose | 29,791 |
-| Have no instance, as the compiler found | 1,254 |
+| Resolve to the instance the compiler chose | 32,855 |
+| Have no instance, as the compiler found | 1,429 |
 | Differ | 0 |
 | Differ as expected (the ill-typed instance below) | 1 |
 | Outside the search | 0 |
+
+The search ended on every one of them. Of the 34,284 that agree, 29,580 are
+of a class in a plain part of its world (`World.plainOn` of the classes its
+instances come to), where `resolve?_complete` applies: 29,565 that resolve
+and 15 that have no instance, and so no resolution. Of the 1,429 that have
+no instance, `refute` rules out 1,427, the 15 among them: those have no
+resolution at all in the model's table. The two it does not rule out are of
+`TableFormat` and `PrintableAsTable`. So for 34,282 of the 34,285
+constraints the search found an instance or there was none to find. For the
+other 3,290 that resolve outside a plain part, that the search found an
+instance is what the run shows, and no theorem says it had to.
+
+For `refute` to see that a type is not a record or a variant, an instance
+that takes one apart says what `recordOk` and `variantOk` ask of the first
+member twice: once as the check of all four types, and once as what the
+type's first label and first type are, which are functions of the type
+alone.
 
 The lines of the file are checked at the same time, one task each, and the
 check takes about half a minute on eight cores. With `HOBBES_LEAN_PROFILE`
@@ -1159,14 +1313,13 @@ calls it is typed as one that uses the name. Over the test suite:
 
 | | Functions |
 |---|---|
-| Agree on type | 9,203 |
-| Agree on type; uses names from outside it | 982 |
+| Agree on type | 8,933 |
+| Agree on type; uses names from outside it | 1,635 |
 | Differ | 0 |
-| Outside the model | 1,046 |
+| Outside the model | 72 |
 
-Those outside are nearly all at a type the model does not have (805, of
-which more than half are a storage file's) or at a fixed-length array of no
-elements or of elements of no size (177).
+Those outside mostly use a name the model has nothing for (52) or take a
+member of a reference into a storage file (11).
 
 A member that is not a function (one defined as another name, or as a
 value) is not written a function for, and is not checked here.
@@ -1639,7 +1792,7 @@ when it is bound.
 `recordTail(r)` and `tupleTail(p)` are compiled to nothing: the tail of a
 record is the record's own pointer, at another type (`rtail` in the
 calculus, which `type_safety` covers). `variantLiftTail(t)` is a cast the
-same way. Which type the tail has is decided before the calculus, by a
+same way (`vlift` in the calculus, covered likewise). Which type the tail has is decided before the calculus, by a
 constraint: `ConsRecord` says a record type is a first member and a tail
 (`lib/hobbes/lang/preds/consrecord.C`), and `ConsVariant` the same of a
 variant type (`consvariant.C`). So what those constraints accept is what a
@@ -2216,6 +2369,14 @@ which keeps the proofs to plain structural induction:
   inductive of types, so `record unit` can be written. No rule gives a term
   such a type.
 
+- A variant's constructors are names. Hobbes numbers them as well, and
+  types a variant without its first constructors as the variant with those
+  hidden, so that the ones left keep their numbers. The model's type for
+  such a tail has the constructors that are left, and `vlift` takes a value
+  of it as a value of the variant. So the model does not tell a variant's
+  tail from a variant written with the same constructors, which Hobbes does:
+  the two are numbered differently, and it refuses the one for the other.
+
 The model is a superset in two ways: a row may repeat a label (the first
 wins), which Hobbes rejects, and `recCons` and `arrCons` accept any term as
 the tail, not only a literal.
@@ -2397,10 +2558,15 @@ its allocation lemma for one object at a time.
   variant type apart is modelled and proved sound by itself (see
   [A record or variant type taken apart](#a-record-or-variant-type-taken-apart)),
   and when inference asks it is not.
-- **That the search finds every resolution.** `resolve?` is proved to find
-  only resolutions. Nothing says that it finds one where there is one, or
-  that a constraint has only one; that it chooses as the compiler does is
-  checked on the tests and not proved.
+- **That the search finds every resolution, outside plain instances.**
+  `resolve?` is proved to find only resolutions, and, among classes whose
+  instances are all plain, to find one wherever there is one, if it ends
+  (see [Whether the search finds every instance](#whether-the-search-finds-every-instance)).
+  For instances that take a record or variant type apart, or that get a type
+  from a dependency of a class, there is only the check `refute` of each
+  constraint the search found no instance for. Nothing says that a search
+  ends, or that a constraint has only one resolution; that the search chooses
+  as the compiler does is checked on the tests and not proved.
 - **Top-level polymorphism**, and with it `TGen`.
 - **`case` with a default branch**, `switch` on literals, and pattern
   matching, which Hobbes compiles to these. The differential test writes the
@@ -2414,8 +2580,7 @@ its allocation lemma for one object at a time.
   either, and `bnot`.
 - **Type-level numbers, strings and functions.** A fixed-length array is in
   the model when its length is a number, and not when it is a type variable
-  or is computed. One of no elements, or of elements of no size, which is a
-  unit to the compiler, is left out as well.
+  or is computed.
 - **Anything done to a C++ value.** Its type is in the model as a name, and
   the functions a program binds from C++ to work on one are not. Passing an
   object as one of its base classes is not either.

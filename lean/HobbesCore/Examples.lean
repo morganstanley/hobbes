@@ -90,4 +90,19 @@ example :
 example : HasType [] [] (.alen (.arrCons (.lit (.int 7)) .arrNil)) (.prim .long) :=
   .alen (.arrCons .lit .arrNil)
 
+/-- A variant of some constructors is a variant of those and more (`variantLiftTail`). -/
+example :
+    HasType [] [] (.vlift (.inj "b" (.lit (.int 5))))
+      (.variant (.rowCons "a" (.prim .char) (.rowCons "b" (.prim .int) .rowNil))) :=
+  .vlift (R := .rowCons "b" (.prim .int) .rowNil) (by decide) (.inj .lit rfl)
+
+/-- Taken as one, it is the variant it was: nothing is made and nothing is written. -/
+example :
+    Step [.variant "b" (.lit (.int 5))] (.vlift (.loc 0)) [.variant "b" (.lit (.int 5))] (.loc 0) :=
+  .vliftV .loc
+
+/-- A constructor the wider type does not have, or has with another payload, is not lifted to it. -/
+example : (Ty.rowCons "b" (.prim .int) .rowNil).rowSub (.rowCons "b" (.prim .long) .rowNil) = false := by
+  decide
+
 end HobbesCore

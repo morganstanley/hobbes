@@ -78,12 +78,61 @@ set aside, and says so.
 -/
 def storeCap : Nat := 10000
 
-/-- `run`, a thousand steps at a time, that gives up once the store is past `storeCap`. -/
-def runCapped : Nat → Store → Term → Store × Term
-  | 0, μ, e => (μ, e)
-  | k + 1, μ, e =>
+/--
+More elements than a fixed-length array of the model is made with: the array
+is a list, and one of a hundred million elements would not fit in memory. An
+expression with a longer one has its type checked and is not run.
+-/
+def cellCap : Nat := 1000000
+
+/-- Whether an exported term has a fixed-length array of more than `cap` elements. -/
+partial def arrayOver (cap : Nat) : Sexp → Bool
+  | .list xs =>
+    (match xs with
+      | [.atom a, _, .atom n] => (a == "farr" || a == "fnew") && n.toNat?.getD 0 > cap
+      | _ => false) || xs.any (arrayOver cap)
+  | _ => false
+
+def longArray : Sexp → Bool := arrayOver cellCap
+
+/--
+The elements of the long fixed-length arrays of a store, those of more than
+1024 elements. A write to an array makes a list of its elements again, so a
+thousand steps cost up to a thousand times this.
+-/
+def longCells (μ : Store) : Nat :=
+  μ.foldl (fun n o => match o with
+    | .farray cs => if cs.length > 1024 then n + cs.length else n
+    | _ => n) 0
+
+/--
+How much a run may cost in elements of long fixed-length arrays, summed over
+each thousand steps: fifty thousand steps with an array of a hundred thousand
+elements, and every step there is with none over 1024.
+-/
+def workCap : Nat := 5000000
+
+/--
+`run`, a thousand steps at a time, that gives up once the store is past
+`storeCap` or the run has cost more than `workCap`. The last part says whether
+it gave up for the cost.
+-/
+def runCappedFrom : Nat → Nat → Store → Term → Store × Term × Bool
+  | 0, _, μ, e => (μ, e, false)
+  | k + 1, work, μ, e =>
     let (μ', e') := run 1000 μ e
-    if μ'.length > storeCap || (step? μ' e').isNone then (μ', e') else runCapped k μ' e'
+    if μ'.length > storeCap || (step? μ' e').isNone then (μ', e', false)
+    else
+      let work := work + longCells μ'
+      if work > workCap then (μ', e', true) else runCappedFrom k work μ' e'
+
+def runCapped (k : Nat) (μ : Store) (e : Term) : Store × Term × Bool := runCappedFrom k 0 μ e
+
+def longArrayWhy : String :=
+  s!"it has a fixed-length array of more than {cellCap} elements, more than the model is made with"
+
+def workWhy : String :=
+  "it takes more steps with fixed-length arrays of more than 1024 elements than the model is run to"
 
 /-- Whether an exported term allocates an array that `newArrayZ` fills with zeros. -/
 partial def zeroes : Sexp → Bool
@@ -123,13 +172,15 @@ def check (term type value : Sexp) : Outcome :=
       else
         match toConst value with
         | .ok (some expected) =>
+          if longArray term then .outside longArrayWhy else
           match runCapped (fuel / 1000) [] a.erase with
-          | (_, .lit got) =>
+          | (_, .lit got, _) =>
             if sameConst got expected then .agree
             else .differ s!"the compiled code returned {showConst expected}, the model {showConst got}"
-          | (store, stopped) =>
+          | (store, stopped, spent) =>
             if store.length > storeCap then
               .outside s!"it allocates more than {storeCap} objects, more than the model is run to"
+            else if spent then .outside workWhy
             else if (step? store stopped).isSome then .differ "the model did not finish evaluating it"
             -- (stopped at a cell nothing wrote, where there would be a step if every cell
             -- were written: the compiled code read a zero there, and the model has none)
@@ -162,8 +213,9 @@ def checkOptional (term type value : Sexp) : Outcome :=
       | some t' =>
         if t' ≠ t then .differ s!"the compiler's type is {repr t}, the model's is {repr t'}"
         else
+          if longArray term then .outside longArrayWhy else
           match runCapped (fuel / 1000) [] a.erase with
-          | (store, .loc p) =>
+          | (store, .loc p, _) =>
             match nth? store p, rest with
             | some (.variant ".f0" _), [] => .agree
             | some (.variant ".f1" (.lit got)), [v] =>
@@ -175,9 +227,10 @@ def checkOptional (term type value : Sexp) : Outcome :=
             | some (.variant ".f0" _), _ => .differ "the compiled code returned a value, the model none"
             | some (.variant ".f1" _), _ => .differ "the compiled code returned no value, the model one"
             | _, _ => .differ "the model's evaluation does not reach an optional value"
-          | (store, _) =>
+          | (store, _, spent) =>
             if store.length > storeCap then
               .outside s!"it allocates more than {storeCap} objects, more than the model is run to"
+            else if spent then .outside workWhy
             else .differ "the model's evaluation does not reach an optional value"
   | _ => check term type value
 
@@ -233,6 +286,7 @@ partial def sameTerm : Term → Term → Bool
   | .absurd e, .absurd e' => sameTerm e e'
   | .inj l e, .inj l' e' => l == l' && sameTerm e e'
   | .unroll e, .unroll e' => sameTerm e e'
+  | .vlift e, .vlift e' => sameTerm e e'
   | .rtail e, .rtail e' => sameTerm e e'
   | .rset e l v, .rset e' l' v' => l == l' && sameTerm e e' && sameTerm v v'
   | .fnew n, .fnew n' => n == n'
@@ -584,7 +638,9 @@ def pinnedSafe : List (String × (Term → Bool)) :=
    ("size(mergeWith(\\(.arg0).(let .t.rv0 = .arg0 in +(.t.rv0, 1L)), [1L, 3L, 5L], [2L, 3L, 6L, 7L]))",
     fun t => sameTerm t mergeWithEx),
    ("let .t.rv0 = newArrayZ(3L)::[int] in let .t.rv0 = (.t.rv0)[arrayIndexFrom(1)] <- 7 in +(+((.t.rv0)[arrayIndexFrom(0)], (.t.rv0)[arrayIndexFrom(1)]), (.t.rv0)[arrayIndexFrom(2)])",
-    fun t => sameTerm t zeroedEx)]
+    fun t => sameTerm t zeroedEx),
+   ("case (variantLiftTail(|b = 5|)::|a:char, b:int|) {a.0, b.+(b, 1)}",
+    fun t => sameTerm t vliftEx)]
 
 /--
 The loops `showFA` shows part of a fixed-length array with. `showFA` is a
@@ -761,7 +817,7 @@ are of the registry's family.
 partial def safeGapsWith (fam : Term → Bool) : Term → List String
   | .var _ | .lit _ | .recNil | .arrNil | .loc _ => []
   | .op1 _ a | .lam a | .proj a _ | .inj _ a | .absurd a | .alen a | .flen a | .roll a
-  | .unroll a | .rtail a | .pack a => safeGapsWith fam a
+  | .unroll a | .vlift a | .rtail a | .pack a => safeGapsWith fam a
   | .op2 _ a b | .let_ a b | .recCons _ a b | .argCons _ a b | .rset a _ b
   | .arrCons a b | .unpack a b => safeGapsWith fam a ++ safeGapsWith fam b
   | .app a b => if isFillingCall (.app a b) then [] else safeGapsWith fam a ++ safeGapsWith fam b
@@ -811,7 +867,7 @@ def safeGaps : Term → List String := safeGapsWith isIntoFam
 partial def callsFn (f : Term) : Term → Bool
   | .var _ | .lit _ | .recNil | .arrNil | .loc _ | .fnew _ | .fnewz _ _ | .rnew _ => false
   | .op1 _ a | .lam a | .proj a _ | .inj _ a | .absurd a | .alen a | .flen a | .roll a
-  | .unroll a | .rtail a | .pack a | .anew a | .anewz _ a => callsFn f a
+  | .unroll a | .vlift a | .rtail a | .pack a | .anew a | .anewz _ a => callsFn f a
   | .op2 _ a b | .app a b | .let_ a b | .recCons _ a b | .argCons _ a b | .rset a _ b
   | .arrCons a b | .unpack a b | .aidx _ a b | .acell _ _ a b | .fidx _ a b | .acut a b =>
     callsFn f a || callsFn f b
@@ -1112,6 +1168,7 @@ partial def mutants : ATerm → List (String × ATerm)
   | .fcopy k a s n => sub a (.fcopy k · s n) ++ sub s (.fcopy k a · n) ++ sub n (.fcopy k a s ·)
   | .roll T e => sub e (.roll T ·)
   | .unroll e => sub e (.unroll ·)
+  | .vlift R e => sub e (.vlift R ·)
   | .rtail e => sub e (.rtail ·)
   | .pack T e => sub e (.pack T ·)
   | .unpack e b => sub e (.unpack · b) ++ sub b (.unpack e ·)
@@ -1167,6 +1224,7 @@ def mutate (path : String) (lines : Array String) (verbose : Bool) (minCaught : 
   let mut all : Tally := {}
   let mut sources := 0
   let mut tooLong := 0
+  let mut longArrays := 0
   for line in lines do
     if line.length > mutantSourceLimit then
       tooLong := tooLong + 1
@@ -1177,6 +1235,10 @@ def mutate (path : String) (lines : Array String) (verbose : Bool) (minCaught : 
     let .list [.atom "case", .str src, term, type, value] := s | continue
     let (.ok a, .ok t, .ok (some expected)) := (toTerm term, toTy type, toConst value) | continue
     let .agree := check term type value | continue
+    -- (each changed term is run again, and a step with a long array costs its length)
+    if arrayOver 1024 term then
+      longArrays := longArrays + 1
+      continue
     sources := sources + 1
     for (kind, a') in mutants a do
       let caught := checkMutant a' t expected
@@ -1187,6 +1249,8 @@ def mutate (path : String) (lines : Array String) (verbose : Bool) (minCaught : 
   IO.println s!"{all.total} changed terms, from {sources} expressions that agree on type and value"
   if tooLong > 0 then
     IO.println s!"  ({tooLong} exported lines are longer than {mutantSourceLimit} characters and were not changed)"
+  if longArrays > 0 then
+    IO.println s!"  ({longArrays} more that agree have a fixed-length array of more than 1024 elements and were not changed)"
   IO.println s!"  {all.byType} caught by the type"
   IO.println s!"  {all.byValue} caught by the value"
   IO.println s!"  {all.notCaught} not caught"
@@ -1324,6 +1388,7 @@ partial def showTerm : ATerm → String
     s!"({if k = .checked then "fcopy" else "fcopyU"} {showTerm a} {showTerm s} {showTerm n})"
   | .roll T e => s!"(roll {showTy (.mu T)} {showTerm e})"
   | .unroll e => s!"(unroll {showTerm e})"
+  | .vlift R e => s!"(vlift {showTy (.variant R)} {showTerm e})"
   | .rtail e => s!"(rtail {showTerm e})"
   | .pack T e => s!"(pack {showTy (.ex T)} {showTerm e})"
   | .unpack e b => s!"(unpack {showTerm e} {showTerm b})"
@@ -2126,6 +2191,12 @@ structure ClassTable where
   without : World
   index : Std.HashMap String Nat
   reps : Reps
+  /--
+  for each class, whether the classes its instances come to are a part of the
+  world where every instance is plain (`World.plainOn`): where they are,
+  `resolve?_complete` is about the class's constraints
+  -/
+  plain : Array (Thunk Bool)
 
 def readNeed (index : Std.HashMap String Nat) : Sexp → Except String (Option Constraint)
   | .list (.atom "need" :: .str name :: tys) => do
@@ -2147,6 +2218,15 @@ partial def withReqs (reqs : Array (Option (List Constraint))) (depth : Nat) (c 
     let more ← (rs.map (·.subst (params c.tys))).mapM (withReqs reqs (depth - 1))
     return c :: more.flatten
   | _ => none
+
+/-- The classes that the instances of some classes need, and theirs. -/
+partial def classesFrom (W : World) (todo : List Nat) (seen : List Nat) : List Nat :=
+  match todo with
+  | [] => seen
+  | c :: todo =>
+    if seen.contains c then classesFrom W todo seen else
+    classesFrom W ((W.insts.filter (·.cls == c)).flatMap (fun i => i.needs.map (·.cls)) ++ todo)
+      (c :: seen)
 
 def readReps (reps : List Sexp) : Except String Reps :=
   reps.mapM fun
@@ -2219,6 +2299,11 @@ def readWorld (reps : Reps) (classes : List Sexp) : Except String ClassTable := 
               if tuple then same := same.push (conTy "string .f0" [], l)
               finds := finds.push (typeFnNames.idxOf (if tuple then "tuple ok" else "record ok"),
                 [r, l, h, t], unitTy)
+              -- (what `recordOk` asks of the first member, said again as what the type's
+              -- first label and first type are: the search finds the two the same way, and
+              -- the check that a constraint has no resolution can see that a type has neither)
+              finds := finds ++ #[(typeFnNames.idxOf "head label", [r], l),
+                (typeFnNames.idxOf "head type", [r], h)]
               guesses := guesses ++ #[
                 (typeFnNames.idxOf "head label", [r], l),
                 (typeFnNames.idxOf "head type", [r], h),
@@ -2248,6 +2333,9 @@ def readWorld (reps : Reps) (classes : List Sexp) : Except String ClassTable := 
               if how == "made" then
                 -- as for a record type made of a head and a tail
                 finds := finds.push (typeFnNames.idxOf "variant ok", [v, l, h, t], unitTy)
+                -- (as for a record type)
+                finds := finds ++ #[(typeFnNames.idxOf "variant head label", [v], l),
+                  (typeFnNames.idxOf "variant head type", [v], h)]
                 guesses := guesses ++ #[
                   (typeFnNames.idxOf "variant head label", [v], l),
                   (typeFnNames.idxOf "variant head type", [v], h),
@@ -2294,9 +2382,15 @@ def readWorld (reps : Reps) (classes : List Sexp) : Except String ClassTable := 
   let classes := ((List.range n).map fun k => (⟨[.prim .unit], deps[k]!⟩ : Class)) ++
     [⟨[.prim .unit], [([], 0)]⟩]
   insts := insts.push ⟨n, 1, [.var 0], [⟨n, [.var 0]⟩], [], [], [], [], [instMark 0]⟩
-  return ⟨⟨classes, insts.toList, []⟩, ⟨classes, covered.toList, []⟩, index, reps⟩
+  let world : World := ⟨classes, insts.toList, []⟩
+  let plain := (Array.range (n + 1)).map fun k =>
+    Thunk.mk fun _ => world.plainOn (classesFrom world [k] [])
+  return ⟨world, ⟨classes, covered.toList, []⟩, index, reps, plain⟩
 
 def resolveFuel : Nat := 5000
+
+/-- How many constraints deep the check that a constraint has no resolution goes. -/
+def refuteFuel : Nat := 40
 
 /--
 Whether the model chooses as the compiler did, or why the model's search does
@@ -2305,7 +2399,7 @@ is outside it, 0 where it does not end by itself).
 -/
 def checkResolution (t : ClassTable) (reps : Reps) (cls : String) (tys : List Sexp)
     (answer : Sexp) :
-    Except String (Nat ⊕ Option String) := do
+    Except String (Nat ⊕ (Option String × Bool)) := do
   let some k := t.index[cls]? | throw s!"the class {cls} is not in its world"
   let tys ← tys.mapM treeTy
   let expected : Option Int ← match answer with
@@ -2321,20 +2415,23 @@ def checkResolution (t : ClassTable) (reps : Reps) (cls : String) (tys : List Se
     | .stuck => return .inl 0
     | _ => return .inl 1
   | .no =>
-    return .inr (if expected.isNone then none else some "the model finds no instance")
+    if expected.isNone then
+      -- that the search found none is one thing; that there is none to find is `refute`'s
+      return .inr (none, refute { t.world with fns := fns } refuteFuel [] k (tys.map some))
+    return .inr (some "the model finds no instance", false)
   | .ok [d] =>
-    if markOf d == expected then return .inr none
+    if markOf d == expected then return .inr (none, false)
     return .inr (some (match markOf d with
       | some m => if m % 2 == 0 then s!"the model chooses declared instance {m / 2}"
                   else s!"the model chooses generator {m / 2}"
-      | none => "the model's answer cannot be read"))
+      | none => "the model's answer cannot be read"), false)
   | .ok _ => throw "a class with other than one member"
 
 /-- What checking one line of the file came to. -/
 inductive LineResult where
   | bad (why : String)
   | outside (why : Nat)
-  | agree (none : Bool)
+  | agree (none : Bool) (plain : Bool) (refuted : Bool)
   | differ (why : String)
   | size (differs : Option String)
 
@@ -2352,11 +2449,14 @@ def checkResolutionLine (worlds : Std.HashMap String ClassTable) (sexp : Sexp) :
       match (readReps reps).bind fun reps => checkResolution t reps cls tys answer with
       | .error why => .bad why
       | .ok (.inl why) => .outside why
-      | .ok (.inr none) =>
+      | .ok (.inr (none, refuted)) =>
+        let plain := match t.index[cls]? with
+          | some k => (t.plain[k]?.map (·.get)).getD false
+          | none => false
         match answer with
-        | .list [.atom "none"] | .list [.atom "many", _] => .agree true
-        | _ => .agree false
-      | .ok (.inr (some why)) => .differ why
+        | .list [.atom "none"] | .list [.atom "many", _] => .agree true plain refuted
+        | _ => .agree false plain false
+      | .ok (.inr (some why, _)) => .differ why
   | .list [.atom "size", t, .atom n, .list (.atom "reps" :: reps)] =>
     match (do pure (← treeTy t, ← readReps reps) : Except String (Ty × Reps)) with
     | .error why => .bad why
@@ -2417,6 +2517,10 @@ def resolutions (path : String) (knownPath : Option String) (verbose : Bool) (mi
   let mut outside : Array Nat := #[0, 0]
   let mut known := 0
   let mut asked := 0
+  let mut plain := 0
+  let mut plainNone := 0
+  let mut refuted := 0
+  let mut refutedPlain := 0
   let mut prof : Std.HashMap String (Nat × Nat) := {}
   for (line, cls, task) in tasks do
     let (r, ns) ← match task.get with
@@ -2439,9 +2543,15 @@ def resolutions (path : String) (knownPath : Option String) (verbose : Bool) (mi
       asked := asked + 1
       outside := outside.modify why (· + 1)
       if verbose then IO.println s!"outside{why} {line}"
-    | .agree isNone =>
+    | .agree isNone isPlain isRefuted =>
       asked := asked + 1
       if isNone then agreeNone := agreeNone + 1 else agree := agree + 1
+      if isPlain then
+        if isNone then plainNone := plainNone + 1 else plain := plain + 1
+      if isRefuted then
+        refuted := refuted + 1
+        if isPlain then refutedPlain := refutedPlain + 1
+      else if isNone && verbose then IO.println s!"unrefuted {line}"
       if verbose then IO.println s!"agree   {line}"
     | .differ why =>
       asked := asked + 1
@@ -2464,6 +2574,11 @@ def resolutions (path : String) (knownPath : Option String) (verbose : Bool) (mi
   IO.println s!"  {outside.foldl (· + ·) 0} outside the model, where the search:"
   IO.println s!"    {outside[1]!}  comes to an instance that needs a constraint which is not a class"
   IO.println s!"    {outside[0]!}  does not end"
+  IO.println s!"of the {agree + agreeNone} that agree, {plain + plainNone} are of classes whose instances, and the instances those need, are all plain: there a search that ends finds an instance whenever there is one (resolve?_complete)"
+  IO.println s!"  {plain}  that resolve"
+  IO.println s!"  {plainNone}  that have no instance, and so no resolution at all"
+  IO.println s!"of the {agreeNone} that have no instance, {refuted} have no resolution at all by the check that is right in every world (refute_sound), {refutedPlain} of them among the plain"
+  IO.println s!"so {agree + refuted + plainNone - refutedPlain} of the {asked} constraints are resolved by the search or have no resolution"
   if agree + agreeNone < minAgree then
     IO.println s!"expected at least {minAgree} constraints inside the model to agree"
     return 1

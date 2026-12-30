@@ -142,6 +142,10 @@ inductive HasType : Ctx → Ctx → Term → Ty → Prop
       HasType S Γ e (T.subst0 (.mu T)) → HasType S Γ (.roll e) (.mu T)
   | unroll {S Γ : Ctx} {e : Term} {T : Ty} :
       HasType S Γ e (.mu T) → HasType S Γ (.unroll e) (T.subst0 (.mu T))
+  /-- A variant is a variant of any constructors that include its own, each
+  with the payload type it had (`variantLiftTail`). -/
+  | vlift {S Γ : Ctx} {e : Term} {R R' : Ty} :
+      R.rowSub R' = true → HasType S Γ e (.variant R) → HasType S Γ (.vlift e) (.variant R')
   /-- `W` is the hidden witness type. -/
   | pack {S Γ : Ctx} {e : Term} {T W : Ty} :
       HasType S Γ e (T.subst0 W) → HasType S Γ (.pack e) (.ex T)

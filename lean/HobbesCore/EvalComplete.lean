@@ -200,6 +200,7 @@ theorem stepIn_complete {μ μ' : Store} {e e' : Term} (h : Step μ e μ' e') :
     obtain ⟨n, hn⟩ := copyAll?_complete hc
     exact ⟨n, fun m hm => by simp [stepWith, isValue_complete hv, Term.isValue, hl, h0, hd, hn m hm]⟩
   | unrollRoll hv => exact ⟨0, fun m _ => by simp [stepWith, isValue_complete hv, Term.isValue]⟩
+  | vliftV hv => exact ⟨0, fun m _ => by simp [stepWith, isValue_complete hv]⟩
   | unpackPack hv => exact ⟨0, fun m _ => by simp [stepWith, isValue_complete hv, Term.isValue]⟩
   | absurd _ ih =>
     obtain ⟨n, hn⟩ := ih
@@ -232,6 +233,9 @@ theorem stepIn_complete {μ μ' : Store} {e e' : Term} (h : Step μ e μ' e') :
     obtain ⟨n, hn⟩ := ih
     exact ⟨n, fun m hm => by simp [stepWith, hs.not_isValue, hn m hm, inside]⟩
   | unroll hs ih =>
+    obtain ⟨n, hn⟩ := ih
+    exact ⟨n, fun m hm => by simp [stepWith, hs.not_isValue, hn m hm, inside]⟩
+  | vlift hs ih =>
     obtain ⟨n, hn⟩ := ih
     exact ⟨n, fun m hm => by simp [stepWith, hs.not_isValue, hn m hm, inside]⟩
   | unpack hs ih =>
