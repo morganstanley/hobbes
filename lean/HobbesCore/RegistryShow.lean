@@ -269,7 +269,7 @@ theorem showSARange_fillsOwn (hR : ClosedFns R) {f xv : Term} {ys N NN : Nat} {T
     rcases StepsN.past hseg1 h' with ⟨μ2, e2, hst⟩ | ⟨m1, hm1, h1⟩
     · exact ⟨fun hq => hq.no_step hst, fun hv => (hv.no_step hst).elim⟩
     rcases ok_call hR (fun G hG => hrec m1 (by omega) G hG) EC hfrc
-        (t0 := .app f (.loc (μ ++ [Obj.record [] []]).length)) hclean ⟨hfok, trivial⟩ hsT hok1 ht1
+        (t0 := .app f (.loc (μ ++ [Obj.record [] []]).length)) hclean (.inl ⟨hfok, trivial⟩) hsT hok1 ht1
         h1 with ⟨hnf, hnv⟩ | ⟨j, μv, w, Sv, hj, hw, hcb, hrest, _, hwok, hsv, hfrv, heq, hokv,
           htv⟩
     · exact ⟨hnf, fun hv => (hnv hv).elim⟩

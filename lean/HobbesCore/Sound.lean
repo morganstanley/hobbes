@@ -11,7 +11,11 @@ import HobbesCore.CutOk
 
 namespace HobbesCore
 
-/-- The only `newArray` and `newPrim` in the term are inside functions of `R`. -/
+/--
+The only `newArray` and `newPrim` in the term are inside functions of `R`, or
+inside a call that is itself in `R`: a closed call, as `fixedRange` is of
+`initFixedRange` with `newPrim()` for its argument.
+-/
 def Term.Ok (R : Term → Prop) : Term → Prop
   | .var _ => True
   | .lit _ => True
@@ -20,7 +24,7 @@ def Term.Ok (R : Term → Prop) : Term → Prop
   | .ite c t e => c.Ok R ∧ t.Ok R ∧ e.Ok R
   | .lam b => b.Ok R
   | .fixfn b => R (.fixfn b) ∨ b.Ok R
-  | .app f a => f.Ok R ∧ a.Ok R
+  | .app f a => (f.Ok R ∧ a.Ok R) ∨ R (.app f a)
   | .let_ e b => e.Ok R ∧ b.Ok R
   | .recNil => True
   | .recCons _ e r => e.Ok R ∧ r.Ok R
@@ -52,38 +56,39 @@ def Term.Ok (R : Term → Prop) : Term → Prop
   | .pack e => e.Ok R
   | .unpack e b => e.Ok R ∧ b.Ok R
 
-/-- The functions of the registry have no free variable, and each leaves the
-arrays that were there when it was called as long as they were. -/
-def ClosedFns (R : Term → Prop) : Prop :=
-  ∀ F, R F → (∀ σ : Nat → Term, F.subst σ = F) ∧ (∀ ξ : Nat → Nat, F.rename ξ = F) ∧
-    Keeps R F
-
 variable {R : Term → Prop}
 
-theorem ClosedFns.terms (hR : ClosedFns R) : ClosedTerms R :=
-  fun F h => ⟨(hR F h).1, (hR F h).2.1⟩
-
-theorem Term.Ok.rename (hR : ClosedFns R) (e : Term) :
+theorem Term.Ok.rename (hR : ClosedTerms R) (e : Term) :
     ∀ (ξ : Nat → Nat), e.Ok R → (e.rename ξ).Ok R := by
   induction e with
   | fixfn b ih =>
     intro ξ h
     rcases h with h | h
-    · rw [(hR _ h).2.1 ξ]; exact .inl h
+    · rw [(hR _ h).2 ξ]; exact .inl h
     · exact .inr (ih _ h)
+  | app f a ihf iha =>
+    intro ξ h
+    rcases h with h | h
+    · exact .inl ⟨ihf _ h.1, iha _ h.2⟩
+    · rw [(hR _ h).2 ξ]; exact .inr h
   | _ => intro ξ h; simp only [Term.rename, Term.Ok] at h ⊢ <;> simp_all
 
-theorem ok_upTm (hR : ClosedFns R) {σ : Nat → Term} (h : ∀ x, (σ x).Ok R) :
+theorem ok_upTm (hR : ClosedTerms R) {σ : Nat → Term} (h : ∀ x, (σ x).Ok R) :
     ∀ x, (upTm σ x).Ok R := by
   intro x
   cases x with
   | zero => trivial
   | succ n => exact Term.Ok.rename hR _ _ (h n)
 
-theorem Term.Ok.subst (hR : ClosedFns R) (e : Term) :
+theorem Term.Ok.subst (hR : ClosedTerms R) (e : Term) :
     ∀ (σ : Nat → Term), (∀ x, (σ x).Ok R) → e.Ok R → (e.subst σ).Ok R := by
   induction e with
   | var x => intro σ hσ _; exact hσ x
+  | app f a ihf iha =>
+    intro σ hσ h
+    rcases h with h | h
+    · exact .inl ⟨ihf _ hσ h.1, iha _ hσ h.2⟩
+    · rw [(hR _ h).1 σ]; exact .inr h
   | fixfn b ih =>
     intro σ hσ h
     rcases h with h | h
@@ -93,7 +98,7 @@ theorem Term.Ok.subst (hR : ClosedFns R) (e : Term) :
     intro σ hσ h
     simp only [Term.subst, Term.Ok] at h ⊢ <;> (try simp_all [ok_upTm])
 
-theorem Term.Ok.subst0 (hR : ClosedFns R) {b v : Term} (hb : b.Ok R) (hv : v.Ok R) :
+theorem Term.Ok.subst0 (hR : ClosedTerms R) {b v : Term} (hb : b.Ok R) (hv : v.Ok R) :
     (b.subst0 v).Ok R :=
   Term.Ok.subst hR b _ (fun x => by cases x <;> simp [instTm, Term.Ok, hv]) hb
 
@@ -211,8 +216,14 @@ theorem cellsOpt_setNth' : ∀ (cs : Cells) (k : Nat) (c : Option Term),
   | cs, k, some v, hc, h => cellsOpt_setNth cs k v hc h.1
 
 /-- A term that is `Ok R` has no `unsafeSetLength` outside the functions of `R`. -/
-theorem Term.Ok.cutOk (e : Term) : e.Ok R → e.cutOk R = true := by
+theorem Term.Ok.cutOk (hC : ∀ c, R c → c.cutOk R = true) (e : Term) :
+    e.Ok R → e.cutOk R = true := by
   induction e with
+  | app f a ihf iha =>
+    intro h
+    rcases h with h | h
+    · simp [Term.cutOk, ihf h.1, iha h.2]
+    · exact hC _ h
   | fixfn b ih =>
     intro h
     rcases h with h | h
@@ -225,11 +236,12 @@ theorem Term.Ok.cutOk (e : Term) : e.Ok R → e.cutOk R = true := by
       | (simp only [Term.Ok] at h; simp_all [Term.cutOk]; done)
       | simp [Term.cutOk]
 
-theorem cellsOpt_cutOk : ∀ (cs : Cells), cellsOpt R cs → cellsCutOk R cs = true
+theorem cellsOpt_cutOk (hC : ∀ c, R c → c.cutOk R = true) :
+    ∀ (cs : Cells), cellsOpt R cs → cellsCutOk R cs = true
   | [], _ => rfl
-  | none :: cs, h => cellsOpt_cutOk cs h
+  | none :: cs, h => cellsOpt_cutOk hC cs h
   | some v :: cs, h => by
-    simp [cellsCutOk, Term.Ok.cutOk v h.1, cellsOpt_cutOk cs h.2]
+    simp [cellsCutOk, Term.Ok.cutOk hC v h.1, cellsOpt_cutOk hC cs h.2]
 
 /--
 Every member of every object in the store is written, but for the arrays at
@@ -242,8 +254,8 @@ def SoundM (R : Term → Prop) (T : Nat → Prop) (μ : Store) : Prop :=
   ∀ l, T l → l < μ.length
 
 /-- Such a store holds no `unsafeSetLength` outside the functions of `R`. -/
-theorem SoundM.cutOk {T : Nat → Prop} {μ : Store} (hμ : SoundM R T μ) :
-    StoreCutOk R μ := by
+theorem SoundM.cutOk (hC : ∀ c, R c → c.cutOk R = true) {T : Nat → Prop} {μ : Store}
+    (hμ : SoundM R T μ) : StoreCutOk R μ := by
   intro l o hl
   have ho : o.ok R ∨ ∃ cs, o = .array cs ∧ cellsOpt R cs := by
     by_cases hT : T l
@@ -251,14 +263,56 @@ theorem SoundM.cutOk {T : Nat → Prop} {μ : Store} (hμ : SoundM R T μ) :
     · exact .inl ((hμ.1 l o hl).1 hT)
   rcases ho with ho | ⟨cs, rfl, hcs⟩
   · cases o with
-    | array cs => exact cellsOpt_cutOk cs (cellsOk_opt cs ho)
-    | farray cs => exact cellsOpt_cutOk cs (cellsOk_opt cs ho)
-    | record ls cs => exact cellsOpt_cutOk cs (cellsOk_opt cs ho)
-    | variant l v => exact Term.Ok.cutOk v ho
-  · exact cellsOpt_cutOk cs hcs
+    | array cs => exact cellsOpt_cutOk hC cs (cellsOk_opt cs ho)
+    | farray cs => exact cellsOpt_cutOk hC cs (cellsOk_opt cs ho)
+    | record ls cs => exact cellsOpt_cutOk hC cs (cellsOk_opt cs ho)
+    | variant l v => exact Term.Ok.cutOk hC v ho
+  · exact cellsOpt_cutOk hC cs hcs
 
 /-- Every member of every object in the store is written. -/
 abbrev Sound (R : Term → Prop) (μ : Store) : Prop := SoundM R (fun _ => False) μ
+
+/--
+What a call that is in the registry has to be shown to do, run as it stands
+from a store where everything is written but for arrays that are being
+filled: it is never about to read what was not written, and if it comes to a
+value, the value is `Ok R` and everything in the store is written, but for
+those arrays. (Of a function of the registry, which is a value, this says
+nothing: `runsOwn_of_value`.)
+-/
+def RunsOwn (R : Term → Prop) (c : Term) : Prop :=
+  ∀ (T : Nat → Prop) (μ : Store) (S : Ctx) (A : Ty), SoundM R T μ → StoreOk S μ →
+    HasType S [] c A →
+    ∀ (μ' : Store) (e' : Term), Steps μ c μ' e' →
+      ¬ Fault .unwritten μ' e' ∧ (Value e' → e'.Ok R ∧ SoundM R T μ')
+
+/--
+What is in the registry -- functions, and calls -- has no free variable.
+Each function leaves the arrays that were there when it was called as long as
+they were (`Keeps`). Each has no `unsafeSetLength` outside the functions of
+the registry, which a function in it has by being in it, and each call runs
+as `RunsOwn` says.
+-/
+def ClosedFns (R : Term → Prop) : Prop :=
+  ∀ F, R F → (∀ σ : Nat → Term, F.subst σ = F) ∧ (∀ ξ : Nat → Nat, F.rename ξ = F) ∧
+    Keeps R F ∧ F.cutOk R = true ∧ RunsOwn R F
+
+theorem ClosedFns.terms (hR : ClosedFns R) : ClosedTerms R :=
+  fun F h => ⟨(hR F h).1, (hR F h).2.1⟩
+
+theorem ClosedFns.cuts (hR : ClosedFns R) : ∀ c, R c → c.cutOk R = true :=
+  fun F h => (hR F h).2.2.2.1
+
+/-- A function of a registry has no `unsafeSetLength` outside it, being in it. -/
+theorem cutOk_of_fix {b : Term} (h : R (.fixfn b)) : (Term.fixfn b).cutOk R = true := by
+  simp [Term.cutOk, h]
+
+/-- A value of the registry, run, is itself. -/
+theorem runsOwn_of_value {F : Term} (hv : Value F) (hF : F.Ok R) : RunsOwn R F := by
+  intro T μ S A hμ _ _ μ' e' hs
+  cases hs with
+  | refl => exact ⟨fun hq => hv.no_fault hq, fun _ => ⟨hF, hμ⟩⟩
+  | step h _ => exact (hv.no_step h).elim
 
 /-- The marked addresses and one more: the array that a function is filling. -/
 def Marked (T : Nat → Prop) (r : Nat) : Nat → Prop := fun l => T l ∨ l = r
@@ -322,6 +376,18 @@ theorem SoundM.set {μ : Store} {l : Nat} {o : Obj} (hμ : SoundM R T μ)
   · subst h2
     exact ⟨fun _ => ho, fun _ => .inl ho⟩
   · exact hμ.1 _ _ hold
+
+/--
+A registry of functions alone, closed, each keeping the arrays that were
+there, is as `ClosedFns` asks: the rest of what it asks is of the calls.
+-/
+theorem ClosedFns.of_fns (hfix : ∀ F, R F → ∃ b, F = .fixfn b)
+    (h : ∀ F, R F → (∀ σ : Nat → Term, F.subst σ = F) ∧ (∀ ξ : Nat → Nat, F.rename ξ = F) ∧
+      Keeps R F) : ClosedFns R := by
+  intro F hF
+  obtain ⟨b, rfl⟩ := hfix F hF
+  exact ⟨(h _ hF).1, (h _ hF).2.1, (h _ hF).2.2, cutOk_of_fix hF,
+    runsOwn_of_value .fixfn (.inl hF)⟩
 
 /-- A written value stored in a cell of an object, an array that is being filled or not. -/
 theorem SoundM.setCell {μ : Store} {l k : Nat} {c : Option Term} (hμ : SoundM R T μ)

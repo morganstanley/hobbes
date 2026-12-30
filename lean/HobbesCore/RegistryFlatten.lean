@@ -548,7 +548,7 @@ theorem alflatten_FillsOwnRec (hR : ClosedFns R) : FillsOwnRec R alflattenFn := 
           ⟨hlc, hac, trivial, hcl, trivial⟩
         have hokt : (Term.app lfoldlFn (.argCons ".f0" addLenLam
             (.argCons ".f1" (.lit (.long 0)) (.argCons ".f2" (.proj v ".f0") .recNil)))).Ok R :=
-          ⟨lfoldlFn_ok, hadd, trivial, hvok, trivial⟩
+          (.inl ⟨lfoldlFn_ok, hadd, trivial, hvok, trivial⟩)
         rcases ok_call hR (fun G hG => hrec m0 (by omega) G hG) EC hfr
             (t0 := .app lfoldlFn (.argCons ".f0" addLenLam
               (.argCons ".f1" (.lit (.long 0)) (.argCons ".f2" (.proj v ".f0") .recNil))))
