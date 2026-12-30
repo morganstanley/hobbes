@@ -1,0 +1,47 @@
+name: Build image
+
+# Publishes the image of docker/build/gcc82-llvm8.Dockerfile, which the
+# gcc82-llvm8-build job of build.yml builds and tests hobbes in. Building it
+# builds LLVM, which takes about half an hour, so it is done here when the
+# Dockerfile changes and not in every run of that job.
+#
+# The tag is the first 16 digits of the Dockerfile's SHA-256, as the job works
+# it out: a Dockerfile that has changed has no image until this has run for it.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'docker/build/gcc82-llvm8.Dockerfile'
+      - '.github/workflows/build-image.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  gcc82-llvm8:
+    if: github.repository == 'morganstanley/hobbes'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Build and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          tag="$(sha256sum docker/build/gcc82-llvm8.Dockerfile | cut -c1-16)"
+          image="ghcr.io/morganstanley/hobbes/gcc82-llvm8:$tag"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+          if docker manifest inspect "$image" > /dev/null 2>&1; then
+            echo "$image is already published"
+            exit 0
+          fi
+          docker build --progress=plain \
+            --label "org.opencontainers.image.source=https://github.com/morganstanley/hobbes" \
+            --label "org.opencontainers.image.description=GCC 8.2 and LLVM 8, for the gcc82-llvm8-build job" \
+            -t "$image" -f docker/build/gcc82-llvm8.Dockerfile docker/build
+          docker push "$image"
