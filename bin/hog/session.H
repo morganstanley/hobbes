@@ -28,6 +28,18 @@ inline bool isValidStatementName(const std::string& n) {
   return hobbes::str::isIdentifier(n);
 }
 
+// The names that hog gives to what it stores in a log file besides the series of
+// each statement, which are stored in the same file under the statements' names:
+// the index of what was logged (one of the first two, by commit method) and the
+// descriptions of the statements.
+constexpr const char* autoCommitIndexName   = "log";
+constexpr const char* manualCommitIndexName = "transactions";
+constexpr const char* statementTableName    = "statements";
+
+// Throws if a statement can't have this name: it isn't an identifier, or it is
+// one of the names above, whatever the commit method.
+void checkStatementName(const std::string&);
+
 // Throws if a statement can't be allowed to have this type, as it was decoded
 // from a producer's description of it.
 //

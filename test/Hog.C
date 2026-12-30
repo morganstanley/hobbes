@@ -2980,19 +2980,66 @@ TEST(Hog, ASessionGoesOnWithItsOwnFilesOnly) {
   EXPECT_TRUE(!hobbes::isUniqueFilename("a/b-+1.log", "a/b", ".log"));
 }
 
+TEST(Hog, AStatementCannotHaveANameThatHogUsesItself) {
+  using namespace hobbes;
+  const MonoTypePtr t = primty("int");
+
+  for (const std::string& name : {std::string("log"), std::string("transactions"), std::string("statements")}) {
+    const std::string reserved = "statement name '" + name + "' is reserved";
+    const storage::statements stmts = {statementOf("x", 0, t), statementOf(name, 1, t)};
+
+    // however a session is opened, and whether or not it uses the name
+    for (const auto cm : {storage::AutoCommit, storage::ManualCommit}) {
+      for (const auto sm : {StoredSeries::Raw, StoredSeries::Compressed}) {
+        for (const bool consolidate : {false, true}) {
+          TempDir tmpDir("/tmp/hobbes-hog-reserved-XXXXXX");
+          auto sessions = newSessionGroup(consolidate, sm);
+          EXPECT_EXCEPTION_MSG(openSession(sessions, tmpDir.str() + "/", stmts, cm), std::runtime_error, reserved);
+          EXPECT_TRUE(std::filesystem::is_empty(tmpDir.str()));
+        }
+      }
+    }
+
+    // and a session from the network is refused before it is acknowledged
+    TempDir tmpDir("/tmp/hobbes-hog-reserved-XXXXXX");
+    useOwnStatFile();
+    size_t acks = 0;
+    auto sessions = newSessionGroup(false);
+    hog::runRecvConnection(sessions.get(), std::make_unique<AckCountingConnection>(producerStream(stmts), &acks), tmpDir.str() + "/$GROUP/", 1024 * 1024);
+    EXPECT_EQ(acks, size_t{0});
+    EXPECT_TRUE(std::filesystem::is_empty(tmpDir.str()));
+  }
+
+  // names that are only like those are as good as any
+  TempDir tmpDir("/tmp/hobbes-hog-reserved-XXXXXX");
+  auto sessions = newSessionGroup(false);
+  openSession(sessions, tmpDir.str() + "/", {statementOf("log2", 0, t), statementOf("Log", 1, t), statementOf("transaction", 2, t), statementOf("_statements", 3, t)});
+  EXPECT_EQ(logFilesIn(tmpDir.str()), size_t{1});
+}
+
 TEST(Hog, AFileWhoseSeriesHaveOtherTypesIsNotGoneOnWith) {
   // a file is matched to a session by what it has as 'log' (or 'transactions'),
-  // and a statement can have that name. A manual-commit session with a
+  // and a statement could once have that name. A manual-commit session with a
   // statement 'log' that looks like the log of {x:int} left a file that matched
   // every auto-commit session of {x:int}, which then couldn't be opened in it:
-  // the session ended, and so did each one after it
+  // the session ended, and so did each one after it. (hog refuses such a
+  // statement now, so what one left is made here.)
   using namespace hobbes;
   TempDir tmpDir("/tmp/hobbes-hog-exact-XXXXXX");
   const std::string dir = tmpDir.str() + "/";
   const storage::statements stmts = {statementOf("x", 0, primty("int"))};
   const MonoTypePtr likeItsLog = Variant::make({Variant::Member("x", primty("int"), 0)});
 
-  { auto sessions = newSessionGroup(true); openSession(sessions, dir, {statementOf("log", 0, likeItsLog)}, storage::ManualCommit); }
+  const auto leftBehind = [](const std::string& d, const std::vector<std::pair<std::string, MonoTypePtr>>& series) {
+    std::filesystem::create_directories(d);
+    cc c;
+    writer w(d + "-0.log");
+    for (const auto& s : series) {
+      StoredSeries(&c, &w, s.first, s.second, 10000);
+    }
+  };
+
+  leftBehind(dir, {{"log", likeItsLog}});
   EXPECT_EQ(logFilesIn(tmpDir.str()), size_t{1});
 
   // (twice: the second goes on with the file that the first made)
@@ -3004,7 +3051,7 @@ TEST(Hog, AFileWhoseSeriesHaveOtherTypesIsNotGoneOnWith) {
 
   // (and where the file has the session's statement as well, its 'log' is still not the session's)
   const std::string dir2 = tmpDir.str() + "/both/";
-  { auto sessions = newSessionGroup(true); openSession(sessions, dir2, {statementOf("x", 0, primty("int")), statementOf("log", 1, likeItsLog)}, storage::ManualCommit); }
+  leftBehind(dir2, {{"x", primty("int")}, {"log", likeItsLog}});
   EXPECT_EQ(logFilesIn(dir2), size_t{1});
   for (size_t i = 0; i < 2; ++i) {
     auto sessions = newSessionGroup(true);
