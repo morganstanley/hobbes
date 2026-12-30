@@ -5,6 +5,7 @@
 #ifndef HOBBES_EVENTS_HTTPD_HPP_INCLUDED
 #define HOBBES_EVENTS_HTTPD_HPP_INCLUDED
 
+#include <cstddef>
 #include <string>
 #include <vector>
 #include <map>
@@ -62,7 +63,7 @@ using HTTPRequestHandler = void (*)(const HTTPRequest &, int, void *);
 // any of the body is read: 'method', 'document' and 'headers' are set and
 // 'data' is empty. A client that is turned away has therefore made the
 // server hold at most the request line and headers (about 72KB), not the
-// body it declares (up to 64MB). An authenticator cannot inspect the body;
+// body it declares (up to maxHTTPRequestBodyBytes, below). An authenticator cannot inspect the body;
 // a scheme that signs the body has to be checked by the handler.
 //
 // It runs on the event loop that serves every listener in the process, so it
@@ -80,6 +81,20 @@ struct HTTPSharedSecret {
   std::string secret; // must not be empty, nor begin or end with whitespace
 };
 bool httpSharedSecretAuthenticator(const HTTPRequest &, void * /*HTTPSharedSecret* */);
+
+// The largest body, in bytes, that a request may declare (its Content-Length).
+// A request that declares more is refused when its headers are complete, before
+// any of its body is read, and never reaches the handler.
+//
+// It is one limit for every listener in the process, and can be set at any time,
+// from any thread. A request is held to the value there is when its headers are
+// complete: one accepted then has its body read whole, whatever is set later.
+//   - the default is 64 MiB;
+//   - 0 admits only requests with no body (a Content-Length of 0, or none);
+//   - SIZE_MAX in effect disables the limit.
+// The body is held in memory, and the number of connections isn't limited.
+size_t maxHTTPRequestBodyBytes();
+void setMaxHTTPRequestBodyBytes(size_t);
 
 // Without an authenticator a listener only ever binds IPv4 loopback
 // (127.0.0.0/8). The port-only overload listens on 127.0.0.1. The host
