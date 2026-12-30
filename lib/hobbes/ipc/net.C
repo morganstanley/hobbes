@@ -469,6 +469,84 @@ void prepareStrExpr(Server *s, int c, exprid eid, const std::string &expr,
   }
 }
 
+// The fields of a request, as the cursor of processNetREPLRequest finds them in
+// the frame [b, b + n): where each one is and how long, and nothing of what is
+// done with it. The fields are read in the order they are sent, and 'count'
+// says how many were read whole, the command byte first, so that
+// processNetREPLRequest can report a field that is short at the point where it
+// used to read it.
+struct RequestFields {
+  uint8_t cmd    = 0;
+  exprid  eid    = 0;
+  size_t  count  = 0;         // the fields read whole: the command, the eid, then each sized field
+  bool    whole  = false;     // every field of the command was read
+  size_t  at[3]  = {0, 0, 0}; // where the bytes of each sized field start
+  size_t  len[3] = {0, 0, 0}; // and how many there are
+  size_t  end    = 0;         // where the cursor stopped
+
+  void require(size_t k) const {
+    if (this->count < k) {
+      throw std::runtime_error("net REPL request frame shorter than its fields");
+    }
+  }
+};
+
+// scanRequestFrame has already checked that every field is fully present, so
+// in normal operation these reads stay in bounds; 'need' re-checks against n
+// anyway, so that if the two parsers ever drift out of step a mismatch becomes
+// a caught exception and a disconnect rather than an out-of-bounds read
+RequestFields readRequestFields(const char *b, size_t n) {
+  RequestFields r;
+  size_t off = 0;
+  auto need = [&](size_t k) { return k <= n - off; };
+  auto readPrim = [&](void *dst, size_t k) {
+    if (!need(k)) {
+      return false;
+    }
+    std::memcpy(dst, b + off, k);
+    off += k;
+    ++r.count;
+    return true;
+  };
+  // a string or a blob: a size_t length and then that many bytes
+  size_t sizedFields = 0;
+  auto readSized = [&]() {
+    size_t l = 0;
+    if (!need(sizeof(l))) {
+      return false;
+    }
+    std::memcpy(&l, b + off, sizeof(l));
+    off += sizeof(l);
+    if (!need(l)) {
+      return false;
+    }
+    r.at[sizedFields]  = off;
+    r.len[sizedFields] = l;
+    ++sizedFields;
+    off += l;
+    ++r.count;
+    return true;
+  };
+
+  if (readPrim(&r.cmd, sizeof(r.cmd))) {
+    switch (r.cmd) {
+    case 0: // eid, expr string, input-type blob, output-type blob
+      r.whole = readPrim(&r.eid, sizeof(r.eid)) && readSized() && readSized() && readSized();
+      break;
+    case 1: // eid, expr blob, type blob
+      r.whole = readPrim(&r.eid, sizeof(r.eid)) && readSized() && readSized();
+      break;
+    case 2: // eid only
+      r.whole = readPrim(&r.eid, sizeof(r.eid));
+      break;
+    default:
+      break;
+    }
+  }
+  r.end = off;
+  return r;
+}
+
 // process one net-REPL request whose bytes are all present in [b, b + n).
 //
 // The fields used to be read straight off the socket with a run of blocking
@@ -492,36 +570,10 @@ void prepareStrExpr(Server *s, int c, exprid eid, const std::string &expr,
 // (see serveBufferedConnection). Its caller also compacts the type memo for a
 // prepare, once the queued reply has been sent (see the comment at cmd 0).
 bool processNetREPLRequest(Server *s, int c, const char *b, size_t n, std::string* out = nullptr) {
-  // a cursor over the frame. scanRequestFrame has already checked that every
-  // field is fully present, so in normal operation these reads stay in bounds;
-  // 'need' re-checks against n anyway, so that if the two parsers ever drift out
-  // of step a mismatch becomes a caught exception and a disconnect rather than
-  // an out-of-bounds read
-  size_t off = 0;
-  auto need = [&](size_t k) {
-    if (k > n - off) {
-      throw std::runtime_error("net REPL request frame shorter than its fields");
-    }
-  };
-  auto readPrim = [&](void *dst, size_t k) {
-    need(k);
-    std::memcpy(dst, b + off, k);
-    off += k;
-  };
-  auto readStr = [&](std::string *out) {
-    size_t l = 0;
-    readPrim(&l, sizeof(l));
-    need(l);
-    out->assign(b + off, l);
-    off += l;
-  };
-  auto readBlob = [&](RawData *blob) {
-    size_t l = 0;
-    readPrim(&l, sizeof(l));
-    need(l);
-    blob->assign(b + off, b + off + l);
-    off += l;
-  };
+  // where the fields of the request are (see readRequestFields). A field that
+  // is not all in the frame is found out here, and reported where it used to
+  // be read: 'require' throws there what the read of it threw
+  const RequestFields rq = readRequestFields(b, n);
 
   auto putBytes = [&](const void *p, size_t k) {
     if (k == 0) {
@@ -540,10 +592,9 @@ bool processNetREPLRequest(Server *s, int c, const char *b, size_t n, std::strin
   };
 
   try {
-    uint8_t cmd = 0;
-    readPrim(&cmd, sizeof(cmd));
+    rq.require(1);
 
-    switch (cmd) {
+    switch (rq.cmd) {
     case 0: {
       // prepare a lexical expression with input and output types given
       //
@@ -558,15 +609,15 @@ bool processNetREPLRequest(Server *s, int c, const char *b, size_t n, std::strin
       // has)
       CompactMTypeMemoryAtExit compactAfter(out == nullptr);
       try {
-        exprid eid = 0;
-        readPrim(&eid, sizeof(eid));
+        rq.require(5);
+        const exprid eid = rq.eid;
 
         std::string expr;
-        readStr(&expr);
+        expr.assign(b + rq.at[0], rq.len[0]);
 
         RawData ityd, otyd;
-        readBlob(&ityd);
-        readBlob(&otyd);
+        ityd.assign(b + rq.at[1], b + rq.at[1] + rq.len[1]);
+        otyd.assign(b + rq.at[2], b + rq.at[2] + rq.len[2]);
 
         MonoTypePtr itye = decode(ityd);
         MonoTypes itys;
@@ -590,15 +641,16 @@ bool processNetREPLRequest(Server *s, int c, const char *b, size_t n, std::strin
       // prepare a serialized expression, also return its type
       CompactMTypeMemoryAtExit compactAfter(out == nullptr); // as for cmd 0
       try {
-        exprid eid = 0;
-        readPrim(&eid, sizeof(eid));
+        rq.require(3);
+        const exprid eid = rq.eid;
         RawData exprd;
-        readBlob(&exprd);
+        exprd.assign(b + rq.at[0], b + rq.at[0] + rq.len[0]);
         ExprPtr expr;
         decode(exprd, &expr);
 
+        rq.require(4);
         RawData tyd;
-        readBlob(&tyd);
+        tyd.assign(b + rq.at[1], b + rq.at[1] + rq.len[1]);
         MonoTypePtr ty = decode(tyd);
 
         MonoTypePtr rty = s->prepare(c, eid, expr, ty);
@@ -619,9 +671,8 @@ bool processNetREPLRequest(Server *s, int c, const char *b, size_t n, std::strin
     case 2: {
       // invoke a prepared expression (on a connection whose Server reads the
       // argument from the socket itself; see BufferedInvoker)
-      exprid evid = 0;
-      readPrim(&evid, sizeof(evid));
-      s->evaluate(c, evid);
+      rq.require(2);
+      s->evaluate(c, rq.eid);
       break;
     }
     default:
@@ -2293,6 +2344,24 @@ int scanNetREPLRequestFrame(const char* b, size_t n, size_t* frameLen, size_t* w
   case FrameScan::Complete: return 1;
   default:                  return 2;
   }
+}
+
+// And what the cursor of processNetREPLRequest reads from a frame, without the
+// request being acted on: the command, the eid, where each sized field is and
+// how long, and where the cursor stopped. True if every field of the command
+// was read; false if the frame is shorter than its fields or starts with no
+// command.
+bool readNetREPLRequestFields(const char* b, size_t n, uint8_t* cmd, uint32_t* eid, size_t at[3], size_t len[3], size_t* fields, size_t* end) {
+  const RequestFields r = readRequestFields(b, n);
+  *cmd    = r.cmd;
+  *eid    = r.eid;
+  *fields = r.count;
+  *end    = r.end;
+  for (size_t i = 0; i < 3; ++i) {
+    at[i]  = r.at[i];
+    len[i] = r.len[i];
+  }
+  return r.whole;
 }
 
 // A ceiling on how long one blocking response write can hold the shared event

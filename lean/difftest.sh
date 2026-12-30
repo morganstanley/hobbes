@@ -187,19 +187,22 @@ lake exe difftest --resolutions "$out/resolutions.sexp" --known "$root/lean/diff
 
 echo "== type descriptions"
 # what decode makes of the bytes encode wrote for a set of types, and of those
-# bytes cut short and changed, against the model's reader (the floor is as above)
+# bytes cut short and changed, a byte at a time and a length or a count at a
+# time, against the model's reader (the floor is as above)
 (cd "$out" && HOBBES_LEAN_TYPECODEC="$out/typecodec.txt" \
   "$build/hobbes-lean-export" --tests LeanTypeCodec > "$out/typecodec.log" 2>&1) ||
   { tail -5 "$out/typecodec.log"; exit 1; }
-lake exe difftest --typecodec "$out/typecodec.txt" --min-agree 50000
+lake exe difftest --typecodec "$out/typecodec.txt" --min-agree 140000
 
 echo "== storage files"
 # what readFile makes of some storage files, and of those files cut short and
-# changed, against the model's reader of a file's page table and bindings
+# changed, a byte at a time and a link of the page table or a length in a
+# binding at a time, against the model's reader of a file's page table and
+# bindings
 (cd "$out" && HOBBES_LEAN_FREGION="$out/fregion.txt" \
   "$build/hobbes-lean-export" --tests LeanFRegion > "$out/fregion.log" 2>&1) ||
   { tail -5 "$out/fregion.log"; exit 1; }
-lake exe difftest --fregion "$out/fregion.txt" --min-agree 21000
+lake exe difftest --fregion "$out/fregion.txt" --min-agree 23000
 
 echo "== layouts"
 # the size, the alignment and the offsets of the members of types made at
@@ -212,13 +215,14 @@ lake exe difftest --layout "$out/layout.txt" --min-agree 4012
 
 echo "== network requests"
 # what scanRequestFrame makes of requests, of parts of them and of requests
-# with a byte or a length changed, the room recvSized makes for a length it
-# was told, and the sizes hog gives its buffer as it reads a frame; the model
-# has to say the same of each
+# with a byte or a length changed, what the cursor of processNetREPLRequest
+# reads from each of them, the room recvSized makes for a length it was told,
+# and the sizes hog gives its buffer as it reads a frame; the model has to say
+# the same of each
 (cd "$out" && HOBBES_LEAN_NETFRAME="$out/netframe.txt" \
   "$build/hobbes-lean-export" --tests LeanNetFrame > "$out/netframe.log" 2>&1) ||
   { tail -5 "$out/netframe.log"; exit 1; }
-lake exe difftest --netframe "$out/netframe.txt" --min-agree 35000
+lake exe difftest --netframe "$out/netframe.txt" --min-agree 85000
 
 echo "== network handshakes"
 # connections to listeners with no authenticator, with a shared secret and
@@ -314,6 +318,25 @@ echo "== groups of regular expressions"
   "$build/hobbes-lean-export" --tests LeanCapture > "$out/capture.log" 2>&1) ||
   { tail -5 "$out/capture.log"; exit 1; }
 lake exe difftest --capture "$out/capture.txt" --min-agree 14000
+
+echo "== string literals"
+# what str::unescape, str::trimq and hobbesStringLiteral make of strings that
+# end in a backslash or part of the way through an escape, of every byte
+# alone and after a backslash, and of strings made at random: the model's
+# three functions have to give the same bytes
+(cd "$out" && HOBBES_LEAN_STRLIT="$out/strlit.txt" \
+  "$build/hobbes-lean-export" --tests LeanStrLit > "$out/strlit.log" 2>&1) ||
+  { tail -5 "$out/strlit.log"; exit 1; }
+lake exe difftest --strlit "$out/strlit.txt" --min-agree 30000
+
+echo "== lengths before compressed bytes"
+# what compressLength writes for a length and what uncompressLength makes of
+# those bytes whole, cut short, changed and followed by others, and of
+# buffers made at random: the model has to write and read the same
+(cd "$out" && HOBBES_LEAN_UNCOMPRESSLEN="$out/uncompresslen.txt" \
+  "$build/hobbes-lean-export" --tests LeanUncompressLen > "$out/uncompresslen.log" 2>&1) ||
+  { tail -5 "$out/uncompresslen.log"; exit 1; }
+lake exe difftest --uncompresslen "$out/uncompresslen.txt" --min-agree 25000
 
 echo "== prelude equality"
 # pairs of values of types made at random, compared with ===: the model has

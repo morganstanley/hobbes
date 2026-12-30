@@ -633,4 +633,567 @@ theorem frame_whole (limit sent n : Nat) (hpos : 0 < n) (hl : n ≤ limit) (hn :
   · rw [frameSizes_whole sent n hn]
     exact (recvSizes_ends 1 n n 0 hpos (Nat.le_refl _)).1
 
+/-! ## Reads that cannot leave the buffer
+
+`scan` and `parse` above take bytes with `bytesAt`, which gives fewer bytes
+when the buffer ends and so cannot say that a read was outside it. Here the
+two are written again with every read made by `readAt`, which asks for each
+byte by its place and is nothing when one is not there, and every read
+written down. They are then proved to be `scan` and `parse` on every buffer:
+no read is ever outside it. -/
+
+/-- A read of `k` bytes at `off`: each is asked for by its place, and the
+read is nothing if the buffer has no such byte. -/
+def readAt (b : Bytes) (off : Nat) : Nat → Option Bytes
+  | 0 => some []
+  | k + 1 =>
+    match b[off]? with
+    | none => none
+    | some x =>
+      match readAt b (off + 1) k with
+      | none => none
+      | some xs => some (x :: xs)
+
+/-- **A read that gives bytes was inside the buffer.** -/
+theorem readAt_inside (b : Bytes) : ∀ (k off : Nat) (x : Bytes),
+    readAt b off k = some x → k = 0 ∨ off + k ≤ b.length
+  | 0, _, _, _ => Or.inl rfl
+  | k + 1, off, x, h => by
+    by_cases hlt : off < b.length
+    · cases hr : readAt b (off + 1) k with
+      | none => simp [readAt, hr, List.getElem?_eq_getElem hlt] at h
+      | some xs =>
+        have := readAt_inside b k (off + 1) xs hr
+        omega
+    · have hn : b[off]? = none := List.getElem?_eq_none (by omega)
+      simp [readAt, hn] at h
+
+/-- A read inside the buffer gives the bytes `bytesAt` does. -/
+theorem readAt_some (b : Bytes) : ∀ (k off : Nat), off + k ≤ b.length →
+    readAt b off k = some (bytesAt b off k)
+  | 0, off, _ => by simp [readAt, bytesAt]
+  | k + 1, off, h => by
+    have hlt : off < b.length := by omega
+    have ih := readAt_some b k (off + 1) (by omega)
+    simp only [readAt, List.getElem?_eq_getElem hlt, ih]
+    simp only [bytesAt]
+    rw [List.drop_eq_getElem_cons hlt, List.take_succ_cons]
+
+/-- The reads a reader made: where each started and how many bytes. -/
+abbrev Reads := List (Nat × Nat)
+
+/-- Every read is inside the buffer. -/
+def Within (b : Bytes) : Reads → Prop
+  | [] => True
+  | (off, k) :: r => off + k ≤ b.length ∧ Within b r
+
+/-- The bytes read in all. -/
+def bytesRead : Reads → Nat
+  | [] => 0
+  | (_, k) :: r => k + bytesRead r
+
+theorem Within_append (b : Bytes) : ∀ (r r' : Reads), Within b r → Within b r' → Within b (r ++ r')
+  | [], _, _, h => h
+  | (_, _) :: r, r', h, h' => ⟨h.1, Within_append b r r' h.2 h'⟩
+
+theorem Within_mem (b : Bytes) : ∀ (r : Reads), Within b r → ∀ p ∈ r, p.1 + p.2 ≤ b.length
+  | [], _, p, hp => by cases hp
+  | (off, k) :: r, h, p, hp => by
+    rcases List.mem_cons.mp hp with rfl | hp
+    · exact h.1
+    · exact Within_mem b r h.2 p hp
+
+theorem bytesRead_append : ∀ (r r' : Reads), bytesRead (r ++ r') = bytesRead r + bytesRead r'
+  | [], r' => by simp [bytesRead]
+  | (_, k) :: r, r' => by
+    simp only [List.cons_append, bytesRead, bytesRead_append r r']
+    omega
+
+/-- `scanField`, with its reads. A field of a fixed size is counted and not
+read; of a field with a length, the eight bytes of length are read. `none`
+is a read outside the buffer. -/
+def scanFieldC (b : Bytes) : Field → Nat → Option (Except Nat Nat × Reads)
+  | .fixed k, off =>
+    some (if b.length - off < k then .error (k - (b.length - off)) else .ok (off + k), [])
+  | .sized, off =>
+    if b.length - off < 8 then some (.error (8 - (b.length - off)), [])
+    else
+      match readAt b off 8 with
+      | none => none
+      | some l =>
+        some (if b.length - off - 8 < fromLE l then .error (fromLE l - (b.length - off - 8))
+              else .ok (off + 8 + fromLE l), [(off, 8)])
+
+def scanFieldsC (b : Bytes) : List Field → Nat → Option (Except Nat Nat × Reads)
+  | [], off => some (.ok off, [])
+  | f :: fs, off =>
+    match scanFieldC b f off with
+    | none => none
+    | some (.error w, r) => some (.error w, r)
+    | some (.ok off', r) =>
+      match scanFieldsC b fs off' with
+      | none => none
+      | some (x, r') => some (x, r ++ r')
+
+/-- `scanRequestFrame`, with its reads. -/
+def scanC (b : Bytes) : Option (Scan × Reads) :=
+  if b.length = 0 then some (.needMore 1, [])
+  else
+    match readAt b 0 1 with
+    | some [cmd] =>
+      match layout cmd with
+      | none => some (.invalid, [(0, 1)])
+      | some fs =>
+        match scanFieldsC b fs 1 with
+        | none => none
+        | some (.ok off, r) => some (.complete off, (0, 1) :: r)
+        | some (.error w, r) => some (.needMore w, (0, 1) :: r)
+    | _ => none
+
+theorem scanFieldC_eq (b : Bytes) (fld : Field) (off : Nat) :
+    ∃ r, scanFieldC b fld off = some (scanField b fld off, r) ∧ Within b r ∧
+      r.length ≤ 1 ∧ bytesRead r ≤ 8 := by
+  cases fld with
+  | fixed k => exact ⟨[], rfl, trivial, by simp, by simp [bytesRead]⟩
+  | sized =>
+    by_cases h8 : b.length - off < 8
+    · exact ⟨[], by simp only [scanFieldC, scanField, if_pos h8], trivial, by simp, by simp [bytesRead]⟩
+    · exact ⟨[(off, 8)],
+        by simp only [scanFieldC, scanField, if_neg h8, readAt_some b 8 off (by omega)],
+        ⟨by omega, trivial⟩, by simp, by simp [bytesRead]⟩
+
+theorem scanFieldsC_eq (b : Bytes) : ∀ (fs : List Field) (off : Nat),
+    ∃ r, scanFieldsC b fs off = some (scanFields b fs off, r) ∧ Within b r ∧
+      r.length ≤ fs.length ∧ bytesRead r ≤ 8 * fs.length
+  | [], off => ⟨[], rfl, trivial, by simp, by simp [bytesRead]⟩
+  | fld :: fs, off => by
+    obtain ⟨r, h1, w1, l1, s1⟩ := scanFieldC_eq b fld off
+    cases hs : scanField b fld off with
+    | error w =>
+      rw [hs] at h1
+      refine ⟨r, by simp only [scanFieldsC, h1, scanFields, hs], w1, ?_, ?_⟩
+      · simp only [List.length_cons]; omega
+      · simp only [List.length_cons]; omega
+    | ok o1 =>
+      rw [hs] at h1
+      obtain ⟨r', h2, w2, l2, s2⟩ := scanFieldsC_eq b fs o1
+      refine ⟨r ++ r', by simp only [scanFieldsC, h1, h2, scanFields, hs],
+        Within_append b r r' w1 w2, ?_, ?_⟩
+      · simp only [List.length_append, List.length_cons]; omega
+      · rw [bytesRead_append]; simp only [List.length_cons]; omega
+
+theorem layout_length (cmd : UInt8) (fs : List Field) (h : layout cmd = some fs) :
+    fs.length ≤ 4 := by
+  unfold layout at h
+  split at h
+  · cases h; decide
+  · split at h
+    · cases h; decide
+    · split at h
+      · cases h; decide
+      · cases h
+
+/-- **The scan reads nothing outside the buffer, whatever the buffer is**,
+and is done in a number of reads that does not grow with it. Written with
+reads that are nothing outside the buffer, it is `scan` on every buffer, so
+no such read is made; each of its reads is inside the buffer; and there are
+at most five of them, of 33 bytes in all (the command byte, and eight bytes
+of length for a field that has one: the scan has no loop, and counts the
+bytes of a field without reading them). -/
+theorem scanC_total (b : Bytes) :
+    ∃ r, scanC b = some (scan b, r) ∧ Within b r ∧ r.length ≤ 5 ∧ bytesRead r ≤ 33 := by
+  cases b with
+  | nil => exact ⟨[], rfl, trivial, by simp, by simp [bytesRead]⟩
+  | cons cmd rest =>
+    have hr : readAt (cmd :: rest) 0 1 = some [cmd] := by simp [readAt]
+    have hn : ¬ (cmd :: rest).length = 0 := by simp
+    cases hl : layout cmd with
+    | none =>
+      exact ⟨[(0, 1)], by simp only [scanC, if_neg hn, hr, hl, scan],
+        ⟨by simp, trivial⟩, by simp, by simp [bytesRead]⟩
+    | some fs =>
+      obtain ⟨r, h1, w1, l1, s1⟩ := scanFieldsC_eq (cmd :: rest) fs 1
+      have hfs := layout_length cmd fs hl
+      cases hs : scanFields (cmd :: rest) fs 1 with
+      | error w =>
+        rw [hs] at h1
+        refine ⟨(0, 1) :: r, by simp only [scanC, if_neg hn, hr, hl, h1, scan, hs],
+          ⟨by simp, w1⟩, ?_, ?_⟩
+        · simp only [List.length_cons]; omega
+        · simp only [bytesRead]; omega
+      | ok o1 =>
+        rw [hs] at h1
+        refine ⟨(0, 1) :: r, by simp only [scanC, if_neg hn, hr, hl, h1, scan, hs],
+          ⟨by simp, w1⟩, ?_, ?_⟩
+        · simp only [List.length_cons]; omega
+        · simp only [bytesRead]; omega
+
+/-- `parseField`, with its reads: the bytes of a field of a fixed size, or
+the eight bytes of length and then the bytes they count, each after the
+check `need` makes. The outer `none` is a read outside the frame; the inner
+is `need` failing. -/
+def parseFieldC (f : Bytes) : Field → Nat → Option (Option (Bytes × Nat) × Reads)
+  | .fixed k, off =>
+    if k ≤ f.length - off then
+      match readAt f off k with
+      | none => none
+      | some x => some (some (x, off + k), [(off, k)])
+    else some (none, [])
+  | .sized, off =>
+    if 8 ≤ f.length - off then
+      match readAt f off 8 with
+      | none => none
+      | some lb =>
+        if fromLE lb ≤ f.length - (off + 8) then
+          match readAt f (off + 8) (fromLE lb) with
+          | none => none
+          | some x => some (some (x, off + 8 + fromLE lb), [(off, 8), (off + 8, fromLE lb)])
+        else some (none, [(off, 8)])
+    else some (none, [])
+
+def parseFieldsC (f : Bytes) : List Field → Nat → Option (Option (List Bytes × Nat) × Reads)
+  | [], off => some (some ([], off), [])
+  | fld :: fs, off =>
+    match parseFieldC f fld off with
+    | none => none
+    | some (none, r) => some (none, r)
+    | some (some (x, off'), r) =>
+      match parseFieldsC f fs off' with
+      | none => none
+      | some (none, r') => some (none, r ++ r')
+      | some (some (xs, off''), r') => some (some (x :: xs, off''), r ++ r')
+
+/-- The cursor of `processNetREPLRequest`, with its reads. -/
+def parseC (f : Bytes) : Option (Option (UInt8 × List Bytes × Nat) × Reads) :=
+  if 1 ≤ f.length then
+    match readAt f 0 1 with
+    | some [cmd] =>
+      match layout cmd with
+      | none => some (none, [(0, 1)])
+      | some fs =>
+        match parseFieldsC f fs 1 with
+        | none => none
+        | some (none, r) => some (none, (0, 1) :: r)
+        | some (some (xs, off), r) => some (some (cmd, xs, off), (0, 1) :: r)
+    | _ => none
+  else some (none, [])
+
+/-- A field read by a cursor that is inside the frame: the reads are inside
+it, are of bytes after the cursor and before the frame's end, and move the
+cursor by as many bytes as they read. -/
+theorem parseFieldC_eq (f : Bytes) (fld : Field) (off : Nat) (ho : off ≤ f.length) :
+    ∃ r, parseFieldC f fld off = some (parseField f fld off, r) ∧ Within f r ∧
+      r.length ≤ 2 ∧ off + bytesRead r ≤ f.length ∧
+      ∀ x off', parseField f fld off = some (x, off') → off' = off + bytesRead r := by
+  cases fld with
+  | fixed k =>
+    by_cases h : k ≤ f.length - off
+    · refine ⟨[(off, k)],
+        by simp only [parseFieldC, parseField, if_pos h, readAt_some f k off (by omega)],
+        ⟨by omega, trivial⟩, by simp, by simp only [bytesRead]; omega, ?_⟩
+      intro x off' hx
+      simp only [parseField, if_pos h, Option.some.injEq, Prod.mk.injEq] at hx
+      simp only [bytesRead]
+      omega
+    · refine ⟨[], by simp only [parseFieldC, parseField, if_neg h], trivial, by simp,
+        by simp only [bytesRead]; omega, ?_⟩
+      intro x off' hx
+      simp only [parseField, if_neg h] at hx
+      cases hx
+  | sized =>
+    by_cases h8 : 8 ≤ f.length - off
+    · by_cases hl : fromLE (bytesAt f off 8) ≤ f.length - (off + 8)
+      · refine ⟨[(off, 8), (off + 8, fromLE (bytesAt f off 8))],
+          by simp only [parseFieldC, parseField, if_pos h8, readAt_some f 8 off (by omega),
+              if_pos hl, readAt_some f (fromLE (bytesAt f off 8)) (off + 8) (by omega)],
+          ⟨by omega, by omega, trivial⟩, by simp, by simp only [bytesRead]; omega, ?_⟩
+        intro x off' hx
+        simp only [parseField, if_pos h8, if_pos hl, Option.some.injEq, Prod.mk.injEq] at hx
+        simp only [bytesRead]
+        omega
+      · refine ⟨[(off, 8)],
+          by simp only [parseFieldC, parseField, if_pos h8, readAt_some f 8 off (by omega),
+              if_neg hl],
+          ⟨by omega, trivial⟩, by simp, by simp only [bytesRead]; omega, ?_⟩
+        intro x off' hx
+        simp only [parseField, if_pos h8, if_neg hl] at hx
+        cases hx
+    · refine ⟨[], by simp only [parseFieldC, parseField, if_neg h8], trivial, by simp,
+        by simp only [bytesRead]; omega, ?_⟩
+      intro x off' hx
+      simp only [parseField, if_neg h8] at hx
+      cases hx
+
+theorem parseFieldsC_eq (f : Bytes) : ∀ (fs : List Field) (off : Nat), off ≤ f.length →
+    ∃ r, parseFieldsC f fs off = some (parseFields f fs off, r) ∧ Within f r ∧
+      r.length ≤ 2 * fs.length ∧ off + bytesRead r ≤ f.length ∧
+      ∀ xs off', parseFields f fs off = some (xs, off') → off' = off + bytesRead r
+  | [], off, ho => by
+    refine ⟨[], rfl, trivial, by simp, by simp only [bytesRead]; omega, ?_⟩
+    intro xs off' hx
+    simp only [parseFields, Option.some.injEq, Prod.mk.injEq] at hx
+    simp only [bytesRead]
+    omega
+  | fld :: fs, off, ho => by
+    obtain ⟨r, h1, w1, l1, s1, e1⟩ := parseFieldC_eq f fld off ho
+    cases hp : parseField f fld off with
+    | none =>
+      rw [hp] at h1
+      refine ⟨r, by simp only [parseFieldsC, h1, parseFields, hp], w1, ?_, s1, ?_⟩
+      · simp only [List.length_cons]; omega
+      · intro xs off' hx
+        simp only [parseFields, hp] at hx
+        cases hx
+    | some p =>
+      obtain ⟨x, o1⟩ := p
+      rw [hp] at h1
+      have ho1 : o1 = off + bytesRead r := e1 x o1 hp
+      obtain ⟨r', h2, w2, l2, s2, e2⟩ := parseFieldsC_eq f fs o1 (by omega)
+      cases hq : parseFields f fs o1 with
+      | none =>
+        rw [hq] at h2
+        refine ⟨r ++ r', by simp only [parseFieldsC, h1, h2, parseFields, hp, hq],
+          Within_append f r r' w1 w2, ?_, ?_, ?_⟩
+        · simp only [List.length_append, List.length_cons]; omega
+        · rw [bytesRead_append]; omega
+        · intro xs off' hx
+          simp only [parseFields, hp, hq] at hx
+          cases hx
+      | some q =>
+        obtain ⟨xs, o2⟩ := q
+        rw [hq] at h2
+        have ho2 : o2 = o1 + bytesRead r' := e2 xs o2 hq
+        refine ⟨r ++ r', by simp only [parseFieldsC, h1, h2, parseFields, hp, hq],
+          Within_append f r r' w1 w2, ?_, ?_, ?_⟩
+        · simp only [List.length_append, List.length_cons]; omega
+        · rw [bytesRead_append]; omega
+        · intro xs' off' hx
+          simp only [parseFields, hp, hq, Option.some.injEq, Prod.mk.injEq] at hx
+          rw [bytesRead_append]
+          omega
+
+/-- **The cursor reads nothing outside the frame, whatever the frame is**,
+and its work is bounded by the frame's length. Written with reads that are
+nothing outside the frame, it is `parse` on every frame (one the scan has
+not passed as well), so no such read is made; each of its reads is inside
+the frame; there are at most nine of them (the command byte and, for each
+of at most four fields, its length and its bytes); and the bytes read in
+all are no more than the frame has, since each read starts where the one
+before it ended. A frame the cursor refuses, it refuses by the check `need`
+and not by a read. -/
+theorem parseC_total (f : Bytes) :
+    ∃ r, parseC f = some (parse f, r) ∧ Within f r ∧ r.length ≤ 9 ∧
+      bytesRead r ≤ f.length := by
+  cases f with
+  | nil => exact ⟨[], rfl, trivial, by simp, by simp [bytesRead]⟩
+  | cons cmd rest =>
+    have hr : readAt (cmd :: rest) 0 1 = some [cmd] := by simp [readAt]
+    have hn : 1 ≤ (cmd :: rest).length := by simp
+    cases hl : layout cmd with
+    | none =>
+      exact ⟨[(0, 1)], by simp only [parseC, if_pos hn, hr, hl, parse],
+        ⟨by simp, trivial⟩, by simp, by simp [bytesRead]⟩
+    | some fs =>
+      obtain ⟨r, h1, w1, l1, s1, _⟩ := parseFieldsC_eq (cmd :: rest) fs 1 hn
+      have hfs := layout_length cmd fs hl
+      cases hp : parseFields (cmd :: rest) fs 1 with
+      | none =>
+        rw [hp] at h1
+        refine ⟨(0, 1) :: r, by simp only [parseC, if_pos hn, hr, hl, h1, parse, hp],
+          ⟨by simp, w1⟩, ?_, ?_⟩
+        · simp only [List.length_cons]; omega
+        · simp only [bytesRead]; omega
+      | some q =>
+        obtain ⟨xs, o2⟩ := q
+        rw [hp] at h1
+        refine ⟨(0, 1) :: r, by simp only [parseC, if_pos hn, hr, hl, h1, parse, hp],
+          ⟨by simp, w1⟩, ?_, ?_⟩
+        · simp only [List.length_cons]; omega
+        · simp only [bytesRead]; omega
+
+/-! ## The size of a request a connection holds
+
+`readNetREPLRequests` keeps the bytes of a request that has not all arrived
+in a buffer of the connection's, and reads into it no more than the scan
+asks for, and no more than 64K at a time. A buffer that the next read could
+take past `maxBufferedRequestBytes` is not read into: the connection is
+closed. -/
+
+/-- `maxBufferedRequestBytes`. -/
+def maxBufferedRequestBytes : Nat := 64 * 1024 * 1024
+
+/-- The most `readNetREPLRequests` reads at a time. -/
+def maxReadBytes : Nat := 64 * 1024
+
+/-- What a turn of the loop of `readNetREPLRequests` does with the buffer. -/
+inductive Turn where
+  /-- The connection is closed: the buffer starts with no request, or the
+  next read could take it past the cap. -/
+  | drop
+  /-- The request at the start of the buffer is served and taken off it. -/
+  | serve (frameLen : Nat)
+  /-- Up to `chunk` bytes are read from the socket. -/
+  | read (chunk : Nat)
+  deriving Repr, DecidableEq
+
+def turn (b : Bytes) : Turn :=
+  match scan b with
+  | .invalid => .drop
+  | .complete n => .serve n
+  | .needMore w =>
+    if b.length + min w maxReadBytes > maxBufferedRequestBytes then .drop
+    else .read (min w maxReadBytes)
+
+/-- The buffer after a turn in which the socket had `arrive` to give, or
+`none` for a connection that is closed. -/
+def afterTurn (b arrive : Bytes) : Option Bytes :=
+  match turn b with
+  | .drop => none
+  | .serve n => some (b.drop n)
+  | .read chunk => some (b ++ arrive.take chunk)
+
+/-- The buffer after a turn for each of `arrivals`. -/
+def afterTurns : Bytes → List Bytes → Option Bytes
+  | b, [] => some b
+  | b, a :: as =>
+    match afterTurn b a with
+    | none => none
+    | some b' => afterTurns b' as
+
+/-- A read is of at least one byte. -/
+theorem turn_read_pos (b : Bytes) (chunk : Nat) (h : turn b = .read chunk) : 0 < chunk := by
+  unfold turn at h
+  split at h
+  · cases h
+  · cases h
+  · rename_i w hs
+    have := scan_needMore_pos b w hs
+    split at h
+    · cases h
+    · cases h
+      simp only [maxReadBytes]
+      omega
+
+/-- A turn leaves a buffer within the cap within it. -/
+theorem afterTurn_le (b arrive b' : Bytes) (h : afterTurn b arrive = some b')
+    (hb : b.length ≤ maxBufferedRequestBytes) : b'.length ≤ maxBufferedRequestBytes := by
+  unfold afterTurn at h
+  split at h
+  · cases h
+  · cases h
+    simp only [List.length_drop]
+    omega
+  · rename_i chunk ht
+    cases h
+    unfold turn at ht
+    split at ht
+    · cases ht
+    · cases ht
+    · split at ht
+      · cases ht
+      · cases ht
+        simp only [List.length_append, List.length_take]
+        omega
+
+/-- **The buffer a connection holds is never longer than the cap**, whatever
+the peer sends and however it arrives: from an empty buffer, after any
+number of turns, the buffer has at most `maxBufferedRequestBytes` bytes. -/
+theorem afterTurns_le : ∀ (arrivals : List Bytes) (b b' : Bytes),
+    afterTurns b arrivals = some b' → b.length ≤ maxBufferedRequestBytes →
+    b'.length ≤ maxBufferedRequestBytes
+  | [], b, b', h, hb => by
+    simp only [afterTurns, Option.some.injEq] at h
+    rw [← h]
+    exact hb
+  | a :: as, b, b', h, hb => by
+    simp only [afterTurns] at h
+    split at h
+    · cases h
+    · rename_i b1 h1
+      exact afterTurns_le as b1 b' h (afterTurn_le b a b1 h1 hb)
+
+theorem afterTurns_nil_le (arrivals : List Bytes) (b' : Bytes)
+    (h : afterTurns [] arrivals = some b') : b'.length ≤ maxBufferedRequestBytes :=
+  afterTurns_le arrivals [] b' h (by simp [maxBufferedRequestBytes])
+
+/-- `nextRequest`, which serves a connection from memory, as far as the cap
+goes: a request that is not all there is waited for only while the bytes
+held are within the cap. `none` is the connection closed. -/
+def scanCapped (b : Bytes) : Option Scan :=
+  match scan b with
+  | .invalid => none
+  | .complete n => some (.complete n)
+  | .needMore w => if b.length > maxBufferedRequestBytes then none else some (.needMore w)
+
+/-- A request still waited for is within the cap. -/
+theorem scanCapped_needMore (b : Bytes) (w : Nat) (h : scanCapped b = some (.needMore w)) :
+    b.length ≤ maxBufferedRequestBytes := by
+  unfold scanCapped at h
+  split at h
+  · cases h
+  · cases h
+  · split at h
+    · cases h
+    · omega
+
+/-! ## Offsets of 64 bits
+
+The offsets above are numbers with no upper end; in the code they are
+`size_t`. With a cursor that is inside the frame, the subtractions the
+checks make do not wrap, and neither do the additions that follow a check
+that passed. -/
+
+/-- `need(k)` of the cursor, as it is computed: `k > n - off` in 64 bits is
+the refusal. -/
+def need64 (n off k : UInt64) : Bool := decide (k ≤ n - off)
+
+/-- **`n - off` does not wrap** for a cursor inside the frame, so `need` is
+the comparison of the model. -/
+theorem need64_iff (n off k : UInt64) (h : off ≤ n) :
+    need64 n off k = true ↔ k.toNat ≤ n.toNat - off.toNat := by
+  have h' : off.toNat ≤ n.toNat := UInt64.le_iff_toNat_le.mp h
+  simp only [need64, decide_eq_true_eq, UInt64.le_iff_toNat_le, UInt64.toNat_sub_of_le n off h]
+
+/-- **A cursor that `need` let move stays inside the frame**, and the
+addition that moves it does not wrap. -/
+theorem need64_advance (n off k : UInt64) (h : off ≤ n) (hk : need64 n off k = true) :
+    (off + k).toNat = off.toNat + k.toNat ∧ off + k ≤ n := by
+  have h' : off.toNat ≤ n.toNat := UInt64.le_iff_toNat_le.mp h
+  have hk' := (need64_iff n off k h).mp hk
+  have hn := UInt64.toNat_lt n
+  have hs : (off + k).toNat = off.toNat + k.toNat := by
+    rw [UInt64.toNat_add, Nat.mod_eq_of_lt (by omega)]
+  exact ⟨hs, UInt64.le_iff_toNat_le.mpr (by omega)⟩
+
+/-- The same of `sized` in `scanRequestFrame`: with `off` inside the buffer
+and the eight bytes of length there, `n - off - 8` does not wrap, and when
+the bytes the length counts are there too, neither does `off + 8 + len`,
+which is inside the buffer. -/
+theorem sized64 (n off len : UInt64) (h : off ≤ n) (h8 : ¬ n - off < 8) :
+    (n - off - 8).toNat = n.toNat - off.toNat - 8 ∧
+    (¬ n - off - 8 < len →
+      (off + 8 + len).toNat = off.toNat + 8 + len.toNat ∧ off + 8 + len ≤ n) := by
+  have h' : off.toNat ≤ n.toNat := UInt64.le_iff_toNat_le.mp h
+  have hn := UInt64.toNat_lt n
+  have hsub : (n - off).toNat = n.toNat - off.toNat := UInt64.toNat_sub_of_le n off h
+  have h8' : 8 ≤ n.toNat - off.toNat := by
+    have : ¬ (n - off).toNat < (8 : UInt64).toNat := fun c => h8 (UInt64.lt_iff_toNat_lt.mpr c)
+    rw [hsub] at this
+    have e8 : (8 : UInt64).toNat = 8 := rfl
+    omega
+  have hsub8 : (n - off - 8).toNat = n.toNat - off.toNat - 8 := by
+    have e8 : (8 : UInt64).toNat = 8 := rfl
+    rw [UInt64.toNat_sub_of_le (n - off) 8 (UInt64.le_iff_toNat_le.mpr (by omega)), hsub, e8]
+  refine ⟨hsub8, ?_⟩
+  intro hl
+  have hl' : len.toNat ≤ n.toNat - off.toNat - 8 := by
+    have : ¬ (n - off - 8).toNat < len.toNat := fun c => hl (UInt64.lt_iff_toNat_lt.mpr c)
+    omega
+  have e8 : (8 : UInt64).toNat = 8 := rfl
+  have hs8 : (off + 8).toNat = off.toNat + 8 := by
+    rw [UInt64.toNat_add, e8, Nat.mod_eq_of_lt (by omega)]
+  have hs : (off + 8 + len).toNat = off.toNat + 8 + len.toNat := by
+    rw [UInt64.toNat_add, hs8, Nat.mod_eq_of_lt (by omega)]
+  exact ⟨hs, UInt64.le_iff_toNat_le.mpr (by omega)⟩
+
 end HobbesCore.NetFrame

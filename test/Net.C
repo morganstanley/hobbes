@@ -5380,3 +5380,61 @@ TEST_UNAUTHENTICATED(Net, netREPLListenerHoldsOffAfterAnAcceptThatFails) {
     LISTENER_CHECK(count("can't ") == 0);
   });
 }
+
+namespace hobbes {
+// (in lib/hobbes/ipc/net.C, and in no header)
+bool readNetREPLRequestFields(const char*, size_t, uint8_t*, uint32_t*, size_t[3], size_t[3], size_t*, size_t*);
+}
+
+// The handler of a request reads its fields through readRequestFields: a
+// frame is read to its end, and one that is shorter than its fields is
+// refused at the field that is short, with nothing read past the frame.
+TEST(Net, requestFieldsAreReadFromTheFrameOnly) {
+  // a prepare of a serialized expression: the command, the eid, and two
+  // blobs of 3 and 2 bytes
+  std::string f;
+  f.push_back('\x01');
+  const uint32_t id = 7;
+  f.append(reinterpret_cast<const char*>(&id), sizeof(id));
+  for (size_t l : { size_t(3), size_t(2) }) {
+    f.append(reinterpret_cast<const char*>(&l), sizeof(l));
+    f.append(l, 'x');
+  }
+
+  uint8_t  cmd = 0;
+  uint32_t eid = 0;
+  size_t   at[3] = {0, 0, 0};
+  size_t   len[3] = {0, 0, 0};
+  size_t   fields = 0;
+  size_t   end = 0;
+  EXPECT_TRUE(hobbes::readNetREPLRequestFields(f.data(), f.size(), &cmd, &eid, at, len, &fields, &end));
+  EXPECT_EQ(static_cast<int>(cmd), 1);
+  EXPECT_EQ(eid, id);
+  EXPECT_EQ(fields, size_t(4));
+  EXPECT_EQ(end, f.size());
+  EXPECT_EQ(at[0], size_t(13));
+  EXPECT_EQ(len[0], size_t(3));
+  EXPECT_EQ(at[1], size_t(24));
+  EXPECT_EQ(len[1], size_t(2));
+
+  // every shorter frame is refused, after the fields that are all there
+  for (size_t n = 0; n < f.size(); ++n) {
+    EXPECT_TRUE(!hobbes::readNetREPLRequestFields(f.data(), n, &cmd, &eid, at, len, &fields, &end));
+    EXPECT_EQ(fields, n < 1 ? size_t(0) : n < 5 ? size_t(1) : n < 16 ? size_t(2) : size_t(3));
+    EXPECT_TRUE(end <= n);
+  }
+
+  // a length that says more than the frame holds, up to the most it can say
+  for (size_t l : { size_t(4), size_t(1) << 32, static_cast<size_t>(-1), static_cast<size_t>(-1) - 7 }) {
+    std::string g = f;
+    std::memcpy(&g[16], &l, sizeof(l));
+    EXPECT_TRUE(!hobbes::readNetREPLRequestFields(g.data(), g.size(), &cmd, &eid, at, len, &fields, &end));
+    EXPECT_EQ(fields, size_t(3));
+    EXPECT_TRUE(end <= g.size());
+  }
+
+  // a first byte that is no command
+  const char none = '\x03';
+  EXPECT_TRUE(!hobbes::readNetREPLRequestFields(&none, 1, &cmd, &eid, at, len, &fields, &end));
+  EXPECT_EQ(fields, size_t(1));
+}
