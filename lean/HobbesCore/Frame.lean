@@ -53,6 +53,7 @@ def Term.Clean (T : Nat → Prop) : Term → Prop
   | .ite a b c => a.Clean T ∧ b.Clean T ∧ c.Clean T
   | .aset _ a b c => a.Clean T ∧ b.Clean T ∧ c.Clean T
   | .fset _ a b c => a.Clean T ∧ b.Clean T ∧ c.Clean T
+  | .fcopy _ a b c => a.Clean T ∧ b.Clean T ∧ c.Clean T
   | .vcase a _ b c => a.Clean T ∧ b.Clean T ∧ c.Clean T
 
 /-- No written cell names a marked address. -/
@@ -292,6 +293,11 @@ theorem CopyAll.framed {μ μ' : Store} {ds ss rs : Cells} (h : CopyAll μ ds ss
 
 theorem CellsClean.single {c : Option Term} (h : CellsClean T [c]) : ∀ v, c = some v → v.Clean T :=
   fun v hv => h v (hv ▸ List.mem_cons_self)
+
+theorem copyTm_clean {l r : Nat} (hl : ¬ T l) (hr : ¬ T r) :
+    ∀ (m i : Nat), (copyTm l r i m).Clean T
+  | 0, _ => trivial
+  | m + 1, i => ⟨⟨hl, trivial, hr, trivial⟩, copyTm_clean hl hr m (i + 1)⟩
 
 /--
 A step of a term that names no marked address, in a store where no object
@@ -553,6 +559,19 @@ theorem Step.framed {μ μ' : Store} {e e' : Term} (h : Step μ e μ' e') :
     obtain ⟨h1, h2, h3⟩ := ih hc.2.1 hf
     exact ⟨⟨hc.1, h1, hc.2.2⟩, h2, h3⟩
   | fsetV _ _ _ ih =>
+    intro hc hf
+    obtain ⟨h1, h2, h3⟩ := ih hc.2.2 hf
+    exact ⟨⟨hc.1, hc.2.1, h1⟩, h2, h3⟩
+  | fcopy _ _ _ _ _ => exact fun hc hf => ⟨copyTm_clean hc.1 hc.2.1 _ _, hf, fun _ _ => rfl⟩
+  | fcopyA _ ih =>
+    intro hc hf
+    obtain ⟨h1, h2, h3⟩ := ih hc.1 hf
+    exact ⟨⟨h1, hc.2.1, hc.2.2⟩, h2, h3⟩
+  | fcopyS _ _ ih =>
+    intro hc hf
+    obtain ⟨h1, h2, h3⟩ := ih hc.2.1 hf
+    exact ⟨⟨hc.1, h1, hc.2.2⟩, h2, h3⟩
+  | fcopyN _ _ _ ih =>
     intro hc hf
     obtain ⟨h1, h2, h3⟩ := ih hc.2.2 hf
     exact ⟨⟨hc.1, hc.2.1, h1⟩, h2, h3⟩
@@ -936,6 +955,10 @@ theorem Step.kept_or_cut (R : Term → Prop) {μ μ' : Store} {e e' : Term} (h :
   | fsetI _ _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
   | asetV _ _ _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
   | fsetV _ _ _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
+  | fcopy _ _ _ _ _ => exact .inl fun l cs hl => ⟨cs, hl, .refl cs⟩
+  | fcopyA _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
+  | fcopyS _ _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
+  | fcopyN _ _ _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
   | cut _ _ _ => exact .inr rfl
   | acutA _ _ => exact .inr rfl
   | acutN _ _ _ => exact .inr rfl

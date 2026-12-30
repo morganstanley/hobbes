@@ -158,6 +158,11 @@ partial def term (e : Expr) : MetaM String := do
   | Term.flen a => return s!"salength({← term a})"
   | Term.fidx _ a i => return s!"saelem({← term a}, {← term i})"
   | Term.fset _ a i v => return s!"saelem({← term a}, {← term i}) <- {← term v}"
+  | Term.fcopy _ a s n => return s!"saacopy({← term a}, {← term s}, {← term n})"
+  | copyTm l r _ n =>
+    -- (what `saacopy` unfolds to: an assignment for each element, in order)
+    return s!"saelem(#{← fallback l}, 0) <- #{← fallback r}[0]; ...; " ++
+      s!"saelem(#{← fallback l}, {← num n} - 1) <- #{← fallback r}[{← num n} - 1]"
   | Term.loc l =>
     -- the address a new object gets is the number of objects there were
     match_expr l with
@@ -351,7 +356,7 @@ def computes (ctor : Name) : Bool :=
    ``Step.projRead, ``Step.projWrite, ``Step.mkInj, ``Step.caseHere, ``Step.caseThere,
    ``Step.mkNil, ``Step.mkCons,
    ``Step.newArray, ``Step.read, ``Step.cell, ``Step.cellNew, ``Step.length, ``Step.write,
-   ``Step.newFarray, ``Step.newRecord, ``Step.fread, ``Step.flength, ``Step.fwrite,
+   ``Step.newFarray, ``Step.newRecord, ``Step.fread, ``Step.flength, ``Step.fwrite, ``Step.fcopy,
    ``Step.unrollRoll, ``Step.unpackPack].contains ctor
 
 def page : MetaM String := do

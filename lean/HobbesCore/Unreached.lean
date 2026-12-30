@@ -414,6 +414,20 @@ theorem Step.sameOut {μ μ' : Store} {e e' : Term} (h : Step μ e μ' e') :
     intro hc hf ν hν
     obtain ⟨ν', h1, h2⟩ := ih hc.2.2 hf ν hν
     exact ⟨ν', .fsetV v1 v2 h1, h2⟩
+  | fcopy hl hr h0 h1 h2 =>
+    exact fun hc _ ν hν => ⟨ν, .fcopy (hν.get hc.1 hl) (hν.get hc.2.1 hr) h0 h1 h2, hν⟩
+  | fcopyA _ ih =>
+    intro hc hf ν hν
+    obtain ⟨ν', h1, h2⟩ := ih hc.1 hf ν hν
+    exact ⟨ν', .fcopyA h1, h2⟩
+  | fcopyS v1 _ ih =>
+    intro hc hf ν hν
+    obtain ⟨ν', h1, h2⟩ := ih hc.2.1 hf ν hν
+    exact ⟨ν', .fcopyS v1 h1, h2⟩
+  | fcopyN v1 v2 _ ih =>
+    intro hc hf ν hν
+    obtain ⟨ν', h1, h2⟩ := ih hc.2.2 hf ν hν
+    exact ⟨ν', .fcopyN v1 v2 h1, h2⟩
   | roll _ ih =>
     intro hc hf ν hν
     obtain ⟨ν', h1, h2⟩ := ih hc hf ν hν
@@ -462,6 +476,8 @@ theorem Fault.sameOut {q : FaultKind} {μ : Store} {e : Term} (h : Fault q μ e)
   | freadIndex hl hn => exact fun hc ν hν => .freadIndex (hν.get hc.1 hl) hn
   | freadUnwritten hl h0 hk => exact fun hc ν hν => .freadUnwritten (hν.get hc.1 hl) h0 hk
   | fwriteIndex hv hl hn => exact fun hc ν hν => .fwriteIndex hv (hν.get hc.1 hl) hn
+  | fcopyCount hl hr hn =>
+    exact fun hc ν hν => .fcopyCount (hν.get hc.1 hl) (hν.get hc.2.1 hr) hn
   | projUnwritten hrr hl hi hk =>
     exact fun hc ν hν => .projUnwritten hrr (hν.get (hrr.clean hc) hl) hi hk
   | newNegative hn => exact fun _ _ _ => .newNegative hn
@@ -506,6 +522,9 @@ theorem Fault.sameOut {q : FaultKind} {μ : Store} {e : Term} (h : Fault q μ e)
   | fsetA _ ih => exact fun hc ν hν => .fsetA (ih hc.1 ν hν)
   | fsetI v1 _ ih => exact fun hc ν hν => .fsetI v1 (ih hc.2.1 ν hν)
   | fsetV v1 v2 _ ih => exact fun hc ν hν => .fsetV v1 v2 (ih hc.2.2 ν hν)
+  | fcopyA _ ih => exact fun hc ν hν => .fcopyA (ih hc.1 ν hν)
+  | fcopyS v1 _ ih => exact fun hc ν hν => .fcopyS v1 (ih hc.2.1 ν hν)
+  | fcopyN v1 v2 _ ih => exact fun hc ν hν => .fcopyN v1 v2 (ih hc.2.2 ν hν)
   | roll _ ih => exact fun hc ν hν => .roll (ih hc ν hν)
   | unroll _ ih => exact fun hc ν hν => .unroll (ih hc ν hν)
   | rtail _ ih => exact fun hc ν hν => .rtail (ih hc ν hν)
@@ -593,6 +612,8 @@ theorem HasType.retype {S Γ : Ctx} {e : Term} {A : Ty} (h : HasType S Γ e A) :
   | acut _ _ iha ihn => intro S' hc hS; exact .acut (iha hc.1 hS) (ihn hc.2 hS)
   | fset _ _ _ iha ihi ihv =>
     intro S' hc hS; exact .fset (iha hc.1 hS) (ihi hc.2.1 hS) (ihv hc.2.2 hS)
+  | fcopy _ _ _ iha ihs ihn =>
+    intro S' hc hS; exact .fcopy (iha hc.1 hS) (ihs hc.2.1 hS) (ihn hc.2.2 hS)
   | locArr hl => intro S' hc hS; exact .locArr ((hS _ hc).trans hl)
   | locFarr hl => intro S' hc hS; exact .locFarr ((hS _ hc).trans hl)
   | locRec hl => intro S' hc hS; exact .locRec ((hS _ hc).trans hl)

@@ -95,5 +95,6 @@ import HobbesCore.SafeIndex
 import HobbesCore.RegistryWhere
 import HobbesCore.Unreached
 import HobbesCore.RegistryInto
+import HobbesCore.PastEnd
 import HobbesCore.Filling
 import HobbesCore.ArithRange

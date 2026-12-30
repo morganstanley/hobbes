@@ -61,6 +61,7 @@ inductive ATerm where
   | flen (a : ATerm)
   | fidx (k : Bounds) (a i : ATerm)
   | fset (k : Bounds) (a i v : ATerm)
+  | fcopy (k : Bounds) (a s n : ATerm)
   /-- The result has type `mu T`. -/
   | roll (T : Ty) (e : ATerm)
   | unroll (e : ATerm)
@@ -103,6 +104,7 @@ def ATerm.erase : ATerm → Term
   | .flen a => .flen a.erase
   | .fidx k a i => .fidx k a.erase i.erase
   | .fset k a i v => .fset k a.erase i.erase v.erase
+  | .fcopy k a s n => .fcopy k a.erase s.erase n.erase
   | .roll _ e => .roll e.erase
   | .unroll e => .unroll e.erase
   | .rtail e => .rtail e.erase
@@ -285,6 +287,11 @@ def infer : Ctx → ATerm → Option Ty
     match infer Γ a, infer Γ i, infer Γ v with
     | some (.farr A _), some ti, some tv =>
       if ti = .prim .long ∧ tv = A then some (.prim .unit) else none
+    | _, _, _ => none
+  | Γ, .fcopy _ a s n =>
+    match infer Γ a, infer Γ s, infer Γ n with
+    | some (.farr A _), some ts, some tn =>
+      if ts = .arr A ∧ tn = .prim .long then some (.prim .unit) else none
     | _, _, _ => none
   | Γ, .roll T e =>
     match infer Γ e with
@@ -556,6 +563,20 @@ theorem infer_sound (a : ATerm) :
         subst hti
         subst htv
         exact .fset (iha _ _ ha) (ihi _ _ hi) (ihv _ _ hv)
+      · cases h
+    · cases h
+  | fcopy k a s n iha ihs ihn =>
+    intro Γ T h
+    simp only [infer] at h
+    split at h
+    · next A m ts tn ha hs hn =>
+      split at h
+      · next hc =>
+        cases h
+        obtain ⟨hts, htn⟩ := hc
+        subst hts
+        subst htn
+        exact .fcopy (iha _ _ ha) (ihs _ _ hs) (ihn _ _ hn)
       · cases h
     · cases h
   | roll T' e ih =>

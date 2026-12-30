@@ -548,6 +548,10 @@ inductive Term where
   | fidx (k : Bounds) (a i : Term)
   /-- Write `v` as element `i` of the fixed-length array `a`. -/
   | fset (k : Bounds) (a i v : Term)
+  /-- Copy the first `n` elements of the array `s` to the fixed-length array
+  `a` (`saacopy`). `k` says whether `n` is compared with the length of each
+  first; Hobbes compares it. -/
+  | fcopy (k : Bounds) (a s n : Term)
   /-- The array, record or variant at address `l` of the store. No program is
   written with one; they appear as a program runs. -/
   | loc (l : Nat)
@@ -594,6 +598,7 @@ def Term.rename : Term → (Nat → Nat) → Term
   | .flen a, ξ => .flen (a.rename ξ)
   | .fidx k a i, ξ => .fidx k (a.rename ξ) (i.rename ξ)
   | .fset k a i v, ξ => .fset k (a.rename ξ) (i.rename ξ) (v.rename ξ)
+  | .fcopy k a s n, ξ => .fcopy k (a.rename ξ) (s.rename ξ) (n.rename ξ)
   | .loc l, _ => .loc l
   | .roll e, ξ => .roll (e.rename ξ)
   | .unroll e, ξ => .unroll (e.rename ξ)
@@ -640,6 +645,7 @@ def Term.subst : Term → (Nat → Term) → Term
   | .flen a, σ => .flen (a.subst σ)
   | .fidx k a i, σ => .fidx k (a.subst σ) (i.subst σ)
   | .fset k a i v, σ => .fset k (a.subst σ) (i.subst σ) (v.subst σ)
+  | .fcopy k a s n, σ => .fcopy k (a.subst σ) (s.subst σ) (n.subst σ)
   | .loc l, _ => .loc l
   | .roll e, σ => .roll (e.subst σ)
   | .unroll e, σ => .unroll (e.subst σ)
@@ -660,5 +666,17 @@ def instTm2 (v f : Term) : Nat → Term
 
 /-- `b.subst0 v` is `b` with its outermost bound variable replaced by `v`. -/
 def Term.subst0 (b v : Term) : Term := b.subst (instTm v)
+
+/--
+What `saacopy` does once the count has been compared with both lengths: `m`
+elements from place `i` on, each read from the array at `r` and written to the
+fixed-length array at `l`, in order.
+-/
+def copyTm (l r : Nat) : Nat → Nat → Term
+  | _, 0 => .lit .unit
+  | i, m + 1 =>
+    .let_ (.fset .checked (.loc l) (.lit (.long (Int64.ofNat i)))
+        (.aidx .checked (.loc r) (.lit (.long (Int64.ofNat i)))))
+      (copyTm l r (i + 1) m)
 
 end HobbesCore

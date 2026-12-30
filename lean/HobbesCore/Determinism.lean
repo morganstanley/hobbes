@@ -460,6 +460,26 @@ theorem Step.det {μ μ1 : Store} {e e1 : Term} (h1 : Step μ e μ1 e1) :
     | fsetA _ => value_steps
     | fsetI _ _ => value_steps
     | fsetV _ _ h => obtain ⟨rfl, rfl⟩ := ih h; exact ⟨rfl, rfl⟩
+  | fcopy _ _ _ _ _ => intro _ _ h2; cases h2 with
+    | fcopy _ _ _ _ _ => exact ⟨rfl, rfl⟩
+    | fcopyA _ => value_steps
+    | fcopyS _ _ => value_steps
+    | fcopyN _ _ _ => value_steps
+  | fcopyA hs ih => intro _ _ h2; cases h2 with
+    | fcopy _ _ _ _ _ => value_steps
+    | fcopyA h => obtain ⟨rfl, rfl⟩ := ih h; exact ⟨rfl, rfl⟩
+    | fcopyS _ _ => value_steps
+    | fcopyN hva _ _ => exact (hva.no_step hs).elim
+  | fcopyS _ _ ih => intro _ _ h2; cases h2 with
+    | fcopy _ _ _ _ _ => value_steps
+    | fcopyA _ => value_steps
+    | fcopyS _ h => obtain ⟨rfl, rfl⟩ := ih h; exact ⟨rfl, rfl⟩
+    | fcopyN _ _ _ => value_steps
+  | fcopyN _ _ _ ih => intro _ _ h2; cases h2 with
+    | fcopy _ _ _ _ _ => value_steps
+    | fcopyA _ => value_steps
+    | fcopyS _ _ => value_steps
+    | fcopyN _ _ h => obtain ⟨rfl, rfl⟩ := ih h; exact ⟨rfl, rfl⟩
   | roll _ ih => intro _ _ h2; cases h2 with
     | roll h => obtain ⟨rfl, rfl⟩ := ih h; exact ⟨rfl, rfl⟩
   | unroll _ ih => intro _ _ h2; cases h2 with
@@ -555,6 +575,14 @@ theorem Fault.no_step {q : FaultKind} {μ : Store} {e : Term} (hf : Fault q μ e
     | fsetA _ => value_steps
     | fsetI _ _ => value_steps
     | fsetV _ _ h => exact hv.no_step h
+  | fcopyCount hl hr hn => intro _ _ hs; cases hs with
+    | fcopy hl' hr' h0 h1 h2 =>
+      rw [hl] at hl'; cases hl'
+      rw [hr] at hr'; cases hr'
+      omega
+    | fcopyA _ => value_steps
+    | fcopyS _ _ => value_steps
+    | fcopyN _ _ _ => value_steps
   | projUnwritten hf hr hi hc => intro _ _ hs; cases hs with
     | projRead hf' hr' hi' hc' =>
       obtain ⟨rfl, rfl⟩ := hf.det hf'
@@ -733,6 +761,21 @@ theorem Fault.no_step {q : FaultKind} {μ : Store} {e : Term} (hf : Fault q μ e
     | fsetA _ => value_fails
     | fsetI _ _ => value_fails
     | fsetV _ _ h => exact ih h
+  | fcopyA hf ih => intro _ _ hs; cases hs with
+    | fcopy _ _ _ _ _ => value_fails
+    | fcopyA h => exact ih h
+    | fcopyS _ _ => value_fails
+    | fcopyN hva _ _ => exact hva.no_fault hf
+  | fcopyS _ _ ih => intro _ _ hs; cases hs with
+    | fcopy _ _ _ _ _ => value_fails
+    | fcopyA _ => value_fails
+    | fcopyS _ h => exact ih h
+    | fcopyN _ _ _ => value_fails
+  | fcopyN _ _ hf ih => intro _ _ hs; cases hs with
+    | fcopy _ _ _ _ _ => exact Value.lit.no_fault hf
+    | fcopyA _ => value_fails
+    | fcopyS _ _ => value_fails
+    | fcopyN _ _ h => exact ih h
   | roll _ ih => intro _ _ hs; cases hs with
     | roll h => exact ih h
   | unroll _ ih => intro _ _ hs; cases hs with
