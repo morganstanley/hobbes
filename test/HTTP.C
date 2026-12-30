@@ -1500,7 +1500,7 @@ TEST(HTTP, APageRunsToItsEndWhenItsClientHasGone) {
 
 #if !defined(__APPLE__) // (an exception can't pass through compiled code there)
 namespace {
-int throwsInAReply() { throw std::runtime_error("this reply has failed"); }
+[[noreturn]] int throwsInAReply() { throw std::runtime_error("this reply has failed"); }
 }
 
 // A page or a query that throws while its output goes to its client: standard
