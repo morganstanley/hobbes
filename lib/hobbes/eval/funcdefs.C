@@ -361,12 +361,20 @@ const maybe<long>::ty* readLong(const array<char>* x) {
   return readISV<long>(x);
 }
 
+// The precision comes from a setting that a program can make anything. What is
+// written is about that many characters, so without a limit one number could
+// take gigabytes (17 significant digits are enough to tell any two doubles
+// apart).
+static int shownPrecision(int p) {
+  return std::min(p, 64);
+}
+
 const array<char>* showFloat(float x, int p) {
   if (p <= 0) {
     return makeString(str::from(x)+"f");
   } else {
     std::ostringstream ss;
-    ss.precision(p);
+    ss.precision(shownPrecision(p));
     ss << x;
     return makeString(ss.str()+"f");
   }
@@ -380,7 +388,7 @@ const array<char>* showDouble(double x, int p) {
   std::ostringstream ss;
   if (p > 0) {
     ss << std::setiosflags(std::ios::fixed);
-    ss.precision(p);
+    ss.precision(shownPrecision(p));
   }
   ss << x;
   return makeString(ss.str());
