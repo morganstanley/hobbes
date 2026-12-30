@@ -63,9 +63,23 @@
  * through the option's translation (translateExprWithOpts, which refuses the
  * names on its list and has 'element' checked), and what that gives is typed
  * a second time by the same compiler with the instances the option withholds
- * withheld (cc::trustPointerLengthPairs). It is not run. This is a
- * measurement ('difftest --safe-subset --safe-accepted FILE'), and nothing is
- * decided by it.
+ * withheld (cc::trustPointerLengthPairs). This is a measurement ('difftest
+ * --safe-subset --safe-accepted FILE'), and nothing is decided by it.
+ *
+ * An expression that is 'retyped' is not the expression its test compiled,
+ * so what the option makes of it is compiled as well, by the same compiler,
+ * and written after its answer under the source of the expression it
+ * translates, with the value it returns if it is closed and inside the model:
+ *
+ *   (safecase "source" term type value)
+ *     (a value that is optional, as an index is under the option, is
+ *     written (opt) where it is nothing and (opt VALUE) where it is a
+ *     value of a primitive type)
+ *   (safeopen "source" (TYPE ...) term type)   it uses names its test bound
+ *   (safeskip "source" "why it is not a term of the model")
+ *
+ * 'difftest --safe-subset --safe-accepted FILE' types and runs each such
+ * term as it does a test's expression, and a value that differs fails it.
  *
  * What this file does is not verified, and the comparison is only as good as
  * the translation here, so it is kept mechanical:
@@ -98,6 +112,10 @@
  *     it names, and a cast between the two the value that is cast;
  *   - a function defined at a single type (newBitvec) is written out at each
  *     place that refers to it, as a type class instance's function is;
+ *   - the boot scripts' table of the number of bits set in a byte
+ *     (nybBCounts), a literal that nothing writes to, is written out at each
+ *     place that refers to it as well: the model makes the table again where
+ *     the compiled code reads the one there is;
  *   - a variable becomes the number of binders between it and its own;
  *   - a function of arguments (compileFn<int(int)>("x", "x+1")) becomes a
  *     function of the model, as any other function does.
@@ -493,14 +511,23 @@ std::map<std::string, Generated>& generated() {
   return defs[exporting()];
 }
 
+// the tables of the boot scripts that are written out where they are used:
+// nybBCounts (farrfilt.hob), the number of bits set in each byte, which
+// bvCount8 reads and nothing writes
+bool constantTable(const std::string& name) {
+  return name == "nybBCounts";
+}
+
 bool generatedTerm(const std::string& name, std::string* out) {
   auto d = generated().find(name);
   if (d == generated().end()) {
     // a function that was defined at one type ('newBitvec') is not among the generated
     // definitions, and is written out in place as they are. Only a function: any other
-    // value is made once, and writing its definition at each use would make it again
+    // value is made once, and writing its definition at each use would make it again.
+    // The one exception is a table of the boot scripts that is a literal and that nothing
+    // writes to (constantTable): made again at each use, it is the same table
     ExprPtr def = (exporting() == nullptr || name.empty()) ? ExprPtr() : exporting()->globalDefinition(name);
-    if (!def || is<Fn>(stripAssumptions(def)) == nullptr) {
+    if (!def || (is<Fn>(stripAssumptions(def)) == nullptr && !constantTable(name))) {
       return false;
     }
     d = generated().insert(std::make_pair(name, Generated())).first;
@@ -1021,6 +1048,45 @@ std::string run(void* code, const MonoTypePtr& t) {
   return "(none)";
 }
 
+// the value of an optional result, (() + a) at a primitive a, which is what
+// an array index gives under option Safe: (opt) where there is no value and
+// (opt VALUE) where there is one
+std::string runOptional(void* code, const MonoTypePtr& t) {
+  const Variant* v = is<Variant>(t);
+  if (v == nullptr || v->members().size() != 2) {
+    return "(none)";
+  }
+  const Variant::Member& none = v->members()[0];
+  const Variant::Member& some = v->members()[1];
+  const Prim*            p    = is<Prim>(some.type);
+  if (none.selector != ".f0" || some.selector != ".f1" || !isUnit(none.type) || p == nullptr || p->representation()) {
+    return "(none)";
+  }
+  const std::string& n = p->name();
+  if (n != "bool" && n != "char" && n != "byte" && n != "short" && n != "int" && n != "long" && n != "double") {
+    return "(none)";
+  }
+  const char*  r = call<const char*>(code);
+  unsigned int tag = 0;
+  std::memcpy(&tag, r, sizeof(tag));
+  if (tag == none.id) {
+    return "(opt)";
+  }
+  if (tag != some.id) {
+    return "(none)";
+  }
+  const char* at = r + v->payloadOffset();
+  if (n == "bool")  { bool x; std::memcpy(&x, at, sizeof(x)); return std::string("(opt (bool ") + (x ? "true" : "false") + "))"; }
+  if (n == "char")  { unsigned char x; std::memcpy(&x, at, sizeof(x)); return "(opt (char " + std::to_string(static_cast<unsigned int>(x)) + "))"; }
+  if (n == "byte")  { unsigned char x; std::memcpy(&x, at, sizeof(x)); return "(opt (byte " + std::to_string(static_cast<unsigned int>(x)) + "))"; }
+  if (n == "short") { short x; std::memcpy(&x, at, sizeof(x)); return "(opt (short " + std::to_string(x) + "))"; }
+  if (n == "int")   { int x; std::memcpy(&x, at, sizeof(x)); return "(opt (int " + std::to_string(x) + "))"; }
+  if (n == "long")  { long x; std::memcpy(&x, at, sizeof(x)); return "(opt (long " + std::to_string(x) + "))"; }
+  double x;
+  std::memcpy(&x, at, sizeof(x));
+  return "(opt (double " + bits<double, uint64_t>(x) + "))";
+}
+
 /*
  * the expressions the tests compile as functions of no arguments:
  *   compileFn<T()>("expr")
@@ -1116,6 +1182,9 @@ struct Export {
   std::ofstream         safe;
   std::set<std::string> safeWritten;
   bool                  checkingSafe = false;
+  // where to write what the option's translation of an expression compiles
+  // to, while that is compiled (instead of to the file of the expressions)
+  std::string*          safeCase = nullptr;
 
   // the last closed function written, for the round trip below
   bool        lastIsCase = false;
@@ -1219,7 +1288,7 @@ struct WithoutPointerLengthPairs {
   WithoutPointerLengthPairs& operator=(const WithoutPointerLengthPairs&) = delete;
 };
 
-std::string refusedUnderSafe(const cc::CompiledFunction& cf) {
+std::string refusedUnderSafe(const cc::CompiledFunction& cf, ExprPtr* retyped, MonoTypePtr* retypedAs) {
   std::string refusal;
   ExprPtr     safe;
   try {
@@ -1250,7 +1319,12 @@ std::string refusedUnderSafe(const cc::CompiledFunction& cf) {
   // the option has 'element' give an optional value, so an expression that
   // indexes an array can be accepted and not have the type its test asked for
   try {
-    cf.compiler->unsweetenExpression(frame, body);
+    QualTypePtr as = cf.compiler->unsweetenExpression(frame, body)->type();
+    // (to be compiled too, by exportSafe, where its type is one type)
+    if (as && as->constraints().empty()) {
+      *retypedAs = as->monoType();
+      *retyped   = safe;
+    }
     return "retyped";
   } catch (std::exception& ex) {
     return std::string("does not type: ") + ex.what();
@@ -1264,10 +1338,40 @@ void exportSafe(const cc::CompiledFunction& cf, const std::string& src) {
   // (typing it again can compile something: that is not a test's expression)
   exported().checkingSafe = true;
   std::string why;
+  ExprPtr     retyped;
+  MonoTypePtr retypedAs;
   try {
-    why = refusedUnderSafe(cf);
+    why = refusedUnderSafe(cf, &retyped, &retypedAs);
   } catch (...) {
     why = "does not type";
+  }
+
+  // accepted at another type: what the option makes of it is compiled too
+  // (and run, if it is closed and inside the model), so that the model can
+  // be asked about the expression the option accepts and not only about the
+  // one the test compiled
+  std::string translated;
+  if (why == "retyped" && retyped && retypedAs) {
+    std::string made;
+    exported().safeCase = &made;
+    try {
+      // (the arguments under the names the expression has them by)
+      str::seq names;
+      for (const auto& n : cf.argNames) {
+        names.push_back(writtenVarName(n));
+      }
+      WithoutPointerLengthPairs withheld(cf.compiler);
+      cf.compiler->unsafeCompileFn(functy(cf.argTypes, retypedAs), names, retyped);
+      size_t at = made.find('\x01');
+      if (at != std::string::npos) {
+        translated = made.substr(0, at) + quote(src) + made.substr(at + 1);
+      }
+    } catch (std::exception& ex) {
+      translated = "(safeskip " + quote(src) + " " + quote(std::string("does not compile: ") + ex.what()) + ")";
+    } catch (...) {
+      translated = "(safeskip " + quote(src) + " " + quote("does not compile") + ")";
+    }
+    exported().safeCase = nullptr;
   }
   exported().checkingSafe = false;
 
@@ -1275,14 +1379,22 @@ void exportSafe(const cc::CompiledFunction& cf, const std::string& src) {
   if (exported().safeWritten.insert(line).second) {
     exported().safe << line << std::endl;
   }
+  if (!translated.empty() && exported().safeWritten.insert(translated).second) {
+    exported().safe << translated << std::endl;
+  }
 }
 
 void exportFunction(const cc::CompiledFunction& cf) {
-  if (exported().checkingSafe) {
+  // (the option's translation of an expression, compiled by exportSafe: it
+  // is written under the source of the expression it translates)
+  std::string* const safeCase = exported().safeCase;
+  if (exported().checkingSafe && safeCase == nullptr) {
     return;
   }
-  exported().lastIsCase = false;
-  exported().lastWhy    = "it uses names from outside it";
+  if (safeCase == nullptr) {
+    exported().lastIsCase = false;
+    exported().lastWhy    = "it uses names from outside it";
+  }
   exporting() = cf.compiler;
   size_t& read = exported().read[cf.compiler];
   const size_t first = read;
@@ -1302,6 +1414,46 @@ void exportFunction(const cc::CompiledFunction& cf) {
   std::string src   = show(cf.source);
   if (!thunk) {
     src = "\\" + str::cdelim(cf.argNames, " ") + "." + src;
+  }
+  if (safeCase != nullptr) {
+    exported().safeCase = nullptr; // (only the one function asked for)
+    // (exportSafe puts the source of the expression this translates here)
+    const std::string here(1, '\x01');
+    try {
+      Globals globals;
+      Scope   s;
+      s.globals = &globals;
+
+      std::string t;
+      std::string tty;
+      if (thunk) {
+        t   = term(cf.typed, s);
+        tty = modelType(cf.resultType, s.tenv);
+      } else {
+        std::string argTy = argumentRow(cf.argTypes, s.tenv);
+        tty = "(fn " + argTy + " " + modelType(cf.resultType, s.tenv) + ")";
+        Bind args(s.env, Binder{"", cf.argNames});
+        t = "(lam " + argTy + " " + term(cf.typed, s) + ")";
+      }
+      if (!globals.empty()) {
+        std::string gtys;
+        for (const auto& g : globals) {
+          gtys += (gtys.empty() ? "" : " ") + g.second;
+        }
+        *safeCase = "(safeopen " + here + " (" + gtys + ") " + t + " " + tty + ")";
+      } else {
+        std::string value = thunk ? run(cf.code, cf.resultType) : std::string("(none)");
+        if (thunk && value == "(none)") {
+          value = runOptional(cf.code, cf.resultType);
+        }
+        *safeCase = "(safecase " + here + " " + t + " " + tty + " " + value + ")";
+      }
+    } catch (Outside& o) {
+      *safeCase = "(safeskip " + here + " " + quote(o.what()) + ")";
+    } catch (std::exception& ex) {
+      *safeCase = "(safeskip " + here + " " + quote(std::string("stops with an error when run: ") + ex.what()) + ")";
+    }
+    return;
   }
   exportSafe(cf, src);
 

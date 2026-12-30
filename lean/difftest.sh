@@ -82,7 +82,7 @@ echo "== test expressions"
 # the floor is below the number that agree today; raise it as the model grows
 lake exe difftest "$out/tests.sexp" --min-agree 900 --pinned
 
-echo "== the safe subset with the registry (a count: nothing fails on it)"
+echo "== the safe subset with the registry (a count), and what option Safe translates, run"
 lake exe difftest "$out/tests.sexp" --safe-subset --safe-accepted "$out/safe.sexp"
 
 echo "== changed terms"
