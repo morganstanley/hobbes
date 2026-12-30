@@ -3541,6 +3541,131 @@ def regexCheck (path : String) (minAgree : Nat) : IO UInt32 := do
     return 1
   return 0
 
+/-- A regular expression with groups as `lean/difftest/capture.C` writes
+it. -/
+partial def parseCRe : List String → Option (Capture.CRe × List String)
+  | "E" :: rest => some (.eps, rest)
+  | "(" :: "R" :: lo :: hi :: ")" :: rest => do some (.range (← lo.toNat?) (← hi.toNat?), rest)
+  | "(" :: "*" :: rest => do
+    let (a, rest) ← parseCRe rest
+    match rest with
+    | ")" :: rest => some (.star a, rest)
+    | _ => none
+  | "(" :: "S" :: rest => do
+    let (a, rest) ← parseCRe rest
+    let (b, rest) ← parseCRe rest
+    match rest with
+    | ")" :: rest => some (.seq a b, rest)
+    | _ => none
+  | "(" :: "A" :: rest => do
+    let (a, rest) ← parseCRe rest
+    let (b, rest) ← parseCRe rest
+    match rest with
+    | ")" :: rest => some (.alt a b, rest)
+    | _ => none
+  | "(" :: "G" :: s :: rest => do
+    let (a, rest) ← parseCRe rest
+    match rest with
+    | ")" :: rest => some (.group (← s.toNat?) a, rest)
+    | _ => none
+  | _ => none
+
+/--
+For each expression with groups the group `LeanCapture` compiled a match on
+(`lean/difftest/capture.C`), its table as the compiler made it, and each
+text: whether the model's readers (`Capture.captureSpans`) give the
+positions the compiled code gave, reading nothing outside the table, the
+trace, the slots or the text; whether those are the positions of the
+matcher that backtracks (`Capture.specSpans`) wherever the text matches;
+whether they cut out of the text what the compiled match bound each group
+to; and whether the backward pass over the table is exact for the text
+(`Capture.exactB`). Every table is required to be one the readers can read
+(`Capture.wfB`) and to hold the program the model makes of the expression
+(`Capture.compile`).
+-/
+def captureCheck (path : String) (minAgree : Nat) : IO UInt32 := do
+  let lines := (← IO.FS.lines path).filter (fun l => !l.trim.isEmpty)
+  let words (t : String) := (t.splitOn " ").filter (· != "")
+  let slice (cs : List Nat) (b e : Int) : List Nat :=
+    if b < e then (cs.drop b.toNat).take (e.toNat - b.toNat)
+    else ((cs.drop e.toNat).take (b.toNat - e.toNat)).reverse
+  let mut agree := 0
+  let mut differ := 0
+  let mut withDfa := 0
+  let mut without := 0
+  let mut matched := 0
+  let mut bound := 0
+  for l in lines do
+    let parsed : Option (Capture.CRe × Nat × List Int × List String) :=
+      match l.splitOn " | " with
+      | [hd, runs] =>
+        match hd.splitOn " ; " with
+        | [re, slots, tbl] =>
+          match parseCRe (words re), slots.trim.toNat?, (words tbl).mapM String.toInt? with
+          | some (r, []), some slots, some t => some (r, slots, t, words runs)
+          | _, _, _ => none
+        | _ => none
+      | _ => none
+    match parsed with
+    | none => differ := differ + 1; IO.println s!"DIFFER unreadable: {l.take 100}"
+    | some (r, slots, t, runs) =>
+      if !Capture.wfB t then
+        differ := differ + 1
+        IO.println s!"DIFFER a table the readers cannot read: {l.take 200}"
+      else if !Capture.holdsProgram t (Capture.compile r) then
+        differ := differ + 1
+        IO.println s!"DIFFER a table that does not hold the model's program of the expression: {l.take 200}"
+      else if Capture.rd t Capture.hSlots != some (Int.ofNat slots) then
+        differ := differ + 1
+        IO.println s!"DIFFER a table with other slots than the expression's groups: {l.take 200}"
+      else
+        if Capture.rd t Capture.hSimulated == some 0 then withDfa := withDfa + 1 else without := without + 1
+        for run in runs do
+          let parts := match run.splitOn "=" with
+            | [text, res] => (unhexOrNone text).map fun (bs : List UInt8) => (bs.map UInt8.toNat, res.splitOn ":")
+            | _ => none
+          match parts with
+          | some (cs, way :: theirs :: more) =>
+            let spec := Capture.specSpans r slots cs
+            match Capture.captureSpans t cs with
+            | none =>
+              differ := differ + 1
+              IO.println s!"DIFFER {l.take 200}\n  on {run}: the model reads outside the table, the trace, the slots or the text"
+            | some sp =>
+              let cut := (List.range (slots / 2)).map fun j =>
+                slice cs (sp.getD (2 * j) 0) (sp.getD (2 * j + 1) 0)
+              let theirCut := ((more.headD "").splitOn ",").mapM fun h =>
+                (unhexOrNone h).map fun (bs : List UInt8) => bs.map UInt8.toNat
+              if !Capture.exactB t (Capture.compile r).2 cs then
+                differ := differ + 1
+                IO.println s!"DIFFER {l.take 200}\n  on {run}: the backward pass is not exact"
+              else if ",".intercalate (sp.map toString) != theirs then
+                differ := differ + 1
+                IO.println s!"DIFFER {l.take 200}\n  on {run}: the model gives {sp}"
+              else if spec.isSome != Regex.accepts r.erase cs then
+                differ := differ + 1
+                IO.println s!"DIFFER {l.take 200}\n  on {run}: the matcher that backtracks and what the expression means differ on whether the text matches"
+              else if spec.isSome && spec != some sp then
+                differ := differ + 1
+                IO.println s!"DIFFER {l.take 200}\n  on {run}: the matcher that backtracks settles on {spec}"
+              else if way == "T" && (spec.isNone || theirCut != some cut) then
+                differ := differ + 1
+                IO.println s!"DIFFER {l.take 200}\n  on {run}: the positions cut {cut} out of the text"
+              else
+                agree := agree + 1
+                if spec.isSome then matched := matched + 1
+                if way == "T" then bound := bound + 1
+          | _ => differ := differ + 1; IO.println s!"DIFFER unreadable: {run}"
+  IO.println s!"{lines.size} tables of expressions with groups ({withDfa} with an automaton, {without} without), each one the readers can read and holding the model's program of its expression; {agree + differ} runs: {agree} agree, the backward pass exact in each ({matched} on a text that matches, where the positions are those of the matcher that backtracks, {bound} of them bound by the compiled match; {agree - matched} on a text that does not), {differ} differ"
+  if withDfa == 0 || without == 0 then
+    IO.eprintln "tables of only one kind"
+    return 1
+  if differ != 0 then return 1
+  if agree < minAgree then
+    IO.eprintln s!"only {agree} agree, fewer than the {minAgree} expected"
+    return 1
+  return 0
+
 /-- A list of ranges as `lean/difftest/rangecut.C` writes it. -/
 def parseRanges (t : String) : Option (List (Nat × Nat)) :=
   ((t.splitOn " ").filter (· != "")).mapM fun r =>
@@ -3604,6 +3729,180 @@ def rangeCutCheck (path : String) (minAgree : Nat) : IO UInt32 := do
           IO.println s!"DIFFER {l}\n  the model cuts them to {mine}"
     | _ => differ := differ + 1; IO.println s!"DIFFER unreadable: {l.take 100}"
   IO.println s!"{lines.size} pairs of lists of ranges and maps: {agree} agree ({pieces} ranges cut, {merged} ranges merged), {differ} differ"
+  if differ != 0 then return 1
+  if agree < minAgree then
+    IO.eprintln s!"only {agree} agree, fewer than the {minAgree} expected"
+    return 1
+  return 0
+
+/--
+For each function of the prelude the model has a type for
+(`preludeSigs`), whether the type the compiler gave the expression that
+names it (`lean/difftest/preludetypes.C`) is that type.
+-/
+def preludeTypesCheck (path : String) : IO UInt32 := do
+  let lines := (← IO.FS.lines path).filter (fun l => !l.trim.isEmpty)
+  let mut agree := 0
+  let mut differ := 0
+  let mut seen : List String := []
+  for l in lines do
+    match parseSexp l.toList with
+    | .ok (.list [.atom "sig", .str src, type], _) =>
+      match preludeSigs.find? (·.expr == src), toTy type with
+      | some sig, .ok ty =>
+        if ty == sig.ty then
+          agree := agree + 1
+          seen := src :: seen
+        else
+          differ := differ + 1
+          IO.println s!"DIFFER {src}\n  the compiler's type is {repr ty}\n  the model's theorem is about {repr sig.ty}"
+      | none, _ => differ := differ + 1; IO.println s!"DIFFER not a function the model has a type for: {src}"
+      | _, .error why => differ := differ + 1; IO.println s!"DIFFER {src}: {why}"
+    | .ok (.list [.atom "untyped", .str src, .str why], _) =>
+      differ := differ + 1
+      IO.println s!"DIFFER {src}\n  the compiler does not give it that type: {why}"
+    | _ => differ := differ + 1; IO.println s!"DIFFER unreadable: {l.take 100}"
+  for sig in preludeSigs do
+    if !seen.contains sig.expr then
+      differ := differ + 1
+      IO.println s!"DIFFER not typed by the compiler: {sig.expr}"
+  IO.println s!"{preludeSigs.length} functions of the prelude: {agree} have for the compiler the type the model proves, {differ} differ"
+  return (if differ == 0 then 0 else 1)
+
+/--
+For each table and way of making it a function
+(`lean/difftest/dfafn.C`), whether the model's function of that way
+(`DfaFn.exprFn`, `DfaFn.interpFn`) gives for each text what the compiled
+function gave, reading nothing outside the text or the table. Every table,
+the compiler's own of regular expressions among them (marked `R`), is
+required to be `DfaFn.Table.Wf`.
+-/
+def dfaFnCheck (path : String) (minAgree : Nat) : IO UInt32 := do
+  let lines := (← IO.FS.lines path).filter (fun l => !l.trim.isEmpty)
+  let words (t : String) := (t.splitOn " ").filter (· != "")
+  let rec chainB : Nat → List ((Nat × Nat) × Nat) → Bool
+    | _, [] => true
+    | lb, ((lo, hi), _) :: r => decide (lb ≤ lo) && decide (lo ≤ hi) && chainB (hi + 1) r
+  let mut agree := 0
+  let mut differ := 0
+  let mut accepted := 0
+  let mut compilerMade := 0
+  for l in lines do
+    let parsed : Option (String × DfaFn.Table × List (String × String)) :=
+      match l.splitOn " | " with
+      | [tbl, runs] =>
+        match tbl.splitOn " ;" with
+        | way :: sts => do
+          let d ← sts.mapM fun st => do
+            let ws := words st
+            let acc ← (← ws.getLast?).drop 1 |>.toInt?
+            let trans ← ws.dropLast.mapM fun w =>
+              match w.splitOn ">" with
+              | [r, t] =>
+                match r.splitOn "-" with
+                | [a, b] => do some (((← a.toNat?), (← b.toNat?)), (← t.toNat?))
+                | _ => none
+              | _ => none
+            some ({ trans := trans, acc := acc } : DfaFn.St)
+          let rs ← (words runs).mapM fun r =>
+            match r.splitOn "=" with
+            | [t, v] => some (t, v)
+            | _ => none
+          some (way.trim, d, rs)
+        | _ => none
+      | _ => none
+    match parsed with
+    | some (way, d, rs) =>
+      let wf := d.all fun st => chainB 0 st.trans && st.trans.all (·.2 < d.length)
+      let made := way.startsWith "R"
+      let way := if made then way.drop 1 else way
+      if made then compilerMade := compilerMade + 1
+      if way != "E" && way != "I" then
+        differ := differ + 1
+        IO.println s!"DIFFER unreadable: {l.take 100}"
+      else if !(wf && d.length > 0) then
+        differ := differ + 1
+        IO.println s!"DIFFER a table whose ranges are not in order and apart, or that leads out of itself: {l.take 100}"
+      else
+        for (text, theirs) in rs do
+          match unhexOrNone text with
+          | some bs =>
+            let cs := bs.map (·.toNat)
+            let mine :=
+              if way == "E" then DfaFn.exprFn d cs cs.length (cs.length + 1) 0 0
+              else DfaFn.interpFn d cs cs.length (cs.length + 1) 0 0
+            match mine with
+            | some r =>
+              if toString r == theirs then
+                agree := agree + 1
+                if r ≥ 0 then accepted := accepted + 1
+              else
+                differ := differ + 1
+                IO.println s!"DIFFER {l.take 200}\n  on {text}: the compiled function gives {theirs}, the model {r}"
+            | none =>
+              differ := differ + 1
+              IO.println s!"DIFFER {l.take 200}\n  on {text}: the model reads outside the text or the table"
+          | none => differ := differ + 1; IO.println s!"DIFFER unreadable: {text}"
+    | none => differ := differ + 1; IO.println s!"DIFFER unreadable: {l.take 100}"
+  IO.println s!"{lines.size} tables made into functions ({compilerMade} of them the compiler's, of regular expressions), each with its ranges in order and apart and leading only to its own states; {agree + differ} runs: {agree} agree ({accepted} accept, {agree - accepted} do not), {differ} differ"
+  if compilerMade == 0 then
+    IO.eprintln "no table of the compiler's among them"
+    return 1
+  if differ != 0 then return 1
+  if agree < minAgree then
+    IO.eprintln s!"only {agree} agree, fewer than the {minAgree} expected"
+    return 1
+  return 0
+
+/--
+For each graph of joins by nothing `findEpsClosure` was given
+(`lean/difftest/epswalk.C`), whether the model's walk (`Regex.walkRun`)
+stops within a turn for each state entered, each join followed and each
+state left, and gives each state the closure the compiler gave it.
+-/
+def epsWalkCheck (path : String) (minAgree : Nat) : IO UInt32 := do
+  let lines := (← IO.FS.lines path).filter (fun l => !l.trim.isEmpty)
+  let words (t : String) := (t.splitOn " ").filter (· != "")
+  let mut agree := 0
+  let mut held := 0
+  let mut differ := 0
+  for l in lines do
+    let parsed : Option (Nat × List (Nat × Nat) × List (List Nat)) :=
+      match l.splitOn "|" with
+      | [n, es, cs] => do
+        let n ← n.trim.toNat?
+        let es ← (words es).mapM fun e =>
+          match e.splitOn ">" with
+          | [a, b] => do some ((← a.toNat?), (← b.toNat?))
+          | _ => none
+        let cs ← (words cs).mapM fun c => (c.splitOn ",").mapM (·.toNat?)
+        some (n, es, cs)
+      | _ => none
+    match parsed with
+    | some (n, es, cs) =>
+      if cs.length != n then
+        differ := differ + 1
+        IO.println s!"DIFFER not a closure for each state: {l.take 100}"
+      else
+        let nfa : Regex.Nfa := { size := n, eps := es, chr := [], acc := [] }
+        match Regex.epsClosures nfa (2 * n + es.length + 1) with
+        | none =>
+          differ := differ + 1
+          IO.println s!"DIFFER the model's walk does not stop in time: {l.take 100}"
+        | some ec =>
+          let same := (List.range n).all fun s =>
+            match ec s, cs[s]? with
+            | some mine, some theirs =>
+              mine.all (theirs.contains ·) && theirs.all (mine.contains ·)
+            | _, _ => false
+          if same then
+            agree := agree + 1
+            held := held + (cs.map (·.length)).sum
+          else
+            differ := differ + 1
+            IO.println s!"DIFFER {l}"
+    | none => differ := differ + 1; IO.println s!"DIFFER unreadable: {l.take 100}"
+  IO.println s!"{lines.size} graphs of joins by nothing: {agree} agree ({held} states in closures), {differ} differ"
   if differ != 0 then return 1
   if agree < minAgree then
     IO.eprintln s!"only {agree} agree, fewer than the {minAgree} expected"
@@ -4006,11 +4305,34 @@ def main (args : List String) : IO UInt32 := do
       | IO.eprintln "usage: difftest --rangecut FILE [--min-agree N]"
         return 2
     return ← rangeCutCheck path minAgree
+  if args.head? == some "--preludetypes-list" then
+    for sig in preludeSigs do IO.println sig.expr
+    return 0
+  if args.head? == some "--preludetypes" then
+    let some path := args[1]?
+      | IO.eprintln "usage: difftest --preludetypes FILE"
+        return 2
+    return ← preludeTypesCheck path
+  if args.head? == some "--dfafn" then
+    let some path := args[1]?
+      | IO.eprintln "usage: difftest --dfafn FILE [--min-agree N]"
+        return 2
+    return ← dfaFnCheck path minAgree
+  if args.head? == some "--epswalk" then
+    let some path := args[1]?
+      | IO.eprintln "usage: difftest --epswalk FILE [--min-agree N]"
+        return 2
+    return ← epsWalkCheck path minAgree
   if args.head? == some "--regex" then
     let some path := args[1]?
       | IO.eprintln "usage: difftest --regex FILE [--min-agree N]"
         return 2
     return ← regexCheck path minAgree
+  if args.head? == some "--capture" then
+    let some path := args[1]?
+      | IO.eprintln "usage: difftest --capture FILE [--min-agree N]"
+        return 2
+    return ← captureCheck path minAgree
   if args.head? == some "--blockcodec" then
     let some path := args[1]?
       | IO.eprintln "usage: difftest --blockcodec FILE [--min-agree N]"

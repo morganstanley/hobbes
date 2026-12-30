@@ -7,7 +7,9 @@
 
 #include <hobbes/util/lannotation.H>
 #include <hobbes/util/str.H>
+#include <cstdint>
 #include <map>
+#include <memory>
 #include <vector>
 #include <string>
 #include <set>
@@ -107,6 +109,37 @@ void rejectOversizedRegex(const RegexPtr&);
 // rejectOversizedRegex bounds, and what a walk of the regex as a tree costs),
 // found without walking it that way
 size_t expandedRegexSize(const RegexPtr&);
+
+// the closure over eps edges that the automaton of a regex is given, for a
+// graph of eps edges alone: eps[s] is the states that s has an eps edge to
+// (each less than eps.size()), and the result has, for each state, every
+// state it reaches by eps edges, itself among them. A regex is not needed to
+// call it, so that the walk that finds the closures can be checked by itself
+// (lean/difftest/epswalk.C does).
+std::vector<std::set<uint32_t>> epsClosureOf(const std::vector<std::set<uint32_t>>& eps);
+
+// the DFA of a column of regexes as a table: for each state the ranges of
+// characters that lead anywhere, in order and apart, each with the state it
+// leads to, and what the state accepts (-1 for nothing)
+struct RegexDFAState {
+  std::vector<std::pair<std::pair<uint8_t, uint8_t>, uint32_t>> transitions;
+  int acc = -1;
+};
+using RegexDFATable = std::vector<RegexDFAState>;
+
+// the DFA that makeRegexFn compiles for these regexes, as a table (what a
+// state accepts is the result the function gives, which makeRegexFn's
+// 'rstates' maps to regexes). Here so that the table can be checked by itself
+// (lean/difftest/dfafn.C does).
+RegexDFATable regexDFATableOf(cc*, const Regexes&);
+
+// define 'fname' as the function the DFA of a regex is compiled to, for a
+// table given rather than one made of a regex: as an expression, or as a call
+// of runRegexDFA on the table (which is otherwise chosen by the size of the
+// DFA). A table whose ranges are not in order and apart, or that leads to a
+// state it does not have, is refused. A regex is not needed to call it, so
+// that the function can be checked by itself (lean/difftest/dfafn.C does).
+void defineRegexDFAFn(cc*, const std::string& fname, const RegexDFATable&, bool asExpression, const LexicalAnnotation&);
 
 using CVarDef = std::pair<std::string, ExprPtr>;
 using CVarDefs = std::vector<CVarDef>;

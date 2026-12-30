@@ -18,11 +18,14 @@ the steps they are allowed (`nfaRow_firstRow`), which the comparison with
 the compiler uses.
 
 What it does not have: the walk by which the compiler finds the components
-it closes a component at a time (`findEpsClosure`; that a closure made so
-is the closure is `closure_by_components`), the keeping of a state's joins in a
+it closes a component at a time (`findEpsClosure`; that is in
+`EpsWalk.lean`, and that a closure made a component at a time is the
+closure is `closure_by_components` here), the keeping of a state's joins in a
 map from ranges of characters (that map and the cutting of ranges are in
 `RangeCut.lean`, apart from this), the function the automaton is compiled
-to, and what a group captures. The merging of equal states afterwards is in
+to (`DfaFn.lean`, for a table as given), and what a group captures
+(`Capture.lean`, from the table the compiler makes for the group's
+expression). The merging of equal states afterwards is in
 `DfaMerge.lean`.
 -/
 import HobbesCore.Regex

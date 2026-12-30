@@ -489,6 +489,12 @@ many as it needs.
 | `HobbesCore/TextMatch.lean` | What a match on text compares: its length, and its characters eight at a time |
 | `HobbesCore/Regex.lean` | Which texts a regular expression matches, and a function that decides it; apart from the calculus (see [Regular expressions](#regular-expressions)) |
 | `HobbesCore/RegexNfa.lean` | The automaton the compiler makes of a column of regular expressions, and that it accepts for a row what the row's expression matches |
+| `HobbesCore/EpsWalk.lean` | The walk by which the compiler finds the closure of each state over joins by nothing, and that what it finds is the closure |
+| `HobbesCore/DfaFn.lean` | The function an automaton is compiled to, as an expression and as a call on its table, and that each does what the automaton does and reads nothing outside the text; apart from the calculus |
+| `HobbesCore/Capture.lean` | The table a group of a regular expression is found from and its readers, step for step; what makes a table one they can read; the program of an expression, and what a group captures as what a matcher that backtracks settles on; apart from the calculus |
+| `HobbesCore/CaptureWf.lean` | That the readers read nothing outside a table they can read, and the test of such a table |
+| `HobbesCore/CaptureWalk.lean` | That the forward pass over a capture table gives the slots the matcher gives, given a backward pass that is exact; and that the matcher gives an answer |
+| `HobbesCore/PreludeTypes.lean` | The types of functions of the prelude that are not members of instances, each as a statement of its own |
 | `HobbesCore/RangeCut.lean` | The cutting of ranges of characters where any has a boundary, and the merging of a range into a map from ranges to values, as the subset construction and its automaton use them; apart from the calculus |
 | `HobbesCore/DfaMerge.lean` | Why merging states of an automaton that agree, pass after pass, leaves what it does with each text; apart from the calculus |
 | `HobbesCore/PreludeEq.lean` | What the prelude's `===` computes at a record, a variant and an array; apart from the calculus (see [What `===` computes](#what--computes)) |
@@ -2345,10 +2351,173 @@ it is joined to. Made a state at a time, from successors not yet finished,
 the closure was once wrong over a cycle of such joins, which `(a*)*`
 makes; the order is the hypothesis that rules that out.
 
-That the compiler's walk (Tarjan's algorithm, kept on a list of its own
-rather than the stack) finds such components in such an order is not
-modelled, nor is the function the automaton is compiled to. Bindings inside an expression (`(?<x>...)`) are not in the
-model, and the comparison makes none.
+### The walk that finds the components
+
+`HobbesCore/EpsWalk.lean` has the compiler's walk (Tarjan's algorithm, kept
+on a list of its own rather than the stack). `Walk` is what the loop
+holds: `index`, the order each state was reached in; `low`, the earliest
+order reachable from it among the states still open; the open states; the
+states being walked, each with the joins it has still to follow; and the
+closure of each finished state. `Walk.step` is one turn of the loop, case
+for case, and `walkRun` the loop.
+
+| Theorem | Statement |
+|---|---|
+| `WInv.step` | What the proof keeps holds after a turn if it held before: a reached state is open or finished and not both, the open states are in the order they were reached in, each state being walked leads to and is led to by the states opened since it, and each finished state's closure is the states it leads to. |
+| `walk_closure` | Where the loop stops, every state of the automaton has a closure, and a state is in it exactly when the first leads to it by joins by nothing. |
+| `epsClosures_eclose` | So the closures are the sets `eclose` is of, which the subset construction is proved over. |
+| `step_turnsLeft` | For an automaton whose joins by nothing are all to states of it: each turn leaves fewer turns to go, counting a turn to enter each state not yet reached, a turn to leave each, and a turn for each join not yet followed. |
+| `walk_stops`, `walk_total` | So the loop stops within `2 * size + joins + 1` turns, and gives every state its closure. |
+
+The proof does not go by `closure_by_components`: it keeps each finished
+closure right as the walk goes, which is what that theorem's order was
+for. Its other two hypotheses are parts of what is kept (`Frame.pre`, that
+the states opened since a state lead to each other through it; `GInv.cl`).
+
+The compiler's count of the states it puts into closures, past which it
+refuses the expression, is not in the model: it counts a finished closure
+once for each component that takes it in, by which closure it is, and the
+model's closures are lists with no such identity.
+
+The stage "closures over joins by nothing" of `difftest.sh`
+(`lean/difftest/epswalk.C`) makes 4,000 graphs of such joins at random,
+with cycles, cycles joined to cycles and states joined to themselves, and
+has `findEpsClosure` close each (through `epsClosureOf`, which
+`regex.H` declares for this). `difftest --epswalk` has the model walk the
+same graphs, allowed the turns `walk_stops` says are enough, and requires
+it to stop and give every state the same closure: all 4,000 agree and none differ.
+
+### The function the automaton is compiled to
+
+Once its equal states are merged the automaton is a table: for each state
+the ranges of characters that lead anywhere, each with the state it leads
+to, and what the state accepts. `makeDFAFunc` makes a function
+`F(cs, i, e, s)` of the table in one of two ways: as an expression, a
+switch on the state with a test of each range in turn or, where the ranges
+are short, a switch on the character (`makeExprDFAFunc`); or, for an
+automaton too large for that, as a call of the prelude's `runRegexDFA` on
+the table itself (`makeInterpDFAFunc`).
+
+`HobbesCore/DfaFn.lean` has the table, what the automaton does with a text
+(`run`), and both functions (`exprFn`, `interpFn`), with a read outside the
+text or outside the table as a failure.
+
+| Theorem | Statement |
+|---|---|
+| `dispatch_look` | The tests the expression makes in a state lead where the table says, whichever of the three ways they are written in and whichever of the four ways a range is tested. |
+| `exprFn_run` | For any table and `i ≤ e` within the text: the expression gives what the automaton does with the text from `i` up to `e`, and reads nothing outside the text. |
+| `scan_look` | For ranges in order and apart: the look through them that stops at the first range past the character leads where the table says. |
+| `interpFn_run` | For a table whose ranges are in order and apart and whose states are all in it, and a state in it: the call on the table gives what the automaton does, and reads nothing outside the text or the table. |
+| `exprFn_interpFn` | So the two agree on such a table. |
+
+The second needs more of the table than the first because it stops
+looking early and reads the table at the state it is given without a
+test; the expression gives -1 for a state it has no case for.
+
+Not proved: that the table the compiler makes is the subset construction
+of `RegexNfa.lean` with its states renumbered, and that its ranges are in
+order and apart and its states all in it (the model's subset construction
+is on sets of states and has no table to say it of; the comparison below
+requires it of each table the compiler makes there). The functions are called with
+`i` 0 and `e` the length of the text; nothing is said of a call with `e`
+past it.
+
+The stage "automata as functions" of `difftest.sh`
+(`lean/difftest/dfafn.C`) makes 600 tables at random, has the compiler
+make each into a function both ways (through `defineRegexDFAFn`, which
+`regex.H` declares for this and which refuses a table that is not as
+above), and runs each on 24 texts of characters at and either side of the
+ends of the ranges. Then it has the compiler make the tables of 400
+columns of one to three regular expressions made at random
+(`regexDFATableOf`, which gives the table `makeRegexFn` compiles) and does
+the same with each. `difftest --dfafn` requires every table, the
+compiler's 800 among them, to have its ranges in order and apart and to
+lead only to its own states, and the model's function of the same kind to
+give the same for each text: 48,000 runs agree and none differ.
+
+What a group of an expression captures (`(?<x>...)`) is the next
+section's.
+
+### What a group captures
+
+A group written `(?<x>...)` binds `x` to the part of the text the group
+matched. The compiler finds where that part is once the text is known to
+match, from a table it makes for the expression (`makeCaptureTable`): one
+array of ints that holds the expression as a program (the end of the
+expression, tests of a character, branches with a preferred side, and
+records of the position in a slot; a group has a slot for where it begins
+and one for where it ends) and, beside it, what says of a position which
+tests can be taken there and still reach the end of the expression at the
+end of the text. That is an automaton of the expression reversed, or,
+where the automaton would be too large, sets of tests as bits. The table
+is read in two passes, without tests of where it is read: backward over
+the text (`regexCaptureTrace` in the prelude, or the first loop of
+`regexCaptureSpansOf`), and then forward through the program
+(`walkRegexCaptures`), which at each position goes depth first through
+the instructions it can reach without taking a character, the preferred
+side of a branch first and no instruction twice, takes the first test the
+backward pass left, and puts back the slots it wrote on the way to tests
+it did not take. A match on such an expression calls these, so they run
+in Safe programs, though the Safe subset refuses a call of them by name.
+
+`HobbesCore/Capture.lean` has the readers step for step over the table as
+a list of ints (`next`, `trace`, `search`, `walk`, `spans`, `spansOf`, and
+`captureSpans` for the two the compiler puts together of them), with a
+read outside the table, the trace, the slots or the text as a failure;
+what makes a table one they can read (`Table.Wf`: the program within the
+table, every instruction going on to instructions of the program and
+recording in its slots, every state and offset of the automaton within
+it, and the sets of bits with no bit past the tests) and a test of that
+(`wfB`); the program the compiler makes of an expression (`compile`, as
+`captureCodeF`); and what a group captures said without the table:
+`specSpans` is the slots a matcher that backtracks (`bt`) settles on,
+going depth first through the program over the whole text, the preferred
+side of a branch first (the left of an alternative, another turn of a
+loop), into no instruction twice at one position, and back from where
+the match cannot be finished. That is the rule the comments of `regex.C`
+and `funcdefs.C` give; it is not the longest match from the left
+(`f(?<os>o*)obar` binds `o` from `foobar`). What is written after a group
+is read as part of what the group binds, so `(?<x>a)*` binds all the
+`a`s.
+
+| Theorem | Statement |
+|---|---|
+| `captureSpans_some` (`CaptureWf.lean`) | For a table that is `Table.Wf` and any text of bytes, the readers give the slots: they read nothing outside the table, the trace, the sets, the slots or the text, and the walk at a position stops within the turns it is given. `trace_some`, `spans_some` and `spansOf_some` say it of each. |
+| `wf_of_wfB` | A table that passes the test is `Table.Wf`. |
+| `specSpans_answers` (`CaptureWalk.lean`) | The matcher does not run out of the calls `specSpans` gives it, so where `specSpans` gives nothing the matcher cannot finish the match however many it is given (`specSpans_none`). |
+| `sim` | The walk at one position, which keeps what is left to do on a stack and puts slots back from it, does what the matcher does there by calling itself: it comes to have left what it had, with the same slots, where the matcher finds no way; and takes the test the matcher goes on through where it finds one. |
+| `walk_spec`, `spansDfa_spec`, `spansSim_spec` | For a table that holds a program, and a backward pass that is exact (it leaves for each position the tests that take the position's character and that the matcher can finish the match after): if the matcher finishes the match, the readers give the matcher's slots. |
+
+Not proved: that the table `makeCaptureTable` makes of an expression is
+`Table.Wf` and holds the program `compile` makes, and that its backward
+pass is exact, which is a statement about the automaton of the expression
+reversed and about the sets of bits (the compiler's making of the table is
+not in the model); and that the matcher finishes a match of exactly the
+texts the expression means (`Regex.Matches`). The comparison below makes
+each of those a test of every table and text it has. In the model an int
+is an integer of any size, so nothing is said of a table too large for
+its offsets to fit one.
+
+The stage "groups of regular expressions" of `difftest.sh`
+(`lean/difftest/capture.C`) makes expressions with named groups at random,
+puts one to three in the rows of a match that gives what its groups
+bound, and runs each match on 16 texts, some made to match. Each match is
+compiled twice: as it is, where every table has the automaton, and with
+the compiler allowed only the DFA states the match itself needs
+(`cc::regexMaxDFAStates`), where some tables do without one. The tables
+are the ones the compiled match reads: they are asked for with
+`makeRegexFn` on the same expressions with no DFA states allowed, so that
+the answer can only be what the compiler kept for the match. The
+positions are found by the expression `unpackCaptureVars` makes for the
+match, compiled by itself. `difftest --capture` requires every table to
+pass `wfB` and to hold the model's program of its expression; the readers
+of the model to give the positions the compiled code gave, with no
+failure; the backward pass to be exact at every position (`exactB`); the
+positions to be those of `specSpans` where the text matches, and to cut
+out of the text what the compiled match bound each group to; and the
+matcher to finish a match of exactly the texts `Regex.accepts` accepts:
+902 tables (770 with an automaton, 132 without) and 14,432 runs agree,
+5,706 of them on a text that matches, and none differ.
 
 ## What `===` computes
 
@@ -2387,6 +2556,29 @@ pairs of values of each, the second often the first with something inside
 it changed, and compares each pair with `===`. `difftest --preludeeq` has
 the model compare the same pairs: of 6,000, both call 4,132 equal and
 1,868 unequal.
+
+## The types of the prelude's functions
+
+A function of the prelude that is not a member of an instance (`repeat`,
+`range`, `map` at an array, ...) is in the model as a term, and the
+theorems about one took its type as a hypothesis. `HobbesCore/PreludeTypes.lean`
+gives each function of the registry its type as a statement of its own:
+the term has, by the typing rules, the type the prelude gives the
+function, at every type of element (`repeatFn_typed`, `mapFn_typed`,
+`foldGroupsFn_typed`, ...; 36 functions, and each loop one is written
+with). So a call with arguments of those types has the result type by the
+rule for a call alone (`repeat_call_typed`).
+
+The terms are the prelude's functions where a sequence is an array, a key
+is a `long`, and a `bitvec` is its bytes; `range` is there at `long` and
+at `int`, and `fmap` and `ffilterMMap` for a function and for a closure.
+
+`preludeSigs` lists each function with an expression that names it at
+particular types (`map :: (int -> long, [int]) -> [long]`) and its theorem
+at those types. The stage "types of prelude functions" of `difftest.sh`
+(`lean/difftest/preludetypes.C`) has the compiler type each expression,
+and `difftest --preludetypes` requires the type it gives to be the type
+the theorem is about: all 36 agree.
 
 ## What is written is read back
 

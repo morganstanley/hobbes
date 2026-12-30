@@ -269,6 +269,52 @@ echo "== range cuts"
   { tail -5 "$out/rangecut.log"; exit 1; }
 lake exe difftest --rangecut "$out/rangecut.txt" --min-agree 30000
 
+echo "== closures over joins by nothing"
+# graphs of eps edges made at random, each closed by findEpsClosure: the
+# model's walk has to stop within the turns it is allowed and give each
+# state the same closure
+(cd "$out" && HOBBES_LEAN_EPSWALK="$out/epswalk.txt" \
+  "$build/hobbes-lean-export" --tests LeanEpsWalk > "$out/epswalk.log" 2>&1) ||
+  { tail -5 "$out/epswalk.log"; exit 1; }
+lake exe difftest --epswalk "$out/epswalk.txt" --min-agree 4000
+
+echo "== automata as functions"
+# tables of states made at random, and the tables the compiler makes of
+# regular expressions made at random, each required to have its ranges in
+# order and apart and to lead only to its own states, and made into the
+# function a regular expression's automaton is compiled to, as an expression and as a call of
+# runRegexDFA, and run on texts: the model's function of each kind has to
+# give the same for each text
+(cd "$out" && HOBBES_LEAN_DFAFN="$out/dfafn.txt" \
+  "$build/hobbes-lean-export" --tests LeanDfaFn > "$out/dfafn.log" 2>&1) ||
+  { tail -5 "$out/dfafn.log"; exit 1; }
+cat "$out/dfafn.txt.compiler" >> "$out/dfafn.txt"
+lake exe difftest --dfafn "$out/dfafn.txt" --min-agree 48000
+
+echo "== types of prelude functions"
+# each function of the prelude the model proves a type for, named at
+# particular types: the compiler has to give it the type the theorem is about
+lake exe difftest --preludetypes-list > "$out/preludetypes.in"
+(cd "$out" && HOBBES_LEAN_PRELUDETYPES_IN="$out/preludetypes.in" HOBBES_LEAN_PRELUDETYPES="$out/preludetypes.txt" \
+  "$build/hobbes-lean-export" --tests LeanPreludeTypes > "$out/preludetypes.log" 2>&1) ||
+  { tail -5 "$out/preludetypes.log"; exit 1; }
+lake exe difftest --preludetypes "$out/preludetypes.txt"
+
+echo "== groups of regular expressions"
+# regular expressions with named groups made at random, in the rows of
+# matches run on texts, each compiled so that its table has an automaton of
+# the expression reversed and again so that some do without one: every
+# table has to be one the model's readers can read and hold the model's
+# program of the expression, and the readers have to give for each text
+# the positions the compiled code gave, which have to be those of the
+# model's matcher that backtracks where the text matches, and cut out of
+# the text what the compiled match bound each group to; and the backward
+# pass over each table has to be exact for each text
+(cd "$out" && HOBBES_LEAN_CAPTURE="$out/capture.txt" \
+  "$build/hobbes-lean-export" --tests LeanCapture > "$out/capture.log" 2>&1) ||
+  { tail -5 "$out/capture.log"; exit 1; }
+lake exe difftest --capture "$out/capture.txt" --min-agree 14000
+
 echo "== prelude equality"
 # pairs of values of types made at random, compared with ===: the model has
 # to call the same pairs equal
