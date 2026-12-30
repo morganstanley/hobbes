@@ -68,6 +68,8 @@ public:
       return false;
     } else if ((ss == nullptr) && (is<TVar>(c->arguments()[2]) == nullptr)) {
       return false;
+    } else if ((delim != nullptr) && delim->value().empty() && (ss != nullptr) && ss->members().size() != 1) {
+      return false; // (see canSplitInto)
     } else {
       return true;
     }
@@ -128,6 +130,12 @@ private:
     return MonoTypePtr(Record::make(ms));
   }
   
+  // nothing splits into several strings, or none, on an empty delimiter (see
+  // str::csplit), so they aren't joined on one either
+  static bool canSplitInto(const std::string& delim, const str::seq& strs) {
+    return !delim.empty() || strs.size() == 1;
+  }
+
   static bool asCDelim(const ConstraintPtr& c, std::string* delim, str::seq* strs, MonoTypePtr* result) {
     if (c->name() == SplitP::constraintName() && c->arguments().size() == 3) {
       if (const TString* delimT = is<TString>(c->arguments()[1])) {
@@ -144,7 +152,7 @@ private:
             }
           }
   
-          return true;
+          return canSplitInto(*delim, *strs);
         }
       }
     }

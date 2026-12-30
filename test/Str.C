@@ -1,5 +1,7 @@
 #include "test.H"
 #include <hobbes/hobbes.H>
+#include <hobbes/lang/typepreds.H>
+#include <hobbes/reflect.H>
 #include <hobbes/util/str.H>
 #include <cerrno>
 #include <chrono>
@@ -582,4 +584,56 @@ TEST(Str, parseNonNegative) {
 
   // an overflowing decimal is refused, not wrapped
   EXPECT_FALSE(str::parseNonNegative("99999999999999999999999999", std::numeric_limits<size_t>::max(), &v));
+}
+
+TEST(Str, SplittingOnAnEmptyStringSplitsNothing) {
+  using Strs = std::vector<std::string>;
+  for (const std::string& s : {std::string(""), std::string("a"), std::string("a,b")}) {
+    EXPECT_TRUE(hobbes::str::csplit(s, "") == Strs({s}));
+    EXPECT_TRUE(hobbes::string::csplit(s, "") == Strs({s}));
+  }
+  // (what it does otherwise is as before)
+  for (const auto& split : {&hobbes::str::csplit, &hobbes::string::csplit}) {
+    EXPECT_TRUE(split("", ",") == Strs({""}));
+    EXPECT_TRUE(split("a,b,", ",") == Strs({"a", "b", ""}));
+    EXPECT_TRUE(split("a--b", "--") == Strs({"a", "b"}));
+  }
+}
+
+TEST(Str, SplitConstraintAgreesBothWaysOnAnEmptyDelimiter) {
+  hobbes::cc c;
+  const TEnvPtr tenv = c.typeEnv();
+  const auto str = [](const std::string& s) { return MonoTypePtr(TString::make(s)); };
+  const auto strs = [&](const std::vector<std::string>& ss) {
+    Record::Members ms;
+    for (size_t i = 0; i < ss.size(); ++i) {
+      ms.push_back(Record::Member(".f" + std::to_string(i), str(ss[i])));
+    }
+    return MonoTypePtr(Record::make(ms));
+  };
+  const auto split = [](const MonoTypePtr& s, const MonoTypePtr& d, const MonoTypePtr& r) {
+    return std::make_shared<Constraint>("Split", MonoTypes({s, d, r}));
+  };
+  const MonoTypePtr x = TVar::make("x");
+  // what x is found to be (itself, if nothing is)
+  const auto solve = [&](const ConstraintPtr& cst) {
+    MonoTypeUnifier u(tenv);
+    Definitions ds;
+    refine(tenv, cst, &u, &ds);
+    return u.substitute(x);
+  };
+  const auto satisfiedBy = [&](const ConstraintPtr& cst) { Definitions ds; return satisfied(tenv, cst, &ds); };
+  const auto satisfiableBy = [&](const ConstraintPtr& cst) { Definitions ds; return satisfiable(tenv, cst, &ds); };
+
+  EXPECT_TRUE(*solve(split(str("a,b"), str(""), x)) == *strs({"a,b"}));
+  EXPECT_TRUE(*solve(split(x, str(""), strs({"a,b"}))) == *str("a,b"));
+  EXPECT_TRUE(satisfiedBy(split(str("a,b"), str(""), strs({"a,b"}))));
+
+  // no string splits into two on an empty delimiter
+  EXPECT_TRUE(*solve(split(x, str(""), strs({"a", "b"}))) == *x);
+  EXPECT_FALSE(satisfiableBy(split(x, str(""), strs({"a", "b"}))));
+  EXPECT_FALSE(satisfiedBy(split(str("ab"), str(""), strs({"a", "b"}))));
+
+  EXPECT_TRUE(*solve(split(str("a,b"), str(","), x)) == *strs({"a", "b"}));
+  EXPECT_TRUE(*solve(split(x, str(","), strs({"a", "b"}))) == *str("a,b"));
 }

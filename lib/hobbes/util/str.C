@@ -238,6 +238,10 @@ pair rsplit(const std::string& s, const std::string& ss) {
 seq csplit(const std::string& str, const std::string& pivot) {
   using size_type = std::string::size_type;
 
+  if (pivot.empty()) {
+    return seq(1, str); // (it would be found at the same place for ever)
+  }
+
   seq       ret;
   size_type mp = 0;
 

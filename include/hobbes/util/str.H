@@ -226,6 +226,7 @@ inline pair trim(const pair& p) {
 pair splitAt(const std::string& s, unsigned int i);
 pair lsplit(const std::string& s, const std::string& ss);
 pair rsplit(const std::string& s, const std::string& ss);
+// (an empty ss splits nothing: the result is s alone)
 seq csplit(const std::string& s, const std::string& ss);
 pair readWhile(bool (*P)(char), const std::string& s);
 
