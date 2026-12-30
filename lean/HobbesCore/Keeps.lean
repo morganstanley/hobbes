@@ -128,6 +128,7 @@ theorem Step.cutOk (hR : ClosedTerms R) {μ μ' : Store} {e e' : Term} (hs : Ste
   | newRecord => intro _ hμ; exact .inl ⟨rfl, hμ.alloc (cellsCutOk_replicate _)⟩
   | fread hcs _ hk => intro _ hμ; exact .inl ⟨cellsCutOk_nth _ _ _ (hμ _ _ hcs) hk, hμ⟩
   | flength _ => intro _ hμ; exact .inl ⟨rfl, hμ⟩
+  | fcopy _ _ _ _ _ => intro _ hμ; exact .inl ⟨copyTm_cutOk _ _ _ _, hμ⟩
   | fwrite _ _ _ _ hcp =>
     intro hc hμ; simp [Term.cutOk] at hc
     obtain ⟨h1, h2⟩ := hcp.cutOk hμ (by simp [cellsCutOk, hc])
@@ -347,6 +348,24 @@ theorem Step.cutOk (hR : ClosedTerms R) {μ μ' : Store} {e e' : Term} (hs : Ste
     intro hc hμ
     exact wrapK (fun t => .fset k a i t)
       ⟨⟨(.fsetV ha hi), (.fsetV ha hi), fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
+        fun _ _ h h' => by simp_all [Term.cutOk],
+        fun _ h => by simp_all [Term.cutOk]⟩ ih hc hμ
+  | @fcopyA _ k _ _ s n _ ih =>
+    intro hc hμ
+    exact wrapK (fun t => .fcopy k t s n)
+      ⟨⟨.fcopyA, .fcopyA, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
+        fun _ _ h h' => by simp_all [Term.cutOk],
+        fun _ h => by simp_all [Term.cutOk]⟩ ih hc hμ
+  | @fcopyS _ k a _ _ n ha _ ih =>
+    intro hc hμ
+    exact wrapK (fun t => .fcopy k a t n)
+      ⟨⟨(.fcopyS ha), (.fcopyS ha), fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
+        fun _ _ h h' => by simp_all [Term.cutOk],
+        fun _ h => by simp_all [Term.cutOk]⟩ ih hc hμ
+  | @fcopyN _ k a s _ _ ha hs _ ih =>
+    intro hc hμ
+    exact wrapK (fun t => .fcopy k a s t)
+      ⟨⟨(.fcopyN ha hs), (.fcopyN ha hs), fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
         fun _ _ h h' => by simp_all [Term.cutOk],
         fun _ h => by simp_all [Term.cutOk]⟩ ih hc hμ
   | @roll _ _ _ _ ih =>

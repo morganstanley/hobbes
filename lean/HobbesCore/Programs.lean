@@ -49,6 +49,7 @@ theorem sound_no_unwritten {q : FaultKind} {μ : Store} {e : Term} (h : Fault q 
   | @writeIndex _ k _ _ _ _ _ _ _ => intro _ _; cases k <;> simp [Bounds.fault]
   | @freadIndex _ k _ _ _ _ _ => intro _ _; cases k <;> simp [Bounds.fault]
   | @fwriteIndex _ k _ _ _ _ _ _ _ => intro _ _; cases k <;> simp [Bounds.fault]
+  | @fcopyCount _ k _ _ _ _ _ _ _ _ => intro _ _; cases k <;> simp [Bounds.fault]
   | readUnwritten hl _ hk =>
     intro hc hμ; exact (cellsOk_no_blank _ _ (hμ.ok_of hl hc.1) hk).elim
   | freadUnwritten hl _ hk =>
@@ -188,6 +189,7 @@ theorem Step.ok (hR : ClosedFns R) {μ μ' : Store} {e e' : Term} (hs : Step μ 
     intro hc hcl hμ
     obtain ⟨h1, h2⟩ := hcp.ok hμ ⟨hc.2.2, trivial⟩
     exact .inl ⟨trivial, h1.setCell h2⟩
+  | fcopy _ _ _ _ _ => intro _ _ hμ; exact .inl ⟨copyTm_ok _ _ _ _, hμ⟩
   | unrollRoll _ => intro hc hcl hμ; exact .inl ⟨hc, hμ⟩
   | unpackPack _ => intro hc hcl hμ; exact .inl ⟨Term.Ok.subst0 hR.terms hc.2 hc.1, hμ⟩
   | anew _ _ => intro hc _ _; exact hc.elim
@@ -431,6 +433,27 @@ theorem Step.ok (hR : ClosedFns R) {μ μ' : Store} {e e' : Term} (hs : Step μ 
     intro hc hcl hμ
     exact wrap (fun t => .fset k a i t)
       ⟨⟨(.fsetV ha hi), (.fsetV ha hi), fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
+        fun _ h' => by simp only [Term.Ok] at hc ⊢; simp_all,
+        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih
+      (by simp only [Term.Ok] at hc; simp_all) hcl hμ
+  | @fcopyA _ k _ _ s n _ ih =>
+    intro hc hcl hμ
+    exact wrap (fun t => .fcopy k t s n)
+      ⟨⟨.fcopyA, .fcopyA, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
+        fun _ h' => by simp only [Term.Ok] at hc ⊢; simp_all,
+        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih
+      (by simp only [Term.Ok] at hc; simp_all) hcl hμ
+  | @fcopyS _ k a _ _ n ha _ ih =>
+    intro hc hcl hμ
+    exact wrap (fun t => .fcopy k a t n)
+      ⟨⟨(.fcopyS ha), (.fcopyS ha), fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
+        fun _ h' => by simp only [Term.Ok] at hc ⊢; simp_all,
+        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih
+      (by simp only [Term.Ok] at hc; simp_all) hcl hμ
+  | @fcopyN _ k a s _ _ ha hs _ ih =>
+    intro hc hcl hμ
+    exact wrap (fun t => .fcopy k a s t)
+      ⟨⟨(.fcopyN ha hs), (.fcopyN ha hs), fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
         fun _ h' => by simp only [Term.Ok] at hc ⊢; simp_all,
         fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih
       (by simp only [Term.Ok] at hc; simp_all) hcl hμ

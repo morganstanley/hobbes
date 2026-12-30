@@ -70,6 +70,7 @@ noncomputable def Term.cutOk (R : Term → Prop) : Term → Bool
   | .flen a => a.cutOk R
   | .fidx _ a i => a.cutOk R && i.cutOk R
   | .fset _ a i v => a.cutOk R && i.cutOk R && v.cutOk R
+  | .fcopy _ a s n => a.cutOk R && s.cutOk R && n.cutOk R
   | .loc _ => true
   | .roll e => e.cutOk R
   | .unroll e => e.cutOk R
@@ -152,6 +153,10 @@ theorem RecRef.cutOk {v : Term} {a k : Nat} (h : RecRef v a k) : v.cutOk R = tru
   | tail _ ih => simpa [Term.cutOk] using ih
 
 /-- A term with no `unsafeSetLength` at all is one. -/
+theorem copyTm_cutOk (l r : Nat) : ∀ (m i : Nat), (copyTm l r i m).cutOk R = true
+  | 0, _ => rfl
+  | m + 1, i => by simp [copyTm, Term.cutOk, copyTm_cutOk l r m (i + 1)]
+
 theorem cutOk_of_noCut (e : Term) : e.noCut = true → e.cutOk R = true := by
   induction e <;> simp_all [Term.noCut, Term.cutOk]
 

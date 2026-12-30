@@ -122,6 +122,10 @@ inductive HasType : Ctx → Ctx → Term → Ty → Prop
   | fset {S Γ : Ctx} {k : Bounds} {a i v : Term} {A : Ty} {n : Nat} :
       HasType S Γ a (.farr A n) → HasType S Γ i (.prim .long) → HasType S Γ v A →
       HasType S Γ (.fset k a i v) (.prim .unit)
+  /-- `saacopy`: the two arrays have the same element type, and the count is a `long`. -/
+  | fcopy {S Γ : Ctx} {k : Bounds} {a s c : Term} {A : Ty} {n : Nat} :
+      HasType S Γ a (.farr A n) → HasType S Γ s (.arr A) → HasType S Γ c (.prim .long) →
+      HasType S Γ (.fcopy k a s c) (.prim .unit)
   | locFarr {S Γ : Ctx} {l : Nat} {A : Ty} {n : Nat} :
       lookup S l = some (.farr A n) → HasType S Γ (.loc l) (.farr A n)
   /-- The store typing `S` gives the type of the array or record at each address. -/

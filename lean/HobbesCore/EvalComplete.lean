@@ -299,6 +299,19 @@ theorem stepIn_complete {μ μ' : Store} {e e' : Term} (h : Step μ e μ' e') :
     obtain ⟨n, hn⟩ := ih
     exact ⟨n, fun m hm => by
       simp [stepWith, isValue_complete hva, isValue_complete hvi, hs.not_isValue, hn m hm, inside]⟩
+  | fcopy hl hr h0 h1 h2 =>
+    simp only [Int64.toNat_toInt] at h1 h2
+    exact ⟨0, fun m _ => by simp [stepWith, Term.isValue, hl, hr, h0, h1, h2]⟩
+  | fcopyA hs ih =>
+    obtain ⟨n, hn⟩ := ih
+    exact ⟨n, fun m hm => by simp [stepWith, hs.not_isValue, hn m hm, inside]⟩
+  | fcopyS hv hs ih =>
+    obtain ⟨n, hn⟩ := ih
+    exact ⟨n, fun m hm => by simp [stepWith, isValue_complete hv, hs.not_isValue, hn m hm, inside]⟩
+  | fcopyN hva hvi hs ih =>
+    obtain ⟨n, hn⟩ := ih
+    exact ⟨n, fun m hm => by
+      simp [stepWith, isValue_complete hva, isValue_complete hvi, hs.not_isValue, hn m hm, inside]⟩
   | op1 hs ih =>
     obtain ⟨n, hn⟩ := ih
     refine ⟨n, fun m hm => ?_⟩
