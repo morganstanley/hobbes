@@ -711,6 +711,13 @@ static std::string atSource(const array<char>* file, long line) {
   throw std::runtime_error(ss.str());
 }
 
+// the label for a number of a penum: numbers is in order, and labels has one more at the end, for any other number
+const array<char>* penumLabel(long n, const array<long>* numbers, const array<const array<char>*>* labels) {
+  const long* e = numbers->data + numbers->size;
+  const long* i = std::lower_bound(numbers->data, e, n);
+  return labels->data[(i != e && *i == n) ? static_cast<size_t>(i - numbers->data) : numbers->size];
+}
+
 // saacopy(dst, src, n) compares n with the lengths of dst and of src in the
 // code compiled for it (jitcc::checkCount), and comes here when either has
 // fewer than n elements, so that the copy does not happen
@@ -1397,6 +1404,9 @@ void initStdFuncDefs(cc& ctx) {
   // where an array index that is outside its array goes
   ctx.bind(".failArrayIndex", &failArrayIndex);
   ctx.bind(".failArrayCount", &failArrayCount);
+
+  // how a penum is shown
+  ctx.bind(".penumLabel", &penumLabel);
 
   // where a division or a shift that has no result goes
   ctx.bind(".failDivideByZero", &failDivideByZero);

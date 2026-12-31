@@ -6,6 +6,7 @@
 #include <hobbes/lang/preds/hasctor/variant.H>
 
 #include <iostream>
+#include <map>
 
 using namespace llvm;
 
@@ -1162,6 +1163,10 @@ public:
   }
 };
 
+// show a value of a type 'penum t v', the number 't' of a constructor in 'v'
+//
+// A type description can come with any number of constructors, so there is no code for each of them here: the numbers
+// and the labels are two constant arrays, and penumLabel (funcdefs.C) looks for the number in the first.
 class penumShow : public op {
 public:
   llvm::Value *apply(jitcc *c, const MonoTypes &tys, const MonoTypePtr &,
@@ -1171,11 +1176,51 @@ public:
       throw annotated_error(*es[0], "Internal error, " + show(tys[0]) +
                                         " is not an application");
     }
-    const auto &ms = vty->members();
     llvm::Value *id = c->compile(es[0]);
-    return withContext([&](llvm::LLVMContext &ctx) -> llvm::Value * {
-      id = c->builder()->CreateZExt(id, c->builder()->getInt32Ty());
-      return genIfElse(c, ctx, id, ms, ms.size() - 1);
+    if (!id->getType()->isIntegerTy()) {
+      throw annotated_error(*es[0], "Cannot show " + show(tys[0]) +
+                                        ", it is not a whole number");
+    }
+    const unsigned int bits = id->getType()->getIntegerBitWidth();
+
+    const auto la = LexicalAnnotation::null();
+    const auto text = [&](const std::string &s) { return ExprPtr(mkarray(s, la)); };
+
+    Exprs numbers, labels;
+    for (const auto &n : idsAsNumbers(vty->members(), bits)) {
+      ExprPtr number(new Long(n.first, la));
+      number->type(qualtype(primty("long")));
+      numbers.push_back(number);
+      labels.push_back(text("|" + n.second->selector + "|"));
+    }
+    if (numbers.empty()) {
+      return c->compile(text("?"));
+    }
+    labels.push_back(text("?")); // (what penumLabel gives for any other number)
+
+    const auto table = [&](const Exprs &xs, const MonoTypePtr &ty) {
+      ExprPtr t(new MkArray(xs, la));
+      t->type(qualtype(arrayty(ty)));
+      return c->compile(t);
+    };
+    llvm::Value *numberTable = table(numbers, primty("long"));
+    llvm::Value *labelTable = table(labels, arrayty(primty("char")));
+
+    llvm::Function *f = c->lookupFunction(".penumLabel");
+    if (f == nullptr) {
+      throw std::runtime_error("Internal compiler error -- no penum label function defined.");
+    }
+    llvm::Value *other = bits > 64 ? c->compile(text("?")) : nullptr;
+
+    return withContext([&](llvm::LLVMContext &) -> llvm::Value * {
+      auto *b = c->builder();
+      llvm::Value *n = b->CreateSExtOrTrunc(id, b->getInt64Ty());
+      llvm::Value *r = fncall(b, f, f->getFunctionType(), list<llvm::Value *>(n, numberTable, labelTable));
+      if (other != nullptr) {
+        // (no constructor has a number that needs more than 64 bits)
+        r = b->CreateSelect(b->CreateICmpEQ(b->CreateSExt(n, id->getType()), id), r, other);
+      }
+      return r;
     });
   }
   hobbes::PolyTypePtr type(typedb &) const override {
@@ -1185,53 +1230,29 @@ public:
   }
 
 private:
-  llvm::Value *genIfElse(jitcc *c, llvm::LLVMContext &ctx, llvm::Value *id,
-                         const Variant::Members &ms, size_t ind) {
-    auto *builder = c->builder();
-    llvm::Function *thisFn = builder->GetInsertBlock()->getParent();
-    llvm::Value *cond =
-        builder->CreateICmpEQ(builder->getInt32(ms[ind].id), id);
+  using Numbers = std::map<int64_t, const Variant::Member *>;
 
-    auto *thenBlock = llvm::BasicBlock::Create(ctx, "then", thisFn);
-    auto *elseBlock = llvm::BasicBlock::Create(ctx, "else");
-    auto *mergeBlock = llvm::BasicBlock::Create(ctx, "ifmerge");
-
-    builder->CreateCondBr(cond, thenBlock, elseBlock);
-    builder->SetInsertPoint(thenBlock);
-    llvm::Value *thenExp = c->compile(ExprPtr(
-        mkarray("|" + ms[ind].selector + "|", LexicalAnnotation::null())));
-    builder->CreateBr(mergeBlock);
-
-    thenBlock = builder->GetInsertBlock();
-
-#if LLVM_VERSION_MAJOR < 16
-    thisFn->getBasicBlockList().push_back(elseBlock);
-#else
-    thisFn->insert(thisFn->end(), elseBlock);
-#endif
-    builder->SetInsertPoint(elseBlock);
-
-    llvm::Value *elseExp = nullptr;
-    if (ind == 0) {
-      elseExp = c->compile(ExprPtr(mkarray("?", LexicalAnnotation::null())));
-    } else {
-      elseExp = genIfElse(c, ctx, id, ms, ind - 1);
+  // the constructor that each number of this many bits stands for, by the number sign-extended to 64 bits (once
+  // each: constructors may share an ID, and the first one with it gets it, as in a match)
+  //
+  // An ID has 32 bits. It stands for the number that it is, or for the negative number with the same bits.
+  static Numbers idsAsNumbers(const Variant::Members &ms, unsigned int bits) {
+    Numbers r;
+    for (const auto &m : ms) {
+      const llvm::APInt n(32, m.id);
+      if (bits >= 32 || n.isIntN(bits)) {
+        r.insert(std::make_pair(n.zextOrTrunc(bits).getSExtValue(), &m));
+      }
     }
-
-    builder->CreateBr(mergeBlock);
-
-    elseBlock = builder->GetInsertBlock();
-
-#if LLVM_VERSION_MAJOR < 16
-    thisFn->getBasicBlockList().push_back(mergeBlock);
-#else
-    thisFn->insert(thisFn->end(), mergeBlock);
-#endif
-    builder->SetInsertPoint(mergeBlock);
-    auto *pn = builder->CreatePHI(toLLVM(arrayty(prim<char>()), true), 2);
-    pn->addIncoming(thenExp, thenBlock);
-    pn->addIncoming(elseExp, elseBlock);
-    return pn;
+    if (bits > 1) {
+      for (const auto &m : ms) {
+        const llvm::APInt n(32, m.id);
+        if (n.isNegative() && (bits >= 32 || n.isSignedIntN(bits))) {
+          r.insert(std::make_pair(n.sextOrTrunc(bits).getSExtValue(), &m));
+        }
+      }
+    }
+    return r;
   }
 };
 

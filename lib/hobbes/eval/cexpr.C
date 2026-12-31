@@ -9,6 +9,7 @@
 #include <hobbes/lang/preds/hasctor/variant.H>
 #include <llvm/IR/Instruction.h>
 #include <llvm/IR/LLVMContext.h>
+#include <set>
 
 namespace hobbes {
 
@@ -290,9 +291,13 @@ public:
       vty = isVariantPEnum(mvty);
       if (vty != nullptr) {
         llvm::Type *uty = toLLVM(mvty);
+        if (!uty->isIntegerTy()) {
+          throw annotated_error(*v, "Cannot make a constructor of " + show(mvty) + ", it is not a whole number");
+        }
         return withContext([&](auto &) {
+          // (as wide as the type is in LLVM, which for a bool is not the byte that it is stored in)
           return llvm::Constant::getIntegerValue(
-              uty, llvm::APInt(8 * sizeOf(mvty), vty->id(v->label())));
+              uty, llvm::APInt(32, vty->id(v->label())).zextOrTrunc(uty->getIntegerBitWidth()));
         });
       }
     }
@@ -511,8 +516,16 @@ public:
     using MergeLinks = std::vector<MergeLink>;
     MergeLinks mergeLinks;
 
+    // Constructors with the same payload type may share an ID, and one can be named twice where there is a
+    // default. A switch can't have a case twice (LLVM would allocate without end for the jump table), so the
+    // first binding for an ID gets it, as the first constructor does in variantSplit.
+    std::set<unsigned int> caseIDs;
+
     for (const auto &b : v->bindings()) {
       unsigned int      caseID    = vty->id(b.selector);
+      if (!caseIDs.insert(caseID).second) {
+        continue;
+      }
       withContext([&](llvm::LLVMContext& c) {
         llvm::BasicBlock* caseBlock = llvm::BasicBlock::Create(c, "case_" + str::from(caseID), thisFn);
 

@@ -121,10 +121,11 @@ instance (Ord t t) => Ord (penum t v) (penum t v) where
   x <= y = x.t <= y.t
   x >  y = x.t >  y.t
   x >= y = x.t >= y.t
-instance (UnpackEnum t v, Show v) => Show t where
-  show e = show(unpackEnum(e))
+// (before the instance after it, which also applies to a penum but makes functions for each constructor)
 instance Show ((penum a v)) where
   show = penumShow
+instance (UnpackEnum t v, Show v) => Show t where
+  show e = show(unpackEnum(e))
 
 // serialization for arrays
 instance (Array cs char) => Show cs where
