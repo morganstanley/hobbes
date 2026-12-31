@@ -2,6 +2,8 @@
 #include <hobbes/hobbes.H>
 #include "test.H"
 #include <fstream>
+#include <limits>
+#include <stdexcept>
 #include <thread>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -302,3 +304,47 @@ TEST(Definitions, ResolutionsAreReportedToAnObserver) {
   EXPECT_TRUE(nested);
   EXPECT_TRUE(generated);
 }
+
+TEST(Definitions, AFailedAllocationLeavesTheThreadsRegion) {
+  hobbes::cc lc;
+  const region* was = &threadRegion();
+  EXPECT_EXCEPTION(lc.memalloc(std::numeric_limits<size_t>::max() - 64, 8));
+  EXPECT_TRUE(&threadRegion() == was);
+}
+
+#if !defined(__APPLE__) // (an exception can't pass through compiled code there)
+[[noreturn]] static void failAfterAllocating() {
+  memalloc(100000, 8);
+  throw std::runtime_error("this initializer has failed");
+}
+[[noreturn]] static void               throwsUnit() { failAfterAllocating(); }
+[[noreturn]] static int                throwsInt()  { failAfterAllocating(); }
+[[noreturn]] static const array<char>* throwsText() { failAfterAllocating(); }
+
+// The initializer of a global runs when it is defined. One that throws leaves
+// the thread and the compiler as one that returns does.
+TEST(Definitions, AnInitializerThatThrowsLeavesTheThreadsRegion) {
+  hobbes::cc lc;
+  lc.bind("throwsUnit", &throwsUnit);
+  lc.bind("throwsInt",  &throwsInt);
+  lc.bind("throwsText", &throwsText);
+
+  resetMemoryPool();
+  const region* was  = &threadRegion();
+  const size_t  used = threadRegion().used();
+
+  size_t n = 0;
+  for (const std::string& init : {std::string("throwsUnit()"), std::string("throwsInt()"), std::string("throwsText()")}) {
+    const std::string name = "failedGlobal" + std::to_string(n++);
+    EXPECT_EXCEPTION_MSG(lc.define(name, init), std::runtime_error, "this initializer has failed");
+    EXPECT_TRUE(&threadRegion() == was);
+    EXPECT_EQ(threadRegion().used(), used);
+
+    // and it goes on compiling
+    lc.define(name + "After", "[1, 2, 3]");
+    EXPECT_EQ(lc.compileFn<int()>("sum(" + name + "After)")(), 6);
+    EXPECT_TRUE(&threadRegion() == was);
+    resetMemoryPool();
+  }
+}
+#endif

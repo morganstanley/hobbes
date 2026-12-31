@@ -290,8 +290,7 @@ private:
 
   // keep track of global data (in case we need to dynamically allocate global variables of any type)
   region globalData;
-  size_t pushGlobalRegion();
-  void popGlobalRegion(size_t x);
+  size_t pushGlobalRegion(); // (gives the region that was current, to be put back)
 
   // keep track of global constants
 #if LLVM_VERSION_MAJOR >= 11
