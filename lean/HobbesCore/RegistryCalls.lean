@@ -61,9 +61,9 @@ theorem amap_fillsOwn (hR : ClosedFns R) {f : Term} {xs ys N NN : Nat} {T0 : Nat
   | 0, i, T, μ, a, S, A, scs, dcs, ha, hxs, hNle, hlen, hsw, hys, hdl, hik, hfill, hfr, hTys, hTa,
       hTxs, hfc, hbase, hbd, hsnd, hok, ht => by
     intro m μ' e' hm h'
-    have hi : Int64.ofNat i = Int64.ofNat scs.length := by
+    have hi : Int64.ofNat i = Int64.ofNat dcs.length := by
       have : i = N := by omega
-      rw [hlen, this]
+      rw [hdl, this]
     have hseg : Steps μ (.app amapFn (.loc a)) μ (.loc ys) := by
       apply Steps.step amapFn_call
       stps
@@ -79,12 +79,12 @@ theorem amap_fillsOwn (hR : ClosedFns R) {f : Term} {xs ys N NN : Nat} {T0 : Nat
     intro m μ' e' hm h'
     have hi63 : i < 2 ^ 63 := by omega
     obtain ⟨hi0, hin⟩ := int64_ofNat_toInt hi63
-    have hne : ¬ Int64.ofNat i = Int64.ofNat scs.length := by
+    have hne : ¬ Int64.ofNat i = Int64.ofNat dcs.length := by
       intro h
-      rw [hlen] at h
+      rw [hdl] at h
       have := int64_ofNat_inj hi63 hN h
       omega
-    have hne' : ¬ Int64.ofNat i = Int64.ofNat N := hlen ▸ hne
+    have hne' : ¬ Int64.ofNat i = Int64.ofNat N := hdl ▸ hne
     obtain ⟨x, hcell⟩ := hsw i (by omega)
     have hblank : nth? dcs i = some none := hfill.2 i (Nat.le_refl _) (by omega)
     rw [← hin] at hcell hblank
@@ -355,9 +355,9 @@ theorem mapiC_fillsOwn (hR : ClosedFns R) {f : Term} {xs ys N NN : Nat} {T0 : Na
   | 0, i, T, μ, a, S, A, scs, dcs, ha, hxs, hNle, hlen, hsw, hys, hdl, hik, hfill, hfr, hTys, hTa,
       hTxs, hfc, hbase, hbd, hsnd, hok, ht => by
     intro m μ' e' hm h'
-    have hi : Int64.ofNat i = Int64.ofNat scs.length := by
+    have hi : Int64.ofNat i = Int64.ofNat dcs.length := by
       have : i = N := by omega
-      rw [hlen, this]
+      rw [hdl, this]
     have hseg : Steps μ (.app mapiCFn (.loc a)) μ (.loc ys) := by
       apply Steps.step mapiCFn_call
       stps
@@ -373,12 +373,12 @@ theorem mapiC_fillsOwn (hR : ClosedFns R) {f : Term} {xs ys N NN : Nat} {T0 : Na
     intro m μ' e' hm h'
     have hi63 : i < 2 ^ 63 := by omega
     obtain ⟨hi0, hin⟩ := int64_ofNat_toInt hi63
-    have hne : ¬ Int64.ofNat i = Int64.ofNat scs.length := by
+    have hne : ¬ Int64.ofNat i = Int64.ofNat dcs.length := by
       intro h
-      rw [hlen] at h
+      rw [hdl] at h
       have := int64_ofNat_inj hi63 hN h
       omega
-    have hne' : ¬ Int64.ofNat i = Int64.ofNat N := hlen ▸ hne
+    have hne' : ¬ Int64.ofNat i = Int64.ofNat N := hdl ▸ hne
     obtain ⟨x, hcell⟩ := hsw i (by omega)
     have hblank : nth? dcs i = some none := hfill.2 i (Nat.le_refl _) (by omega)
     rw [← hin] at hcell hblank
@@ -650,9 +650,9 @@ theorem mapIdxStep_fillsOwn (hR : ClosedFns R) {f : Term} {xs ys N NN : Nat} {T0
   | 0, i, T, μ, a, S, A, scs, dcs, ha, hxs, hlen, hys, hdl, hik, hfill, hfr, hTys, hTa,
       hTxs, hfc, hbase, hbd, hsnd, hok, ht => by
     intro m μ' e' hm h'
-    have hi : Int64.ofNat i = Int64.ofNat scs.length := by
+    have hi : Int64.ofNat i = Int64.ofNat dcs.length := by
       have : i = N := by omega
-      rw [hlen, this]
+      rw [hdl, this]
     have hseg : Steps μ (.app mapIdxStepFn (.loc a)) μ (.loc ys) := by
       apply Steps.step mapIdxStepFn_call
       stps
@@ -668,12 +668,12 @@ theorem mapIdxStep_fillsOwn (hR : ClosedFns R) {f : Term} {xs ys N NN : Nat} {T0
     intro m μ' e' hm h'
     have hi63 : i < 2 ^ 63 := by omega
     obtain ⟨hi0, hin⟩ := int64_ofNat_toInt hi63
-    have hne : ¬ Int64.ofNat i = Int64.ofNat scs.length := by
+    have hne : ¬ Int64.ofNat i = Int64.ofNat dcs.length := by
       intro h
-      rw [hlen] at h
+      rw [hdl] at h
       have := int64_ofNat_inj hi63 hN h
       omega
-    have hne' : ¬ Int64.ofNat i = Int64.ofNat N := hlen ▸ hne
+    have hne' : ¬ Int64.ofNat i = Int64.ofNat N := hdl ▸ hne
     have hblank : nth? dcs i = some none := hfill.2 i (Nat.le_refl _) (by omega)
     rw [← hin] at hblank
     have hlit : (Term.lit (.long (Int64.ofNat i))).Clean T := trivial
@@ -985,9 +985,10 @@ theorem scanlStep_fillsOwn (hR : ClosedFns R) {xs ys N NN : Nat} {T0 : Nat → P
     rw [hin]; exact hfill.set (by omega) s'
   by_cases hk : k = 0
   · -- the last cell
-    have hi : Int64.ofNat i = Int64.ofNat scs.length := by
+    have hi : Int64.ofNat i + 1 = Int64.ofNat
+        (setNth dcs (Int64.ofNat i).toInt.toNat (some s')).length := by
       have : i = N := by omega
-      rw [hlen, this]
+      rw [length_setNth, hdl, ← int64_ofNat_succ', this]
     have hseg : Steps μ (.app scanlStepFn (.loc a))
         (setCell μ1 ys (Int64.ofNat i).toInt.toNat (some s')) (.loc ys) := by
       refine hsegA.trans (.step hwr ?_)
@@ -1004,12 +1005,16 @@ theorem scanlStep_fillsOwn (hR : ClosedFns R) {xs ys N NN : Nat} {T0 : Nat → P
       have : i = N := by omega
       rw [← this]; exact hfillw
   obtain ⟨k', rfl⟩ : ∃ k', k = k' + 1 := ⟨k - 1, by omega⟩
-  have hne : ¬ Int64.ofNat i = Int64.ofNat scs.length := by
+  have hne : ¬ Int64.ofNat i + 1 = Int64.ofNat
+      (setNth dcs (Int64.ofNat i).toInt.toNat (some s')).length := by
     intro h
-    rw [hlen] at h
-    have := int64_ofNat_inj hi63 (by omega) h
+    rw [length_setNth, ← int64_ofNat_succ'] at h
+    have := int64_ofNat_inj (by omega) (by omega) h
     omega
-  have hne' : ¬ Int64.ofNat i = Int64.ofNat N := hlen ▸ hne
+  have hls : ∀ k c, (setNth dcs k c).length = N + 1 := fun k c => by rw [length_setNth, hdl]
+  have hne1 : ¬ Int64.ofNat i + 1 = Int64.ofNat (N + 1) := by rw [← hdl, ← length_setNth]; exact hne
+  have hne2 : ¬ Int64.ofNat i + 1 = Int64.ofNat N + 1 := by rw [← int64_ofNat_succ' N]; exact hne1
+  have hne3 : ¬ Int64.ofNat i = Int64.ofNat N := fun h => hne2 (by rw [h])
   obtain ⟨x, hcell⟩ := hsw i (by omega)
   rw [← hin] at hcell
   obtain ⟨hxv, _, _⟩ := hok.arrCell hxs hcell

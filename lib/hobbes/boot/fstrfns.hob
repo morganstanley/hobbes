@@ -1,7 +1,7 @@
 
 findSubseqStep :: (Equiv a b) => ([a], [b], long, long) -> long
 findSubseqStep s ss i j =
-  if (i == length(s) or j == length(ss)) then
+  if (i >= length(s) or j >= length(ss)) then
     (i-j)
   else if (s[i] == ss[j]) then
     findSubseqStep(s, ss, i+1, j+1)

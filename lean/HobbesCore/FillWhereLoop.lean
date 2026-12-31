@@ -59,10 +59,11 @@ theorem counts_runs {bs : List UInt8} (hbs : bs.length < 2 ^ 63) {r bv : Nat} {b
   | _ k ih =>
     intro iv c μ a ha hbv h0 hm
     advcall
-    by_cases hie : iv = Int64.ofNat bcs.length
+    by_cases hge : (Int64.ofNat bcs.length < iv ∨ iv = Int64.ofNat bcs.length)
     · adv
       exact Reaches.done (.inl ⟨⟨_, rfl⟩, by trb, by grows⟩)
-    · have hg := gap_succ hie
+    · obtain ⟨hlt, hie⟩ := not_or.mp hge
+      have hg := gap_succ hie
       adv
       frd
       · exact hN
@@ -155,8 +156,18 @@ theorem whereBs_runs {r bv : Nat} {bcs : Cells} {ev : Int64} {μ0 : Store} {N : 
       · bt
         by_cases hin : wv.toInt.toNat < dcs.length
         case neg =>
+          have hfull : wv = Int64.ofNat dcs.length := by
+            apply Int64.toInt_inj.mp
+            rw [Int64.toInt_ofNat_of_lt hlt]
+            omega
           adv
-          exact Reaches.done (.inr (.inl (.let_ (Fault.writeIndex (k := .checked) .lit hr1 (.inr (by omega))))))
+          refine Reaches.done (.inl ⟨rfl, ⟨dcs, by sto, FilledTo.written ?_⟩, by trb⟩)
+          have hlen : wv.toInt.toNat = dcs.length := by omega
+          rw [← hlen]; exact hf
+        have hnf : ¬ wv = Int64.ofNat dcs.length := by
+          intro h
+          rw [h, Int64.toInt_ofNat_of_lt hlt] at hin
+          omega
         have hblank : nth? dcs wv.toInt.toNat = some none := hf.2 _ (Nat.le_refl _) hin
         obtain ⟨hw1, hw2⟩ := int64_succ_small hw0 hin hlt
         have h2 : Tr R r μ0 (setCell μ1 r wv.toInt.toNat (some (.lit (.long iv)))) :=
@@ -231,6 +242,20 @@ theorem selectBStep_runs {r xs bv : Nat} {xcs bcs : Cells} {ev : Int64} {μ0 : S
       have hr1 := hext1.nth hr
       fo (apply Foc.iteC; val)
       · bt
+        by_cases hin : wv.toInt.toNat < dcs.length
+        case neg =>
+          have hfull : wv = Int64.ofNat dcs.length := by
+            apply Int64.toInt_inj.mp
+            rw [Int64.toInt_ofNat_of_lt hlt]
+            omega
+          adv
+          refine Reaches.done (.inl ⟨rfl, ⟨dcs, by sto, FilledTo.written ?_⟩, by trb⟩)
+          have hlen : wv.toInt.toNat = dcs.length := by omega
+          rw [← hlen]; exact hf
+        have hnf : ¬ wv = Int64.ofNat dcs.length := by
+          intro h
+          rw [h, Int64.toInt_ofNat_of_lt hlt] at hin
+          omega
         adv
         advcall
         adv
@@ -248,10 +273,6 @@ theorem selectBStep_runs {r xs bv : Nat} {xcs bcs : Cells} {ev : Int64} {μ0 : S
         have hr2 : nth? μ2 r = some (.array dcs) := by rw [hμ2]; sto
         have h2 : Tr R r μ0 μ2 := by rw [hμ2]; trb
         clear hμ2
-        by_cases hin : wv.toInt.toNat < dcs.length
-        case neg =>
-          exact Reaches.done (.inr (.inl (.let_
-            (Fault.writeIndex (k := .checked) hxv hr2 (.inr (by omega))))))
         have hblank : nth? dcs wv.toInt.toNat = some none := hf.2 _ (Nat.le_refl _) hin
         obtain ⟨hw1, hw2⟩ := int64_succ_small hw0 hin hlt
         apply Reaches.typed

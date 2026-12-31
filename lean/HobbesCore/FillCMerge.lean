@@ -2,8 +2,8 @@
 `cmergeWith`: a loop that calls two functions it was handed, writes a pair to
 a new array each turn, and then sets the array's length to what it wrote.
 
-    cmergeWithStep ak as ai la bk bs bi lb rs ri =
-      let aend = (ai == length(as)); bend = (bi == length(bs)) in
+    cmergeWithStep ak as ai ae la bk bs bi be lb rs ri =
+      let aend = (ai == ae); bend = (bi == be) in
       if (aend and bend) then do { unsafeSetLength(rs, ri); return rs }
       else if bend then do { rs[ri] <- (just(as[ai]), lb); return cmergeWithStep(.., ai+1L, .., ri+1L) }
       else if aend then do { rs[ri] <- (la, just(bs[bi])); return cmergeWithStep(.., bi+1L, .., ri+1L) }
@@ -12,7 +12,8 @@ a new array each turn, and then sets the array's length to what it wrote.
         else if (ap > bp) then do { nlb = just(bs[bi]); rs[ri] <- (la, nlb); ... }
         else do { nla = just(as[ai]); nlb = just(bs[bi]); rs[ri] <- (nla, nlb); ... })
     cmergeWith ak as bk bs =
-      cmergeWithStep(ak, as, 0L, nothing, bk, bs, 0L, nothing, newArray(length(as)+length(bs)), 0L)
+      let ae = length(as); be = length(bs) in
+        cmergeWithStep(ak, as, 0L, ae, nothing, bk, bs, 0L, be, nothing, newArray(addArrayLengths(ae, be)), 0L)
 
 Each cell written is a record of two variants, so a turn makes a variant, a
 record of each member, and a copy of the record in the cell (`cm_pair`). The
@@ -36,73 +37,79 @@ theorem justFn_call {μ : Store} {a : Nat} : Step μ (.app justFn (.loc a)) μ
   Step.betaFix .loc
 
 def cmergeWithStep : Term :=
-  .fixfn (.let_ (.op2 (.cmp .eq .long) (.proj (.var 0) ".f2") (.alen (.proj (.var 0) ".f1")))
-    (.let_ (.op2 (.cmp .eq .long) (.proj (.var 1) ".f6") (.alen (.proj (.var 1) ".f5")))
+  .fixfn (.let_ (.op2 (.cmp .eq .long) (.proj (.var 0) ".f2") (.proj (.var 0) ".f3"))
+    (.let_ (.op2 (.cmp .eq .long) (.proj (.var 1) ".f7") (.proj (.var 1) ".f8"))
       (.ite (.ite (.var 1)
           (.var 0)
           (.lit (.bool false)))
-        (.let_ (.acut (.proj (.var 2) ".f8") (.proj (.var 2) ".f9"))
-          (.proj (.var 3) ".f8"))
+        (.let_ (.acut (.proj (.var 2) ".f10") (.proj (.var 2) ".f11"))
+          (.proj (.var 3) ".f10"))
         (.ite (.var 0)
-          (.let_ (.aset .checked (.proj (.var 2) ".f8") (.proj (.var 2) ".f9") (.recCons ".f0" (.app justFn
+          (.let_ (.aset .checked (.proj (.var 2) ".f10") (.proj (.var 2) ".f11") (.recCons ".f0" (.app justFn
                   (.argCons ".f0" (.aidx .checked (.proj (.var 2) ".f1") (.proj (.var 2) ".f2"))
-                    .recNil)) (.recCons ".f1" (.proj (.var 2) ".f7") .recNil)))
+                    .recNil)) (.recCons ".f1" (.proj (.var 2) ".f9") .recNil)))
             (.app (.var 4)
               (.argCons ".f0" (.proj (.var 3) ".f0")
                 (.argCons ".f1" (.proj (.var 3) ".f1")
                   (.argCons ".f2" (.op2 (.arith .add .long) (.proj (.var 3) ".f2") (.lit (.long 1)))
-                    (.argCons ".f3" (.proj (.var 3) ".f3")
-                      (.argCons ".f4" (.proj (.var 3) ".f4")
-                        (.argCons ".f5" (.proj (.var 3) ".f5")
-                          (.argCons ".f6" (.proj (.var 3) ".f6")
+                  (.argCons ".f3" (.proj (.var 3) ".f3")
+                    (.argCons ".f4" (.proj (.var 3) ".f4")
+                      (.argCons ".f5" (.proj (.var 3) ".f5")
+                        (.argCons ".f6" (.proj (.var 3) ".f6")
                           (.argCons ".f7" (.proj (.var 3) ".f7")
                           (.argCons ".f8" (.proj (.var 3) ".f8")
-                          (.argCons ".f9" (.op2 (.arith .add .long) (.proj (.var 3) ".f9") (.lit (.long 1)))
-                          .recNil))))))))))))
+                          (.argCons ".f9" (.proj (.var 3) ".f9")
+                          (.argCons ".f10" (.proj (.var 3) ".f10")
+                          (.argCons ".f11" (.op2 (.arith .add .long) (.proj (.var 3) ".f11") (.lit (.long 1)))
+                          .recNil))))))))))))))
           (.ite (.var 1)
-            (.let_ (.aset .checked (.proj (.var 2) ".f8") (.proj (.var 2) ".f9") (.recCons ".f0" (.proj (.var 2) ".f3") (.recCons ".f1" (.app justFn
-                      (.argCons ".f0" (.aidx .checked (.proj (.var 2) ".f5") (.proj (.var 2) ".f6"))
+            (.let_ (.aset .checked (.proj (.var 2) ".f10") (.proj (.var 2) ".f11") (.recCons ".f0" (.proj (.var 2) ".f4") (.recCons ".f1" (.app justFn
+                      (.argCons ".f0" (.aidx .checked (.proj (.var 2) ".f6") (.proj (.var 2) ".f7"))
                         .recNil)) .recNil)))
               (.app (.var 4)
                 (.argCons ".f0" (.proj (.var 3) ".f0")
                   (.argCons ".f1" (.proj (.var 3) ".f1")
                     (.argCons ".f2" (.proj (.var 3) ".f2")
-                      (.argCons ".f3" (.proj (.var 3) ".f3")
-                        (.argCons ".f4" (.proj (.var 3) ".f4")
-                          (.argCons ".f5" (.proj (.var 3) ".f5")
-                          (.argCons ".f6" (.op2 (.arith .add .long) (.proj (.var 3) ".f6") (.lit (.long 1)))
-                          (.argCons ".f7" (.proj (.var 3) ".f7")
+                    (.argCons ".f3" (.proj (.var 3) ".f3")
+                      (.argCons ".f4" (.proj (.var 3) ".f4")
+                        (.argCons ".f5" (.proj (.var 3) ".f5")
+                          (.argCons ".f6" (.proj (.var 3) ".f6")
+                          (.argCons ".f7" (.op2 (.arith .add .long) (.proj (.var 3) ".f7") (.lit (.long 1)))
                           (.argCons ".f8" (.proj (.var 3) ".f8")
-                          (.argCons ".f9" (.op2 (.arith .add .long) (.proj (.var 3) ".f9") (.lit (.long 1)))
-                          .recNil))))))))))))
+                          (.argCons ".f9" (.proj (.var 3) ".f9")
+                          (.argCons ".f10" (.proj (.var 3) ".f10")
+                          (.argCons ".f11" (.op2 (.arith .add .long) (.proj (.var 3) ".f11") (.lit (.long 1)))
+                          .recNil))))))))))))))
             (.let_ (.app (.proj (.var 2) ".f0")
                 (.argCons ".f0" (.aidx .checked (.proj (.var 2) ".f1") (.proj (.var 2) ".f2"))
                   .recNil))
-              (.let_ (.app (.proj (.var 3) ".f4")
-                  (.argCons ".f0" (.aidx .checked (.proj (.var 3) ".f5") (.proj (.var 3) ".f6"))
+              (.let_ (.app (.proj (.var 3) ".f5")
+                  (.argCons ".f0" (.aidx .checked (.proj (.var 3) ".f6") (.proj (.var 3) ".f7"))
                     .recNil))
                 (.ite (.op2 (.cmp .lt .long) (.var 1) (.var 0))
                   (.let_ (.app justFn
                       (.argCons ".f0" (.aidx .checked (.proj (.var 4) ".f1") (.proj (.var 4) ".f2"))
                         .recNil))
-                    (.let_ (.aset .checked (.proj (.var 5) ".f8") (.proj (.var 5) ".f9") (.recCons ".f0" (.var 0) (.recCons ".f1" (.proj (.var 5) ".f7") .recNil)))
+                    (.let_ (.aset .checked (.proj (.var 5) ".f10") (.proj (.var 5) ".f11") (.recCons ".f0" (.var 0) (.recCons ".f1" (.proj (.var 5) ".f9") .recNil)))
                       (.app (.var 7)
                         (.argCons ".f0" (.proj (.var 6) ".f0")
                           (.argCons ".f1" (.proj (.var 6) ".f1")
                           (.argCons ".f2" (.op2 (.arith .add .long) (.proj (.var 6) ".f2") (.lit (.long 1)))
-                          (.argCons ".f3" (.var 1)
-                          (.argCons ".f4" (.proj (.var 6) ".f4")
+                          (.argCons ".f3" (.proj (.var 6) ".f3")
+                          (.argCons ".f4" (.var 1)
                           (.argCons ".f5" (.proj (.var 6) ".f5")
                           (.argCons ".f6" (.proj (.var 6) ".f6")
                           (.argCons ".f7" (.proj (.var 6) ".f7")
                           (.argCons ".f8" (.proj (.var 6) ".f8")
-                          (.argCons ".f9" (.op2 (.arith .add .long) (.proj (.var 6) ".f9") (.lit (.long 1)))
-                          .recNil)))))))))))))
+                          (.argCons ".f9" (.proj (.var 6) ".f9")
+                          (.argCons ".f10" (.proj (.var 6) ".f10")
+                          (.argCons ".f11" (.op2 (.arith .add .long) (.proj (.var 6) ".f11") (.lit (.long 1)))
+                          .recNil)))))))))))))))
                   (.ite (.op2 (.cmp .gt .long) (.var 1) (.var 0))
                     (.let_ (.app justFn
-                        (.argCons ".f0" (.aidx .checked (.proj (.var 4) ".f5") (.proj (.var 4) ".f6"))
+                        (.argCons ".f0" (.aidx .checked (.proj (.var 4) ".f6") (.proj (.var 4) ".f7"))
                           .recNil))
-                      (.let_ (.aset .checked (.proj (.var 5) ".f8") (.proj (.var 5) ".f9") (.recCons ".f0" (.proj (.var 5) ".f3") (.recCons ".f1" (.var 0) .recNil)))
+                      (.let_ (.aset .checked (.proj (.var 5) ".f10") (.proj (.var 5) ".f11") (.recCons ".f0" (.proj (.var 5) ".f4") (.recCons ".f1" (.var 0) .recNil)))
                         (.app (.var 7)
                           (.argCons ".f0" (.proj (.var 6) ".f0")
                           (.argCons ".f1" (.proj (.var 6) ".f1")
@@ -110,103 +117,113 @@ def cmergeWithStep : Term :=
                           (.argCons ".f3" (.proj (.var 6) ".f3")
                           (.argCons ".f4" (.proj (.var 6) ".f4")
                           (.argCons ".f5" (.proj (.var 6) ".f5")
-                          (.argCons ".f6" (.op2 (.arith .add .long) (.proj (.var 6) ".f6") (.lit (.long 1)))
-                          (.argCons ".f7" (.var 1)
+                          (.argCons ".f6" (.proj (.var 6) ".f6")
+                          (.argCons ".f7" (.op2 (.arith .add .long) (.proj (.var 6) ".f7") (.lit (.long 1)))
                           (.argCons ".f8" (.proj (.var 6) ".f8")
-                          (.argCons ".f9" (.op2 (.arith .add .long) (.proj (.var 6) ".f9") (.lit (.long 1)))
-                          .recNil)))))))))))))
+                          (.argCons ".f9" (.var 1)
+                          (.argCons ".f10" (.proj (.var 6) ".f10")
+                          (.argCons ".f11" (.op2 (.arith .add .long) (.proj (.var 6) ".f11") (.lit (.long 1)))
+                          .recNil)))))))))))))))
                     (.let_ (.app justFn
                         (.argCons ".f0" (.aidx .checked (.proj (.var 4) ".f1") (.proj (.var 4) ".f2"))
                           .recNil))
                       (.let_ (.app justFn
-                          (.argCons ".f0" (.aidx .checked (.proj (.var 5) ".f5") (.proj (.var 5) ".f6"))
+                          (.argCons ".f0" (.aidx .checked (.proj (.var 5) ".f6") (.proj (.var 5) ".f7"))
                           .recNil))
-                        (.let_ (.aset .checked (.proj (.var 6) ".f8") (.proj (.var 6) ".f9") (.recCons ".f0" (.var 1) (.recCons ".f1" (.var 0) .recNil)))
+                        (.let_ (.aset .checked (.proj (.var 6) ".f10") (.proj (.var 6) ".f11") (.recCons ".f0" (.var 1) (.recCons ".f1" (.var 0) .recNil)))
                           (.app (.var 8)
                           (.argCons ".f0" (.proj (.var 7) ".f0")
                           (.argCons ".f1" (.proj (.var 7) ".f1")
                           (.argCons ".f2" (.op2 (.arith .add .long) (.proj (.var 7) ".f2") (.lit (.long 1)))
-                          (.argCons ".f3" (.var 2)
-                          (.argCons ".f4" (.proj (.var 7) ".f4")
+                          (.argCons ".f3" (.proj (.var 7) ".f3")
+                          (.argCons ".f4" (.var 2)
                           (.argCons ".f5" (.proj (.var 7) ".f5")
-                          (.argCons ".f6" (.op2 (.arith .add .long) (.proj (.var 7) ".f6") (.lit (.long 1)))
-                          (.argCons ".f7" (.var 1)
+                          (.argCons ".f6" (.proj (.var 7) ".f6")
+                          (.argCons ".f7" (.op2 (.arith .add .long) (.proj (.var 7) ".f7") (.lit (.long 1)))
                           (.argCons ".f8" (.proj (.var 7) ".f8")
-                          (.argCons ".f9" (.op2 (.arith .add .long) (.proj (.var 7) ".f9") (.lit (.long 1)))
-                          .recNil)))))))))))))))))))))))
+                          (.argCons ".f9" (.var 1)
+                          (.argCons ".f10" (.proj (.var 7) ".f10")
+                          (.argCons ".f11" (.op2 (.arith .add .long) (.proj (.var 7) ".f11") (.lit (.long 1)))
+                          .recNil)))))))))))))))))))))))))
 
 @[unfolds] theorem cmergeWithStep_subst (σ : Nat → Term) : cmergeWithStep.subst σ = cmergeWithStep := rfl
 
 @[unfolds] theorem cmergeWithStep_rename (ξ : Nat → Nat) : cmergeWithStep.rename ξ = cmergeWithStep := rfl
 
 theorem cmergeWithStep_call {μ : Store} {a : Nat} : Step μ (.app cmergeWithStep (.loc a)) μ
-  (.let_ (.op2 (.cmp .eq .long) (.proj (.loc a) ".f2") (.alen (.proj (.loc a) ".f1")))
-    (.let_ (.op2 (.cmp .eq .long) (.proj (.loc a) ".f6") (.alen (.proj (.loc a) ".f5")))
+  (.let_ (.op2 (.cmp .eq .long) (.proj (.loc a) ".f2") (.proj (.loc a) ".f3"))
+    (.let_ (.op2 (.cmp .eq .long) (.proj (.loc a) ".f7") (.proj (.loc a) ".f8"))
       (.ite (.ite (.var 1)
           (.var 0)
           (.lit (.bool false)))
-        (.let_ (.acut (.proj (.loc a) ".f8") (.proj (.loc a) ".f9"))
-          (.proj (.loc a) ".f8"))
+        (.let_ (.acut (.proj (.loc a) ".f10") (.proj (.loc a) ".f11"))
+          (.proj (.loc a) ".f10"))
         (.ite (.var 0)
-          (.let_ (.aset .checked (.proj (.loc a) ".f8") (.proj (.loc a) ".f9") (.recCons ".f0" (.app justFn
+          (.let_ (.aset .checked (.proj (.loc a) ".f10") (.proj (.loc a) ".f11") (.recCons ".f0" (.app justFn
                   (.argCons ".f0" (.aidx .checked (.proj (.loc a) ".f1") (.proj (.loc a) ".f2"))
-                    .recNil)) (.recCons ".f1" (.proj (.loc a) ".f7") .recNil)))
+                    .recNil)) (.recCons ".f1" (.proj (.loc a) ".f9") .recNil)))
             (.app cmergeWithStep
               (.argCons ".f0" (.proj (.loc a) ".f0")
                 (.argCons ".f1" (.proj (.loc a) ".f1")
                   (.argCons ".f2" (.op2 (.arith .add .long) (.proj (.loc a) ".f2") (.lit (.long 1)))
-                    (.argCons ".f3" (.proj (.loc a) ".f3")
-                      (.argCons ".f4" (.proj (.loc a) ".f4")
-                        (.argCons ".f5" (.proj (.loc a) ".f5")
-                          (.argCons ".f6" (.proj (.loc a) ".f6")
+                  (.argCons ".f3" (.proj (.loc a) ".f3")
+                    (.argCons ".f4" (.proj (.loc a) ".f4")
+                      (.argCons ".f5" (.proj (.loc a) ".f5")
+                        (.argCons ".f6" (.proj (.loc a) ".f6")
                           (.argCons ".f7" (.proj (.loc a) ".f7")
                           (.argCons ".f8" (.proj (.loc a) ".f8")
-                          (.argCons ".f9" (.op2 (.arith .add .long) (.proj (.loc a) ".f9") (.lit (.long 1)))
-                          .recNil))))))))))))
+                          (.argCons ".f9" (.proj (.loc a) ".f9")
+                          (.argCons ".f10" (.proj (.loc a) ".f10")
+                          (.argCons ".f11" (.op2 (.arith .add .long) (.proj (.loc a) ".f11") (.lit (.long 1)))
+                          .recNil))))))))))))))
           (.ite (.var 1)
-            (.let_ (.aset .checked (.proj (.loc a) ".f8") (.proj (.loc a) ".f9") (.recCons ".f0" (.proj (.loc a) ".f3") (.recCons ".f1" (.app justFn
-                      (.argCons ".f0" (.aidx .checked (.proj (.loc a) ".f5") (.proj (.loc a) ".f6"))
+            (.let_ (.aset .checked (.proj (.loc a) ".f10") (.proj (.loc a) ".f11") (.recCons ".f0" (.proj (.loc a) ".f4") (.recCons ".f1" (.app justFn
+                      (.argCons ".f0" (.aidx .checked (.proj (.loc a) ".f6") (.proj (.loc a) ".f7"))
                         .recNil)) .recNil)))
               (.app cmergeWithStep
                 (.argCons ".f0" (.proj (.loc a) ".f0")
                   (.argCons ".f1" (.proj (.loc a) ".f1")
                     (.argCons ".f2" (.proj (.loc a) ".f2")
-                      (.argCons ".f3" (.proj (.loc a) ".f3")
-                        (.argCons ".f4" (.proj (.loc a) ".f4")
-                          (.argCons ".f5" (.proj (.loc a) ".f5")
-                          (.argCons ".f6" (.op2 (.arith .add .long) (.proj (.loc a) ".f6") (.lit (.long 1)))
-                          (.argCons ".f7" (.proj (.loc a) ".f7")
+                    (.argCons ".f3" (.proj (.loc a) ".f3")
+                      (.argCons ".f4" (.proj (.loc a) ".f4")
+                        (.argCons ".f5" (.proj (.loc a) ".f5")
+                          (.argCons ".f6" (.proj (.loc a) ".f6")
+                          (.argCons ".f7" (.op2 (.arith .add .long) (.proj (.loc a) ".f7") (.lit (.long 1)))
                           (.argCons ".f8" (.proj (.loc a) ".f8")
-                          (.argCons ".f9" (.op2 (.arith .add .long) (.proj (.loc a) ".f9") (.lit (.long 1)))
-                          .recNil))))))))))))
+                          (.argCons ".f9" (.proj (.loc a) ".f9")
+                          (.argCons ".f10" (.proj (.loc a) ".f10")
+                          (.argCons ".f11" (.op2 (.arith .add .long) (.proj (.loc a) ".f11") (.lit (.long 1)))
+                          .recNil))))))))))))))
             (.let_ (.app (.proj (.loc a) ".f0")
                 (.argCons ".f0" (.aidx .checked (.proj (.loc a) ".f1") (.proj (.loc a) ".f2"))
                   .recNil))
-              (.let_ (.app (.proj (.loc a) ".f4")
-                  (.argCons ".f0" (.aidx .checked (.proj (.loc a) ".f5") (.proj (.loc a) ".f6"))
+              (.let_ (.app (.proj (.loc a) ".f5")
+                  (.argCons ".f0" (.aidx .checked (.proj (.loc a) ".f6") (.proj (.loc a) ".f7"))
                     .recNil))
                 (.ite (.op2 (.cmp .lt .long) (.var 1) (.var 0))
                   (.let_ (.app justFn
                       (.argCons ".f0" (.aidx .checked (.proj (.loc a) ".f1") (.proj (.loc a) ".f2"))
                         .recNil))
-                    (.let_ (.aset .checked (.proj (.loc a) ".f8") (.proj (.loc a) ".f9") (.recCons ".f0" (.var 0) (.recCons ".f1" (.proj (.loc a) ".f7") .recNil)))
+                    (.let_ (.aset .checked (.proj (.loc a) ".f10") (.proj (.loc a) ".f11") (.recCons ".f0" (.var 0) (.recCons ".f1" (.proj (.loc a) ".f9") .recNil)))
                       (.app cmergeWithStep
                         (.argCons ".f0" (.proj (.loc a) ".f0")
                           (.argCons ".f1" (.proj (.loc a) ".f1")
                           (.argCons ".f2" (.op2 (.arith .add .long) (.proj (.loc a) ".f2") (.lit (.long 1)))
-                          (.argCons ".f3" (.var 1)
-                          (.argCons ".f4" (.proj (.loc a) ".f4")
+                          (.argCons ".f3" (.proj (.loc a) ".f3")
+                          (.argCons ".f4" (.var 1)
                           (.argCons ".f5" (.proj (.loc a) ".f5")
                           (.argCons ".f6" (.proj (.loc a) ".f6")
                           (.argCons ".f7" (.proj (.loc a) ".f7")
                           (.argCons ".f8" (.proj (.loc a) ".f8")
-                          (.argCons ".f9" (.op2 (.arith .add .long) (.proj (.loc a) ".f9") (.lit (.long 1)))
-                          .recNil)))))))))))))
+                          (.argCons ".f9" (.proj (.loc a) ".f9")
+                          (.argCons ".f10" (.proj (.loc a) ".f10")
+                          (.argCons ".f11" (.op2 (.arith .add .long) (.proj (.loc a) ".f11") (.lit (.long 1)))
+                          .recNil)))))))))))))))
                   (.ite (.op2 (.cmp .gt .long) (.var 1) (.var 0))
                     (.let_ (.app justFn
-                        (.argCons ".f0" (.aidx .checked (.proj (.loc a) ".f5") (.proj (.loc a) ".f6"))
+                        (.argCons ".f0" (.aidx .checked (.proj (.loc a) ".f6") (.proj (.loc a) ".f7"))
                           .recNil))
-                      (.let_ (.aset .checked (.proj (.loc a) ".f8") (.proj (.loc a) ".f9") (.recCons ".f0" (.proj (.loc a) ".f3") (.recCons ".f1" (.var 0) .recNil)))
+                      (.let_ (.aset .checked (.proj (.loc a) ".f10") (.proj (.loc a) ".f11") (.recCons ".f0" (.proj (.loc a) ".f4") (.recCons ".f1" (.var 0) .recNil)))
                         (.app cmergeWithStep
                           (.argCons ".f0" (.proj (.loc a) ".f0")
                           (.argCons ".f1" (.proj (.loc a) ".f1")
@@ -214,73 +231,89 @@ theorem cmergeWithStep_call {μ : Store} {a : Nat} : Step μ (.app cmergeWithSte
                           (.argCons ".f3" (.proj (.loc a) ".f3")
                           (.argCons ".f4" (.proj (.loc a) ".f4")
                           (.argCons ".f5" (.proj (.loc a) ".f5")
-                          (.argCons ".f6" (.op2 (.arith .add .long) (.proj (.loc a) ".f6") (.lit (.long 1)))
-                          (.argCons ".f7" (.var 1)
+                          (.argCons ".f6" (.proj (.loc a) ".f6")
+                          (.argCons ".f7" (.op2 (.arith .add .long) (.proj (.loc a) ".f7") (.lit (.long 1)))
                           (.argCons ".f8" (.proj (.loc a) ".f8")
-                          (.argCons ".f9" (.op2 (.arith .add .long) (.proj (.loc a) ".f9") (.lit (.long 1)))
-                          .recNil)))))))))))))
+                          (.argCons ".f9" (.var 1)
+                          (.argCons ".f10" (.proj (.loc a) ".f10")
+                          (.argCons ".f11" (.op2 (.arith .add .long) (.proj (.loc a) ".f11") (.lit (.long 1)))
+                          .recNil)))))))))))))))
                     (.let_ (.app justFn
                         (.argCons ".f0" (.aidx .checked (.proj (.loc a) ".f1") (.proj (.loc a) ".f2"))
                           .recNil))
                       (.let_ (.app justFn
-                          (.argCons ".f0" (.aidx .checked (.proj (.loc a) ".f5") (.proj (.loc a) ".f6"))
+                          (.argCons ".f0" (.aidx .checked (.proj (.loc a) ".f6") (.proj (.loc a) ".f7"))
                           .recNil))
-                        (.let_ (.aset .checked (.proj (.loc a) ".f8") (.proj (.loc a) ".f9") (.recCons ".f0" (.var 1) (.recCons ".f1" (.var 0) .recNil)))
+                        (.let_ (.aset .checked (.proj (.loc a) ".f10") (.proj (.loc a) ".f11") (.recCons ".f0" (.var 1) (.recCons ".f1" (.var 0) .recNil)))
                           (.app cmergeWithStep
                           (.argCons ".f0" (.proj (.loc a) ".f0")
                           (.argCons ".f1" (.proj (.loc a) ".f1")
                           (.argCons ".f2" (.op2 (.arith .add .long) (.proj (.loc a) ".f2") (.lit (.long 1)))
-                          (.argCons ".f3" (.var 2)
-                          (.argCons ".f4" (.proj (.loc a) ".f4")
+                          (.argCons ".f3" (.proj (.loc a) ".f3")
+                          (.argCons ".f4" (.var 2)
                           (.argCons ".f5" (.proj (.loc a) ".f5")
-                          (.argCons ".f6" (.op2 (.arith .add .long) (.proj (.loc a) ".f6") (.lit (.long 1)))
-                          (.argCons ".f7" (.var 1)
+                          (.argCons ".f6" (.proj (.loc a) ".f6")
+                          (.argCons ".f7" (.op2 (.arith .add .long) (.proj (.loc a) ".f7") (.lit (.long 1)))
                           (.argCons ".f8" (.proj (.loc a) ".f8")
-                          (.argCons ".f9" (.op2 (.arith .add .long) (.proj (.loc a) ".f9") (.lit (.long 1)))
-                          .recNil))))))))))))))))))))))) :=
+                          (.argCons ".f9" (.var 1)
+                          (.argCons ".f10" (.proj (.loc a) ".f10")
+                          (.argCons ".f11" (.op2 (.arith .add .long) (.proj (.loc a) ".f11") (.lit (.long 1)))
+                          .recNil))))))))))))))))))))))))) :=
   Step.betaFix .loc
 
 def cmergeWithFn : Term :=
-  .fixfn (.app cmergeWithStep
-    (.argCons ".f0" (.proj (.var 0) ".f0")
-      (.argCons ".f1" (.proj (.var 0) ".f1")
-        (.argCons ".f2" (.lit (.long 0))
-          (.argCons ".f3" (.inj ".f0" (.lit .unit))
-            (.argCons ".f4" (.proj (.var 0) ".f2")
-              (.argCons ".f5" (.proj (.var 0) ".f3")
-                (.argCons ".f6" (.lit (.long 0))
-                  (.argCons ".f7" (.inj ".f0" (.lit .unit))
-                    (.argCons ".f8" (.anew (.op2 (.arith .add .long) (.alen (.proj (.var 0) ".f1")) (.alen (.proj (.var 0) ".f3"))))
-                      (.argCons ".f9" (.lit (.long 0))
-                        .recNil)))))))))))
+  .fixfn (.let_ (.alen (.proj (.var 0) ".f1"))
+    (.let_ (.alen (.proj (.var 1) ".f3"))
+      (.app cmergeWithStep
+        (.argCons ".f0" (.proj (.var 2) ".f0")
+          (.argCons ".f1" (.proj (.var 2) ".f1")
+            (.argCons ".f2" (.lit (.long 0))
+              (.argCons ".f3" (.var 1)
+                (.argCons ".f4" (.inj ".f0" (.lit .unit))
+                  (.argCons ".f5" (.proj (.var 2) ".f2")
+                    (.argCons ".f6" (.proj (.var 2) ".f3")
+                      (.argCons ".f7" (.lit (.long 0))
+                        (.argCons ".f8" (.var 0)
+                          (.argCons ".f9" (.inj ".f0" (.lit .unit))
+                            (.argCons ".f10" (.anew (.app addLensFn
+                                (.argCons ".f0" (.var 1) (.argCons ".f1" (.var 0) .recNil))))
+                              (.argCons ".f11" (.lit (.long 0))
+                                .recNil)))))))))))))))
 
 @[unfolds] theorem cmergeWithFn_subst (σ : Nat → Term) : cmergeWithFn.subst σ = cmergeWithFn := rfl
 
 @[unfolds] theorem cmergeWithFn_rename (ξ : Nat → Nat) : cmergeWithFn.rename ξ = cmergeWithFn := rfl
 
 theorem cmergeWithFn_call {μ : Store} {a : Nat} : Step μ (.app cmergeWithFn (.loc a)) μ
-  (.app cmergeWithStep
-    (.argCons ".f0" (.proj (.loc a) ".f0")
-      (.argCons ".f1" (.proj (.loc a) ".f1")
-        (.argCons ".f2" (.lit (.long 0))
-          (.argCons ".f3" (.inj ".f0" (.lit .unit))
-            (.argCons ".f4" (.proj (.loc a) ".f2")
-              (.argCons ".f5" (.proj (.loc a) ".f3")
-                (.argCons ".f6" (.lit (.long 0))
-                  (.argCons ".f7" (.inj ".f0" (.lit .unit))
-                    (.argCons ".f8" (.anew (.op2 (.arith .add .long) (.alen (.proj (.loc a) ".f1")) (.alen (.proj (.loc a) ".f3"))))
-                      (.argCons ".f9" (.lit (.long 0))
-                        .recNil))))))))))) :=
+  (.let_ (.alen (.proj (.loc a) ".f1"))
+    (.let_ (.alen (.proj (.loc a) ".f3"))
+      (.app cmergeWithStep
+        (.argCons ".f0" (.proj (.loc a) ".f0")
+          (.argCons ".f1" (.proj (.loc a) ".f1")
+            (.argCons ".f2" (.lit (.long 0))
+              (.argCons ".f3" (.var 1)
+                (.argCons ".f4" (.inj ".f0" (.lit .unit))
+                  (.argCons ".f5" (.proj (.loc a) ".f2")
+                    (.argCons ".f6" (.proj (.loc a) ".f3")
+                      (.argCons ".f7" (.lit (.long 0))
+                        (.argCons ".f8" (.var 0)
+                          (.argCons ".f9" (.inj ".f0" (.lit .unit))
+                            (.argCons ".f10" (.anew (.app addLensFn
+                                (.argCons ".f0" (.var 1) (.argCons ".f1" (.var 0) .recNil))))
+                              (.argCons ".f11" (.lit (.long 0))
+                                .recNil))))))))))))))) :=
   Step.betaFix .loc
 
 variable {R : Term → Prop} {r : Nat}
 
 /-- The record of the loop's arguments. -/
-abbrev cmRec (f : Term) (xs xi : Nat) (la g : Term) (ys yi : Nat) (lb : Term) (r ri : Nat) : Obj :=
-  .record [".f0", ".f1", ".f2", ".f3", ".f4", ".f5", ".f6", ".f7", ".f8", ".f9"]
-    [some f, some (.loc xs), some (.lit (.long (Int64.ofNat xi))), some la, some g,
-      some (.loc ys), some (.lit (.long (Int64.ofNat yi))), some lb, some (.loc r),
-      some (.lit (.long (Int64.ofNat ri)))]
+abbrev cmRec (f : Term) (xs xi xe : Nat) (la g : Term) (ys yi ye : Nat) (lb : Term)
+    (r ri : Nat) : Obj :=
+  .record [".f0", ".f1", ".f2", ".f3", ".f4", ".f5", ".f6", ".f7", ".f8", ".f9", ".f10", ".f11"]
+    [some f, some (.loc xs), some (.lit (.long (Int64.ofNat xi))),
+      some (.lit (.long (Int64.ofNat xe))), some la, some g, some (.loc ys),
+      some (.lit (.long (Int64.ofNat yi))), some (.lit (.long (Int64.ofNat ye))), some lb,
+      some (.loc r), some (.lit (.long (Int64.ofNat ri)))]
 
 /-- An address of the store has a type. -/
 theorem loc_typed {S : Ctx} {μ : Store} {l : Nat} (hok : StoreOk S μ) (hl : l < μ.length) :
@@ -357,18 +390,18 @@ theorem Tr.pushWrite {μ μi μj : Store} {k : Nat} {v v' : Term} (h : Tr R r μ
   · rw [length_setCell]; exact Nat.le_trans h.2.2.2 hext.length_le
 
 /-- What the loop was handed is written, where the loop's arguments are in the store. -/
-theorem cmRec_ok {μ : Store} {a : Nat} {f g la lb : Term} {xs xi ys yi ri : Nat}
-    (ha : nth? μ a = some (cmRec f xs xi la g ys yi lb r ri)) :
+theorem cmRec_ok {μ : Store} {a : Nat} {f g la lb : Term} {xs xi xe ys yi ye ri : Nat}
+    (ha : nth? μ a = some (cmRec f xs xi xe la g ys yi ye lb r ri)) :
     (∀ M, SoundM R M μ → f.Ok R ∧ la.Ok R ∧ g.Ok R ∧ lb.Ok R) ∧
       (StoreCutOk R μ → f.cutOk R = true ∧ la.cutOk R = true ∧ g.cutOk R = true ∧
         lb.cutOk R = true) := by
   refine ⟨fun M h => ?_, fun h => ?_⟩
   · have := h.ok_rec ha (fun _ e => by cases e)
     simp only [Obj.ok, cellsOk] at this
-    exact ⟨this.1, this.2.2.2.1, this.2.2.2.2.1, this.2.2.2.2.2.2.2.1⟩
+    exact ⟨this.1, this.2.2.2.2.1, this.2.2.2.2.2.1, this.2.2.2.2.2.2.2.2.2.1⟩
   · have := h a _ ha
     simp [Obj.cutOk, cellsCutOk] at this
-    exact ⟨this.1, this.2.2.2.1, this.2.2.2.2.1, this.2.2.2.2.2.2.2.1⟩
+    exact ⟨this.1, this.2.2.2.2.1, this.2.2.2.2.2.1, this.2.2.2.2.2.2.2.2.2.1⟩
 
 /-- One step that stores a copy that is in hand, wherever in the term it is the next one. -/
 syntax "stepc" : tactic
@@ -389,11 +422,11 @@ macro_rules | `(tactic| trc $h) => `(tactic| first
   | (intro hC _; have hfc := ($h).2 hC; simp [Obj.cutOk, cellsCutOk, Term.cutOk, hfc]; done))
 
 /-- Where a turn of the loop that goes round again has got to. -/
-def CmNext (R : Term → Prop) (r : Nat) (f g : Term) (xs ys : Nat) (C : Nat → Nat → Prop)
+def CmNext (R : Term → Prop) (r : Nat) (f g : Term) (xs xe ys ye : Nat) (C : Nat → Nat → Prop)
     (ri : Nat) (dcs : Cells)
     (μ2 : Store) : Store → Term → Prop := fun μ' e' =>
   (∃ a' xi' yi' la' lb' μw v', e' = .app cmergeWithStep (.loc a') ∧
-    nth? μ' a' = some (cmRec f xs xi' la' g ys yi' lb' r (ri + 1)) ∧
+    nth? μ' a' = some (cmRec f xs xi' xe la' g ys yi' ye lb' r (ri + 1)) ∧
     nth? μ' r = some (.array (setNth dcs ri (some v'))) ∧ Tr R r μ2 μ' ∧
     (∀ l o, l ≠ r → nth? μ2 l = some o → nth? μ' l = some o) ∧ μ2.length ≤ a' ∧
     a' < μ'.length ∧ Ext μ2 μw ∧ Ext (setCell μw r ri (some v')) μ' ∧
@@ -510,12 +543,12 @@ the cell of the first is paired with the last of the second.
 -/
 theorem cm_onlyA {f g la lb : Term} {xs ys a xi yi ri : Nat} {μ : Store} {scs ycs dcs : Cells}
     {x : Term}
-    (ha : nth? μ a = some (cmRec f xs xi la g ys yi lb r ri))
+    (ha : nth? μ a = some (cmRec f xs xi scs.length la g ys yi ycs.length lb r ri))
     (hxs : nth? μ xs = some (.array scs)) (hys : nth? μ ys = some (.array ycs))
     (hr : nth? μ r = some (.array dcs))
     (hx : xi < scs.length) (hy : yi = ycs.length) (hd : ri < 2 ^ 63)
     (hcx : nth? scs xi = some (some x)) (hf : FilledTo ri dcs) :
-    Reaches μ (.app cmergeWithStep (.loc a)) (CmNext R r f g xs ys (fun a b => a = xi + 1 ∧ b = yi) ri dcs μ) := by
+    Reaches μ (.app cmergeWithStep (.loc a)) (CmNext R r f g xs scs.length ys ycs.length (fun a b => a = xi + 1 ∧ b = yi) ri dcs μ) := by
   apply Reaches.typed; intro S hok
   have hx63 := hok.arr_lt hxs
   have hy63 := hok.arr_lt hys
@@ -524,9 +557,9 @@ theorem cm_onlyA {f g la lb : Term} {xs ys a xi yi ri : Nat} {μ : Store} {scs y
     fun h => by have := int64_ofNat_inj (by omega) hx63 h; omega
   obtain ⟨hxv, _, _⟩ := hok.arrCell hxs hcx
   obtain ⟨hfv, _⟩ := hok.recCell ha (k := 0) rfl
-  obtain ⟨hlav, _⟩ := hok.recCell ha (k := 3) rfl
-  obtain ⟨hgv, _⟩ := hok.recCell ha (k := 4) rfl
-  obtain ⟨hlbv, _⟩ := hok.recCell ha (k := 7) rfl
+  obtain ⟨hlav, _⟩ := hok.recCell ha (k := 4) rfl
+  obtain ⟨hgv, _⟩ := hok.recCell ha (k := 5) rfl
+  obtain ⟨hlbv, _⟩ := hok.recCell ha (k := 9) rfl
   have har : a ≠ r := ne_of_obj ha hr (fun e => by cases e)
   have hrl : r ≤ μ.length := Nat.le_of_lt (nth?_lt _ _ _ hr)
   have hfok := cmRec_ok (R := R) ha
@@ -551,7 +584,7 @@ theorem cm_onlyA {f g la lb : Term} {xs ys a xi yi ri : Nat} {μ : Store} {scs y
       have := he.length_le
       simp only [List.length_append, List.length_cons, List.length_nil] at this
       omega))
-    (fun μ' S' he hok' => (hok'.recCell (k := 7) (he.nth (by sto : nth? _ a = _)) rfl).2)
+    (fun μ' S' he hok' => (hok'.recCell (k := 9) (he.nth (by sto : nth? _ a = _)) rfl).2)
     (by sto) hd hf t1 hrl (fun _ _ => by simp [Term.Ok]) (fun _ => by simp [Term.cutOk])
     (fun M hM => (hfok.1 M hM).2.2.2) (fun hC => (hfok.2 hC).2.2.2)) ?_
   rintro μ' e' (⟨μ4, v', rfl, rfl, hext4, t4, hrlt⟩ | hq)
@@ -566,9 +599,9 @@ theorem cm_onlyA {f g la lb : Term} {xs ys a xi yi ri : Nat} {μ : Store} {scs y
     sto
   case hr' => sto
   case tr =>
-    refine (Tr.push (Tr.push (Tr.push (Tr.push (Tr.push (Tr.push (Tr.push (Tr.push (Tr.push (Tr.push (Tr.push
-      t4 ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_
-      ?_) ?_ ?_ ?_) ?_ ?_ ?_)
+    refine (Tr.push (Tr.push (Tr.push (Tr.push (Tr.push (Tr.push (Tr.push (Tr.push (Tr.push (Tr.push
+      (Tr.push (Tr.push (Tr.push t4 ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_
+      ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_)
       <;> trc hfok
   case same => exact fun l o hl h => by sto
   case lo =>
@@ -587,19 +620,19 @@ the last of the first is paired with the cell of the second.
 -/
 theorem cm_onlyB {f g la lb : Term} {xs ys a xi yi ri : Nat} {μ : Store} {scs ycs dcs : Cells}
     {y : Term}
-    (ha : nth? μ a = some (cmRec f xs xi la g ys yi lb r ri))
+    (ha : nth? μ a = some (cmRec f xs xi scs.length la g ys yi ycs.length lb r ri))
     (hxs : nth? μ xs = some (.array scs)) (hys : nth? μ ys = some (.array ycs))
     (hr : nth? μ r = some (.array dcs))
     (hx : xi = scs.length) (hy : yi < ycs.length) (hd : ri < 2 ^ 63)
     (hcy : nth? ycs yi = some (some y)) (hf : FilledTo ri dcs) :
-    Reaches μ (.app cmergeWithStep (.loc a)) (CmNext R r f g xs ys (fun a b => a = xi ∧ b = yi + 1) ri dcs μ) := by
+    Reaches μ (.app cmergeWithStep (.loc a)) (CmNext R r f g xs scs.length ys ycs.length (fun a b => a = xi ∧ b = yi + 1) ri dcs μ) := by
   apply Reaches.typed; intro S hok
   have hx63 := hok.arr_lt hxs
   have hy63 := hok.arr_lt hys
   obtain ⟨hfv, _⟩ := hok.recCell ha (k := 0) rfl
-  obtain ⟨hlav, _⟩ := hok.recCell ha (k := 3) rfl
-  obtain ⟨hgv, _⟩ := hok.recCell ha (k := 4) rfl
-  obtain ⟨hlbv, _⟩ := hok.recCell ha (k := 7) rfl
+  obtain ⟨hlav, _⟩ := hok.recCell ha (k := 4) rfl
+  obtain ⟨hgv, _⟩ := hok.recCell ha (k := 5) rfl
+  obtain ⟨hlbv, _⟩ := hok.recCell ha (k := 9) rfl
   obtain ⟨hy0, hyn⟩ := int64_ofNat_toInt (by omega : yi < 2 ^ 63)
   have hney : ¬ Int64.ofNat yi = Int64.ofNat ycs.length :=
     fun h => by have := int64_ofNat_inj (by omega) hy63 h; omega
@@ -624,7 +657,7 @@ theorem cm_onlyB {f g la lb : Term} {xs ys a xi yi ri : Nat} {μ : Store} {scs y
     (fun hC _ => cellsCutOk_nth ycs yi y (hC ys _ hys) hcy0) hrl).push
     (o := .record [] []) (fun _ _ _ => by okk) (fun _ _ => rfl) hrl
   refine Reaches.bind (cm_pair (μp := μ1 ++ [Obj.variant ".f1" v1]) hlav .loc
-    (fun μ' S' he hok' => (hok'.recCell (k := 3) (he.nth (by sto : nth? _ a = _)) rfl).2)
+    (fun μ' S' he hok' => (hok'.recCell (k := 4) (he.nth (by sto : nth? _ a = _)) rfl).2)
     (fun μ' S' he hok' => loc_typed hok' (by
       have := he.length_le
       simp only [List.length_append, List.length_cons, List.length_nil] at this
@@ -643,9 +676,9 @@ theorem cm_onlyB {f g la lb : Term} {xs ys a xi yi ri : Nat} {μ : Store} {scs y
     sto
   case hr' => sto
   case tr =>
-    refine (Tr.push (Tr.push (Tr.push (Tr.push (Tr.push (Tr.push (Tr.push (Tr.push (Tr.push (Tr.push (Tr.push
-      t4 ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_
-      ?_) ?_ ?_ ?_) ?_ ?_ ?_)
+    refine (Tr.push (Tr.push (Tr.push (Tr.push (Tr.push (Tr.push (Tr.push (Tr.push (Tr.push (Tr.push
+      (Tr.push (Tr.push (Tr.push t4 ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_
+      ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_)
       <;> trc hfok
   case same => exact fun l o hl h => by sto
   case lo =>
@@ -660,7 +693,7 @@ theorem cm_onlyB {f g la lb : Term} {xs ys a xi yi ri : Nat} {μ : Store} {scs y
 /-- The last turn, where both arrays have been read to their ends: the new array is made
 the cells that were written. -/
 theorem cm_end {f g la lb : Term} {xs ys a xi yi ri : Nat} {μ : Store} {scs ycs dcs : Cells}
-    (ha : nth? μ a = some (cmRec f xs xi la g ys yi lb r ri))
+    (ha : nth? μ a = some (cmRec f xs xi scs.length la g ys yi ycs.length lb r ri))
     (hxs : nth? μ xs = some (.array scs)) (hys : nth? μ ys = some (.array ycs))
     (hr : nth? μ r = some (.array dcs)) (hx : xi = scs.length) (hy : yi = ycs.length)
     (hri : ri ≤ dcs.length) (hf : FilledTo ri dcs) :
@@ -670,16 +703,16 @@ theorem cm_end {f g la lb : Term} {xs ys a xi yi ri : Nat} {μ : Store} {scs ycs
   have hx63 := hok.arr_lt hxs
   have hy63 := hok.arr_lt hys
   obtain ⟨hfv, _⟩ := hok.recCell ha (k := 0) rfl
-  obtain ⟨hlav, _⟩ := hok.recCell ha (k := 3) rfl
-  obtain ⟨hgv, _⟩ := hok.recCell ha (k := 4) rfl
-  obtain ⟨hlbv, _⟩ := hok.recCell ha (k := 7) rfl
+  obtain ⟨hlav, _⟩ := hok.recCell ha (k := 4) rfl
+  obtain ⟨hgv, _⟩ := hok.recCell ha (k := 5) rfl
+  obtain ⟨hlbv, _⟩ := hok.recCell ha (k := 9) rfl
   have hd63 := hok.arr_lt hr
   have har : a ≠ r := ne_of_obj ha hr (fun e => by cases e)
   subst hx
   subst hy
   obtain ⟨hr0, hrn⟩ := int64_ofNat_toInt (by omega : ri < 2 ^ 63)
   have har' : nth? (setNth μ r (.array (dcs.take ri))) a =
-      some (cmRec f xs scs.length la g ys ycs.length lb r ri) := by
+      some (cmRec f xs scs.length scs.length la g ys ycs.length ycs.length lb r ri) := by
     rw [nth?_setNth_ne μ r a _ har]; exact ha
   apply Reaches.step cmergeWithStep_call
   adv
@@ -691,16 +724,16 @@ theorem cm_end {f g la lb : Term} {xs ys a xi yi ri : Nat} {μ : Store} {scs ycs
 
 /-- A turn that comes to a cell of the first array that was not written. -/
 theorem cm_blankA {f g la lb : Term} {xs ys a xi yi ri : Nat} {μ : Store} {scs ycs : Cells}
-    {S : Ctx} (hok : StoreOk S μ) (ha : nth? μ a = some (cmRec f xs xi la g ys yi lb r ri))
+    {S : Ctx} (hok : StoreOk S μ) (ha : nth? μ a = some (cmRec f xs xi scs.length la g ys yi ycs.length lb r ri))
     (hxs : nth? μ xs = some (.array scs)) (hys : nth? μ ys = some (.array ycs))
     (hx : xi < scs.length) (hy : yi ≤ ycs.length) (hcx : nth? scs xi = some none) :
     ∃ e', Steps μ (.app cmergeWithStep (.loc a)) μ e' ∧ Fault .unwritten μ e' := by
   have hx63 := hok.arr_lt hxs
   have hy63 := hok.arr_lt hys
   obtain ⟨hfv, _⟩ := hok.recCell ha (k := 0) rfl
-  obtain ⟨hlav, _⟩ := hok.recCell ha (k := 3) rfl
-  obtain ⟨hgv, _⟩ := hok.recCell ha (k := 4) rfl
-  obtain ⟨hlbv, _⟩ := hok.recCell ha (k := 7) rfl
+  obtain ⟨hlav, _⟩ := hok.recCell ha (k := 4) rfl
+  obtain ⟨hgv, _⟩ := hok.recCell ha (k := 5) rfl
+  obtain ⟨hlbv, _⟩ := hok.recCell ha (k := 9) rfl
   obtain ⟨hx0, hxn⟩ := int64_ofNat_toInt (by omega : xi < 2 ^ 63)
   have hnex : ¬ Int64.ofNat xi = Int64.ofNat scs.length :=
     fun h => by have := int64_ofNat_inj (by omega) hx63 h; omega
@@ -725,16 +758,16 @@ theorem cm_blankA {f g la lb : Term} {xs ys a xi yi ri : Nat} {μ : Store} {scs 
 /-- A turn that comes to a cell of the second array that was not written, the first
 having been read to its end. -/
 theorem cm_blankB {f g la lb : Term} {xs ys a xi yi ri : Nat} {μ : Store} {scs ycs : Cells}
-    {S : Ctx} (hok : StoreOk S μ) (ha : nth? μ a = some (cmRec f xs xi la g ys yi lb r ri))
+    {S : Ctx} (hok : StoreOk S μ) (ha : nth? μ a = some (cmRec f xs xi scs.length la g ys yi ycs.length lb r ri))
     (hxs : nth? μ xs = some (.array scs)) (hys : nth? μ ys = some (.array ycs))
     (hx : xi = scs.length) (hy : yi < ycs.length) (hcy : nth? ycs yi = some none) :
     ∃ e', Steps μ (.app cmergeWithStep (.loc a)) μ e' ∧ Fault .unwritten μ e' := by
   have hx63 := hok.arr_lt hxs
   have hy63 := hok.arr_lt hys
   obtain ⟨hfv, _⟩ := hok.recCell ha (k := 0) rfl
-  obtain ⟨hlav, _⟩ := hok.recCell ha (k := 3) rfl
-  obtain ⟨hgv, _⟩ := hok.recCell ha (k := 4) rfl
-  obtain ⟨hlbv, _⟩ := hok.recCell ha (k := 7) rfl
+  obtain ⟨hlav, _⟩ := hok.recCell ha (k := 4) rfl
+  obtain ⟨hgv, _⟩ := hok.recCell ha (k := 5) rfl
+  obtain ⟨hlbv, _⟩ := hok.recCell ha (k := 9) rfl
   obtain ⟨hy0, hyn⟩ := int64_ofNat_toInt (by omega : yi < 2 ^ 63)
   have hney : ¬ Int64.ofNat yi = Int64.ofNat ycs.length :=
     fun h => by have := int64_ofNat_inj (by omega) hy63 h; omega
@@ -759,7 +792,7 @@ arguments, the cells and the new array are still there.
 -/
 theorem cm_turn {f g la lb : Term} {xs ys a xi yi ri : Nat} {μ : Store}
     {scs ycs : Cells} {S : Ctx} (hok : StoreOk S μ)
-    (ha : nth? μ a = some (cmRec f xs xi la g ys yi lb r ri))
+    (ha : nth? μ a = some (cmRec f xs xi scs.length la g ys yi ycs.length lb r ri))
     (hxs : nth? μ xs = some (.array scs)) (hys : nth? μ ys = some (.array ycs))
     (hx : xi < scs.length) (hy : yi < ycs.length) (hd : ri < 2 ^ 63) {x : Term}
     (hcx : nth? scs xi = some (some x)) :
@@ -768,30 +801,30 @@ theorem cm_turn {f g la lb : Term} {xs ys a xi yi ri : Nat} {μ : Store}
         (.let_ (.app f (.loc (μ ++ [Obj.record [] []]).length)) rest1) ∧
       (∀ S A w, HasType S [] (.let_ w rest1) A → Value w → ∃ n, w = .lit (.long n)) ∧
       (∀ (μ1 : Store) (n1 : Int64) (ycs1 : Cells),
-        nth? μ1 a = some (cmRec f xs xi la g ys yi lb r ri) → nth? μ1 ys = some (.array ycs1) →
+        nth? μ1 a = some (cmRec f xs xi scs.length la g ys yi ycs.length lb r ri) → nth? μ1 ys = some (.array ycs1) →
         nth? ycs1 yi = some none →
         ∃ e', Steps μ1 (.let_ (.lit (.long n1)) rest1) μ1 e' ∧ Fault .unwritten μ1 e') ∧
       ∀ (μ1 : Store) (n1 : Int64) (ycs1 : Cells) (y : Term),
-        nth? μ1 a = some (cmRec f xs xi la g ys yi lb r ri) → nth? μ1 ys = some (.array ycs1) →
+        nth? μ1 a = some (cmRec f xs xi scs.length la g ys yi ycs.length lb r ri) → nth? μ1 ys = some (.array ycs1) →
         nth? ycs1 yi = some (some y) → Value y →
         ∃ rest2, Steps μ1 (.let_ (.lit (.long n1)) rest1)
             (μ1 ++ [.record [] []] ++ [.record [".f0"] [some y]])
             (.let_ (.app g (.loc (μ1 ++ [Obj.record [] []]).length)) rest2) ∧
           (∀ S A w, HasType S [] (.let_ w rest2) A → Value w → ∃ n, w = .lit (.long n)) ∧
           ∀ (μ2 : Store) (n2 : Int64) (scs2 ycs2 dcs : Cells) (x2 y2 : Term),
-            nth? μ2 a = some (cmRec f xs xi la g ys yi lb r ri) →
+            nth? μ2 a = some (cmRec f xs xi scs.length la g ys yi ycs.length lb r ri) →
             nth? μ2 xs = some (.array scs2) → nth? scs2 xi = some (some x2) →
             nth? μ2 ys = some (.array ycs2) → nth? ycs2 yi = some (some y2) →
             nth? μ2 r = some (.array dcs) → FilledTo ri dcs →
-            Reaches μ2 (.let_ (.lit (.long n2)) rest2) (CmNext R r f g xs ys
+            Reaches μ2 (.let_ (.lit (.long n2)) rest2) (CmNext R r f g xs scs.length ys ycs.length
               (fun a b => (a = xi + 1 ∧ b = yi) ∨ (a = xi ∧ b = yi + 1) ∨ (a = xi + 1 ∧ b = yi + 1))
               ri dcs μ2) := by
   have hx63 := hok.arr_lt hxs
   have hy63 := hok.arr_lt hys
   obtain ⟨hfv, _⟩ := hok.recCell ha (k := 0) rfl
-  obtain ⟨hlav, _⟩ := hok.recCell ha (k := 3) rfl
-  obtain ⟨hgv, _⟩ := hok.recCell ha (k := 4) rfl
-  obtain ⟨hlbv, _⟩ := hok.recCell ha (k := 7) rfl
+  obtain ⟨hlav, _⟩ := hok.recCell ha (k := 4) rfl
+  obtain ⟨hgv, _⟩ := hok.recCell ha (k := 5) rfl
+  obtain ⟨hlbv, _⟩ := hok.recCell ha (k := 9) rfl
   obtain ⟨hx0, hxn⟩ := int64_ofNat_toInt (by omega : xi < 2 ^ 63)
   obtain ⟨hy0, hyn⟩ := int64_ofNat_toInt (by omega : yi < 2 ^ 63)
   have hnex : ¬ Int64.ofNat xi = Int64.ofNat scs.length :=
@@ -878,7 +911,7 @@ theorem cm_turn {f g la lb : Term} {xs ys a xi yi ri : Nat} {μ : Store}
             have := he.length_le
             simp only [List.length_append, List.length_cons, List.length_nil] at this
             omega))
-          (fun μ' S' he hok' => (hok'.recCell (k := 7) (he.nth (by sto : nth? _ a = _)) rfl).2)
+          (fun μ' S' he hok' => (hok'.recCell (k := 9) (he.nth (by sto : nth? _ a = _)) rfl).2)
           (by sto) hd hf t1 hrl (fun _ _ => by simp [Term.Ok]) (fun _ => by simp [Term.cutOk])
           (fun M hM => (hfok.1 M hM).2.2.2) (fun hC => (hfok.2 hC).2.2.2)) ?_
         rintro μ' e' (⟨μ4, v', rfl, rfl, hext4, t4, hrlt⟩ | hq)
@@ -894,9 +927,9 @@ theorem cm_turn {f g la lb : Term} {xs ys a xi yi ri : Nat} {μ : Store}
           sto
         case hr' => sto
         case tr =>
-          refine (Tr.push (Tr.push (Tr.push (Tr.push (Tr.push (Tr.push (Tr.push (Tr.push (Tr.push (Tr.push (Tr.push
-            t4 ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_)
-            ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_)
+          refine (Tr.push (Tr.push (Tr.push (Tr.push (Tr.push (Tr.push (Tr.push (Tr.push (Tr.push
+            (Tr.push (Tr.push (Tr.push (Tr.push t4 ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_)
+            ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_)
             <;> trc hfok
         case same => exact fun l o hl h => by sto
         case lo =>
@@ -922,7 +955,7 @@ theorem cm_turn {f g la lb : Term} {xs ys a xi yi ri : Nat} {μ : Store}
             (fun hC _ => cellsCutOk_nth ycs2 yi y2 (hC ys _ hys2) hcy20) hrl).push
             (o := .record [] []) (fun _ _ _ => by okk) (fun _ _ => rfl) hrl
           refine Reaches.bind (cm_pair (μp := μ1 ++ [Obj.variant ".f1" v1]) hlav .loc
-            (fun μ' S' he hok' => (hok'.recCell (k := 3) (he.nth (by sto : nth? _ a = _)) rfl).2)
+            (fun μ' S' he hok' => (hok'.recCell (k := 4) (he.nth (by sto : nth? _ a = _)) rfl).2)
             (fun μ' S' he hok' => loc_typed hok' (by
               have := he.length_le
               simp only [List.length_append, List.length_cons, List.length_nil] at this
@@ -942,9 +975,9 @@ theorem cm_turn {f g la lb : Term} {xs ys a xi yi ri : Nat} {μ : Store}
             sto
           case hr' => sto
           case tr =>
-            refine (Tr.push (Tr.push (Tr.push (Tr.push (Tr.push (Tr.push (Tr.push (Tr.push (Tr.push (Tr.push (Tr.push
-              t4 ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_
-              ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_)
+            refine (Tr.push (Tr.push (Tr.push (Tr.push (Tr.push (Tr.push (Tr.push (Tr.push (Tr.push
+              (Tr.push (Tr.push (Tr.push (Tr.push t4 ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_
+              ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_)
               <;> trc hfok
           case same => exact fun l o hl h => by sto
           case lo =>
@@ -1004,9 +1037,9 @@ theorem cm_turn {f g la lb : Term} {xs ys a xi yi ri : Nat} {μ : Store}
             sto
           case hr' => sto
           case tr =>
-            refine (Tr.push (Tr.push (Tr.push (Tr.push (Tr.push (Tr.push (Tr.push (Tr.push (Tr.push (Tr.push (Tr.push
-              t4 ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_
-              ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_)
+            refine (Tr.push (Tr.push (Tr.push (Tr.push (Tr.push (Tr.push (Tr.push (Tr.push (Tr.push
+              (Tr.push (Tr.push (Tr.push (Tr.push t4 ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_
+              ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_)
               <;> trc hfok
           case same => exact fun l o hl h => by sto
           case lo =>

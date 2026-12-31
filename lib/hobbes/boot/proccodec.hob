@@ -64,12 +64,12 @@ readFromIntoArr fd xs i =
     do{xs[i] <- readFrom(fd); readFromIntoArr(fd, xs, i+1);}
 {-# UNSAFE readFromIntoArr #-}
 
-writeToArr :: (BlockCodec a) => (int, [a], long) -> ()
-writeToArr fd xs i =
-  if (i == length(xs)) then
+writeToArr :: (BlockCodec a) => (int, [a], long, long) -> ()
+writeToArr fd xs i n =
+  if (i >= n) then
     ()
   else
-    (let _ = writeTo(fd, xs[i]) in writeToArr(fd, xs, i+1))
+    (let _ = writeTo(fd, xs[i]) in writeToArr(fd, xs, i+1, n))
 {-# UNSAFE writeToArr #-}
 
 // An array of primitives says how long its elements are along with how many
@@ -90,7 +90,7 @@ instance BlockCodecPrim double
 
 instance (BlockCodecPrim a, SizeOf a n, BlockCodec a) => BlockCodec [a] where
   readFrom fd = let r = newArrayZ(fdReadBlockLenOf(fd, sizeOf::(SizeOf a _)=>_)); _ = readFromIntoArr(fd, r, 0L) in r
-  writeTo fd xs = let _ = writeTo(fd, length(xs)) in writeToArr(fd, xs, 0L)
+  writeTo fd xs = let n = length(xs); _ = writeTo(fd, n) in writeToArr(fd, xs, 0L, n)
 
 // Any other array is bounded by the in-memory size of its elements too (a
 // record, a nested array), but is not waited for: its elements may encode to
@@ -104,7 +104,7 @@ instance (BlockCodecPrim a, SizeOf a n, BlockCodec a) => BlockCodec [a] where
 // instance for a type of no size is not called for array elements either.)
 instance (SizeOf a n, BlockCodec a) => BlockCodec [a] where
   readFrom fd = let esz = sizeOf::(SizeOf a _)=>_; r = newArrayZ(fdReadBlockLen(fd, esz)); _ = (if (esz == 0L) then () else readFromIntoArr(fd, r, 0L)) in r
-  writeTo fd xs = let _ = writeTo(fd, length(xs)) in writeToArr(fd, xs, 0L)
+  writeTo fd xs = let n = length(xs); _ = writeTo(fd, n) in writeToArr(fd, xs, 0L, n)
 
 // static arrays
 readFromIntoSA :: (BlockCodec a) => (int, [:a|n:], long, long) -> ()

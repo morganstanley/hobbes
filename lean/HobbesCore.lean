@@ -28,7 +28,6 @@ import HobbesCore.FillSlice
 import HobbesCore.FillStream
 import HobbesCore.FillList
 import HobbesCore.FillConcat
-import HobbesCore.FillFlatten
 import HobbesCore.FillBitvec
 import HobbesCore.FillMapRange
 import HobbesCore.FillFixed
@@ -72,7 +71,6 @@ import HobbesCore.RegistryClass
 import HobbesCore.RegistrySlice
 import HobbesCore.RegistryStream
 import HobbesCore.RegistryList
-import HobbesCore.RegistryFlatten
 import HobbesCore.FillSelectKeys
 import HobbesCore.RegistrySelectKeys
 import HobbesCore.FillMerge

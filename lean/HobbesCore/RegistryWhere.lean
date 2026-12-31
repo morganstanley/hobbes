@@ -70,34 +70,36 @@ theorem selectBStep_arg {S Γ : Ctx} {A B C D E F G : Ty}
       cases he with
       | ite _ ht _ =>
         cases ht with
-        | let_ hset _ =>
-          cases hset with
-          | aset _ _ hv =>
-            cases hv with
-            | app hel harg =>
-              cases harg with
-              | argCons h0 hr1 =>
-                cases hr1 with
-                | argCons _ hnil =>
-                  cases hnil
-                  unfold elementFn at hel
-                  cases hel with
-                  | fixfn hb2 =>
-                    cases hb2 with
-                    | aidx harr _ =>
-                      cases harr with
-                      | proj hv2 hf2 =>
-                        cases hv2 with
-                        | var hl2 =>
-                          cases hl2
-                          simp [Ty.field?] at hf2
-                          cases h0 with
-                          | proj hv0 hf0 =>
-                            cases hv0 with
-                            | var hl0 =>
-                              cases hl0
-                              simp [Ty.field?] at hf0
-                              exact ⟨_, hf0.trans hf2⟩
+        | ite _ _ ht =>
+          cases ht with
+          | let_ hset _ =>
+            cases hset with
+            | aset _ _ hv =>
+              cases hv with
+              | app hel harg =>
+                cases harg with
+                | argCons h0 hr1 =>
+                  cases hr1 with
+                  | argCons _ hnil =>
+                    cases hnil
+                    unfold elementFn at hel
+                    cases hel with
+                    | fixfn hb2 =>
+                      cases hb2 with
+                      | aidx harr _ =>
+                        cases harr with
+                        | proj hv2 hf2 =>
+                          cases hv2 with
+                          | var hl2 =>
+                            cases hl2
+                            simp [Ty.field?] at hf2
+                            cases h0 with
+                            | proj hv0 hf0 =>
+                              cases hv0 with
+                              | var hl0 =>
+                                cases hl0
+                                simp [Ty.field?] at hf0
+                                exact ⟨_, hf0.trans hf2⟩
 
 /-- The registry's ending of a run, from the ending of the loop that filled the array at `r`. -/
 theorem fill_ends {μ μ2 μ' : Store} {e' : Term} {n : Nat} {N : Prop}

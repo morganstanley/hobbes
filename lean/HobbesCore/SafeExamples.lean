@@ -62,7 +62,7 @@ def selectKeysExA : ATerm :=
     ".f4" (.arr (.record (.rowCons ".f0" (.prim .long) (.rowCons ".f1" (.prim .long) .rowNil))))
     (.rowCons ".f5" (.prim .long) .rowNil))))))) (.prim .long) (.ite (.ite (.op2 (.cmp .gte
     .long) (.proj (.var 0) ".f1") (.alen (.proj (.var 0) ".f0"))) (.lit (.bool true)) (.op2 (.cmp
-    .gte .long) (.proj (.var 0) ".f3") (.alen (.proj (.var 0) ".f2")))) (.let_ (.acut (.proj
+    .gte .long) (.proj (.var 0) ".f3") (.alen (.proj (.var 0) ".f4")))) (.let_ (.acut (.proj
     (.var 0) ".f4") (.proj (.var 0) ".f5")) (.proj (.var 1) ".f3")) (.ite (.op2 (.cmp .lt .long)
     (.proj (.aidx .checked (.proj (.var 0) ".f0") (.proj (.var 0) ".f1")) ".f0") (.aidx .checked
     (.proj (.var 0) ".f2") (.proj (.var 0) ".f3"))) (.app (.var 1) (.argCons ".f0" (.proj (.var
@@ -117,71 +117,79 @@ theorem selectKeysEx_runs {μ' : Store} {e' : Term} (hs : Steps [] selectKeysEx 
 def mergeWithExA : ATerm :=
   (.alen (.app (.fixfn (.record (.rowCons ".f0" (.fn (.record (.rowCons ".f0" (.prim .long)
     .rowNil)) (.prim .long)) (.rowCons ".f1" (.arr (.prim .long)) (.rowCons ".f2" (.arr (.prim
-    .long)) .rowNil)))) (.arr (.prim .long)) (.app (.fixfn (.record (.rowCons ".f0" (.fn (.record
-    (.rowCons ".f0" (.prim .long) .rowNil)) (.prim .long)) (.rowCons ".f1" (.arr (.prim .long))
-    (.rowCons ".f2" (.prim .long) (.rowCons ".f3" (.arr (.prim .long)) (.rowCons ".f4" (.prim
-    .long) (.rowCons ".f5" (.arr (.prim .long)) (.rowCons ".f6" (.prim .long) .rowNil))))))))
-    (.arr (.prim .long)) (.let_ (.op2 (.cmp .eq .long) (.proj (.var 0) ".f2") (.alen (.proj (.var
-    0) ".f1"))) (.let_ (.op2 (.cmp .eq .long) (.proj (.var 1) ".f4") (.alen (.proj (.var 1)
-    ".f3"))) (.ite (.ite (.var 1) (.var 0) (.lit (.bool false))) (.let_ (.acut (.proj (.var 2)
-    ".f5") (.proj (.var 2) ".f6")) (.proj (.var 3) ".f5")) (.ite (.var 0) (.let_ (.app (.fixfn
-    (.record (.rowCons ".f0" (.arr (.prim .long)) (.rowCons ".f1" (.prim .long) (.rowCons ".f2"
-    (.arr (.prim .long)) (.rowCons ".f3" (.prim .long) (.rowCons ".f4" (.prim .long)
-    .rowNil)))))) (.prim .unit) (.ite (.op2 (.cmp .gte .long) (.proj (.var 0) ".f3") (.proj (.var
-    0) ".f4")) (.lit .unit) (.let_ (.aset .checked (.proj (.var 0) ".f0") (.proj (.var 0) ".f1")
-    (.aidx .checked (.proj (.var 0) ".f2") (.proj (.var 0) ".f3"))) (.let_ (.app (.var 2)
-    (.argCons ".f0" (.proj (.var 1) ".f0") (.argCons ".f1" (.op2 (.arith .add .long) (.proj (.var
-    1) ".f1") (.lit (.long 1))) (.argCons ".f2" (.proj (.var 1) ".f2") (.argCons ".f3" (.op2
-    (.arith .add .long) (.proj (.var 1) ".f3") (.lit (.long 1))) (.argCons ".f4" (.proj (.var 1)
-    ".f4") .recNil)))))) (.lit .unit))))) (.argCons ".f0" (.proj (.var 2) ".f5") (.argCons ".f1"
-    (.proj (.var 2) ".f6") (.argCons ".f2" (.proj (.var 2) ".f1") (.argCons ".f3" (.proj (.var 2)
-    ".f2") (.argCons ".f4" (.alen (.proj (.var 2) ".f1")) .recNil)))))) (.let_ (.acut (.proj
-    (.var 3) ".f5") (.op2 (.arith .add .long) (.proj (.var 3) ".f6") (.op2 (.arith .sub .long)
-    (.alen (.proj (.var 3) ".f1")) (.proj (.var 3) ".f2")))) (.proj (.var 4) ".f5"))) (.ite (.var
-    1) (.let_ (.app (.fixfn (.record (.rowCons ".f0" (.arr (.prim .long)) (.rowCons ".f1" (.prim
-    .long) (.rowCons ".f2" (.arr (.prim .long)) (.rowCons ".f3" (.prim .long) (.rowCons ".f4"
-    (.prim .long) .rowNil)))))) (.prim .unit) (.ite (.op2 (.cmp .gte .long) (.proj (.var 0)
+    .long)) .rowNil)))) (.arr (.prim .long)) (.let_ (.alen (.proj (.var 0) ".f1")) (.let_ (.alen
+    (.proj (.var 1) ".f2")) (.app (.fixfn (.record (.rowCons ".f0" (.fn (.record (.rowCons ".f0"
+    (.prim .long) .rowNil)) (.prim .long)) (.rowCons ".f1" (.arr (.prim .long)) (.rowCons ".f2"
+    (.prim .long) (.rowCons ".f3" (.prim .long) (.rowCons ".f4" (.arr (.prim .long)) (.rowCons
+    ".f5" (.prim .long) (.rowCons ".f6" (.prim .long) (.rowCons ".f7" (.arr (.prim .long))
+    (.rowCons ".f8" (.prim .long) .rowNil)))))))))) (.arr (.prim .long)) (.let_ (.op2 (.cmp .eq
+    .long) (.proj (.var 0) ".f2") (.proj (.var 0) ".f3")) (.let_ (.op2 (.cmp .eq .long) (.proj
+    (.var 1) ".f5") (.proj (.var 1) ".f6")) (.ite (.ite (.var 1) (.var 0) (.lit (.bool false)))
+    (.let_ (.acut (.proj (.var 2) ".f7") (.proj (.var 2) ".f8")) (.proj (.var 3) ".f7")) (.ite
+    (.var 0) (.let_ (.app (.fixfn (.record (.rowCons ".f0" (.arr (.prim .long)) (.rowCons ".f1"
+    (.prim .long) (.rowCons ".f2" (.arr (.prim .long)) (.rowCons ".f3" (.prim .long) (.rowCons
+    ".f4" (.prim .long) .rowNil)))))) (.prim .unit) (.ite (.op2 (.cmp .gte .long) (.proj (.var 0)
     ".f3") (.proj (.var 0) ".f4")) (.lit .unit) (.let_ (.aset .checked (.proj (.var 0) ".f0")
     (.proj (.var 0) ".f1") (.aidx .checked (.proj (.var 0) ".f2") (.proj (.var 0) ".f3"))) (.let_
     (.app (.var 2) (.argCons ".f0" (.proj (.var 1) ".f0") (.argCons ".f1" (.op2 (.arith .add
     .long) (.proj (.var 1) ".f1") (.lit (.long 1))) (.argCons ".f2" (.proj (.var 1) ".f2")
     (.argCons ".f3" (.op2 (.arith .add .long) (.proj (.var 1) ".f3") (.lit (.long 1))) (.argCons
     ".f4" (.proj (.var 1) ".f4") .recNil)))))) (.lit .unit))))) (.argCons ".f0" (.proj (.var 2)
-    ".f5") (.argCons ".f1" (.proj (.var 2) ".f6") (.argCons ".f2" (.proj (.var 2) ".f3")
-    (.argCons ".f3" (.proj (.var 2) ".f4") (.argCons ".f4" (.alen (.proj (.var 2) ".f3"))
-    .recNil)))))) (.let_ (.acut (.proj (.var 3) ".f5") (.op2 (.arith .add .long) (.proj (.var 3)
-    ".f6") (.op2 (.arith .sub .long) (.alen (.proj (.var 3) ".f3")) (.proj (.var 3) ".f4"))))
-    (.proj (.var 4) ".f5"))) (.let_ (.app (.proj (.var 2) ".f0") (.argCons ".f0" (.aidx .checked
-    (.proj (.var 2) ".f1") (.proj (.var 2) ".f2")) .recNil)) (.let_ (.app (.proj (.var 3) ".f0")
-    (.argCons ".f0" (.aidx .checked (.proj (.var 3) ".f3") (.proj (.var 3) ".f4")) .recNil))
-    (.ite (.op2 (.cmp .lt .long) (.var 1) (.var 0)) (.let_ (.aset .checked (.proj (.var 4) ".f5")
-    (.proj (.var 4) ".f6") (.aidx .checked (.proj (.var 4) ".f1") (.proj (.var 4) ".f2"))) (.app
+    ".f7") (.argCons ".f1" (.proj (.var 2) ".f8") (.argCons ".f2" (.proj (.var 2) ".f1")
+    (.argCons ".f3" (.proj (.var 2) ".f2") (.argCons ".f4" (.proj (.var 2) ".f3") .recNil))))))
+    (.let_ (.acut (.proj (.var 3) ".f7") (.op2 (.arith .add .long) (.proj (.var 3) ".f8") (.op2
+    (.arith .sub .long) (.proj (.var 3) ".f3") (.proj (.var 3) ".f2")))) (.proj (.var 4) ".f7")))
+    (.ite (.var 1) (.let_ (.app (.fixfn (.record (.rowCons ".f0" (.arr (.prim .long)) (.rowCons
+    ".f1" (.prim .long) (.rowCons ".f2" (.arr (.prim .long)) (.rowCons ".f3" (.prim .long)
+    (.rowCons ".f4" (.prim .long) .rowNil)))))) (.prim .unit) (.ite (.op2 (.cmp .gte .long)
+    (.proj (.var 0) ".f3") (.proj (.var 0) ".f4")) (.lit .unit) (.let_ (.aset .checked (.proj
+    (.var 0) ".f0") (.proj (.var 0) ".f1") (.aidx .checked (.proj (.var 0) ".f2") (.proj (.var 0)
+    ".f3"))) (.let_ (.app (.var 2) (.argCons ".f0" (.proj (.var 1) ".f0") (.argCons ".f1" (.op2
+    (.arith .add .long) (.proj (.var 1) ".f1") (.lit (.long 1))) (.argCons ".f2" (.proj (.var 1)
+    ".f2") (.argCons ".f3" (.op2 (.arith .add .long) (.proj (.var 1) ".f3") (.lit (.long 1)))
+    (.argCons ".f4" (.proj (.var 1) ".f4") .recNil)))))) (.lit .unit))))) (.argCons ".f0" (.proj
+    (.var 2) ".f7") (.argCons ".f1" (.proj (.var 2) ".f8") (.argCons ".f2" (.proj (.var 2) ".f4")
+    (.argCons ".f3" (.proj (.var 2) ".f5") (.argCons ".f4" (.proj (.var 2) ".f6") .recNil))))))
+    (.let_ (.acut (.proj (.var 3) ".f7") (.op2 (.arith .add .long) (.proj (.var 3) ".f8") (.op2
+    (.arith .sub .long) (.proj (.var 3) ".f6") (.proj (.var 3) ".f5")))) (.proj (.var 4) ".f7")))
+    (.let_ (.app (.proj (.var 2) ".f0") (.argCons ".f0" (.aidx .checked (.proj (.var 2) ".f1")
+    (.proj (.var 2) ".f2")) .recNil)) (.let_ (.app (.proj (.var 3) ".f0") (.argCons ".f0" (.aidx
+    .checked (.proj (.var 3) ".f4") (.proj (.var 3) ".f5")) .recNil)) (.ite (.op2 (.cmp .lt
+    .long) (.var 1) (.var 0)) (.let_ (.aset .checked (.proj (.var 4) ".f7") (.proj (.var 4)
+    ".f8") (.aidx .checked (.proj (.var 4) ".f1") (.proj (.var 4) ".f2"))) (.app (.var 6)
+    (.argCons ".f0" (.proj (.var 5) ".f0") (.argCons ".f1" (.proj (.var 5) ".f1") (.argCons ".f2"
+    (.op2 (.arith .add .long) (.proj (.var 5) ".f2") (.lit (.long 1))) (.argCons ".f3" (.proj
+    (.var 5) ".f3") (.argCons ".f4" (.proj (.var 5) ".f4") (.argCons ".f5" (.proj (.var 5) ".f5")
+    (.argCons ".f6" (.proj (.var 5) ".f6") (.argCons ".f7" (.proj (.var 5) ".f7") (.argCons ".f8"
+    (.op2 (.arith .add .long) (.proj (.var 5) ".f8") (.lit (.long 1))) .recNil))))))))))) (.ite
+    (.op2 (.cmp .lt .long) (.var 0) (.var 1)) (.let_ (.aset .checked (.proj (.var 4) ".f7")
+    (.proj (.var 4) ".f8") (.aidx .checked (.proj (.var 4) ".f4") (.proj (.var 4) ".f5"))) (.app
     (.var 6) (.argCons ".f0" (.proj (.var 5) ".f0") (.argCons ".f1" (.proj (.var 5) ".f1")
-    (.argCons ".f2" (.op2 (.arith .add .long) (.proj (.var 5) ".f2") (.lit (.long 1))) (.argCons
-    ".f3" (.proj (.var 5) ".f3") (.argCons ".f4" (.proj (.var 5) ".f4") (.argCons ".f5" (.proj
-    (.var 5) ".f5") (.argCons ".f6" (.op2 (.arith .add .long) (.proj (.var 5) ".f6") (.lit (.long
-    1))) .recNil))))))))) (.ite (.op2 (.cmp .lt .long) (.var 0) (.var 1)) (.let_ (.aset .checked
-    (.proj (.var 4) ".f5") (.proj (.var 4) ".f6") (.aidx .checked (.proj (.var 4) ".f3") (.proj
-    (.var 4) ".f4"))) (.app (.var 6) (.argCons ".f0" (.proj (.var 5) ".f0") (.argCons ".f1"
-    (.proj (.var 5) ".f1") (.argCons ".f2" (.proj (.var 5) ".f2") (.argCons ".f3" (.proj (.var 5)
-    ".f3") (.argCons ".f4" (.op2 (.arith .add .long) (.proj (.var 5) ".f4") (.lit (.long 1)))
-    (.argCons ".f5" (.proj (.var 5) ".f5") (.argCons ".f6" (.op2 (.arith .add .long) (.proj (.var
-    5) ".f6") (.lit (.long 1))) .recNil))))))))) (.let_ (.aset .checked (.proj (.var 4) ".f5")
-    (.proj (.var 4) ".f6") (.aidx .checked (.proj (.var 4) ".f3") (.proj (.var 4) ".f4"))) (.app
-    (.var 6) (.argCons ".f0" (.proj (.var 5) ".f0") (.argCons ".f1" (.proj (.var 5) ".f1")
-    (.argCons ".f2" (.op2 (.arith .add .long) (.proj (.var 5) ".f2") (.lit (.long 1))) (.argCons
-    ".f3" (.proj (.var 5) ".f3") (.argCons ".f4" (.op2 (.arith .add .long) (.proj (.var 5) ".f4")
-    (.lit (.long 1))) (.argCons ".f5" (.proj (.var 5) ".f5") (.argCons ".f6" (.op2 (.arith .add
-    .long) (.proj (.var 5) ".f6") (.lit (.long 1))) .recNil))))))))))))))))))) (.argCons ".f0"
-    (.proj (.var 0) ".f0") (.argCons ".f1" (.proj (.var 0) ".f1") (.argCons ".f2" (.lit (.long
-    0)) (.argCons ".f3" (.proj (.var 0) ".f2") (.argCons ".f4" (.lit (.long 0)) (.argCons ".f5"
-    (.anew (.prim .long) (.op2 (.arith .add .long) (.alen (.proj (.var 0) ".f1")) (.alen (.proj
-    (.var 0) ".f2")))) (.argCons ".f6" (.lit (.long 0)) .recNil))))))))) (.argCons ".f0" (.lam
-    (.record (.rowCons ".f0" (.prim .long) .rowNil)) (.let_ (.proj (.var 0) ".f0") (.op2 (.arith
-    .add .long) (.var 0) (.lit (.long 1))))) (.argCons ".f1" (.arrCons (.lit (.long 1)) (.arrCons
-    (.lit (.long 3)) (.arrCons (.lit (.long 5)) (.arrNil (.prim .long))))) (.argCons ".f2"
-    (.arrCons (.lit (.long 2)) (.arrCons (.lit (.long 3)) (.arrCons (.lit (.long 6)) (.arrCons
-    (.lit (.long 7)) (.arrNil (.prim .long)))))) .recNil)))))
+    (.argCons ".f2" (.proj (.var 5) ".f2") (.argCons ".f3" (.proj (.var 5) ".f3") (.argCons ".f4"
+    (.proj (.var 5) ".f4") (.argCons ".f5" (.op2 (.arith .add .long) (.proj (.var 5) ".f5") (.lit
+    (.long 1))) (.argCons ".f6" (.proj (.var 5) ".f6") (.argCons ".f7" (.proj (.var 5) ".f7")
+    (.argCons ".f8" (.op2 (.arith .add .long) (.proj (.var 5) ".f8") (.lit (.long 1)))
+    .recNil))))))))))) (.let_ (.aset .checked (.proj (.var 4) ".f7") (.proj (.var 4) ".f8")
+    (.aidx .checked (.proj (.var 4) ".f4") (.proj (.var 4) ".f5"))) (.app (.var 6) (.argCons
+    ".f0" (.proj (.var 5) ".f0") (.argCons ".f1" (.proj (.var 5) ".f1") (.argCons ".f2" (.op2
+    (.arith .add .long) (.proj (.var 5) ".f2") (.lit (.long 1))) (.argCons ".f3" (.proj (.var 5)
+    ".f3") (.argCons ".f4" (.proj (.var 5) ".f4") (.argCons ".f5" (.op2 (.arith .add .long)
+    (.proj (.var 5) ".f5") (.lit (.long 1))) (.argCons ".f6" (.proj (.var 5) ".f6") (.argCons
+    ".f7" (.proj (.var 5) ".f7") (.argCons ".f8" (.op2 (.arith .add .long) (.proj (.var 5) ".f8")
+    (.lit (.long 1))) .recNil))))))))))))))))))))) (.argCons ".f0" (.proj (.var 2) ".f0")
+    (.argCons ".f1" (.proj (.var 2) ".f1") (.argCons ".f2" (.lit (.long 0)) (.argCons ".f3" (.var
+    1) (.argCons ".f4" (.proj (.var 2) ".f2") (.argCons ".f5" (.lit (.long 0)) (.argCons ".f6"
+    (.var 0) (.argCons ".f7" (.anew (.prim .long) (.app (.fixfn (.record (.rowCons ".f0" (.prim
+    .long) (.rowCons ".f1" (.prim .long) .rowNil))) (.prim .long) (.ite (.op2 (.cmp .lt .long)
+    (.proj (.var 0) ".f0") (.lit (.long 0))) (.proj (.var 0) ".f0") (.ite (.op2 (.cmp .lt .long)
+    (.proj (.var 0) ".f1") (.lit (.long 0))) (.proj (.var 0) ".f1") (.op2 (.arith .add .long)
+    (.proj (.var 0) ".f0") (.proj (.var 0) ".f1"))))) (.argCons ".f0" (.var 1) (.argCons ".f1"
+    (.var 0) .recNil)))) (.argCons ".f8" (.lit (.long 0)) .recNil))))))))))))) (.argCons ".f0"
+    (.lam (.record (.rowCons ".f0" (.prim .long) .rowNil)) (.let_ (.proj (.var 0) ".f0") (.op2
+    (.arith .add .long) (.var 0) (.lit (.long 1))))) (.argCons ".f1" (.arrCons (.lit (.long 1))
+    (.arrCons (.lit (.long 3)) (.arrCons (.lit (.long 5)) (.arrNil (.prim .long))))) (.argCons
+    ".f2" (.arrCons (.lit (.long 2)) (.arrCons (.lit (.long 3)) (.arrCons (.lit (.long 6))
+    (.arrCons (.lit (.long 7)) (.arrNil (.prim .long)))))) .recNil)))))
 
 /-- The same without its types: a call of `mergeWith`, which cuts its array and calls the function it was handed. -/
 def mergeWithEx : Term :=

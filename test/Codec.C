@@ -647,3 +647,45 @@ TEST(Codec, ZeroSizeElementsAreNotReadOneByOne) {
   put(&nested, most);
   EXPECT_EQ(decodeFrom(readNestedUnits, nested), 2 * most);
 }
+
+// An array in a file's mapping can have its length changed by the file's writer
+// at any moment: what is sent has to be the length that goes ahead of it and
+// that many elements, or everything after it is read out of place. Here the
+// array's length goes up as its first element is written.
+static array<long>* arrayBeingWritten = nullptr;
+
+static long growArrayBeingWritten() {
+  arrayBeingWritten->size = 4;
+  return 7;
+}
+
+TEST(Codec, writtenArrayIsAsLongAsItSays) {
+  cc compiler;
+  compiler.bind("growArrayBeingWritten", &growArrayBeingWritten);
+  compile(&compiler, compiler.readModule(
+    "data Growing = long\n"
+    "instance BlockCodec Growing where\n"
+    "  readFrom fd = unsafeCast(readFrom(fd) :: long)\n"
+    "  writeTo fd _ = writeTo(fd, growArrayBeingWritten())\n"));
+  auto send = compiler.compileFn<void(int, array<long>*)>("fd", "xs", "writeTo(fd, unsafeCast(xs) :: [Growing])");
+
+  arrayBeingWritten = makeArray<long>(4);
+  for (size_t i = 0; i < 4; ++i) {
+    arrayBeingWritten->data[i] = 0;
+  }
+  arrayBeingWritten->size = 2;
+
+  int fds[2];
+  EXPECT_EQ(pipe(fds), 0);
+  send(fds[1], arrayBeingWritten);
+  close(fds[1]);
+  long    sent[8] = {};
+  ssize_t n       = read(fds[0], sent, sizeof(sent));
+  close(fds[0]);
+  arrayBeingWritten = nullptr;
+
+  EXPECT_EQ(n, static_cast<ssize_t>(3 * sizeof(long)));
+  EXPECT_EQ(sent[0], 2L);
+  EXPECT_EQ(sent[1], 7L);
+  EXPECT_EQ(sent[2], 7L);
+}

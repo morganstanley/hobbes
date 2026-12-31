@@ -404,11 +404,6 @@ def pinnedArrays : List (String × (Term → Bool)) :=
       match t with
       | .alen (.app f _) => sameTerm f concatFn
       | _ => false),
-   ("size(alflatten(cons([1L, 2L], cons([3L], cons([4L, 5L, 6L], nil(()))))))",
-    fun t =>
-      match t with
-      | .alen (.app f _) => sameTerm f alflattenFn
-      | _ => false),
    ("size(selectKeys([(1L, 10L), (3L, 30L), (5L, 50L)], [3L, 4L, 5L]))",
     fun t =>
       match t with
@@ -785,7 +780,7 @@ def fillingFns : List Term :=
   [repeatFn, rangeFn, newBitvecFn, reverseFn, selectRangeFn, mapFn, mapIdxFn, scanlFn, selectFn,
    unzipFn, mapRangeFn, mapCFn, filterMapFn, concatFn, zipWithG elementFn elementFn,
    fmapG applyFn elementFn, fmapG applyCFn elementFn, ffilterMMapG applyFn elementFn,
-   ffilterMMapG applyCFn elementFn, sliceFn, takeSFn, toArrayFn, alflattenFn, selectKeysFn,
+   ffilterMMapG applyCFn elementFn, sliceFn, takeSFn, toArrayFn, selectKeysFn,
    mergeWithFn, cmergeWithFn, mergeGroupsFn, zipFn, selectKeysFromFn, foldGroupsFn,
    foldGroupsCFn, showSAElemsFn, fixedCAStrFn, whereBFn, selectBFn] ++
   -- (`selectKeys` and `selectKeysFrom` at keys of the other types that have an order)

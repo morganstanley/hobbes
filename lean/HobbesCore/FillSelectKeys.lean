@@ -3,7 +3,7 @@
 array's length to what it wrote.
 
     selectKeyStep kvs i ks j r w =
-      if (i >= length(kvs) or j >= length(ks)) then
+      if (i >= length(kvs) or j >= length(r)) then
         do { unsafeSetLength(r, w); return j }
       else if (kvs[i].0 < ks[j]) then selectKeyStep(kvs, i+1L, ks, j, r, w)
       else if (ks[j] < kvs[i].0) then selectKeyStep(kvs, i, ks, j+1L, r, w)
@@ -150,7 +150,7 @@ theorem int64_succ_of_lt {x y : Int64} (h : x.toInt < y.toInt) : (x + 1).toInt =
 /-! ## The loop -/
 
 def selectKeyStepG (P : Prim) : Term :=
-  .fixfn (.ite (.ite (.op2 (.cmp .gte .long) (.proj (.var 0) ".f1") (.alen (.proj (.var 0) ".f0"))) (.lit (.bool true)) (.op2 (.cmp .gte .long) (.proj (.var 0) ".f3") (.alen (.proj (.var 0) ".f2")))) (.let_ (.acut (.proj (.var 0) ".f4") (.proj (.var 0) ".f5")) (.proj (.var 1) ".f3")) (.ite (.op2 (.cmp .lt P) (.proj (.aidx .checked (.proj (.var 0) ".f0") (.proj (.var 0) ".f1")) ".f0") (.aidx .checked (.proj (.var 0) ".f2") (.proj (.var 0) ".f3"))) (.app (.var 1) (.argCons ".f0" (.proj (.var 0) ".f0") (.argCons ".f1" (.op2 (.arith .add .long) (.proj (.var 0) ".f1") (.lit (.long 1))) (.argCons ".f2" (.proj (.var 0) ".f2") (.argCons ".f3" (.proj (.var 0) ".f3") (.argCons ".f4" (.proj (.var 0) ".f4") (.argCons ".f5" (.proj (.var 0) ".f5") .recNil))))))) (.ite (.op2 (.cmp .lt P) (.aidx .checked (.proj (.var 0) ".f2") (.proj (.var 0) ".f3")) (.proj (.aidx .checked (.proj (.var 0) ".f0") (.proj (.var 0) ".f1")) ".f0")) (.app (.var 1) (.argCons ".f0" (.proj (.var 0) ".f0") (.argCons ".f1" (.proj (.var 0) ".f1") (.argCons ".f2" (.proj (.var 0) ".f2") (.argCons ".f3" (.op2 (.arith .add .long) (.proj (.var 0) ".f3") (.lit (.long 1))) (.argCons ".f4" (.proj (.var 0) ".f4") (.argCons ".f5" (.proj (.var 0) ".f5") .recNil))))))) (.let_ (.aset .checked (.proj (.var 0) ".f4") (.proj (.var 0) ".f5") (.aidx .checked (.proj (.var 0) ".f0") (.proj (.var 0) ".f1"))) (.app (.var 2) (.argCons ".f0" (.proj (.var 1) ".f0") (.argCons ".f1" (.op2 (.arith .add .long) (.proj (.var 1) ".f1") (.lit (.long 1))) (.argCons ".f2" (.proj (.var 1) ".f2") (.argCons ".f3" (.op2 (.arith .add .long) (.proj (.var 1) ".f3") (.lit (.long 1))) (.argCons ".f4" (.proj (.var 1) ".f4") (.argCons ".f5" (.op2 (.arith .add .long) (.proj (.var 1) ".f5") (.lit (.long 1))) .recNil)))))))))))
+  .fixfn (.ite (.ite (.op2 (.cmp .gte .long) (.proj (.var 0) ".f1") (.alen (.proj (.var 0) ".f0"))) (.lit (.bool true)) (.op2 (.cmp .gte .long) (.proj (.var 0) ".f3") (.alen (.proj (.var 0) ".f4")))) (.let_ (.acut (.proj (.var 0) ".f4") (.proj (.var 0) ".f5")) (.proj (.var 1) ".f3")) (.ite (.op2 (.cmp .lt P) (.proj (.aidx .checked (.proj (.var 0) ".f0") (.proj (.var 0) ".f1")) ".f0") (.aidx .checked (.proj (.var 0) ".f2") (.proj (.var 0) ".f3"))) (.app (.var 1) (.argCons ".f0" (.proj (.var 0) ".f0") (.argCons ".f1" (.op2 (.arith .add .long) (.proj (.var 0) ".f1") (.lit (.long 1))) (.argCons ".f2" (.proj (.var 0) ".f2") (.argCons ".f3" (.proj (.var 0) ".f3") (.argCons ".f4" (.proj (.var 0) ".f4") (.argCons ".f5" (.proj (.var 0) ".f5") .recNil))))))) (.ite (.op2 (.cmp .lt P) (.aidx .checked (.proj (.var 0) ".f2") (.proj (.var 0) ".f3")) (.proj (.aidx .checked (.proj (.var 0) ".f0") (.proj (.var 0) ".f1")) ".f0")) (.app (.var 1) (.argCons ".f0" (.proj (.var 0) ".f0") (.argCons ".f1" (.proj (.var 0) ".f1") (.argCons ".f2" (.proj (.var 0) ".f2") (.argCons ".f3" (.op2 (.arith .add .long) (.proj (.var 0) ".f3") (.lit (.long 1))) (.argCons ".f4" (.proj (.var 0) ".f4") (.argCons ".f5" (.proj (.var 0) ".f5") .recNil))))))) (.let_ (.aset .checked (.proj (.var 0) ".f4") (.proj (.var 0) ".f5") (.aidx .checked (.proj (.var 0) ".f0") (.proj (.var 0) ".f1"))) (.app (.var 2) (.argCons ".f0" (.proj (.var 1) ".f0") (.argCons ".f1" (.op2 (.arith .add .long) (.proj (.var 1) ".f1") (.lit (.long 1))) (.argCons ".f2" (.proj (.var 1) ".f2") (.argCons ".f3" (.op2 (.arith .add .long) (.proj (.var 1) ".f3") (.lit (.long 1))) (.argCons ".f4" (.proj (.var 1) ".f4") (.argCons ".f5" (.op2 (.arith .add .long) (.proj (.var 1) ".f5") (.lit (.long 1))) .recNil)))))))))))
 
 @[unfolds] theorem selectKeyStepG_subst (P : Prim) (σ : Nat → Term) :
     (selectKeyStepG P).subst σ = selectKeyStepG P := rfl
@@ -178,7 +178,7 @@ def selectKeysFn : Term := selectKeysG .long
 @[unfolds] theorem selectKeysFn_rename (ξ : Nat → Nat) : selectKeysFn.rename ξ = selectKeysFn := rfl
 
 theorem selectKeyStep_call {P : Prim} {μ : Store} {a : Nat} : Step μ (.app (selectKeyStepG P) (.loc a)) μ
-    (.ite (.ite (.op2 (.cmp .gte .long) (.proj (.loc a) ".f1") (.alen (.proj (.loc a) ".f0"))) (.lit (.bool true)) (.op2 (.cmp .gte .long) (.proj (.loc a) ".f3") (.alen (.proj (.loc a) ".f2")))) (.let_ (.acut (.proj (.loc a) ".f4") (.proj (.loc a) ".f5")) (.proj (.loc a) ".f3")) (.ite (.op2 (.cmp .lt P) (.proj (.aidx .checked (.proj (.loc a) ".f0") (.proj (.loc a) ".f1")) ".f0") (.aidx .checked (.proj (.loc a) ".f2") (.proj (.loc a) ".f3"))) (.app (selectKeyStepG P) (.argCons ".f0" (.proj (.loc a) ".f0") (.argCons ".f1" (.op2 (.arith .add .long) (.proj (.loc a) ".f1") (.lit (.long 1))) (.argCons ".f2" (.proj (.loc a) ".f2") (.argCons ".f3" (.proj (.loc a) ".f3") (.argCons ".f4" (.proj (.loc a) ".f4") (.argCons ".f5" (.proj (.loc a) ".f5") .recNil))))))) (.ite (.op2 (.cmp .lt P) (.aidx .checked (.proj (.loc a) ".f2") (.proj (.loc a) ".f3")) (.proj (.aidx .checked (.proj (.loc a) ".f0") (.proj (.loc a) ".f1")) ".f0")) (.app (selectKeyStepG P) (.argCons ".f0" (.proj (.loc a) ".f0") (.argCons ".f1" (.proj (.loc a) ".f1") (.argCons ".f2" (.proj (.loc a) ".f2") (.argCons ".f3" (.op2 (.arith .add .long) (.proj (.loc a) ".f3") (.lit (.long 1))) (.argCons ".f4" (.proj (.loc a) ".f4") (.argCons ".f5" (.proj (.loc a) ".f5") .recNil))))))) (.let_ (.aset .checked (.proj (.loc a) ".f4") (.proj (.loc a) ".f5") (.aidx .checked (.proj (.loc a) ".f0") (.proj (.loc a) ".f1"))) (.app (selectKeyStepG P) (.argCons ".f0" (.proj (.loc a) ".f0") (.argCons ".f1" (.op2 (.arith .add .long) (.proj (.loc a) ".f1") (.lit (.long 1))) (.argCons ".f2" (.proj (.loc a) ".f2") (.argCons ".f3" (.op2 (.arith .add .long) (.proj (.loc a) ".f3") (.lit (.long 1))) (.argCons ".f4" (.proj (.loc a) ".f4") (.argCons ".f5" (.op2 (.arith .add .long) (.proj (.loc a) ".f5") (.lit (.long 1))) .recNil))))))))))) :=
+    (.ite (.ite (.op2 (.cmp .gte .long) (.proj (.loc a) ".f1") (.alen (.proj (.loc a) ".f0"))) (.lit (.bool true)) (.op2 (.cmp .gte .long) (.proj (.loc a) ".f3") (.alen (.proj (.loc a) ".f4")))) (.let_ (.acut (.proj (.loc a) ".f4") (.proj (.loc a) ".f5")) (.proj (.loc a) ".f3")) (.ite (.op2 (.cmp .lt P) (.proj (.aidx .checked (.proj (.loc a) ".f0") (.proj (.loc a) ".f1")) ".f0") (.aidx .checked (.proj (.loc a) ".f2") (.proj (.loc a) ".f3"))) (.app (selectKeyStepG P) (.argCons ".f0" (.proj (.loc a) ".f0") (.argCons ".f1" (.op2 (.arith .add .long) (.proj (.loc a) ".f1") (.lit (.long 1))) (.argCons ".f2" (.proj (.loc a) ".f2") (.argCons ".f3" (.proj (.loc a) ".f3") (.argCons ".f4" (.proj (.loc a) ".f4") (.argCons ".f5" (.proj (.loc a) ".f5") .recNil))))))) (.ite (.op2 (.cmp .lt P) (.aidx .checked (.proj (.loc a) ".f2") (.proj (.loc a) ".f3")) (.proj (.aidx .checked (.proj (.loc a) ".f0") (.proj (.loc a) ".f1")) ".f0")) (.app (selectKeyStepG P) (.argCons ".f0" (.proj (.loc a) ".f0") (.argCons ".f1" (.proj (.loc a) ".f1") (.argCons ".f2" (.proj (.loc a) ".f2") (.argCons ".f3" (.op2 (.arith .add .long) (.proj (.loc a) ".f3") (.lit (.long 1))) (.argCons ".f4" (.proj (.loc a) ".f4") (.argCons ".f5" (.proj (.loc a) ".f5") .recNil))))))) (.let_ (.aset .checked (.proj (.loc a) ".f4") (.proj (.loc a) ".f5") (.aidx .checked (.proj (.loc a) ".f0") (.proj (.loc a) ".f1"))) (.app (selectKeyStepG P) (.argCons ".f0" (.proj (.loc a) ".f0") (.argCons ".f1" (.op2 (.arith .add .long) (.proj (.loc a) ".f1") (.lit (.long 1))) (.argCons ".f2" (.proj (.loc a) ".f2") (.argCons ".f3" (.op2 (.arith .add .long) (.proj (.loc a) ".f3") (.lit (.long 1))) (.argCons ".f4" (.proj (.loc a) ".f4") (.argCons ".f5" (.op2 (.arith .add .long) (.proj (.loc a) ".f5") (.lit (.long 1))) .recNil))))))))))) :=
   Step.betaFix .loc
 
 theorem selectKeysFn_callv {P : Prim} {μ : Store} {v : Term} (hv : Value v) [Closed v] :
@@ -321,6 +321,12 @@ theorem selectKeyStep_runs {kvs ks : Nat} {scs ics : Cells} {μ0 : Store}
     · adv
       exact (selectKey_stops ha hr hw0 hwl hf).imp (fun _ _ h => .inl h)
     · obtain ⟨hc1a, hc1b⟩ := not_or.mp hc1
+      have hLe : Int64.ofNat dcs.length = Int64.ofNat ics.length := by
+        rw [hlen]; exact int64_eq_ofNat _ hK0
+      -- (as two bounds, which a step's `simp` does not rewrite the length by)
+      have hlen1 : dcs.length ≤ (Int64.ofNat ics.length).toInt.toNat := by omega
+      have hlen2 : (Int64.ofNat ics.length).toInt.toNat ≤ dcs.length := by omega
+      clear hlen
       by_cases hc2 : (Int64.ofNat ics.length < jv ∨ jv = Int64.ofNat ics.length)
       · adv
         exact (selectKey_stops ha hr hw0 hwl hf).imp (fun _ _ h => .inl h)
@@ -373,7 +379,7 @@ theorem selectKeyStep_runs {kvs ks : Nat} {scs ics : Cells} {μ0 : Store}
               | true =>
                 -- the pair's key is less: the next pair
                 adv
-                refine (ih (k - 1) (by omega) (iv + 1) jv wv _ _ dcs ?ha ?hk ?hs ?hr hlen ?hsame
+                refine (ih (k - 1) (by omega) (iv + 1) jv wv _ _ dcs ?ha ?hk ?hs ?hr (by omega) ?hsame
                   ?hrl hw0 hwle himp hf (by omega)).imp ?post
                 case ha => sto
                 case hk => sto
@@ -394,7 +400,7 @@ theorem selectKeyStep_runs {kvs ks : Nat} {scs ics : Cells} {μ0 : Store}
                 | true =>
                   -- the key asked for is less: the next key
                   adv
-                  refine (ih (k - 1) (by omega) iv (jv + 1) wv _ _ dcs ?ha ?hk ?hs ?hr hlen ?hsame
+                  refine (ih (k - 1) (by omega) iv (jv + 1) wv _ _ dcs ?ha ?hk ?hs ?hr (by omega) ?hsame
                     ?hrl hw0 hwle (fun _ _ => by omega) hf (by omega)).imp ?post
                   case ha => sto
                   case hk => sto
@@ -434,7 +440,7 @@ theorem selectKeyStep_runs {kvs ks : Nat} {scs ics : Cells} {μ0 : Store}
                   case hk => sto
                   case hs => sto
                   case hr => sto
-                  case hlen => rw [length_setNth]; exact hlen
+                  case hlen => rw [length_setNth]; omega
                   case hf =>
                     have e : (wv + 1).toInt.toNat = wv.toInt.toNat + 1 := by omega
                     rw [e]

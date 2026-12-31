@@ -65,7 +65,7 @@ bvPrintT bs i e =
 
 wherePs :: (a -> bool, [a], long, bitvec) -> bitvec
 wherePs p xs i bv =
-  if (i == length(xs)) then
+  if (i == bvLength(bv)) then
     bv
   else
     (let _ = bvSet(bv, i, p(xs[i])) in wherePs(p, xs, i+1, bv))
@@ -85,6 +85,8 @@ bvCount8 b =
   in
     b2l(if ((n % 2) == 0) then bashr(nc, 0X04) else band(nc, 0X0f))
 
+// a vector made out of stored bytes is still read from its file's mapping, where its bits can change after they
+// were counted: filling ends when the room that was counted is used up
 whereBs :: (bitvec, long, long, [long], long) -> [long]
 whereBs bv i e ns j =
   if (i == e) then
@@ -92,7 +94,7 @@ whereBs bv i e ns j =
     //  are not among those written: the array is cut to the places that were)
     do { unsafeSetLength(ns, j); return ns }
   else if (bvIsSet(bv, i)) then
-    do{ns[j] <- i; return whereBs(bv, i+1, e, ns, j+1)}
+    (if (j == length(ns)) then ns else do{ns[j] <- i; return whereBs(bv, i+1, e, ns, j+1)})
   else
     whereBs(bv, i+1, e, ns, j)
 {-# UNSAFE whereBs #-}
@@ -104,7 +106,7 @@ whereB bv = whereBs(bv, 0L, bvLength(bv), newArray(counts(bvCount8, 0L, convert(
 // select from an array according to an index sequence
 selectStep :: ([a], [long], [a], long) -> ()
 selectStep xs idxs r i =
-  if (i == length(idxs)) then
+  if (i == length(r)) then
     ()
   else
     do{r[i] <- xs[idxs[i]]; selectStep(xs, idxs, r, i+1);}
@@ -125,7 +127,7 @@ selectBStep xs idxs i e r j =
     // (cut to what was written, as whereBs is)
     do { unsafeSetLength(r, j); return r }
   else if (bvIsSet(idxs, i)) then
-    do{r[j] <- element(xs,i); return selectBStep(xs, idxs, i+1, e, r, j+1)}
+    (if (j == length(r)) then r else do{r[j] <- element(xs,i); return selectBStep(xs, idxs, i+1, e, r, j+1)})
   else
     selectBStep(xs, idxs, i+1, e, r, j)
 {-# UNSAFE selectBStep #-}
@@ -162,7 +164,7 @@ selectRange xs lo hi = do {
 
 selectKeyStep :: (Ord k k) => ([k*v], long, [k], long, [k*v], long) -> long
 selectKeyStep kvs i ks j r w =
-  if (i >= length(kvs) or j >= length(ks)) then
+  if (i >= length(kvs) or j >= length(r)) then
     do { unsafeSetLength(r, w); return j }
   else if (kvs[i].0 < ks[j]) then
     selectKeyStep(kvs, i+1L, ks, j, r, w)
@@ -196,14 +198,16 @@ filter :: (a -> bool, [a]) -> [a]
 filter p xs = selectB(xs, whereP(p, xs))
 
 // simultaneously map and filter
+// (what is counted is the answer that was written, not y: where f answers with part of a stored value, y is still in
+//  the file and may be changed after it is copied, and the count is what sizes the second array)
 filterMapStep :: (a -> (()+b), [a], long, [()+b], long) -> long
 filterMapStep f xs i mys j =
-  if (i == length(xs)) then
+  if (i == length(mys)) then
     j
   else do {
     y = f(xs[i]);
     mys[i] <- y;
-    return filterMapStep(f, xs, i+1, mys, case y of |0:_=j,1:_=j+1|)
+    return filterMapStep(f, xs, i+1, mys, case mys[i] of |0:_=j,1:_=j+1|)
   }
 {-# UNSAFE filterMapStep #-}
 
@@ -270,7 +274,7 @@ ffilterMMapStep f xs i mys j =
   else do {
     y = apply(f, element(xs,i));
     mys[i] <- y;
-    return ffilterMMapStep(f, xs, i+1, mys, case y of |0:_=j,1:_=j+1|)
+    return ffilterMMapStep(f, xs, i+1, mys, case mys[i] of |0:_=j,1:_=j+1|)
   }
 
 instance FilterMMap f c a r "array" [a] "array" [r] where
@@ -279,7 +283,7 @@ instance FilterMMap f c a r "array" [a] "array" [r] where
 // take with predicates
 takeUntilStep :: (a -> bool, [a], long) -> ([a]*[a])
 takeUntilStep p xs i =
-  if (i == length(xs)) then
+  if (i >= length(xs)) then
     (xs, [])
   else if (p(xs[i])) then
     (selectRange(xs,0L,i), selectRange(xs,i+1,length(xs)))

@@ -180,9 +180,9 @@ theorem filterMapStep_fillsOwn (hR : ClosedFns R) {f : Term} {xs mys N NN : Nat}
   have hi63 : i < 2 ^ 63 := by omega
   obtain ⟨hi0, hin⟩ := int64_ofNat_toInt hi63
   by_cases hk : k = 0
-  · have hi : Int64.ofNat i = Int64.ofNat scs.length := by
+  · have hi : Int64.ofNat i = Int64.ofNat dcs.length := by
       have : i = N := by omega
-      rw [hlen, this]
+      rw [hdl, this]
     have hseg : Steps μ (.app filterMapStepFn (.loc a)) μ (.lit (.long (Int64.ofNat j))) := by
       apply Steps.step filterMapStepFn_call
       stps
@@ -197,12 +197,12 @@ theorem filterMapStep_fillsOwn (hR : ClosedFns R) {f : Term} {xs mys N NN : Nat}
       obtain ⟨c, v, h1, _, h2⟩ := htag k hk
       exact ⟨c, v, h1, h2⟩
   obtain ⟨k', rfl⟩ : ∃ k', k = k' + 1 := ⟨k - 1, by omega⟩
-  have hne : ¬ Int64.ofNat i = Int64.ofNat scs.length := by
+  have hne : ¬ Int64.ofNat i = Int64.ofNat dcs.length := by
     intro h
-    rw [hlen] at h
+    rw [hdl] at h
     have := int64_ofNat_inj hi63 hN h
     omega
-  have hne' : ¬ Int64.ofNat i = Int64.ofNat N := hlen ▸ hne
+  have hne' : ¬ Int64.ofNat i = Int64.ofNat N := hdl ▸ hne
   obtain ⟨x, hcell⟩ := hsw i (by omega)
   have hblank : nth? dcs i = some none := hfill.2 i (Nat.le_refl _) (by omega)
   rw [← hin] at hcell hblank
@@ -256,13 +256,16 @@ theorem filterMapStep_fillsOwn (hR : ClosedFns R) {f : Term} {xs mys N NN : Nat}
     xs scs (by sto)
   have hpm : p ≠ mys := ne_of_obj hpv hmv (fun e => by cases e)
   have hseg2 : Steps μv (.let_ (.loc p) (fmsBody a)) μv
-      (.let_ (.aset .checked (.loc mys) (.lit (.long (Int64.ofNat i))) (.loc p)) (fmsRest a p)) := by
+      (.let_ (.aset .checked (.loc mys) (.lit (.long (Int64.ofNat i))) (.loc p)) (fmsRest a)) := by
     unfold fmsBody
     stps
     exact .refl
   obtain ⟨S2, hok2, ht2⟩ := hseg2.preserves hokv htv
   obtain ⟨μ1, c, v1, hext, hc1, hcle, hwr⟩ := write_blank_var hok2 ht2 hmv hi0 hblank hpv
   have hcm : c ≠ mys := ne_of_obj hc1 (hext.nth hmv) (fun e => by cases e)
+  have hnew : nth? (setNth dcs (Int64.ofNat i).toInt.toNat (some (.loc c)))
+      (Int64.ofNat i).toInt.toNat = some (some (.loc c)) :=
+    nth?_setNth_eq dcs _ _ (by omega)
   have hfcl : f.Clean (fun l => μv.length ≤ l) :=
     (hokv.closed hav : CellsClean _ _) f List.mem_cons_self
   have hsv0 : SoundM R (Marked T0 mys) μv := hsv.restore hsc hsub heq
@@ -298,9 +301,9 @@ theorem filterMapStep_fillsOwn (hR : ClosedFns R) {f : Term} {xs mys N NN : Nat}
     · exact h.2
   cases b with
   | false =>
-    have hp1 : nth? μ1 p = some (.variant ".f0" pv) := hext.nth hpv
+    have hp1 : nth? μ1 c = some (.variant ".f0" v1) := hc1
     have hseg3 : ∃ μ2 a2, Steps μv
-          (.let_ (.aset .checked (.loc mys) (.lit (.long (Int64.ofNat i))) (.loc p)) (fmsRest a p))
+          (.let_ (.aset .checked (.loc mys) (.lit (.long (Int64.ofNat i))) (.loc p)) (fmsRest a))
           μ2 (.app filterMapStepFn (.loc a2)) ∧
         nth? μ2 a2 = some (.record [".f0", ".f1", ".f2", ".f3", ".f4"]
           [some f, some (.loc xs), some (.lit (.long (Int64.ofNat i + Int32.toInt64 1))), some (.loc mys),
@@ -348,9 +351,9 @@ theorem filterMapStep_fillsOwn (hR : ClosedFns R) {f : Term} {xs mys N NN : Nat}
       (fun l h => .inl (hbase l h)) (hbd' μ2 (by omega)) hs2
       hok3 ht3 m3 μ' e' (by omega) h3
   | true =>
-    have hp1 : nth? μ1 p = some (.variant ".f1" pv) := hext.nth hpv
+    have hp1 : nth? μ1 c = some (.variant ".f1" v1) := hc1
     have hseg3 : ∃ μ2 a2, Steps μv
-          (.let_ (.aset .checked (.loc mys) (.lit (.long (Int64.ofNat i))) (.loc p)) (fmsRest a p))
+          (.let_ (.aset .checked (.loc mys) (.lit (.long (Int64.ofNat i))) (.loc p)) (fmsRest a))
           μ2 (.app filterMapStepFn (.loc a2)) ∧
         nth? μ2 a2 = some (.record [".f0", ".f1", ".f2", ".f3", ".f4"]
           [some f, some (.loc xs), some (.lit (.long (Int64.ofNat i + Int32.toInt64 1))), some (.loc mys),
