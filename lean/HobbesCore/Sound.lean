@@ -53,6 +53,7 @@ def Term.Ok (R : Term → Prop) : Term → Prop
   | .loc _ => True
   | .roll e => e.Ok R
   | .unroll e => e.Ok R
+  | .vlift e => e.Ok R
   | .rtail e => e.Ok R
   | .pack e => e.Ok R
   | .unpack e b => e.Ok R ∧ b.Ok R

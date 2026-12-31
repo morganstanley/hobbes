@@ -197,6 +197,8 @@ partial def zeroTerm : Ty → Except String ATerm
   | .record R => zeroRow R
   -- a zeroed fixed-length array of a primitive type is the model's own term for one
   | .farr (.prim p) n => pure (.fnewz p n)
+  -- one of no elements has none to zero
+  | .farr A 0 => pure (.fnew A 0)
   -- at another element type, a new fixed-length array with a zero written to each element
   | .farr A n => do
     let z ← zeroTerm A
@@ -369,6 +371,10 @@ partial def toTerm (s : Sexp) : Except String ATerm := do
   -- (the type is the recursive type unrolled, which the model's rule finds for itself)
   | .list [.atom "unroll", _, e] => return .unroll (← toTerm e)
   | .list [.atom "rtail", e] => return .rtail (← toTerm e)
+  | .list [.atom "vlift", t, e] =>
+    match ← toTy t with
+    | .variant r => return .vlift r (← toTerm e)
+    | _ => .error "a variant lifted to a type that is not a variant"
   | .list [.atom "pack", t, e] =>
     match ← toTy t with
     | .ex b => return .pack b (← toTerm e)

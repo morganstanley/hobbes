@@ -257,6 +257,8 @@ inductive Step : Store → Term → Store → Term → Prop
       n.toInt.toNat ≤ ds.length → n.toInt.toNat ≤ ss.length →
       Step μ (.fcopy k (.loc l) (.loc r) (.lit (.long n))) μ (copyTm l r 0 n.toInt.toNat)
   | unrollRoll {μ : Store} {v : Term} : Value v → Step μ (.unroll (.roll v)) μ v
+  /-- A variant taken as one of more constructors is the variant it was. -/
+  | vliftV {μ : Store} {v : Term} : Value v → Step μ (.vlift v) μ v
   | unpackPack {μ : Store} {v b : Term} : Value v → Step μ (.unpack (.pack v) b) μ (b.subst0 v)
   -- evaluation inside a term
   | op1 {μ μ' : Store} {o : Op1} {a a' : Term} : Step μ a μ' a' → Step μ (.op1 o a) μ' (.op1 o a')
@@ -323,6 +325,7 @@ inductive Step : Store → Term → Store → Term → Prop
       Value a → Value s → Step μ n μ' n' → Step μ (.fcopy k a s n) μ' (.fcopy k a s n')
   | roll {μ μ' : Store} {e e' : Term} : Step μ e μ' e' → Step μ (.roll e) μ' (.roll e')
   | unroll {μ μ' : Store} {e e' : Term} : Step μ e μ' e' → Step μ (.unroll e) μ' (.unroll e')
+  | vlift {μ μ' : Store} {e e' : Term} : Step μ e μ' e' → Step μ (.vlift e) μ' (.vlift e')
   | rtail {μ μ' : Store} {e e' : Term} : Step μ e μ' e' → Step μ (.rtail e) μ' (.rtail e')
   | pack {μ μ' : Store} {e e' : Term} : Step μ e μ' e' → Step μ (.pack e) μ' (.pack e')
   | unpack {μ μ' : Store} {e e' b : Term} : Step μ e μ' e' → Step μ (.unpack e b) μ' (.unpack e' b)
@@ -482,6 +485,7 @@ inductive Fault : FaultKind → Store → Term → Prop
       Value a → Value s → Fault q μ n → Fault q μ (.fcopy k a s n)
   | roll {q : FaultKind} {μ : Store} {e : Term} : Fault q μ e → Fault q μ (.roll e)
   | unroll {q : FaultKind} {μ : Store} {e : Term} : Fault q μ e → Fault q μ (.unroll e)
+  | vlift {q : FaultKind} {μ : Store} {e : Term} : Fault q μ e → Fault q μ (.vlift e)
   | rtail {q : FaultKind} {μ : Store} {e : Term} : Fault q μ e → Fault q μ (.rtail e)
   | pack {q : FaultKind} {μ : Store} {e : Term} : Fault q μ e → Fault q μ (.pack e)
   | unpack {q : FaultKind} {μ : Store} {e b : Term} : Fault q μ e → Fault q μ (.unpack e b)

@@ -65,6 +65,7 @@ inductive ATerm where
   /-- The result has type `mu T`. -/
   | roll (T : Ty) (e : ATerm)
   | unroll (e : ATerm)
+  | vlift (R : Ty) (e : ATerm)
   | rtail (e : ATerm)
   /-- The result has type `ex T`. -/
   | pack (T : Ty) (e : ATerm)
@@ -107,6 +108,7 @@ def ATerm.erase : ATerm → Term
   | .fcopy k a s n => .fcopy k a.erase s.erase n.erase
   | .roll _ e => .roll e.erase
   | .unroll e => .unroll e.erase
+  | .vlift _ e => .vlift e.erase
   | .rtail e => .rtail e.erase
   | .pack _ e => .pack e.erase
   | .unpack e b => .unpack e.erase b.erase
@@ -300,6 +302,10 @@ def infer : Ctx → ATerm → Option Ty
   | Γ, .unroll e =>
     match infer Γ e with
     | some (.mu T) => some (T.subst0 (.mu T))
+    | _ => none
+  | Γ, .vlift R' e =>
+    match infer Γ e with
+    | some (.variant R) => if R.rowSub R' then some (.variant R') else none
     | _ => none
   | Γ, .rtail e =>
     match infer Γ e with
@@ -593,6 +599,15 @@ theorem infer_sound (a : ATerm) :
     simp only [infer] at h
     split at h
     · next T' he => cases h; exact .unroll (ih _ _ he)
+    · cases h
+  | vlift R' e ih =>
+    intro Γ T h
+    simp only [infer] at h
+    split at h
+    · next R he =>
+      split at h
+      · next hr => cases h; exact .vlift hr (ih _ _ he)
+      · cases h
     · cases h
   | rtail e ih =>
     intro Γ T h

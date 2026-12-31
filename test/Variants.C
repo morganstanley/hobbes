@@ -426,6 +426,14 @@ TEST(Variants, ATailHasTheConstructorIDsOfItsVariant) {
   EXPECT_EXCEPTION(c().compileFn<long()>("match " + lift(r + ", Array [|b:long, c:[char]|] t", "|b=5L|") + " with | |b=x| -> x | _ -> 0L"));
 }
 
+TEST(Variants, ATailLiftedIsTheConstructorItWas) {
+  // a value of a variant's tail, taken as the variant, is the constructor and the payload
+  // it was (the model in lean/ has this as a rule of its own, and is compared on these)
+  EXPECT_EQ(c().compileFn<int()>("case (variantLiftTail(|b=5|)::|a:char,b:int|) of |a=0,b=b+1|")(), 6);
+  EXPECT_EQ(c().compileFn<int()>("case (variantLiftTail(|b=5|)::|a:char,b:int,c:int|) of |a=0,b=b+1,c=c|")(), 6);
+  EXPECT_EQ(c().compileFn<int()>("case (variantLiftTail(variantLiftTail(|c=7|))::|a:char,b:int,c:int|) of |a=0,b=1,c=c|")(), 7);
+}
+
 TEST(Variants, ConsVariantIsStrictAboutTailsOnlyWhenTakingVariantsApart) {
   const auto pred = [](long fwd, const MonoTypePtr& v, const MonoTypePtr& t) {
     return std::make_shared<Constraint>(VariantDeconstructor::constraintName(), list(tlong(fwd), v, tstring("a"), primty("int"), t));

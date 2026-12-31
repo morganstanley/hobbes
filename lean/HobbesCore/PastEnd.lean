@@ -85,6 +85,7 @@ def pastUnchecked (μ : Store) : Term → Bool
       (k.isUnchecked && pastCopy μ a s n)
   | .roll e => pastUnchecked μ e
   | .unroll e => pastUnchecked μ e
+  | .vlift e => pastUnchecked μ e
   | .rtail e => pastUnchecked μ e
   | .pack e => pastUnchecked μ e
   | .unpack e _ => pastUnchecked μ e
@@ -241,6 +242,7 @@ theorem pastUnchecked_sound {μ : Store} (e : Term) :
       exact Bounds.isUnchecked_fault hk ▸ .fcopyCount hl hr hn
   | roll e ih => intro h; exact .roll (ih h)
   | unroll e ih => intro h; exact .unroll (ih h)
+  | vlift e ih => intro h; exact .vlift (ih h)
   | rtail e ih => intro h; exact .rtail (ih h)
   | pack e ih => intro h; exact .pack (ih h)
   | unpack e b ih _ => intro h; exact .unpack (ih h)

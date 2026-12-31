@@ -74,6 +74,7 @@ noncomputable def Term.cutOk (R : Term → Prop) : Term → Bool
   | .loc _ => true
   | .roll e => e.cutOk R
   | .unroll e => e.cutOk R
+  | .vlift e => e.cutOk R
   | .rtail e => e.cutOk R
   | .pack e => e.cutOk R
   | .unpack e b => e.cutOk R && b.cutOk R

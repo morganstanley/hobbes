@@ -46,6 +46,7 @@ def Term.noCut : Term → Bool
   | .loc _ => true
   | .roll e => e.noCut
   | .unroll e => e.noCut
+  | .vlift e => e.noCut
   | .rtail e => e.noCut
   | .pack e => e.noCut
   | .unpack e b => e.noCut && b.noCut
@@ -327,6 +328,7 @@ theorem Step.noCut {μ μ' : Store} {e e' : Term} (hs : Step μ e μ' e') :
   | acutA _ _ => intro hc; simp [Term.noCut] at hc
   | acutN _ _ _ => intro hc; simp [Term.noCut] at hc
   | unrollRoll _ => intro hc hμ; simp [Term.noCut] at hc; exact ⟨hc, hμ⟩
+  | vliftV _ => intro hc hμ; simp [Term.noCut] at hc; exact ⟨hc, hμ⟩
   | unpackPack _ =>
     intro hc hμ; simp [Term.noCut] at hc
     exact ⟨noCut_subst0 hc.2 hc.1, hμ⟩

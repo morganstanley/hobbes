@@ -137,6 +137,7 @@ theorem Step.cutOk (hR : ClosedTerms R) {μ μ' : Store} {e e' : Term} (hs : Ste
   | acutA _ _ => intro hc; simp [Term.cutOk] at hc
   | acutN _ _ _ => intro hc; simp [Term.cutOk] at hc
   | unrollRoll _ => intro hc hμ; simp [Term.cutOk] at hc; exact .inl ⟨hc, hμ⟩
+  | vliftV _ => intro hc hμ; simp [Term.cutOk] at hc; exact .inl ⟨hc, hμ⟩
   | unpackPack _ =>
     intro hc hμ; simp [Term.cutOk] at hc
     exact .inl ⟨cutOk_subst0 hR hc.2 hc.1, hμ⟩
@@ -378,6 +379,12 @@ theorem Step.cutOk (hR : ClosedTerms R) {μ μ' : Store} {e e' : Term} (hs : Ste
     intro hc hμ
     exact wrapK (fun t => .unroll t)
       ⟨⟨.unroll, .unroll, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
+        fun _ _ h h' => by simp_all [Term.cutOk],
+        fun _ h => by simp_all [Term.cutOk]⟩ ih hc hμ
+  | @vlift _ _ _ _ ih =>
+    intro hc hμ
+    exact wrapK (fun t => .vlift t)
+      ⟨⟨.vlift, .vlift, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
         fun _ _ h h' => by simp_all [Term.cutOk],
         fun _ h => by simp_all [Term.cutOk]⟩ ih hc hμ
   | @rtail _ _ _ _ ih =>

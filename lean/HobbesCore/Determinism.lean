@@ -309,6 +309,9 @@ theorem Step.det {μ μ1 : Store} {e e1 : Term} (h1 : Step μ e μ1 e1) :
   | unrollRoll hv => intro _ _ h2; cases h2 with
     | unrollRoll _ => exact ⟨rfl, rfl⟩
     | unroll _ => value_steps
+  | vliftV hv => intro _ _ h2; cases h2 with
+    | vliftV _ => exact ⟨rfl, rfl⟩
+    | vlift _ => value_steps
   | unpackPack hv => intro _ _ h2; cases h2 with
     | unpackPack _ => exact ⟨rfl, rfl⟩
     | unpack _ => value_steps
@@ -485,6 +488,9 @@ theorem Step.det {μ μ1 : Store} {e e1 : Term} (h1 : Step μ e μ1 e1) :
   | unroll _ ih => intro _ _ h2; cases h2 with
     | unrollRoll _ => value_steps
     | unroll h => obtain ⟨rfl, rfl⟩ := ih h; exact ⟨rfl, rfl⟩
+  | vlift _ ih => intro _ _ h2; cases h2 with
+    | vliftV _ => value_steps
+    | vlift h => obtain ⟨rfl, rfl⟩ := ih h; exact ⟨rfl, rfl⟩
   | pack _ ih => intro _ _ h2; cases h2 with
     | pack h => obtain ⟨rfl, rfl⟩ := ih h; exact ⟨rfl, rfl⟩
   | rtail _ ih => intro _ _ h2; cases h2 with
@@ -781,6 +787,9 @@ theorem Fault.no_step {q : FaultKind} {μ : Store} {e : Term} (hf : Fault q μ e
   | unroll _ ih => intro _ _ hs; cases hs with
     | unrollRoll _ => value_fails
     | unroll h => exact ih h
+  | vlift _ ih => intro _ _ hs; cases hs with
+    | vliftV _ => value_fails
+    | vlift h => exact ih h
   | pack _ ih => intro _ _ hs; cases hs with
     | pack h => exact ih h
   | rtail _ ih => intro _ _ hs; cases hs with

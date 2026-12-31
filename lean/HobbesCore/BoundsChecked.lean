@@ -44,6 +44,7 @@ def Term.boundsChecked : Term → Bool
   | .loc _ => true
   | .roll e => e.boundsChecked
   | .unroll e => e.boundsChecked
+  | .vlift e => e.boundsChecked
   | .rtail e => e.boundsChecked
   | .pack e => e.boundsChecked
   | .unpack e b => e.boundsChecked && b.boundsChecked
@@ -368,6 +369,7 @@ theorem Step.boundsChecked {μ μ' : Store} {e e' : Term} (hs : Step μ e μ' e'
   | acutA _ _ => intro hc; simp [Term.boundsChecked] at hc
   | acutN _ _ _ => intro hc; simp [Term.boundsChecked] at hc
   | unrollRoll _ => intro hc hμ; simp [Term.boundsChecked] at hc; exact ⟨hc, hμ⟩
+  | vliftV _ => intro hc hμ; simp [Term.boundsChecked] at hc; exact ⟨hc, hμ⟩
   | unpackPack _ =>
     intro hc hμ; simp [Term.boundsChecked] at hc
     exact ⟨boundsChecked_subst0 hc.2 hc.1, hμ⟩

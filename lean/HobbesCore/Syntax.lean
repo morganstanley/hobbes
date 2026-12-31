@@ -406,6 +406,12 @@ def Ty.isRow : Ty → Bool
   | .rowCons _ _ r => r.isRow
   | _ => false
 
+/-- Every member of the row `R` is a member of `R'`, at the same type. -/
+def Ty.rowSub : Ty → Ty → Bool
+  | .rowNil, _ => true
+  | .rowCons l t r, R' => decide (R'.field? l = some t) && r.rowSub R'
+  | _, _ => false
+
 /-- The labels of a row's members, in order. -/
 def Ty.labels : Ty → List String
   | .rowCons l _ r => l :: r.labels
@@ -557,6 +563,9 @@ inductive Term where
   | loc (l : Nat)
   | roll (e : Term)
   | unroll (e : Term)
+  /-- The variant `e` as a variant of more constructors (`variantLiftTail`):
+  the same value. -/
+  | vlift (e : Term)
   /-- The record `e` without its first member (`recordTail`, `tupleTail`):
   the same record, from its second member on. -/
   | rtail (e : Term)
@@ -602,6 +611,7 @@ def Term.rename : Term → (Nat → Nat) → Term
   | .loc l, _ => .loc l
   | .roll e, ξ => .roll (e.rename ξ)
   | .unroll e, ξ => .unroll (e.rename ξ)
+  | .vlift e, ξ => .vlift (e.rename ξ)
   | .rtail e, ξ => .rtail (e.rename ξ)
   | .pack e, ξ => .pack (e.rename ξ)
   | .unpack e b, ξ => .unpack (e.rename ξ) (b.rename (upRen ξ))
@@ -649,6 +659,7 @@ def Term.subst : Term → (Nat → Term) → Term
   | .loc l, _ => .loc l
   | .roll e, σ => .roll (e.subst σ)
   | .unroll e, σ => .unroll (e.subst σ)
+  | .vlift e, σ => .vlift (e.subst σ)
   | .rtail e, σ => .rtail (e.subst σ)
   | .pack e, σ => .pack (e.subst σ)
   | .unpack e b, σ => .unpack (e.subst σ) (b.subst (upTm σ))

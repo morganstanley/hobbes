@@ -170,6 +170,7 @@ partial def term (e : Expr) : MetaM String := do
     | _ => return s!"#{← fallback l}"
   | Term.roll a => return s!"roll({← term a})"
   | Term.unroll a => return s!"unroll({← term a})"
+  | Term.vlift a => return s!"variantLiftTail({← term a})"
   | Term.rtail a => return s!"recordTail({← term a})"
   | Term.pack a => return s!"pack {← term a}"
   | Term.unpack a b => return s!"unpack x = {← term a} in {← term b}"
@@ -280,6 +281,7 @@ partial def judgment (e : Expr) : MetaM String := do
       | Option.some _ k => return s!"{← fallback l} is member {← fallback k} of {← labels ls}"
       | _ => fallback e
     | Ty.isRow r => return s!"{← ty r} is a list of members"
+    | Ty.rowSub r r' => return s!"every member of {← ty r} is in {← ty r'}"
     | lookup g x =>
       match_expr rhs with
       | Option.some _ a => return s!"{← fallback g}({← fallback x}) = {← ty a}"
@@ -357,7 +359,7 @@ def computes (ctor : Name) : Bool :=
    ``Step.mkNil, ``Step.mkCons,
    ``Step.newArray, ``Step.read, ``Step.cell, ``Step.cellNew, ``Step.length, ``Step.write,
    ``Step.newFarray, ``Step.newRecord, ``Step.fread, ``Step.flength, ``Step.fwrite, ``Step.fcopy,
-   ``Step.unrollRoll, ``Step.unpackPack].contains ctor
+   ``Step.unrollRoll, ``Step.vliftV, ``Step.unpackPack].contains ctor
 
 def page : MetaM String := do
   let mut out := ".. This page is generated from lean/ by lean/gen-doc.sh. Do not edit it.\n\n"

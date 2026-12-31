@@ -191,6 +191,7 @@ theorem Step.ok (hR : ClosedFns R) {μ μ' : Store} {e e' : Term} (hs : Step μ 
     exact .inl ⟨trivial, h1.setCell h2⟩
   | fcopy _ _ _ _ _ => intro _ _ hμ; exact .inl ⟨copyTm_ok _ _ _ _, hμ⟩
   | unrollRoll _ => intro hc hcl hμ; exact .inl ⟨hc, hμ⟩
+  | vliftV _ => intro hc hcl hμ; exact .inl ⟨hc, hμ⟩
   | unpackPack _ => intro hc hcl hμ; exact .inl ⟨Term.Ok.subst0 hR.terms hc.2 hc.1, hμ⟩
   | anew _ _ => intro hc _ _; exact hc.elim
   | @anewz _ p _ _ _ ih =>
@@ -468,6 +469,13 @@ theorem Step.ok (hR : ClosedFns R) {μ μ' : Store} {e e' : Term} (hs : Step μ 
     intro hc hcl hμ
     exact wrap (fun t => .unroll t)
       ⟨⟨.unroll, .unroll, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
+        fun _ h' => by simp only [Term.Ok] at hc ⊢; simp_all,
+        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih
+      (by simp only [Term.Ok] at hc; simp_all) hcl hμ
+  | @vlift _ _ _ _ ih =>
+    intro hc hcl hμ
+    exact wrap (fun t => .vlift t)
+      ⟨⟨.vlift, .vlift, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
         fun _ h' => by simp only [Term.Ok] at hc ⊢; simp_all,
         fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih
       (by simp only [Term.Ok] at hc; simp_all) hcl hμ

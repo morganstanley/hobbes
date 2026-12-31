@@ -591,6 +591,7 @@ def stepWith (cp : Store → Cells → Cells → Option (Store × Cells)) (μ : 
       | .roll v => some (μ, v)
       | _ => none
     else inside .unroll (stepWith cp μ e)
+  | .vlift e => if e.isValue then some (μ, e) else inside .vlift (stepWith cp μ e)
   | .pack e => inside .pack (stepWith cp μ e)
   | .rtail e => inside .rtail (stepWith cp μ e)
   | .unpack e b =>
@@ -1038,6 +1039,13 @@ theorem stepWith_sound {cp : Store → Cells → Cells → Option (Store × Cell
       · cases h
     · obtain ⟨x, hx, rfl⟩ := inside_some h
       exact .unroll (ih _ _ hx)
+  | vlift e ih =>
+    intro μ r h
+    simp only [stepWith] at h
+    split at h
+    · next hv => cases h; exact .vliftV (isValue_sound _ hv)
+    · obtain ⟨x, hx, rfl⟩ := inside_some h
+      exact .vlift (ih _ _ hx)
   | rtail e ih =>
     intro μ r h
     simp only [stepWith] at h

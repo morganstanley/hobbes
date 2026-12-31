@@ -47,6 +47,7 @@ def Term.idxOk : Term → Bool
   | .loc _ => true
   | .roll e => e.idxOk
   | .unroll e => e.idxOk
+  | .vlift e => e.idxOk
   | .rtail e => e.idxOk
   | .pack e => e.idxOk
   | .unpack e b => e.idxOk && b.idxOk
@@ -378,6 +379,7 @@ theorem Step.idxOk {μ μ' : Store} {e e' : Term} (hs : Step μ e μ' e') :
   | fcopy _ _ _ _ _ => intro _ hμ; exact ⟨copyTm_idxOk _ _ _ _, hμ⟩
   | cut hl _ _ => intro _ hμ; exact ⟨rfl, hμ.set (cellsIdxOk_take _ _ (hμ _ _ hl))⟩
   | unrollRoll _ => intro hc hμ; simp [Term.idxOk] at hc; exact ⟨hc, hμ⟩
+  | vliftV _ => intro hc hμ; simp [Term.idxOk] at hc; exact ⟨hc, hμ⟩
   | unpackPack _ =>
     intro hc hμ; simp [Term.idxOk] at hc
     exact ⟨idxOk_subst0 hc.2 hc.1, hμ⟩

@@ -265,6 +265,7 @@ theorem Step.sameOut {μ μ' : Store} {e e' : Term} (h : Step μ e μ' e') :
       ((hf.clean _ _ hc.1 hl : CellsClean T _).cell hd) (.cons_some hc.2.2 .nil) ν hν
     exact ⟨_, .fwrite hv (hν.get hc.1 hl) h0 hd c1, s1.setCell hc.1 _ _⟩
   | unrollRoll hv => exact fun _ _ ν hν => ⟨ν, .unrollRoll hv, hν⟩
+  | vliftV hv => exact fun _ _ ν hν => ⟨ν, .vliftV hv, hν⟩
   | unpackPack hv => exact fun _ _ ν hν => ⟨ν, .unpackPack hv, hν⟩
   | op1 _ ih =>
     intro hc hf ν hν
@@ -436,6 +437,10 @@ theorem Step.sameOut {μ μ' : Store} {e e' : Term} (h : Step μ e μ' e') :
     intro hc hf ν hν
     obtain ⟨ν', h1, h2⟩ := ih hc hf ν hν
     exact ⟨ν', .unroll h1, h2⟩
+  | vlift _ ih =>
+    intro hc hf ν hν
+    obtain ⟨ν', h1, h2⟩ := ih hc hf ν hν
+    exact ⟨ν', .vlift h1, h2⟩
   | rtail _ ih =>
     intro hc hf ν hν
     obtain ⟨ν', h1, h2⟩ := ih hc hf ν hν
@@ -527,6 +532,7 @@ theorem Fault.sameOut {q : FaultKind} {μ : Store} {e : Term} (h : Fault q μ e)
   | fcopyN v1 v2 _ ih => exact fun hc ν hν => .fcopyN v1 v2 (ih hc.2.2 ν hν)
   | roll _ ih => exact fun hc ν hν => .roll (ih hc ν hν)
   | unroll _ ih => exact fun hc ν hν => .unroll (ih hc ν hν)
+  | vlift _ ih => exact fun hc ν hν => .vlift (ih hc ν hν)
   | rtail _ ih => exact fun hc ν hν => .rtail (ih hc ν hν)
   | pack _ ih => exact fun hc ν hν => .pack (ih hc ν hν)
   | unpack _ ih => exact fun hc ν hν => .unpack (ih hc.1 ν hν)
@@ -620,6 +626,7 @@ theorem HasType.retype {S Γ : Ctx} {e : Term} {A : Ty} (h : HasType S Γ e A) :
   | locVar hl hf => intro S' hc hS; exact .locVar ((hS _ hc).trans hl) hf
   | roll _ ih => intro S' hc hS; exact .roll (ih hc hS)
   | unroll _ ih => intro S' hc hS; exact .unroll (ih hc hS)
+  | vlift hr _ ih => intro S' hc hS; exact .vlift hr (ih hc hS)
   | rtail hr _ ih => intro S' hc hS; exact .rtail hr (ih hc hS)
   | pack _ ih => intro S' hc hS; exact .pack (ih hc hS)
   | unpack _ _ ihe ihb =>

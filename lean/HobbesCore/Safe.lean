@@ -57,6 +57,7 @@ def Term.allocFree : Term → Bool
   | .loc _ => true
   | .roll e => e.allocFree
   | .unroll e => e.allocFree
+  | .vlift e => e.allocFree
   | .rtail e => e.allocFree
   | .pack e => e.allocFree
   | .unpack e b => e.allocFree && b.allocFree
@@ -351,6 +352,7 @@ theorem Step.allocFree {μ μ' : Store} {e e' : Term} (hs : Step μ e μ' e') :
     exact ⟨rfl, h1.setCell h2⟩
   | fcopy _ _ _ _ _ => intro _ hμ; exact ⟨copyTm_allocFree _ _ _ _, hμ⟩
   | unrollRoll _ => intro hc hμ; simp [Term.allocFree] at hc; exact ⟨hc, hμ⟩
+  | vliftV _ => intro hc hμ; simp [Term.allocFree] at hc; exact ⟨hc, hμ⟩
   | unpackPack _ =>
     intro hc hμ; simp [Term.allocFree] at hc
     exact ⟨allocFree_subst0 hc.2 hc.1, hμ⟩

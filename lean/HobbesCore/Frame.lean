@@ -37,6 +37,7 @@ def Term.Clean (T : Nat → Prop) : Term → Prop
   | .flen a => a.Clean T
   | .roll a => a.Clean T
   | .unroll a => a.Clean T
+  | .vlift a => a.Clean T
   | .rtail a => a.Clean T
   | .pack a => a.Clean T
   | .op2 _ a b => a.Clean T ∧ b.Clean T
@@ -401,6 +402,7 @@ theorem Step.framed {μ μ' : Store} {e e' : Term} (h : Step μ e μ' e') :
     obtain ⟨f2, e2⟩ := f1.setCell hc.1 c1.single
     exact ⟨trivial, f2, fun l hl => by rw [e2 l hl, e1 l hl]⟩
   | unrollRoll _ => exact fun hc hf => ⟨hc, hf, fun _ _ => rfl⟩
+  | vliftV _ => exact fun hc hf => ⟨hc, hf, fun _ _ => rfl⟩
   | unpackPack _ => exact fun hc hf => ⟨Term.Clean.subst0 hc.2 hc.1, hf, fun _ _ => rfl⟩
   | op1 _ ih =>
     intro hc hf
@@ -580,6 +582,10 @@ theorem Step.framed {μ μ' : Store} {e e' : Term} (h : Step μ e μ' e') :
     obtain ⟨h1, h2, h3⟩ := ih hc hf
     exact ⟨h1, h2, h3⟩
   | unroll _ ih =>
+    intro hc hf
+    obtain ⟨h1, h2, h3⟩ := ih hc hf
+    exact ⟨h1, h2, h3⟩
+  | vlift _ ih =>
     intro hc hf
     obtain ⟨h1, h2, h3⟩ := ih hc hf
     exact ⟨h1, h2, h3⟩
@@ -876,6 +882,7 @@ theorem Step.kept_or_cut (R : Term → Prop) {μ μ' : Store} {e e' : Term} (h :
   | fread _ _ _ => exact .inl fun l cs hl => ⟨cs, hl, .refl cs⟩
   | flength _ => exact .inl fun l cs hl => ⟨cs, hl, .refl cs⟩
   | unrollRoll _ => exact .inl fun l cs hl => ⟨cs, hl, .refl cs⟩
+  | vliftV _ => exact .inl fun l cs hl => ⟨cs, hl, .refl cs⟩
   | unpackPack _ => exact .inl fun l cs hl => ⟨cs, hl, .refl cs⟩
   | mkRecNil => exact .inl fun l cs hl => ⟨cs, nth?_append_left _ _ _ _ hl, .refl cs⟩
   | mkArgCons _ _ _ => exact .inl fun l cs hl => ⟨cs, nth?_append_left _ _ _ _ hl, .refl cs⟩
@@ -940,6 +947,7 @@ theorem Step.kept_or_cut (R : Term → Prop) {μ μ' : Store} {e e' : Term} (h :
   | fsetA _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
   | roll _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
   | unroll _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
+  | vlift _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
   | rtail _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
   | pack _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
   | unpack _ ih => exact ih.imp id (fun h => by simp [Term.cutOk, h])
