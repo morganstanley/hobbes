@@ -662,6 +662,12 @@ std::string apply(const App* a, Scope& s) {
         }
         throw Outside("the global " + name);
       }
+      if (name == "invalidBitvec" && args.size() == 2) {
+        // what bvLength calls to refuse a vector stops with an error, whatever it is given. The
+        // model has no operator that only does that, and a division by zero is one that always
+        // does at the type this has, a long
+        return "(op2 \"ldiv\" " + term(args[0], s) + " (long 0))";
+      }
       if (name == "packLong" && args.size() == 8) {
         // eight characters as the bytes of a long, first character highest:
         // each is widened, shifted into place and or-ed with the rest, in

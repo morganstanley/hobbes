@@ -258,8 +258,18 @@ public:
     }
   }
 
-  bool skipPage() {
-    return loadNextNode();
+  // move past each batch that ends before the value at index 'i', and return where that value is within its own batch
+  // (a batch ends at its stored count, which is also where 'step' ends it and what the length of the series adds up)
+  long seek(long i) {
+    while (i >= 0 && this->readState.buffer != nullptr) {
+      uint64_t count = this->readState.buffer->count;
+      if (static_cast<uint64_t>(i) < count) {
+        break;
+      }
+      i -= static_cast<long>(count);
+      loadNextNode();
+    }
+    return i;
   }
 
   size_t fileRef() const {
@@ -364,11 +374,12 @@ void destroyUCReader(UCReader* r) {
   delete r;
 }
 
+// a writer always stores every element of a fixed-length array, so one can't be read as any fewer
 static long checkedUCFixedArrayLength(long n, long capacity) {
-  if (n < 0 || n > capacity) {
+  if (n != capacity) {
     throw std::runtime_error(
       "Compressed fixed-array element count " + str::from(n) +
-      " exceeds capacity " + str::from(capacity));
+      " does not match capacity " + str::from(capacity));
   }
   return n;
 }
@@ -401,8 +412,7 @@ long ucArrayCapacity(UCReader* r, long n) {
 //
 // a writer starts a new batch as soon as a batch holds as many values as the
 // batch size or more, so a series declared with a batch size of 0 has one
-// value in each batch, and is read as if it were declared with 1 (a reader
-// divides by the batch size to find the batch that a value is in)
+// value in each batch, and is read as if it were declared with 1
 long checkedUCBatchSize(long batchSize) {
   return (batchSize < 1) ? 1 : batchSize;
 }
@@ -554,7 +564,7 @@ void initCStorageFileDefs(FieldVerifier*, cc& c) {
 
   c.bind("ucReaderMake",     &makeUCReader);
   c.bind("ucReaderStep",     memberfn(&UCReader::step));
-  c.bind("ucReaderSkipPage", memberfn(&UCReader::skipPage));
+  c.bind("ucReaderSeek",     memberfn(&UCReader::seek));
   c.bind("ucReaderEOF",      &ucReaderEOF);
   c.bind("ucReaderFileRef",  memberfn(&UCReader::fileRef));
   c.bind("ucReaderModel",    memberfn(&UCReader::currentInitModel));

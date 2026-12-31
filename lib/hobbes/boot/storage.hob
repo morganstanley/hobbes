@@ -197,7 +197,7 @@ instance Array (carray a n) a where
 instance Map f c a r "carray" (carray a n) "array" [r] where
   fmap f xs = fmapArrStep(f, xs, 0L, newArrayZ(size(xs)))
 instance FilterMap p pc f c a r "carray" (carray a n) "array" [r] where
-  ffilterMap p f xs = fmap(f, selectB(xs, ffilterArrStep(p, xs, 0L, newBitvec(size(xs)))))
+  ffilterMap p f xs = let n = size(xs) in fmap(f, selectB(xs, ffilterArrStep(p, xs, 0L, n, newBitvec(n))))
 instance FilterMMap f c a r "carray" (carray a n) "array" [r] where
   ffilterMMap f xs = let mys = newArrayZ(size(xs)); n = ffilterMMapStep(f, xs, 0L, mys, 0L) in selectJust(mys, 0L, newArrayZ(n), 0L)
 
@@ -209,6 +209,10 @@ instance FilterMap p pc f c a r ("cfseq"*g) (^x.(()+((carray a n)@g*x@g)))@g "mr
   ffilterMap p f xs = lreverse(flFFiltMapRev(nil(), p, f, xs))
 instance FilterMMap f c a r ("cfseq"*g) (^x.(()+((carray a n)@g*x@g)))@g "mrope" (^x.(()+([r]*x))) where
   ffilterMMap f xs = lreverse(flFFiltMMapRev(nil(), f, xs))
+
+// the value found by a lookup at index 'i' of a stored sequence, or a refusal if the lookup had nothing to read there
+storedElement :: ((()+a), long) -> a
+storedElement mx i = match mx with | |1=x| -> x | _ -> do { missingStoredElement(i); return newPrim() }
 
 // array comprehension support for legacy stored arrays
 data darray a = [a]
@@ -230,7 +234,7 @@ instance SeqDesc (darray a) "darray" a
 instance Map f c a r "darray" (darray a) "array" [r] where
   fmap f xs = fmapArrStep(f, xs, 0L, newArrayZ(size(xs)))
 instance FilterMap p pc f c a r "darray" (darray a) "array" [r] where
-  ffilterMap p f xs = fmap(f, selectB(xs, ffilterArrStep(p, xs, 0L, newBitvec(size(xs)))))
+  ffilterMap p f xs = let n = size(xs) in fmap(f, selectB(xs, ffilterArrStep(p, xs, 0L, n, newBitvec(n))))
 instance FilterMMap f c a r "darray" (darray a) "array" [r] where
   ffilterMMap f xs = let mys = newArrayZ(size(xs)); n = ffilterMMapStep(f, xs, 0L, mys, 0L) in selectJust(mys, 0L, newArrayZ(n), 0L)
 

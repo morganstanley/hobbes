@@ -139,12 +139,13 @@ instance (TableView a t, TableFormat t) => PrintableAsTable a where
   printAsTable x = printTableWithTruncation(openTableView(x), printTableConfig.maxRows)
 
 // if we can print something as a table, we can print it as CSV
+// (a stored sequence can count more rows than can be read from it, so the rows end where the shortest column does)
 printCSV :: (TableView a t, TableFormat t) => a -> ()
 printCSV x = do {
   t = openTableView(x);
   cols = tableColumns(t);
   putStrLn(cdelim([show(h)|h<-tableHeader(t,"csv")], ","));
-  [putStrLn(cdelim([show(c[i])|c<-cols], ",")) | i<-[0L..tableRowCount(t)-1L]];
+  [putStrLn(cdelim([show(c[i])|c<-cols], ",")) | i<-[0L..minimum(tableRowCount(t), map(length, cols))-1L]];
 }
 
 // and here's a way to "show" a table if we don't want to print it

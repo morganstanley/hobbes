@@ -728,6 +728,14 @@ comprehensions: bytes from a file or a log producer followed as pointers.
 definitions, because their instances read a value's fields through whatever
 its representation is. A type defined by a C++ caller is not checked at all.
 
+Holding a type to its representation doesn't hold a value of it to what the
+type expects of those bytes. The first byte of a ``bitvec`` says how many bits of its last
+byte are in use, and one that arrives in a compressed log or an RPC reply can
+say anything. ``bvLength`` compares it with the bytes that are there and raises
+an error where they don't agree, which is where ``print``, ``whereB`` and
+``selectB`` get the length they stop at. ``hog`` still stores such a value: it
+is refused when it is read.
+
 Types are shared in memory, so a type that a type-level application reduced
 to can be a few records that print at gigabytes, which is why those errors
 do not print a type unconditionally. That is a change to the text of those
@@ -1426,6 +1434,14 @@ that the file has instead of by an offset check:
        elements than there are bits left.
    * - A batch's stored value count, and the sum of them (``size``)
      - 49,152 values for each bit in the file
+
+So a crafted series can have a ``size`` larger than the number of values that
+can be read from it. Where there is no value to read at an index, ``elementM``
+(``s[i]`` under ``Safe``) gives ``nothing`` and ``element`` raises an error,
+and ``print`` and ``printCSV`` end at the last value read. The same goes for a
+stored skip list (``slmap``) whose count is more than its links lead to. A
+fixed-length array is always decoded to the length in its type, and one stored
+with any other element count is refused.
 
 The encoder puts its last few bits in a batch only when the batch is full. A
 reader doesn't need them: it reads every counted value whether or not the

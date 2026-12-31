@@ -1353,6 +1353,11 @@ struct pageEntriesF : public op {
   throw std::runtime_error("Not a valid carray: length (" + str::from(n) + ") is not within capacity (" + str::from(capacity) + ")");
 }
 
+// reject an index into a stored sequence where it has no value that can be read
+[[noreturn]] static void missingStoredElement(long i) {
+  throw std::runtime_error("Stored sequence has no value to read at index " + str::from(i));
+}
+
 // load definitions for working with storage files into a compiler context
 void initStorageFileDefs(FieldVerifier* fv, cc& c) {
   // allow compile-time loading of files (to allow type-inference based on actual file contents)
@@ -1421,6 +1426,9 @@ void initStorageFileDefs(FieldVerifier* fv, cc& c) {
 
   // report invalid lengths of stored fixed-capacity sequences
   c.bind("invalidCArrayLength", &invalidCArrayLength);
+
+  // report indexes into stored sequences where there is no value to read
+  c.bind("missingStoredElement", &missingStoredElement);
 
   // import signalling functions on files as well
   initSignalsDefs(fv, c);

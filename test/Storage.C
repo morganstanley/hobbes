@@ -10,6 +10,7 @@
 #include <hobbes/slmap.H>
 #include "test.H"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -339,6 +340,7 @@ TEST(Storage, CompressedFixedArrayLengthChecksCapacity) {
   auto check = c().compileFn<long(long, long)>("n", "capacity", "ucFixedArrayLength(n, capacity)");
   EXPECT_EQ(check(4, 4), 4L);
   EXPECT_EXCEPTION(check(-1, 4));
+  EXPECT_EXCEPTION(check(3, 4));
   EXPECT_EXCEPTION(check(5, 4));
 }
 
@@ -723,6 +725,144 @@ TEST(Storage, CompressedSeriesStopsAtTheEndOfItsBits) {
   }
 }
 
+DEFINE_ENUM(
+  CThird,
+  (Low),
+  (Mid),
+  (High)
+);
+
+TEST(Storage, CompressedSeriesReadValuesWhoseBitsAreOwed) {
+  using namespace hobbes::fregion;
+
+  std::string fname = mkFName();
+  try {
+    // always write the value whose third of the encoder's range holds the midpoint of the
+    // code space: the encoder then never has a bit that it can put, and only adds to the bits that it owes
+    std::vector<int> tags;
+    long batchRef = 0;
+    {
+      cwriter w(fname);
+      auto& xs = w.series<CThird>("xs", 1000);
+      batchRef = static_cast<long>(firstCBatchRef(xs.file(), "xs"));
+      for (int i = 0; i < 100; ++i) {
+        auto low   = readBatchField<arithn::code>(fname, batchRef, offsetof(cbatch, low));
+        auto range = readBatchField<arithn::code>(fname, batchRef, offsetof(cbatch, high)) - low + 1;
+        tags.push_back((low + range/3 > arithn::chalf) ? 0 : (low + 2*range/3 > arithn::chalf) ? 1 : 2);
+        xs(CThird(static_cast<CThird::Enum>(tags.back())));
+      }
+    }
+    EXPECT_EQ(readBatchField<uint32_t>(fname, batchRef, offsetof(cbatch, bitIndex)), uint32_t(0));
+    EXPECT_TRUE(readBatchField<uint32_t>(fname, batchRef, offsetof(cbatch, roll)) > 100);
+
+    hobbes::cc rc;
+    rc.define("cf", "inputFile :: (LoadFile \"" + fname + "\" w) => w");
+    rc.define("tagOf", "\\x.match x with | |Low| -> 0 | |Mid| -> 1 | |High| -> 2");
+    EXPECT_EQ(rc.compileFn<long()>("size(cf.xs)")(), 100L);
+    EXPECT_EQ(rc.compileFn<long()>("size(cf.xs[0:])")(), 100L);
+    EXPECT_TRUE(rc.compileFn<bool()>("[x == y | (x,y) <- zip(cf.xs, cf.xs[0:])] == repeat(true, 100L)")());
+
+    auto lookup = rc.compileFn<int(long)>("i", "match elementM(cf.xs, i) with | |1=x| -> tagOf(x) | _ -> -1");
+    creader r(fname);
+    auto& xs = r.series<CThird>("xs");
+    CThird x;
+    for (size_t i = 0; i < tags.size(); ++i) {
+      EXPECT_EQ(lookup(static_cast<long>(i)), tags[i]);
+      EXPECT_TRUE(xs.next(&x));
+      EXPECT_EQ(static_cast<int>(x.value), tags[i]);
+    }
+    EXPECT_EQ(lookup(100), -1);
+    EXPECT_FALSE(xs.next(&x));
+
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
+}
+
+TEST(Storage, CompressedSeriesHaveNoElementPastTheirBits) {
+  std::string fname = mkFName();
+  try {
+    // a batch whose count is far more than the values that its bits can hold
+    long batchRef = writeLongCSeq(fname, 64);
+    patchBatchCount(fname, batchRef, 1000);
+
+    hobbes::cc rc;
+    rc.define("cf", "inputFile :: (LoadFile \"" + fname + "\" w) => w");
+    EXPECT_EQ(rc.compileFn<long()>("size(cf.xs)")(), 1000L);
+
+    // there is no value under the size where the bits have run out, none after the last batch, and none before index 0
+    auto lookup = rc.compileFn<long(long)>("i", "match elementM(cf.xs, i) with | |1=x| -> x | _ -> -1L");
+    EXPECT_EQ(lookup(0), 0L);
+    EXPECT_EQ(lookup(63), 7L*63);
+    EXPECT_EQ(lookup(999), -1L);
+    EXPECT_EQ(lookup(200000), -1L);
+    EXPECT_EQ(lookup(-1), -1L);
+
+    auto at = rc.compileFn<long(long)>("i", "element(cf.xs, i)");
+    EXPECT_EQ(at(63), 7L*63);
+#if !defined(__APPLE__)
+    // (compiled code can't be unwound by an exception on macOS)
+    EXPECT_EXCEPTION_MSG(at(999), std::exception, "no value to read at index 999");
+    EXPECT_EXCEPTION(at(-1));
+    EXPECT_EXCEPTION(rc.compileFn<void()>("each(\\_.(), cf.xs)")());
+#endif
+
+    // and none in a batch that has bits but counts no values
+    patchBatchCount(fname, batchRef, 0);
+    EXPECT_EQ(lookup(0), -1L);
+
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
+}
+
+TEST(Storage, CompressedSeriesWithNoBatchHaveNoElements) {
+  std::string fname = mkFName();
+  try {
+    hobbes::cc c;
+    c.define("cdb", "writeFile(\"" + fname + "\")::(UCModel long sm _)=>(file _ {xs:(cseq long sm 10)})");
+    EXPECT_EQ(c.compileFn<long()>("size(cdb.xs[0:])")(), 0L);
+    EXPECT_TRUE(c.compileFn<bool()>("isNothing(elementM(cdb.xs, 0L))")());
+    EXPECT_TRUE(c.compileFn<bool()>("do { captureStdout(); print(cdb.xs); return (releaseStdout() == \"[]\") }")());
+
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
+}
+
+TEST(Storage, CompressedSeriesPrintAsCSVUpToTheEndOfTheirBits) {
+  std::string fname = mkFName();
+  try {
+    {
+      hobbes::cc wc;
+      wc.define("cdb", "writeFile(\"" + fname + "\")::(UCModel {x:long} sm _)=>(file _ {xs:(cseq {x:long} sm 100000)})");
+      wc.compileFn<void()>("cdb.xs <- initCSeq(cdb)")();
+      wc.compileFn<void()>("cseqPut(cdb.xs, [{x=7L*i} | i <- [0L..63L]])")();
+    }
+    patchBatchCount(fname, static_cast<long>(firstCBatchRef(fname, "xs")), 100000);
+
+    hobbes::cc rc;
+    rc.define("cf", "inputFile :: (LoadFile \"" + fname + "\" w) => w");
+    long n = rc.compileFn<long()>("size(cf.xs[0:])")();
+    EXPECT_TRUE(n >= 64 && n <= 80);
+
+    // one line for the header, and one more for every value that there were bits to read
+    std::string csv = makeStdString(rc.compileFn<const hobbes::array<char>*()>("do { captureStdout(); printCSV(cf.xs); return releaseStdout() }")());
+    EXPECT_EQ(static_cast<long>(std::count(csv.begin(), csv.end(), '\n')), n+1);
+
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
+}
+
 TEST(Storage, CompressedSeriesBatchesCanHoldOneValueMoreThanTheirSize) {
   std::string fname = mkFName();
   try {
@@ -757,6 +897,10 @@ TEST(Storage, CompressedSeriesBatchesCanHoldOneValueMoreThanTheirSize) {
     EXPECT_TRUE(rc.compileFn<bool()>("cf.xs[0:] == [7L*i | i <- [0L..149L]]")());
     EXPECT_TRUE(rc.compileFn<bool()>("[x | x <- cf.xs] == [7L*i | i <- [0L..149L]]")());
 
+    // and a lookup by index finds each value where it is
+    EXPECT_TRUE(rc.compileFn<bool()>("cf.xs[100:] == [7L*i | i <- [100L..149L]]")());
+    EXPECT_TRUE(rc.compileFn<bool()>("[element(cf.xs, i) | i <- [0L..149L]] == [7L*i | i <- [0L..149L]]")());
+
     unlink(fname.c_str());
   } catch (...) {
     unlink(fname.c_str());
@@ -765,8 +909,7 @@ TEST(Storage, CompressedSeriesBatchesCanHoldOneValueMoreThanTheirSize) {
 }
 
 TEST(Storage, CompressedSeriesWithABatchSizeOfZeroAreRead) {
-  // a writer puts one value in each batch of a series declared with a batch size of 0,
-  // and a reader finds the batch of a value by dividing by the batch size
+  // a writer puts one value in each batch of a series declared with a batch size of 0
   EXPECT_EQ(hobbes::checkedUCBatchSize(0), 1L);
   EXPECT_EQ(hobbes::checkedUCBatchSize(-3), 1L);
   EXPECT_EQ(hobbes::checkedUCBatchSize(1), 1L);
@@ -816,6 +959,36 @@ TEST(Storage, CompressedFixedArraysNeverTakePastTheirLength) {
       "  (ucDeallocModel::(UCModel long _ _)=>_->())(dm);"
       "  ucReaderDestroy(r);"
       "  return (saelem(x,0L) == 0L and saelem(x,1L) == 7L and saelem(x,2L) == 14L and saelem(x,3L) == 21L and y == 28L)"
+      "}")());
+
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
+}
+
+TEST(Storage, CompressedFixedArraysAreDecodedWhole) {
+  std::string fname = mkFName();
+  try {
+    // a batch whose bits end part of the way through its first element
+    long batchRef = writeLongCSeq(fname, 64);
+    patchBatchField<uint32_t>(fname, batchRef, offsetof(hobbes::fregion::cbatch, bitIndex), 0);
+
+    hobbes::cc rc;
+    rc.define("cf", "inputFile :: (LoadFile \"" + fname + "\" w) => w");
+
+    // every element is decoded over what its memory held before
+    EXPECT_TRUE(rc.compileFn<bool()>(
+      "do {"
+      "  r  = ucReaderMake(unsafeCast(cf), unsafeCast(cf.xs), 100000L);"
+      "  dm = (ucAllocModel::(UCModel long _ _)=>_)(unsafeCast(cf), true);"
+      "  (ucPrepModelTop::(UCModelTop long _ _)=>(_,_)->())(r, dm);"
+      "  x  = ucFTakeNStep(r, dm, 4L, [-1L | _ <- newPrim()::[:long|4:]], 0L);"
+      "  e  = ucReaderEOF(r);"
+      "  (ucDeallocModel::(UCModel long _ _)=>_->())(dm);"
+      "  ucReaderDestroy(r);"
+      "  return (e and not(-1L in x[0:]))"
       "}")());
 
     unlink(fname.c_str());
@@ -3200,6 +3373,35 @@ TEST(Storage, CSeriesFindsThereIsNoModelSoon) {
   }
 }
 
+TEST(Storage, CompressedVoidHasNoSymbolModel) {
+  // void doesn't count as an enumeration without constructors: there are no frequencies
+  // in its stored model, so a symbol table must never be set up from it
+  EXPECT_EQ(c().compileFn<long()>("lowerLong::(UCMEnumLen |only| n, LowerLong n)=>long")(), 1L);
+  EXPECT_EXCEPTION(c().compileFn<long()>("lowerLong::(UCMEnumLen void n, LowerLong n)=>long"));
+  EXPECT_EQ(c().compileFn<long()>("sizeOf::(UCModel void sm _, SizeOf sm _)=>_")(), 4L);
+  EXPECT_EQ(c().compileFn<long()>("sizeOf::(UCModel void _ dm, SizeOf dm _)=>_")(), 0L);
+
+  // types that have void somewhere inside can still be written and read back
+  std::string fname = mkFName();
+  try {
+    {
+      hobbes::cc wc;
+      wc.define("cdb", "writeFile(\"" + fname + "\")::(UCModel |x:void,y:int| vsm _, UCModel [void] asm _)=>(file _ {vs:(cseq |x:void,y:int| vsm 100), as:(cseq [void] asm 100)})");
+      wc.compileFn<void()>("do { cdb.vs <- initCSeq(cdb); cdb.as <- initCSeq(cdb); cseqPut(cdb.vs, [|y=3|, |y=7|]); cseqPut(cdb.as, [[], []]); }")();
+    }
+
+    hobbes::cc rc;
+    rc.define("cf", "inputFile :: (LoadFile \"" + fname + "\" w) => w");
+    EXPECT_TRUE(rc.compileFn<bool()>("[y | |y=y| <- cf.vs[0:]] == [3, 7]")());
+    EXPECT_TRUE(rc.compileFn<bool()>("[size(x) | x <- cf.as[0:]] == [0L, 0L]")());
+
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
+}
+
 // disable inotify tests due to travis-ci/docker bug that breaks it
 // this code does actually work on Linux outside of travis-ci
 #ifndef BUILD_LINUX
@@ -3964,6 +4166,45 @@ TEST(Storage, SkipListRootIsNotAnEntry) {
       m5.insert(5, 50);
       EXPECT_TRUE(!m5.find(0) && m5.find(5) && m5.find(5)->second == 50);
     }
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
+}
+
+// a skip list keeps its count apart from its links, so the count can claim more entries than the links reach
+TEST(Storage, SkipListHasNoElementPastItsLinks) {
+  std::string fname = mkFName();
+  try {
+    long countRef = 0;
+    {
+      fregion::writer w(fname);
+      slmap<int64_t, int64_t> m("m", w);
+      m.insert(5, 50);
+      m.insert(7, 70);
+      countRef = static_cast<long>(w.fileData()->bindings.at("m").offset);
+    }
+    patchBatchField<uint64_t>(fname, countRef, 0, 4);
+
+    hobbes::cc rc;
+    rc.define("db", "inputFile :: (LoadFile \"" + fname + "\" w) => w");
+    EXPECT_EQ(rc.compileFn<long()>("size(db.m)")(), 4L);
+
+    auto lookup = rc.compileFn<long(long)>("i", "match elementM(db.m, i) with | |1=(_,v)| -> v | _ -> -1L");
+    EXPECT_EQ(lookup(0), 50L);
+    EXPECT_EQ(lookup(1), 70L);
+    EXPECT_EQ(lookup(2), -1L);
+    EXPECT_EQ(lookup(4), -1L);
+    EXPECT_EQ(lookup(-1), -1L);
+
+    auto at = rc.compileFn<long(long)>("i", "element(db.m, i).1");
+    EXPECT_EQ(at(1), 70L);
+#if !defined(__APPLE__)
+    // (compiled code can't be unwound by an exception on macOS)
+    EXPECT_EXCEPTION_MSG(at(2), std::exception, "no value to read at index 2");
+#endif
+
     unlink(fname.c_str());
   } catch (...) {
     unlink(fname.c_str());
