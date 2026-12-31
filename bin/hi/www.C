@@ -637,13 +637,11 @@ void WWWServer::evalHTTPRequest(const hobbes::HTTPRequest& req, int fd, void* ud
 }
 
 std::string WWWServer::mimeType(const std::string& fpath) {
-  using namespace hobbes;
-
-  str::pair fp = str::rsplit(str::rsplit(fpath, "/").second, ".");
-  if (fp.first.empty()) {
+  std::string ext;
+  if (!mimeTypeExtension(fpath, &ext)) {
     return "application/octet-stream";
   } else {
-    return mimeTypeForExt(fp.second);
+    return mimeTypeForExt(ext);
   }
 }
 

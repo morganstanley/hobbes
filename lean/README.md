@@ -490,6 +490,8 @@ many as it needs.
 | `HobbesCore/NetReply.lean` | A client's reading of the replies a server sends, waiting for them or as they arrive: within the bytes sent, with room made as they arrive, and stopping; apart from the calculus (see [The replies a client reads](#the-replies-a-client-reads)) |
 | `HobbesCore/HogWire.lean` | What hog asks of the type a network session declares for a statement before it reads a value of it: that no value takes more memory than is allowed for its bytes, and that the types of a session cost no more than the limit (see [The types a log session declares](#the-types-a-log-session-declares)) |
 | `HobbesCore/HogSegment.lean` | How hog's receiver reads a frame of gzip data: the count of inflated bytes against the limit, values that begin with their length, the statements of a session and the transactions of a segment, and the names it accepts (see [The segments a log receiver reads](#the-segments-a-log-receiver-reads)) |
+| `HobbesCore/HttpRequest.lean` | How the HTTP server reads a request from the bytes a client sends: the request line, the headers and how repeated names are joined, the limits, when the authenticator is asked and `Content-Length`, and `httpHeaderMatches` (see [The request an HTTP server reads](#the-request-an-http-server-reads)) |
+| `HobbesCore/WwwText.lean` | The text functions of hi's web server: the decoding of a query string, the split of a request's document, the paths refused before a file is looked for, which requests need the secret, and what is written for a byte put into HTML or a JavaScript string, and the expression a page is made into (see [The text a web client sends](#the-text-a-web-client-sends)) |
 | `HobbesCore/Layout.lean` | The size and alignment of a type and the offsets of a record's members; apart from the calculus (see [Where a value's parts are](#where-a-values-parts-are)) |
 | `HobbesCore/Match.lean` | What a match means and the tests it is compiled to; apart from the calculus (see [Matches](#matches)) |
 | `HobbesCore/MatchShare.lean` | When a state made for one table of patterns can be used for another |
@@ -2413,6 +2415,54 @@ has to say the same of all 15,145 lines, and does: 3,000 names, 3,954
 descriptions read (561 with statements, 971 in all), 2,701 segments read
 (4,601 transactions) and 5,490 frames refused.
 
+## The request an HTTP server reads
+
+`HobbesCore/HttpRequest.lean` is about how the HTTP server reads a request
+(`lib/hobbes/events/httpd.C`): a connection is read a buffer at a time, and
+each byte goes to a machine of eight states that takes the method, the
+document, the header lines and then the body that `Content-Length` declares.
+The model keeps the headers in the order their names first came, where the
+C++ keeps a map; no two names of a request are the same without case, so a
+search by name finds the same header in either.
+
+| Lean | C++ |
+|---|---|
+| `sameName`, `trim`, `parseNonNegative` | `sameHTTPHeaderName`, `str::trim`, `str::parseNonNegative` |
+| `findHeader`, `secretDiff`, `headerMatches`, `sharedSecret` | `findHTTPHeader`, `httpHeaderMatches` and its loop, `httpSharedSecretAuthenticator` |
+| `addHeader`, `allowed`, `endHeaders` | `addHeader`, `authenticate`, `endHeaders` with `dispatch` |
+| `count`, `act`, `step` | `transition(char)`: the counts against the limits, and the `switch` |
+| `feed`, `readChunks` | `transition(b, e)` over a buffer, and the buffers `evaluatePartialHTTPRequest` reads |
+
+| Theorem | Says |
+|---|---|
+| `reading_within_limits`, `handled_within_limits` | Whatever bytes arrive and however they are cut, what is held of the request line and the headers is no more than the 8192 and 65536 bytes counted, in at most 100 headers; no byte of the body is held before the headers end; and the body held is shorter than was declared, which is within the limit on a body. A request the handler is given is within the same limits. |
+| `readChunks_eq_feed` | What is read does not depend on how the bytes are cut into buffers. |
+| `written_read`, `written_read_chunks` | A request written in the plain way (`write`, of a request that is `Plain`) is read back as itself, however it is cut. |
+| `names_once`, `findHeader_count_le_one` | No two header names of a request that was read are the same without case, so a name finds at most one header. |
+| `headerMatches_iff`, `secretDiff_eq_zero` | `httpHeaderMatches` says yes exactly when one header has the name without case and its value is the expected bytes. |
+| `parseNonNegative_le` | A `Content-Length` that is read is within the limit given. |
+
+Not proved: that a `Content-Length` written in decimal is read as its number
+(`Plain` asks that `parseNonNegative` reads the header as the length of the
+body); how long `httpHeaderMatches` takes; and anything of sockets, the
+event loop, the answer that is sent, or what a handler does.
+
+`lean/difftest/httprequest.C` listens on two loopback ports, one with the
+shared-secret authenticator, and sends each requests over connections of its
+own, in pieces: whole, a byte at a time, in two, in pieces of random
+lengths and in pieces longer than the server's buffer. The requests are
+plain ones made at random; the same cut short at every length; header names
+repeated and in mixed case, the secret's among them; whitespace, zero and
+high bytes around names and values; bare line feeds, carriage returns alone
+and lines with no colon; a `Content-Length` with signs, leading zeros,
+spaces, other characters, twice, and at and past 2^64; bytes changed, added
+and taken away at random; and request lines, headers, counts of headers and
+bodies one under, at and one over each limit. For each it writes what was
+sent, how it was cut, how often the authenticator was asked, and what the
+server did. The model has to say the same of all 4,486 lines, and does:
+2,039 requests given to the handler, 803 answered 401, 681 refused and 963
+still being read when the bytes ended.
+
 ## Where a value's parts are
 
 `HobbesCore/Layout.lean` is about `sizeOf` and `alignment` in
@@ -2487,6 +2537,88 @@ compared there: the macro hands the lift each member's type and name, and
 the type does not carry an alignment given to the member's declaration or
 to a `typedef` of its type. A struct with a member placed that way and the
 same total size is outside the check.
+
+## The text a web client sends
+
+`HobbesCore/WwwText.lean` is about the functions on text that `hi -w`
+applies to a request (`bin/hi/www.C`, `bin/hi/www.H`). A request's document
+is split at its first `?` into a path and a query string. For the path `/`
+the query string is decoded and evaluated as an expression; any other path
+is reduced to a relative path, or refused, before a file is looked for
+under the document roots. A request whose query is evaluated or whose file
+is run as a page has to carry the secret, and `isWebEvalRequest` says which
+those are from the same text. Text that goes back to a client inside HTML
+or a JavaScript string is written by `htmlEncode` and `jsEscape`.
+
+The model is of these functions on lists of bytes, each byte a `UInt8`.
+
+| Lean | C++ |
+|---|---|
+| `urlDecode` | `urlDecode` (`www.C`), with `denyb` of `HobbesCore/StringLiteral.lean` |
+| `htmlEncode`, `jsEscape` | `htmlEncode`; the `jsEscape` binding, which is `str::escape` (`lib/hobbes/util/str.C`) |
+| `lsplit`, `rsplit`, `splitOn`, `cdelim` | `str::lsplit`, `str::rsplit`, `str::csplit` and `str::cdelim`, for a separator of one byte |
+| `relativePathInRoot`, with `reduce` | `str::relativePathInRoot` and its loop |
+| `requestPath` | `wwwRequestPath`, the decision of `findWWWFile` on the text of a path |
+| `isHxpPath`, `isWebEvalRequest` | the same (`www.H`) |
+| `route` | the choice `WWWServer::eval` makes, as far as the text decides it |
+| `mimeExt` | `mimeTypeExtension`, which `WWWServer::mimeType` looks a content type up by |
+| `translate`, with `hxpGo` | `translateHxpFile` (`www.C`), which makes a `.hxp` page into the expression that writes it |
+| `urlEncode`, `htmlDecode`, `jsRead`, `jsBody` | none: every way of percent-encoding a text; readers of what `htmlEncode` and `jsEscape` write; the texts made of `jsEscape`'s escapes and plain bytes only |
+
+| Theorem | Statement |
+|---|---|
+| `urlDecode_urlEncode` | Decoding a percent-encoded text gives the text back, whichever bytes were written as they are, so long as `+` and `%` were not. |
+| `urlDecode_length` | What is decoded is never longer than what it was decoded from. |
+| `urlDecode_pct_nil`, `urlDecode_pct_one` | A `%` with fewer than two bytes after it is dropped, and a byte after it is read as it stands. |
+| `htmlEncode_no_angle` | Nothing `htmlEncode` writes is a `<` or a `>`. |
+| `htmlDecode_htmlEncode` | Every `&` it writes begins one of its three entities (`&amp;`, `&lt;`, `&gt;`), and reading them gives the text back. |
+| `jsBody_jsEscape` | In what `jsEscape` writes, every backslash begins one of its seven escapes (of `"`, `'`, line feed, tab, carriage return, backslash and NUL), no other byte is one of those seven, and the text does not end part of the way through an escape. |
+| `jsRead_jsEscape` | Reading the escapes gives the text back. |
+| `lsplit_mem`, `lsplit_not_mem`, `lsplit_fst` | The split of a document loses nothing: with a `?` the two parts and the `?` between them are the document, and the first part has no `?`; with none the first part is the document. |
+| `requestPath_segs`, `requestPath_no_nul` | A path that is not refused is looked for as segments joined by `/`, none of them empty, `.` or `..`, and none with a `/` or a NUL in it. |
+| `requestPath_under_root` | Put after a root and a `/`, such a path splits into the root's own segments and then its own: as text it stays under the root. |
+| `route_query_gated`, `route_page_gated` | A document whose query `eval` evaluates, and one whose file it runs as a page, is one that `isWebEvalRequest` says needs the secret. |
+| `mimeExt_plain` | An extension has no `.` and no `/` in it. |
+| `translate_text` | A page with no `<` in it is made into one write of its text, with each `"` and line feed escaped: every byte once, and nothing after the last. |
+| `hxpGo_text`, `hxpGo_exp`, `hxpGo_value` | Text with no `<`, then `<%= e %>` for an `e` with no `%`, is made into a write of the text, a write of the value of `e`, and what the rest of the page is made into. |
+
+`urlDecode` takes a byte after `%` that is not a hex digit as the digit 0,
+so the two bytes after a `%` are always taken together, and the examples
+in the file show a `%` being one of them. `htmlEncode` replaces three
+bytes and writes every other byte as it is. A hidden name such as `.profile`
+is a segment like any other, and `...` is too.
+
+Not here: the file system. Whether a path that is not refused names a file,
+which root has it, what a symbolic link under a root leads to and whether a
+file's own name says it is a page are `resolveFileInRoot`'s to decide, and
+`route` records only the relative path that is looked for and whether the
+path's spelling is a page's. Of a `.hxp` page only its translation into an
+expression is here, not what the expression is compiled to or writes when
+it runs. Not modelled either are the lookup of an
+extension in `/etc/mime.types`, the comparison of the secret, and the
+reading of the request that gives the document. `htmlDecode` and `jsRead` are the model's own
+readers, there to say that nothing is lost; no browser's reading of HTML or
+of JavaScript is modelled, and nothing is proved about text put anywhere
+but where those functions are meant for. `route` is tied to `eval` by
+reading: `eval` writes to a connection, and the test below calls the
+functions under it and not `eval` itself.
+
+`lean/difftest/wwwtext.C` calls the functions themselves on texts made by
+hand and at random: the empty text; every byte alone, after a `%`, between
+hex digits, after a backslash, in a query and in a path; `%` and `+` at
+every place of a short text; texts drawn from the bytes each function tells
+apart, with entities and escapes already in them; documents with no `?`,
+one and several; paths with `..`, `.` and empty segments in every order, a
+NUL, hidden names and the suffix `.hxp` in every case and nearly so; every
+page of up to four of the bytes `<`, `%`, `=`, `>`, `"`, line feed and `a`,
+and longer pages drawn from pieces of tags; and
+runs of 6,000 bytes of what each function treats specially. It writes one
+line for each call. The model has to give the same for each, and does: of
+21,766 calls, 2,574 of `urlDecode`, 1,043 each of `htmlEncode` and
+`jsEscape`, 2,759 splits of a document and as many of `isWebEvalRequest`
+(671 that need the secret), 2,168 paths (391 refused), 2,168 names (1,276
+with no extension), 2,168 of `isHxpPath` (161 pages) and 5,084 pages
+translated.
 
 ## A record or variant type taken apart
 

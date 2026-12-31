@@ -4462,6 +4462,66 @@ def hogWireCheck (path : String) (minAgree : Nat) : IO UInt32 := do
   return 0
 
 /--
+For each call the group `LeanWwwText` wrote (`lean/difftest/wwwtext.C`),
+whether the model's function gives what the function of hi's web server
+gave for the same text: the bytes written, the two parts of a split, the
+relative path or the extension or that there is none, or yes or no.
+-/
+def wwwTextCheck (path : String) (minAgree : Nat) : IO UInt32 := do
+  let lines := (← IO.FS.lines path).filter (fun l => !l.trim.isEmpty)
+  let bytes (b : List UInt8) (s : String) : Bool := unhexOrNone s == some b
+  let optional (b : Option (List UInt8)) (s : String) : Bool :=
+    match b with
+    | some b => bytes b s
+    | none => s == "!"
+  let flag (b : Bool) (s : String) : Bool := s == (if b then "1" else "0")
+  let kinds := ["u", "h", "j", "s", "g", "p", "x", "m", "t"]
+  let mut counts : Std.HashMap String Nat := {}
+  let mut differ := 0
+  let mut refused := 0
+  let mut plain := 0
+  let mut pages := 0
+  let mut gated := 0
+  for l in lines do
+    let ws := l.splitOn " "
+    let same : Option Bool :=
+      match ws with
+      | [k, inp, out] => do
+        let i ← unhexOrNone inp
+        match k with
+        | "u" => some (bytes (WwwText.urlDecode i) out)
+        | "h" => some (bytes (WwwText.htmlEncode i) out)
+        | "j" => some (bytes (WwwText.jsEscape i) out)
+        | "g" => some (flag (WwwText.isWebEvalRequest i) out)
+        | "p" => some (optional (WwwText.requestPath i) out)
+        | "x" => some (flag (WwwText.isHxpPath i) out)
+        | "m" => some (optional (WwwText.mimeExt i) out)
+        | "t" => some (bytes (WwwText.translate i) out)
+        | _ => none
+      | ["s", inp, a, b] => do
+        let i ← unhexOrNone inp
+        let p := WwwText.lsplit WwwText.cQuery i
+        some (bytes p.1 a && bytes p.2 b)
+      | _ => none
+    match same with
+    | some true =>
+      counts := counts.insert ws.head! (counts.getD ws.head! 0 + 1)
+      if ws.head? == some "p" && ws.getLast? == some "!" then refused := refused + 1
+      if ws.head? == some "m" && ws.getLast? == some "!" then plain := plain + 1
+      if ws.head? == some "x" && ws.getLast? == some "1" then pages := pages + 1
+      if ws.head? == some "g" && ws.getLast? == some "1" then gated := gated + 1
+    | some false => differ := differ + 1; IO.println s!"DIFFER {l.take 200}"
+    | none => differ := differ + 1; IO.println s!"DIFFER unreadable: {l.take 100}"
+  let agree := kinds.foldl (fun n k => n + counts.getD k 0) 0
+  let n (k : String) : Nat := counts.getD k 0
+  IO.println s!"{lines.size} calls: {agree} agree ({n "u"} of urlDecode, {n "h"} of htmlEncode, {n "j"} of jsEscape, {n "s"} splits of a document, {n "g"} of isWebEvalRequest with {gated} that need the secret, {n "p"} paths with {refused} refused, {n "m"} names with {plain} that have no extension, {n "x"} of isHxpPath with {pages} pages, {n "t"} pages translated), {differ} differ"
+  if differ != 0 then return 1
+  if agree < minAgree then
+    IO.eprintln s!"only {agree} agree, fewer than the {minAgree} expected"
+    return 1
+  return 0
+
+/--
 For each string the group `LeanStrLit` wrote (`lean/difftest/strlit.C`),
 whether the model's `unescape`, `trimq` and `escape` give the bytes that
 `str::unescape`, `str::trimq` and `hobbesStringLiteral` gave.
@@ -5038,6 +5098,70 @@ def hogSegmentCheck (path : String) (minAgree : Nat) : IO UInt32 := do
     return 1
   return 0
 
+/--
+For each request the group `LeanHttpRequest` sent the HTTP server
+(`lean/difftest/httprequest.C`), whether the model reads the same from the
+same pieces, and from the bytes in one piece: that the server is still
+reading, that it closed the connection with no answer, that it answered 401,
+or the method, document, headers and body of the request the handler got;
+and whether the authenticator was asked.
+-/
+def httpRequestCheck (path : String) (minAgree : Nat) : IO UInt32 := do
+  let lines := (← IO.FS.lines path).filter (fun l => !l.trim.isEmpty)
+  let digit (c : Char) : Nat := if c.isDigit then c.toNat - 48 else c.toNat - 87
+  let hexBytes (t : String) : List UInt8 :=
+    if t == "-" then [] else
+    (t.foldl (fun (acc, hi) c => match hi with
+      | none => (acc, some (digit c))
+      | some h => (UInt8.ofNat (h * 16 + digit c) :: acc, none)) (([] : List UInt8), (none : Option Nat))).1.reverse
+  let hexDigit (n : Nat) : Char := Char.ofNat (if n < 10 then 48 + n else 87 + n)
+  let hexOf (bs : List UInt8) : String :=
+    String.mk (bs.flatMap (fun b => [hexDigit (b.toNat / 16), hexDigit (b.toNat % 16)]))
+  let orDash (t : String) : String := if t.isEmpty then "-" else t
+  let pieces (cuts : String) (bs : List UInt8) : List (List UInt8) :=
+    if cuts == "-" then [] else
+    ((cuts.splitOn ",").foldl (fun (acc, rest) n =>
+      (rest.take n.toNat! :: acc, rest.drop n.toNat!)) (([] : List (List UInt8)), bs)).1.reverse
+  let shown (k : HttpRequest.Conn) : String :=
+    match k with
+    | .reading _ => "W"
+    | .closed (.refused _) => "R"
+    | .closed .unauthorized => "U"
+    | .closed (.handled r) =>
+      -- (the handler walks the headers in the order of the map)
+      let hs := r.headers.toArray.qsort (fun a b => a.1 < b.1)
+      s!"H {orDash (hexOf r.method)} {orDash (hexOf r.document)} {orDash (",".intercalate (hs.toList.map (fun h => hexOf h.1 ++ ":" ++ hexOf h.2)))} {orDash (hexOf r.data)}"
+  let mut waiting := 0
+  let mut refused := 0
+  let mut unauthorized := 0
+  let mut handled := 0
+  let mut differ := 0
+  for l in lines do
+    let agree : Bool :=
+      match l.splitOn " " with
+      | who :: limit :: bytes :: cuts :: asked :: result =>
+        let cfg : HttpRequest.Config :=
+          { bodyLimit := limit.toNat!,
+            auth := if who == "a" then
+              some (fun r => HttpRequest.sharedSecret "X-Key".toUTF8.toList "s3cret".toUTF8.toList r.headers)
+              else none }
+        let bs := hexBytes bytes
+        let k := HttpRequest.readChunks cfg HttpRequest.start (pieces cuts bs)
+        shown k == " ".intercalate result && shown (HttpRequest.feed cfg HttpRequest.start bs) == shown k &&
+          asked == (if who == "a" && k.asked then "1" else "0")
+      | _ => false
+    if !agree then differ := differ + 1; IO.println s!"DIFFER {l.take 300}"
+    else if l.endsWith " W" then waiting := waiting + 1
+    else if l.endsWith " R" then refused := refused + 1
+    else if l.endsWith " U" then unauthorized := unauthorized + 1
+    else handled := handled + 1
+  IO.println s!"{lines.size} requests sent to the HTTP server: {handled} given to the handler, {unauthorized} answered 401, {refused} refused and {waiting} still being read the same, {differ} differ"
+  if differ != 0 then return 1
+  if handled + unauthorized + refused + waiting < minAgree then
+    IO.eprintln s!"only {handled + unauthorized + refused + waiting} agree, fewer than the {minAgree} expected"
+    return 1
+  return 0
+
 def main (args : List String) : IO UInt32 := do
   let verbose := args.contains "--verbose"
   let expectDiffer := args.contains "--expect-differ"
@@ -5133,6 +5257,11 @@ def main (args : List String) : IO UInt32 := do
       | IO.eprintln "usage: difftest --uncompress FILE [--min-agree N]"
         return 2
     return ← uncompressCheck path minAgree
+  if args.head? == some "--wwwtext" then
+    let some path := args[1]?
+      | IO.eprintln "usage: difftest --wwwtext FILE [--min-agree N]"
+        return 2
+    return ← wwwTextCheck path minAgree
   if args.head? == some "--hogwire" then
     let some path := args[1]?
       | IO.eprintln "usage: difftest --hogwire FILE [--min-agree N]"
@@ -5143,6 +5272,11 @@ def main (args : List String) : IO UInt32 := do
       | IO.eprintln "usage: difftest --hogsegment FILE [--min-agree N]"
         return 2
     return ← hogSegmentCheck path minAgree
+  if args.head? == some "--httprequest" then
+    let some path := args[1]?
+      | IO.eprintln "usage: difftest --httprequest FILE [--min-agree N]"
+        return 2
+    return ← httpRequestCheck path minAgree
   if args.head? == some "--dfafn" then
     let some path := args[1]?
       | IO.eprintln "usage: difftest --dfafn FILE [--min-agree N]"

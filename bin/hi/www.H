@@ -365,10 +365,18 @@ inline std::vector<std::string> wwwRoots(const std::string& cat, const std::stri
 // a root name any file on the host, so each candidate is also resolved with
 // realpath and has to stay inside its root, and is opened there and then
 // (resolveFileInRoot).
+//
+// wwwRequestPath is that decision on the text of the path alone: whether it
+// is refused before any file is looked for and, if it is not, the relative
+// path that is looked for under each root.
+inline bool wwwRequestPath(const std::string& urlPath, std::string* relPath) {
+  return urlPath.find('\0') == std::string::npos &&
+         hobbes::str::relativePathInRoot(urlPath, relPath);
+}
+
 inline bool findWWWFile(const std::vector<std::string>& roots, const std::string& urlPath, WWWFile* file) {
   std::string cpath;
-  if (urlPath.find('\0') != std::string::npos ||
-      !hobbes::str::relativePathInRoot(urlPath, &cpath)) {
+  if (!wwwRequestPath(urlPath, &cpath)) {
     return false;
   }
   for (const auto& root : roots) {
@@ -398,6 +406,24 @@ inline bool isWebEvalRequest(const hobbes::HTTPRequest& req) {
 // the text as it is, the value of e for "<%= e %>", with the definitions d of
 // "<% d %>" in scope for what follows them.
 void translateHxpFile(std::istream& in, std::ostream& out);
+// The text functions of www.C that are applied to what a client sent or to
+// what is sent back: the decoding of a query string, the entities of the
+// default page, and the escapes of the jsEscape binding.
+std::string urlDecode(const std::string&);
+std::string htmlEncode(const std::string&);
+const hobbes::array<char>* jsEscape(const hobbes::array<char>*);
+
+// The extension a file's content type is looked up by: what follows the last
+// '.' of the file's name, if something comes before that '.'. False for a
+// name with no '.' or with nothing before its last one.
+inline bool mimeTypeExtension(const std::string& fpath, std::string* ext) {
+  const hobbes::str::pair fp = hobbes::str::rsplit(hobbes::str::rsplit(fpath, "/").second, ".");
+  if (fp.first.empty()) {
+    return false;
+  }
+  *ext = fp.second;
+  return true;
+}
 
 class WWWServer {
 public:
