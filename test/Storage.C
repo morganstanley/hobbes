@@ -2902,6 +2902,65 @@ TEST(Storage, CompressedPartialBatchesAreReadInFullAcrossSegments) {
   checkPartialBatchesByWriter<TailRow>(100000, from, to, 100);
 }
 
+// A batch of a compressed series can hold no values: the batch a series is
+// made with, until something is put in it, and the batch a writer starts when
+// it fills the one before. A reader that began at such a batch, or skipped to
+// it, gave one value all the same, which nothing had stored.
+TEST(Storage, CompressedSeriesHaveNoElementsPastTheirEnd) {
+  std::string fname = mkFName();
+  try {
+    hobbes::cc c;
+    c.define("cdb", "writeFile(\"" + fname + "\")::(UCModel long sm _)=>(file _ {none:(cseq long sm 10), two:(cseq long sm 10), part:(cseq long sm 10)})");
+    c.compileFn<void()>("do { cdb.none <- initCSeq(cdb); cdb.two <- initCSeq(cdb); cdb.part <- initCSeq(cdb); }")();
+    c.compileFn<void()>("cseqPut(cdb.none, []::[long])")();
+    c.compileFn<void()>("cseqPut(cdb.two, [7L*i+1L | i <- [0L..19L]])")();  // (two batches filled, and a third started)
+    c.compileFn<void()>("cseqPut(cdb.part, [7L*i+1L | i <- [0L..24L]])")(); // (and one with five values in its third)
+
+    // a series with nothing in it
+    EXPECT_EQ(c.compileFn<long()>("size(cdb.none)")(), 0L);
+    EXPECT_EQ(c.compileFn<long()>("length(elements(cdb.none, 0L, 5L))")(), 0L);
+    EXPECT_EQ(c.compileFn<long()>("length(cdb.none[0:])")(), 0L);
+
+    // a series that ends where a batch does
+    EXPECT_EQ(c.compileFn<long()>("size(cdb.two)")(), 20L);
+    EXPECT_EQ(c.compileFn<long()>("length(elements(cdb.two, 20L, 25L))")(), 0L); // (skips to the batch with no values)
+    EXPECT_EQ(c.compileFn<long()>("length(elements(cdb.two, 20L, 21L))")(), 0L);
+    EXPECT_EQ(c.compileFn<long()>("length(elements(cdb.two, 30L, 35L))")(), 0L); // (and past every batch)
+    EXPECT_TRUE(c.compileFn<bool()>("elements(cdb.two, 18L, 25L) == [127L, 134L]")()); // (steps to it)
+    EXPECT_TRUE(c.compileFn<bool()>("elements(cdb.two, 10L, 25L) == [7L*i+1L | i <- [10L..19L]]")());
+    EXPECT_TRUE(c.compileFn<bool()>("elements(cdb.two, 0L, 20L) == [7L*i+1L | i <- [0L..19L]]")());
+    EXPECT_TRUE(c.compileFn<bool()>("elements(cdb.two, 0L, 100L) == [7L*i+1L | i <- [0L..19L]]")());
+    EXPECT_EQ(c.compileFn<long()>("element(cdb.two, 19L)")(), 134L);
+#if !defined(__APPLE__) // (an exception can't pass through compiled code there)
+    EXPECT_EXCEPTION(c.compileFn<long()>("element(cdb.two, 20L)")()); // (there is none to give)
+#endif
+    EXPECT_EQ(c.compileFn<long()>("length(cdb.two[20:25])")(), 0L);
+    EXPECT_TRUE(c.compileFn<bool()>("cdb.two[0:] == [7L*i+1L | i <- [0L..19L]]")());
+
+    // one that ends inside a batch is read as it was
+    EXPECT_EQ(c.compileFn<long()>("size(cdb.part)")(), 25L);
+    EXPECT_TRUE(c.compileFn<bool()>("elements(cdb.part, 20L, 30L) == [7L*i+1L | i <- [20L..24L]]")());
+    EXPECT_TRUE(c.compileFn<bool()>("elements(cdb.part, 24L, 30L) == [169L]")());
+    EXPECT_EQ(c.compileFn<long()>("length(elements(cdb.part, 25L, 30L))")(), 0L);
+    EXPECT_TRUE(c.compileFn<bool()>("elements(cdb.part, 3L, 23L) == [7L*i+1L | i <- [3L..22L]]")());
+    EXPECT_TRUE(c.compileFn<bool()>("cdb.part[0:] == [7L*i+1L | i <- [0L..24L]]")());
+    EXPECT_TRUE(c.compileFn<bool()>("cdb.part[18:22] == [7L*i+1L | i <- [18L..21L]]")());
+
+    // what is put after a batch was filled goes into the batch that was started, and is read from it
+    c.compileFn<void()>("cseqPut(cdb.two, [1000L, 1001L])")();
+    c.compileFn<void()>("cseqPut(cdb.none, [5L])")();
+    EXPECT_EQ(c.compileFn<long()>("size(cdb.two)")(), 22L);
+    EXPECT_TRUE(c.compileFn<bool()>("elements(cdb.two, 20L, 25L) == [1000L, 1001L]")());
+    EXPECT_TRUE(c.compileFn<bool()>("elements(cdb.two, 18L, 25L) == [127L, 134L, 1000L, 1001L]")());
+    EXPECT_TRUE(c.compileFn<bool()>("elements(cdb.none, 0L, 5L) == [5L]")());
+
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
+}
+
 TEST(Storage, CompressedReadersFollowAWriterInTheirBatch) {
   std::string fname = mkFName();
   try {

@@ -269,8 +269,13 @@ public:
   // the end of the series, or of the data in this batch
   // (a decoder that has taken more bits than the batch holds is decoding
   //  nothing that was written, so count it as the end of the data)
+  //
+  // A batch can hold no values yet: the one that a series is made with, and
+  // the one that a writer starts when it fills the batch before it. A reader
+  // that is made on such a batch, or that skips to it, has had every value
+  // that the batch counts, as one has that has stepped past the last of them.
   bool eof() {
-    return this->readState.buffer == nullptr || this->readState.pastEnd();
+    return this->readState.buffer == nullptr || this->readState.count >= this->readState.buffer->count || this->readState.pastEnd();
   }
 
   // the bits that can still be taken out of this batch
