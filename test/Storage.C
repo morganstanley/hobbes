@@ -6679,6 +6679,40 @@ TEST(Storage, CorruptCompressedSeriesOffsetsAreRejected) {
   }
 }
 
+#if !defined(__APPLE__)
+// (not on macOS, see Arrays/newArrayRefusesALengthItCannotAllocate)
+TEST(Storage, RefusedCompressedSeriesLeavesItsRegion) {
+  // resuming a compressed series loads its stored model into a region that the
+  // series owns; when the model is refused that region dies with the series,
+  // and the thread must not still be allocating from it afterwards
+  auto currentRegion = [] { size_t r = setThreadRegion(0); setThreadRegion(r); return r; };
+
+  std::string fname = mkFName();
+  try {
+    FileUse resume = [](const std::string& f) {
+      writer w(f);
+      series<Point> zs(&c(), &w, "zs", 4, StoredSeries::Compressed);
+    };
+    resume(fname);
+
+    size_t node  = readWord(fname, storedBinding(fname, "zs").offset);
+    size_t batch = readWord(fname, node + sizeof(uint64_t));
+    size_t model = readWord(fname, batch + offsetof(fregion::cbatch, scratchModel));
+
+    // (a byte's model stores its 256 pending counts first, then its active frequencies:
+    // this is the first of those, the one value checked after the region switch)
+    size_t before = currentRegion();
+    EXPECT_TRUE(rejectsWith(fname, model + 256*sizeof(fregion::arithn::freq), ~uint64_t(0), resume));
+    EXPECT_EQ(currentRegion(), before);
+
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
+}
+#endif
+
 TEST(Storage, CyclicCompressedSeriesLinksAreRejected) {
   // the nodes of a compressed series and the bit segments of each batch are
   // linked lists in the file as well: a reader queues every node before it

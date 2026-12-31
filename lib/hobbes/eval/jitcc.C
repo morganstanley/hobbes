@@ -17,6 +17,7 @@
 #include <llvm/Support/Compiler.h>
 #include <llvm/Support/Error.h>
 #include <llvm/Target/TargetMachine.h>
+#include <cstring>
 #include <stdexcept>
 #include <unordered_set>
 #include <utility>
@@ -513,6 +514,11 @@ public:
 
   /// Forgets \p name (no-op if it isn't registered)
   void remove(llvm::StringRef name) { globals.erase(name); }
+
+  /// Registers \p name as a second name for what is registered as \p decl
+  void alias(llvm::StringRef name, llvm::StringRef decl) {
+    globals[name] = globals.lookup(decl);
+  }
 
   /// Gets a global variable \p name by possibly recreating decl in current
   /// module
@@ -1198,7 +1204,7 @@ llvm::GlobalVariable* jitcc::lookupGlobalVar(const std::string& vn) {
 llvm::GlobalVariable* jitcc::maybeRefGlobal(const std::string& vn) {
   auto gv = this->globals.find(vn);
   if (gv != this->globals.end() && !is<Func>(gv->second.type)) {
-    return refGlobal(vn, gv->second.ref.var);
+    return refGlobal(gv->second.ref.var->getName().str(), gv->second.ref.var);
   }
   return 0;
 }
@@ -1242,6 +1248,7 @@ llvm::GlobalVariable* jitcc::lookupVarRef(const std::string& vn) {
 #endif
 
   // now if we've got a global with this name, we can get a pointer to it
+  compileUnfinishedGlobalCheck(vn);
 #if LLVM_VERSION_MAJOR >= 11
   return lookupGlobalVar(vn);
 #else
@@ -1321,7 +1328,9 @@ struct RestoreRegion {
 
 void jitcc::defineGlobal(const std::string& vn, const ExprPtr& ue) {
   std::string vname = vn.empty() ? (".global" + freshName()) : vn;
-  this->globalExprs[vn] = ue;
+  // (the JIT never gives a symbol up, so the storage is linked under a name of its
+  // own, one that the next definition of 'vname' can't collide with if this one fails)
+  std::string sname = ".global" + freshName();
   using Thunk = void (*)();
   MonoTypePtr uety = requireMonotype(this->tenv, ue);
 
@@ -1333,7 +1342,7 @@ void jitcc::defineGlobal(const std::string& vn, const ExprPtr& ue) {
       resetMemoryPool();
     });
     f();
-  } else if (llvm::Constant *c = toLLVMConstant(this, vname, ue)) {
+  } else if (llvm::Constant *c = toLLVMConstant(this, is<Fn>(stripAssumpHead(ue)) != nullptr ? vname : sname + "_const", ue)) {
     // make a global constant ...
 #if LLVM_VERSION_MAJOR >= 11
     if (is<Func>(uety) != nullptr) {
@@ -1358,21 +1367,42 @@ void jitcc::defineGlobal(const std::string& vn, const ExprPtr& ue) {
       cv.ref = new llvm::GlobalVariable(*module(), cv.type, !isLargeType(uety), llvm::GlobalVariable::ExternalLinkage, c, vname);
     }
 #endif
+  } else if (is<Func>(uety) != nullptr) {
+    // a function's name stands for its code: there is no variable here that could be initialized
+    throw annotated_error(*ue, "Failed to get reference to global variable: " + writtenVarName(vname));
   } else {
     // make some space for this global data ...
+    // (cleared, since the initializer can read it, or hand its address out, before storing into it)
+    void* data = memset(this->globalData.malloc(sizeOf(uety)), 0, sizeOf(uety));
     // (compiled code finds a large value through one cell that holds the address of
     //  its storage, and bindGlobal already adds that cell for a pointer-represented type)
     if (isLargeType(uety) && !hasPointerRep(uety)) {
       void** pdata = reinterpret_cast<void**>(this->globalData.malloc(sizeof(void*)));
-      *pdata = this->globalData.malloc(sizeOf(uety));
-      bindGlobal(vname, uety, pdata);
+      *pdata = data;
+      bindGlobal(sname, uety, pdata);
     } else {
-      bindGlobal(vname, uety, this->globalData.malloc(sizeOf(uety)));
+      bindGlobal(sname, uety, data);
     }
+
+    // The name is visible while the initializer is compiled and while it runs:
+    // to the initializer itself, and to whatever the host compiles when it is
+    // called from there. Should the initializer not finish, the name is taken
+    // back, and this flag tells the code that was compiled meanwhile (it can
+    // outlive the initializer) that there is no value to be had.
+    bool* live = new (this->globalData.malloc(sizeof(bool))) bool(true);
+    bindGlobal(sname + "_live", primty("bool"), live);
+
+    struct Rollback {
+      jitcc*             c;
+      const std::string& vname;
+      ~Rollback() { c->abandonUnfinishedGlobal(vname); }
+    } rollback{this, vname};
+    this->unfinishedGlobals[vname] = UnfinishedGlobal(sname + "_live", live);
+    withContext([&](auto&) { this->aliasGlobalDecl(vname, sname); });
 
     // compile an initializer function for this expression
     llvm::BasicBlock* ibb = withContext([this](auto&) { return this->builder()->GetInsertBlock(); });
-    llvm::Function* initfn = allocFunction("." + vname + "_init", MonoTypes(), primty("unit"));
+    llvm::Function* initfn = allocFunction(sname + "_init", MonoTypes(), primty("unit"));
     if (initfn == nullptr) {
       throw annotated_error(*ue, "Failed to allocate initializer function for '" + vname + "'.");
     }
@@ -1381,18 +1411,17 @@ void jitcc::defineGlobal(const std::string& vn, const ExprPtr& ue) {
         llvm::BasicBlock* bb = llvm::BasicBlock::Create(c, "entry", initfn);
         this->builder()->SetInsertPoint(bb);
 
-        compile(assign(var(vname, uety, ue->la()), ue, ue->la()));
+        compile(assign(var(sname, uety, ue->la()), ue, ue->la()));
         this->builder()->CreateRetVoid();
+        restoreInsertPoint(ibb);
       });
     } catch (...) {
-      // don't leave the half-built initializer in the live module (the global
-      // itself stays bound: its symbol is already registered with the JIT)
+      // don't leave the half-built initializer in the live module
       withContext([&](auto&) {
         restoreInsertPoint(ibb);
         this->forgetGlobalDecl(initfn->getName().str());
         discardFunction(initfn);
       });
-      this->globalExprs.erase(vn);
       throw;
     }
 
@@ -1401,10 +1430,8 @@ void jitcc::defineGlobal(const std::string& vn, const ExprPtr& ue) {
     //  value is passed by address, which covers closures and more that hasPointerRep leaves out)
     auto f = reinterpret_cast<Thunk>(getMachineCode(initfn));
 
-    // (an initializer that throws leaves the global bound, with no value given to it)
     const AtExit cleanUp([&]() {
       releaseMachineCode(reinterpret_cast<void*>(f));
-      withContext([this, ibb](auto&) { restoreInsertPoint(ibb); });
 #if LLVM_VERSION_MAJOR < 11
       initfn->eraseFromParent();
 #endif
@@ -1417,7 +1444,42 @@ void jitcc::defineGlobal(const std::string& vn, const ExprPtr& ue) {
       const AtExit release([]() { resetMemoryPool(); });
       f();
     }
+    this->unfinishedGlobals.erase(vname);
   }
+
+  this->globalExprs[vn] = ue;
+}
+
+void jitcc::abandonUnfinishedGlobal(const std::string& vn) {
+  auto g = this->unfinishedGlobals.find(vn);
+  if (g != this->unfinishedGlobals.end()) {
+    *g->second.second = false;
+    withContext([&](auto&) { this->forgetGlobalDecl(vn); });
+    this->unfinishedGlobals.erase(g);
+  }
+}
+
+void jitcc::compileUnfinishedGlobalCheck(const std::string& vn) {
+  auto g = this->unfinishedGlobals.find(vn);
+  if (g == this->unfinishedGlobals.end()) {
+    return;
+  }
+
+  llvm::Function* f = lookupFunction(".failglobalref");
+  if (f == nullptr) { throw std::runtime_error("Internal compiler error -- no global reference failure handler defined."); }
+
+  withContext([&](llvm::LLVMContext& c) {
+    llvm::Function*   thisFn    = builder()->GetInsertBlock()->getParent();
+    llvm::BasicBlock* failBlock = llvm::BasicBlock::Create(c, "globalfailed", thisFn);
+    llvm::BasicBlock* liveBlock = llvm::BasicBlock::Create(c, "globallive", thisFn);
+    builder()->CreateCondBr(lookupVar(g->second.first, primty("bool")), liveBlock, failBlock);
+
+    builder()->SetInsertPoint(failBlock);
+    fncall(builder(), f, f->getFunctionType(), internConstString(writtenVarName(vn)));
+    builder()->CreateUnreachable();
+
+    builder()->SetInsertPoint(liveBlock);
+  });
 }
 
 size_t jitcc::pushGlobalRegion() {
@@ -1488,6 +1550,7 @@ llvm::Value* jitcc::lookupVar(const std::string& vn, const MonoTypePtr& vty) {
 #else
   if (llvm::GlobalVariable* gv = maybeRefGlobal(vn)) {
 #endif
+    compileUnfinishedGlobalCheck(vn);
 
 #if LLVM_VERSION_MAJOR < 16
     return withContext([this, gv](auto&) { return builder()->CreateLoad(gv); });
@@ -1557,6 +1620,10 @@ bool jitcc::hasGlobalDecl(const std::string& vn) const {
 void jitcc::forgetGlobalDecl(const std::string& vn) {
   this->globals->remove(vn);
 }
+
+void jitcc::aliasGlobalDecl(const std::string& vn, const std::string& decl) {
+  this->globals->alias(vn, decl);
+}
 #else
 void jitcc::pushScope() {
   this->vtenv.push_back(VarBindings());
@@ -1590,6 +1657,10 @@ bool jitcc::hasGlobalDecl(const std::string& vn) const {
 
 void jitcc::forgetGlobalDecl(const std::string& vn) {
   this->globals.erase(vn);
+}
+
+void jitcc::aliasGlobalDecl(const std::string& vn, const std::string& decl) {
+  this->globals[vn] = this->globals[decl];
 }
 #endif
 
@@ -1813,6 +1884,11 @@ void jitcc::abandonInterruptedWork() {
   // (an expression that was being compiled at global scope had switched the
   // local scopes off, for every expression after it)
   this->ignoreLocalScope = false;
+
+  // no initializer that was under way is going to finish: those globals have no value
+  while (!this->unfinishedGlobals.empty()) {
+    abandonUnfinishedGlobal(std::string(this->unfinishedGlobals.begin()->first));
+  }
 
   // the builder was writing into the function that was being generated. The
   // block that it was to go back to was known to the abandoned frame alone, but

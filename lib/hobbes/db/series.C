@@ -732,6 +732,16 @@ static CompressedStoredSeries::CDeallocM compressedMDeallocFn(cc* c, const MonoT
   }
 }
 
+// makes a series' model region the thread's current one, and puts the previous one back on scope exit
+// (a stored model can be refused while it's prepared, and a constructor that throws takes the region with it)
+namespace {
+struct modelRegion {
+  size_t rid, oid;
+  explicit modelRegion(region* r) : rid(addThreadRegion("cseq-region-" + freshName(), r)), oid(setThreadRegion(rid)) { }
+  ~modelRegion() { setThreadRegion(this->oid); removeThreadRegion(this->rid); }
+};
+}
+
 CompressedStoredSeries::CompressedStoredSeries(cc* c, writer* file, ufileref rootRef, const MonoTypePtr& t, size_t n) :
   outputFile(file),
   recordType(t),
@@ -745,12 +755,9 @@ CompressedStoredSeries::CompressedStoredSeries(cc* c, writer* file, ufileref roo
   prepMFn(compressedMPrepFn(c, t)),
   deallocMFn(compressedMDeallocFn(c, t))
 {
-  auto rid = addThreadRegion("cseq-region-" + freshName(), &this->dynModelMem);
-  auto oid = setThreadRegion(rid);
+  modelRegion _(&this->dynModelMem);
   this->dynModel = this->allocMFn(file);
   this->prepMFn(&this->w, this->dynModel);
-  setThreadRegion(oid);
-  removeThreadRegion(rid);
 }
 
 CompressedStoredSeries::CompressedStoredSeries(cc* c, writer* file, const std::string& fn, const MonoTypePtr& t, size_t n) :
@@ -766,12 +773,9 @@ CompressedStoredSeries::CompressedStoredSeries(cc* c, writer* file, const std::s
   prepMFn(compressedMPrepFn(c, t)),
   deallocMFn(compressedMDeallocFn(c, t))
 {
-  auto rid = addThreadRegion("cseq-region-" + freshName(), &this->dynModelMem);
-  auto oid = setThreadRegion(rid);
+  modelRegion _(&this->dynModelMem);
   this->dynModel = this->allocMFn(file);
   this->prepMFn(&this->w, this->dynModel);
-  setThreadRegion(oid);
-  removeThreadRegion(rid);
 }
 
 CompressedStoredSeries::~CompressedStoredSeries() {

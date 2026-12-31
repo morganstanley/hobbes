@@ -427,3 +427,145 @@ TEST(Definitions, AnInitializerThatThrowsLeavesTheThreadsRegion) {
   }
 }
 #endif
+
+// The name of a global is bound to its storage before its initializer is
+// compiled and run. When either of those failed the name stayed bound, and if
+// it had a type (declared, or given inside the initializer) later code took
+// whatever the allocator had left in that storage for a value of that type.
+namespace {
+using LongFn = long (*)(long);
+cc*    definingCC = nullptr;
+LongFn keptFn     = nullptr;
+bool   redefined  = false;
+
+void compileWhileDefining() {
+  keptFn = definingCC->compileFn<long(long)>("n", "n + length(early.s)");
+  definingCC->define("earlyToo", "{e=earlier}");
+  try {
+    definingCC->define("early", "{s=\"other\"}");
+    redefined = true;
+  } catch (std::exception&) {
+  }
+}
+}
+
+TEST(Definitions, GlobalWhoseInitializerDoesNotCompileIsNotDefined) {
+  cc x;
+  compile(&x, x.readModule(
+    "missing :: long -> long\n"
+    "pick :: long -> long\n"
+    "rec :: {a:long, f:long->long, b:long}\n"
+  ));
+
+  EXPECT_EXCEPTION(x.define("pick", "if (length(show(1)) == 1L) then (\\n.n) else (\\n.n+1L)"));
+  EXPECT_FALSE(x.hasValueBinding("pick"));
+  EXPECT_EXCEPTION_MSG(x.compileFn<long()>("pick(1L)"), std::exception, "undefined variable");
+
+  EXPECT_EXCEPTION_MSG(x.define("rec", "{a=length(show(1)), f=\\n.rec.a, b=missing(1L)}"), std::exception, "missing");
+  EXPECT_FALSE(x.hasValueBinding("rec"));
+  EXPECT_EXCEPTION_MSG(x.compileFn<long()>("rec.a"), std::exception, "undefined variable");
+
+  x.define("rec", "{a=length(show(42)), f=\\n.rec.a+n, b=0L}");
+  EXPECT_EQ(x.compileFn<long()>("rec.f(40L)")(), 42L);
+}
+
+#if !defined(__APPLE__)
+// (not on macOS, see Arrays/newArrayRefusesALengthItCannotAllocate)
+static void keepFn(LongFn f) { keptFn = f; }
+static void abandonWhileDefining() { definingCC->abandonInterruptedWork(); }
+
+TEST(Definitions, GlobalWhoseInitializerThrowsIsNotDefined) {
+  cc x;
+  compile(&x, x.readModule("rec :: {f:long->long, s:[char], n:long}\nnum :: long\n"));
+
+  const size_t scratch = setThreadRegion(0);
+  setThreadRegion(scratch);
+
+  EXPECT_EXCEPTION_MSG(x.define("rec", "{f=\\n.n, s=\"x\", n=length(newArray(-1L)::[int])}"), std::exception, "negative");
+  EXPECT_EQ(setThreadRegion(scratch), scratch); // (the thread has left the region that globals are kept in)
+  EXPECT_FALSE(x.hasValueBinding("rec"));
+  EXPECT_EXCEPTION_MSG(x.compileFn<long()>("length(rec.s)"), std::exception, "undefined variable");
+  EXPECT_EXCEPTION_MSG(x.define("recCopy", "rec"), std::exception, "undefined variable");
+
+  EXPECT_EXCEPTION_MSG(x.define("num", "length(newArray(-1L)::[int])"), std::exception, "negative");
+  EXPECT_EXCEPTION_MSG(x.compileFn<long()>("num"), std::exception, "undefined variable");
+  EXPECT_EXCEPTION(x.compileFn<void()>("num <- 1L"));
+
+  // both names can be defined again
+  x.define("rec", "{f=\\n.n+40L, s=show(42), n=1L}");
+  EXPECT_EQ(x.compileFn<long()>("rec.f(length(rec.s))")(), 42L);
+  x.define("num", "42L");
+  EXPECT_EQ(x.compileFn<long()>("num")(), 42L);
+
+  // ... and a name that had no declaration, at a different type: the first attempt has left nothing behind
+  EXPECT_EXCEPTION_MSG(x.define("retyped", "length(newArray(-1L)::[int])"), std::exception, "negative");
+  compile(&x, x.readModule("retyped :: {a:long, b:long, c:long}\n"));
+  EXPECT_EXCEPTION(x.compileFn<void()>("retyped <- {a=1L, b=2L, c=3L}"));
+  x.define("retyped", "{a=1L, b=2L, c=length(show(123))}");
+  EXPECT_EQ(x.compileFn<long()>("retyped.a + retyped.b + retyped.c")(), 6L);
+}
+
+TEST(Definitions, FunctionThatOutlivesAFailedInitializerThrows) {
+  cc x;
+  x.bind("keepFn", &keepFn);
+  compile(&x, x.readModule("tree :: ^t.{n:long, m:long, ts:[t]}\nrec :: {s:[char]}\nnum :: long\n"));
+
+  EXPECT_EXCEPTION_MSG(x.define("tree", "do { keepFn(\\n.n + unroll(tree).m); return roll({n=1L, m=2L, ts=newArray(-1L)}) }"), std::exception, "negative");
+  EXPECT_EXCEPTION_MSG(keptFn(1), std::exception, "has no value");
+
+  EXPECT_EXCEPTION_MSG(x.define("rec", "do { keepFn(\\n.n + length(rec.s)); return {s=newArray(-1L)} }"), std::exception, "negative");
+  EXPECT_EXCEPTION_MSG(keptFn(1), std::exception, "has no value");
+
+  EXPECT_EXCEPTION_MSG(x.define("num", "do { keepFn(\\n.do { num <- n; return n }); return length(newArray(-1L)::[int]) }"), std::exception, "negative");
+  EXPECT_EXCEPTION_MSG(keptFn(1), std::exception, "has no value");
+
+  EXPECT_EXCEPTION_MSG(x.define("undeclared", "do { keepFn(\\n.n + length(undeclared)); return newArray(-1L)::[int] }"), std::exception, "negative");
+  EXPECT_EXCEPTION_MSG(keptFn(1), std::exception, "has no value");
+}
+
+// (no jump is made here: the initializer calls back into the test, and that
+// call stands for the point where the thread "is abandoned")
+TEST(Definitions, GlobalWhoseInitializerIsAbandonedIsNotDefined) {
+  cc x;
+  definingCC = &x;
+  x.bind("keepFn", &keepFn);
+  x.bind("abandonWhileDefining", &abandonWhileDefining);
+  compile(&x, x.readModule(
+    "rec :: {s:[char]}\n"
+    "rec = do { keepFn(\\n.n + length(rec.s)); abandonWhileDefining(); return {s=show(42)} }\n"
+  ));
+  definingCC = nullptr;
+
+  EXPECT_FALSE(x.hasValueBinding("rec"));
+  EXPECT_EXCEPTION_MSG(x.compileFn<long()>("length(rec.s)"), std::exception, "undefined variable");
+  EXPECT_EXCEPTION_MSG(keptFn(1), std::exception, "has no value");
+}
+#endif
+
+TEST(Definitions, GlobalIsVisibleWhileItIsInitialized) {
+  cc x;
+  definingCC = &x;
+  x.bind("compileWhileDefining", &compileWhileDefining);
+  compile(&x, x.readModule(
+    "earlier = length(show(42))\n"
+    "early :: {s:[char]}\n"
+    "early = do { compileWhileDefining(); return {s=show(42)} }\n"
+    "self :: {n:long, f:long->long}\n"
+    "self = {n=length(show(42)), f=\\k.k + self.n}\n"
+    "loop :: {n:long, back:^r.{n:long, back:r}}\n"
+    "loop = {n=length(show(42)), back=roll(loop)}\n"
+    "filled :: {a:long, b:long}\n"
+    "filled = do { filled.a <- 40L; filled.b <- 2L; return filled }\n"
+    "twice :: long\n"
+    "twice = do { twice <- 20L; return twice + 22L }\n"
+  ));
+  definingCC = nullptr;
+
+  EXPECT_FALSE(redefined);
+  EXPECT_EQ(keptFn(40), 42L);
+  EXPECT_EQ(x.compileFn<long()>("earlyToo.e")(), 2L);
+  EXPECT_EQ(x.compileFn<long()>("self.f(40L)")(), 42L);
+  EXPECT_EQ(x.compileFn<long()>("unroll(unroll(loop.back).back).n")(), 2L);
+  EXPECT_EQ(x.compileFn<long()>("filled.a + filled.b")(), 42L);
+  EXPECT_EQ(x.compileFn<long()>("twice")(), 42L);
+}
