@@ -32,6 +32,85 @@ TEST(Definitions, Basic) {
   EXPECT_TRUE(c().compileFn<bool()>("factorial(10) == 3628800")());
 }
 
+// a definition whose value doesn't fit in the rest of the current page of global
+// data lands in the storage made for it, and not on the cell that refers to it
+namespace {
+struct LargeOpaque { char pad[100000]; long n; };
+LargeOpaque largeOpaque;
+LargeOpaque* getLargeOpaque() { return &largeOpaque; }
+long largeOpaqueN(const LargeOpaque* o) { return o->n; }
+}
+
+TEST(Definitions, ValuesLargerThanAPageOfGlobalData) {
+  const std::string rec = "do { r = newPrimZ()::{a:[:byte|100000:], b:long}; r.b <- 42L; return r }";
+  {
+    cc x;
+    x.define("big", rec);
+    EXPECT_EQ(x.compileFn<long()>("big.b")(), 42L);
+  }
+  {
+    cc x;
+    x.define("big", "|r=" + rec + "|::|r:{a:[:byte|100000:], b:long}, u|");
+    EXPECT_EQ(x.compileFn<long()>("case big of |r:r=r.b, u=0L|")(), 42L);
+  }
+  {
+    cc x;
+    x.define("big", "do { a = newPrimZ()::[:long|20000:]; saelem(a, 19999L) <- 42L; return a }");
+    EXPECT_EQ(x.compileFn<long()>("saelem(big, 19999L)")(), 42L);
+  }
+  {
+    // (an in-place C++ object is a large type too, but has no pointer representation)
+    const MonoTypePtr ty = OpaquePtr::make("LargeOpaque", sizeof(LargeOpaque), true);
+    cc x;
+    x.bindExternFunction("getLargeOpaque", functy(MonoTypes(), ty), rcast<void*>(&getLargeOpaque));
+    x.bindExternFunction("largeOpaqueN", functy(list(ty), primty("long")), rcast<void*>(&largeOpaqueN));
+    largeOpaque.n = 42;
+    x.define("big", "getLargeOpaque()");
+    largeOpaque.n = 0;
+    EXPECT_EQ(x.compileFn<long()>("largeOpaqueN(big)")(), 42L);
+  }
+}
+
+// whatever a global's value refers to has to live in the region for globals,
+// since the scratch region is rewound right after the definition has run
+namespace {
+struct NamedOpaque { const array<char>* name; };
+NamedOpaque* makeNamedOpaque() { return make<NamedOpaque>(NamedOpaque{makeString("jimmy")}); }
+const array<char>* namedOpaqueName(const NamedOpaque* o) { return o->name; }
+}
+
+TEST(Definitions, ValuesOutliveTheScratchRegion) {
+  cc x;
+  const MonoTypePtr ty = OpaquePtr::make("NamedOpaque", sizeof(NamedOpaque), true);
+  x.bindExternFunction("makeNamedOpaque", functy(MonoTypes(), ty), rcast<void*>(&makeNamedOpaque));
+  x.bindExternFunction("namedOpaqueName", functy(list(ty), arrayty(primty("char"))), rcast<void*>(&namedOpaqueName));
+  compile(&x, x.readModule("type clos a = exists E.(((E,a)->a)*E)\ndata named a = exists E.(((E,a)->a)*E)"));
+
+  x.define("closure",      "(\\x.\\y.x+y)(10)::(clos int)");
+  x.define("namedClosure", "unsafeCast((\\x.\\y.x+y)(20)::(clos int))::(named int)");
+  x.define("appliedArray", "unsafeCast(repeat(7, 3L))::([] int)");
+  x.define("appliedList",  "unsafeCast(cons(length(repeat(7, 3L)), nil()))::(list long)");
+  x.define("opaque",       "makeNamedOpaque()");
+
+  // (this allocation reuses the scratch memory that the definitions above ran in)
+  EXPECT_EQ(x.compileFn<long()>("length(repeat(0L, 100L))")(), 100L);
+
+  EXPECT_EQ(x.compileFn<int()>("apply(closure, 5)")(), 15);
+  EXPECT_EQ(x.compileFn<int()>("apply(unsafeCast(namedClosure)::(clos int), 5)")(), 25);
+  EXPECT_TRUE(x.compileFn<bool()>("(unsafeCast(appliedArray)::[int]) == [7, 7, 7]")());
+  EXPECT_TRUE(x.compileFn<bool()>("toArray(unsafeCast(appliedList)::^x.(()+(long*x))) == [3L]")());
+  EXPECT_TRUE(x.compileFn<bool()>("namedOpaqueName(opaque) == \"jimmy\"")());
+
+#if !defined(__APPLE__)
+  // when an initializer throws, the thread must not be left in the region for
+  // globals: the next reset it makes would release every one of them
+  // (not on macOS, see Arrays/newArrayRefusesALengthItCannotAllocate)
+  const size_t before = setThreadRegion(0);
+  EXPECT_EXCEPTION_MSG(x.define("refused", "(\\x.\\y.x+y)(size(newArray(-1L)::[int]))::(clos long)"), std::runtime_error, "negative length");
+  EXPECT_EQ(setThreadRegion(before), static_cast<size_t>(0));
+#endif
+}
+
 TEST(Definitions, Arrays) {
   c().define("gaps0", "[(1,2), (3,4)]");
   EXPECT_TRUE(c().compileFn<bool()>("sum([x+y | (x,y) <- gaps0]) == 10")());
