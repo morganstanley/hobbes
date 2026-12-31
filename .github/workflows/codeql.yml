@@ -49,6 +49,11 @@ jobs:
         with:
           languages: c-cpp
           build-mode: manual
+          # (each run on main would save about 860 MB of extraction results
+          # for the next to start from, one cache for each commit, and a
+          # dozen of them fill the repository's 10 GB of caches, which the
+          # other workflows' caches are then evicted to make room for)
+          trap-caching: false
 
       - name: Build hobbes
         run: |
