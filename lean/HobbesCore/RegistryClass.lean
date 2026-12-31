@@ -111,7 +111,7 @@ theorem fmapStepG_fillsOwn (hR : ClosedFns R) {ap el : Term} [Code ap] [Code el]
     rcases ok_call hR (fun G hG => hrec m1 (by omega) G hG) EC hfrc
         (t0 := .app ap (.argCons ".f0" f (.argCons ".f1" (.app el (.loc c)) .recNil)))
         ⟨Code.clean_any ap T, hfc, ⟨Code.clean_any el T, hnc⟩, trivial⟩
-        ⟨hapok, hfok, ⟨helok, trivial⟩, trivial⟩ hsT hok1 ht1 h1
+        (.inl ⟨hapok, hfok, (.inl ⟨helok, trivial⟩), trivial⟩) hsT hok1 ht1 h1
       with ⟨hnf, hnv⟩ | ⟨j, μv, w, Sv, hj, hw, hcb, hrest, _, hwok, hsv, hfrv, heq, hokv, htv⟩
     · -- the run is in `element`, `apply` or `f`
       exact ⟨hnf, fun hv => (hnv hv).elim⟩
@@ -401,7 +401,7 @@ theorem ffStepG_fillsOwn (hR : ClosedFns R) {ap el : Term} [Code ap] [Code el]
   rcases ok_call hR (fun G hG => hrec m1 (by omega) G hG) (EvalCtx.let_ (ffBody ap el a)) hfrc
       (t0 := .app ap (.argCons ".f0" f (.argCons ".f1" (.app el (.loc c0)) .recNil)))
       ⟨Code.clean_any ap T, hfc, ⟨Code.clean_any el T, hnc⟩, trivial⟩
-      ⟨hapok, hfok, ⟨helok, trivial⟩, trivial⟩ hsT hok1 ht1
+      (.inl ⟨hapok, hfok, (.inl ⟨helok, trivial⟩), trivial⟩) hsT hok1 ht1
       h1 with ⟨hnf, hnv⟩ | ⟨jj, μv, w, Sv, hjj, hw, hcb, hrest, _, hwok, hsv, hfrv, heq, hokv,
         htv⟩
   · exact ⟨hnf, fun hv => (hnv hv).elim⟩

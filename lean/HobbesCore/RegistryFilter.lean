@@ -235,7 +235,7 @@ theorem filterMapStep_fillsOwn (hR : ClosedFns R) {f : Term} {xs mys N NN : Nat}
   rcases StepsN.past hseg1 h' with ⟨μ2, e2, hst⟩ | ⟨m1, hm1, h1⟩
   · exact ⟨fun hq => hq.no_step hst, fun hv => (hv.no_step hst).elim⟩
   rcases ok_call hR (fun G hG => hrec m1 (by omega) G hG) (EvalCtx.let_ (fmsBody a)) hfrc
-      (t0 := .app f (.loc (μ ++ [Obj.record [] []]).length)) hclean ⟨hfok, trivial⟩ hsT hok1 ht1
+      (t0 := .app f (.loc (μ ++ [Obj.record [] []]).length)) hclean (.inl ⟨hfok, trivial⟩) hsT hok1 ht1
       h1 with ⟨hnf, hnv⟩ | ⟨jj, μv, w, Sv, hjj, hw, hcb, hrest, _, hwok, hsv, hfrv, heq, hokv,
         htv⟩
   · exact ⟨hnf, fun hv => (hnv hv).elim⟩
@@ -251,7 +251,7 @@ theorem filterMapStep_fillsOwn (hR : ClosedFns R) {f : Term} {xs mys N NN : Nat}
             some (.lit (.long (Int64.ofNat j)))]) := by
     rw [heq a hTa]; sto
   have hmv : nth? μv mys = some (.array dcs) := by rw [heq mys hTm]; sto
-  obtain ⟨scs', hxsv, hle⟩ := ok_kept hR hcb hw ⟨hfok, trivial⟩ hsT hok1
+  obtain ⟨scs', hxsv, hle⟩ := ok_kept hR hcb hw (.inl ⟨hfok, trivial⟩) hsT hok1
     ((EvalCtx.let_ (fmsBody a)).typed ht1).choose_spec
     xs scs (by sto)
   have hpm : p ≠ mys := ne_of_obj hpv hmv (fun e => by cases e)

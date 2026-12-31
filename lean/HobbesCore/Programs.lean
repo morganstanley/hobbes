@@ -67,39 +67,49 @@ theorem sound_no_unwritten {q : FaultKind} {μ : Store} {e : Term} (h : Fault q 
 -/
 
 /--
-`C` puts a term where it is evaluated next, and whether the whole is `Ok R`
-goes with whether the term is.
+`C` puts a term where it is evaluated next, and with a term that is `Ok R`
+there the whole is `Ok R`.
 -/
 structure GCtx (R : Term → Prop) (C : Term → Term) : Prop where
   ev : EvalCtx C
-  ok : ∀ t t' : Term, (C t).Ok R → t'.Ok R → (C t').Ok R
-  sub : ∀ t : Term, (C t).Ok R → t.Ok R
+  ok : ∀ t' : Term, t'.Ok R → (C t').Ok R
   clean : ∀ (T : Nat → Prop) (t : Term), (C t).Clean T → t.Clean T
 
 theorem GCtx.id : GCtx R (fun t => t) :=
-  ⟨EvalCtx.id, fun _ _ _ h => h, fun _ h => h, fun _ _ h => h⟩
+  ⟨EvalCtx.id, fun _ h => h, fun _ _ h => h⟩
 
 theorem GCtx.comp {C D : Term → Term} (hC : GCtx R C) (hD : GCtx R D) :
     GCtx R (fun t => C (D t)) :=
-  ⟨hC.ev.comp hD.ev, fun t t' h h' => hC.ok _ _ h (hD.ok t t' (hC.sub _ h) h'),
-    fun t h => hD.sub t (hC.sub _ h), fun T t h => hD.clean T t (hC.clean T _ h)⟩
+  ⟨hC.ev.comp hD.ev, fun t' h' => hC.ok _ (hD.ok t' h'),
+    fun T t h => hD.clean T t (hC.clean T _ h)⟩
 
-/-- The term is about to call a function of the registry. -/
+/--
+Where the registry is entered: a call of one of its functions, with a value
+that is `Ok R`, or a call that is itself in it.
+-/
+def Enters (R : Term → Prop) (c : Term) : Prop :=
+  (∃ F v, c = .app F v ∧ R F ∧ Value v ∧ v.Ok R) ∨ (∃ f a, c = .app f a ∧ R (.app f a))
+
+theorem Enters.not_value {c : Term} (h : Enters R c) : ¬ Value c := by
+  rcases h with ⟨_, _, rfl, _⟩ | ⟨_, _, rfl, _⟩ <;> exact fun h => by cases h
+
+/-- The term is about to enter the registry. -/
 def Calls (R : Term → Prop) (e : Term) : Prop :=
-  ∃ (C : Term → Term) (F v : Term), GCtx R C ∧ e = C (.app F v) ∧ R F ∧ Value v
+  ∃ (C : Term → Term) (c : Term), GCtx R C ∧ e = C c ∧ Enters R c
 
 theorem wrap (C : Term → Term) (hC : GCtx R C) {μ μ' : Store} {a a' : Term}
     (ih : a.Ok R → a.Clean T → SoundM R T μ → (a'.Ok R ∧ SoundM R T μ') ∨ Calls R a)
-    (hc : (C a).Ok R) (hcl : (C a).Clean T) (hμ : SoundM R T μ) :
+    (ha : a.Ok R) (hcl : (C a).Clean T) (hμ : SoundM R T μ) :
     ((C a').Ok R ∧ SoundM R T μ') ∨ Calls R (C a) := by
-  rcases ih (hC.sub _ hc) (hC.clean T _ hcl) hμ with ⟨h1, h2⟩ | ⟨D, F, v, hD, rfl, hF, hv⟩
-  · exact .inl ⟨hC.ok _ _ hc h1, h2⟩
-  · exact .inr ⟨fun t => C (D t), F, v, hC.comp hD, rfl, hF, hv⟩
+  rcases ih ha (hC.clean T _ hcl) hμ with ⟨h1, h2⟩ | ⟨D, c, hD, rfl, hc⟩
+  · exact .inl ⟨hC.ok _ h1, h2⟩
+  · exact .inr ⟨fun t => C (D t), c, hC.comp hD, rfl, hc⟩
 
 /--
 One step of a term that is `Ok R`, where everything in the store is written,
 leaves a term that is `Ok R` and a store where everything is written, unless
-the step is a call of a function of the registry.
+the step is a call of a function of the registry, or of a call that is in
+the registry.
 -/
 theorem Step.ok (hR : ClosedFns R) {μ μ' : Store} {e e' : Term} (hs : Step μ e μ' e') :
     e.Ok R → e.Clean T → SoundM R T μ → (e'.Ok R ∧ SoundM R T μ') ∨ Calls R e := by
@@ -108,17 +118,23 @@ theorem Step.ok (hR : ClosedFns R) {μ μ' : Store} {e e' : Term} (hs : Step μ 
   | op2Eval _ => intro _ _ hμ; exact .inl ⟨trivial, hμ⟩
   | iteTrue => intro hc hcl hμ; exact .inl ⟨hc.2.1, hμ⟩
   | iteFalse => intro hc hcl hμ; exact .inl ⟨hc.2.2, hμ⟩
-  | beta _ => intro hc hcl hμ; exact .inl ⟨Term.Ok.subst0 hR hc.1 hc.2, hμ⟩
+  | beta _ =>
+    intro hc hcl hμ
+    rcases hc with hc | hc
+    · exact .inl ⟨Term.Ok.subst0 hR.terms hc.1 hc.2, hμ⟩
+    · exact .inr ⟨fun t => t, _, GCtx.id, rfl, .inr ⟨_, _, rfl, hc⟩⟩
   | betaFix hv =>
     intro hc hcl hμ
-    rcases hc.1 with hF | hb
-    · exact .inr ⟨fun t => t, _, _, GCtx.id, rfl, hF, hv⟩
-    · refine .inl ⟨Term.Ok.subst hR _ _ (fun x => ?_) hb, hμ⟩
-      match x with
-      | 0 => exact hc.2
-      | 1 => exact .inr hb
-      | n + 2 => trivial
-  | letV _ => intro hc hcl hμ; exact .inl ⟨Term.Ok.subst0 hR hc.2 hc.1, hμ⟩
+    rcases hc with hc | hc
+    · rcases hc.1 with hF | hb
+      · exact .inr ⟨fun t => t, _, GCtx.id, rfl, .inl ⟨_, _, rfl, hF, hv, hc.2⟩⟩
+      · refine .inl ⟨Term.Ok.subst hR.terms _ _ (fun x => ?_) hb, hμ⟩
+        match x with
+        | 0 => exact hc.2
+        | 1 => exact .inr hb
+        | n + 2 => trivial
+    · exact .inr ⟨fun t => t, _, GCtx.id, rfl, .inr ⟨_, _, rfl, hc⟩⟩
+  | letV _ => intro hc hcl hμ; exact .inl ⟨Term.Ok.subst0 hR.terms hc.2 hc.1, hμ⟩
   | mkRecNil => intro _ _ hμ; exact .inl ⟨trivial, hμ.alloc trivial⟩
   | mkRecCons _ _ hr hcp =>
     intro hc hcl hμ
@@ -142,8 +158,8 @@ theorem Step.ok (hR : ClosedFns R) {μ μ' : Store} {e e' : Term} (hs : Step μ 
     exact .inl ⟨trivial, h1.alloc h2.1⟩
   | caseHere hp =>
     intro hc hcl hμ
-    exact .inl ⟨Term.Ok.subst0 hR hc.2.1 (hμ.ok_rec hp (fun _ h => by cases h)), hμ⟩
-  | caseThere _ _ => intro hc hcl hμ; exact .inl ⟨Term.Ok.subst0 hR hc.2.2 trivial, hμ⟩
+    exact .inl ⟨Term.Ok.subst0 hR.terms hc.2.1 (hμ.ok_rec hp (fun _ h => by cases h)), hμ⟩
+  | caseThere _ _ => intro hc hcl hμ; exact .inl ⟨Term.Ok.subst0 hR.terms hc.2.2 trivial, hμ⟩
   | mkNil => intro _ _ hμ; exact .inl ⟨trivial, hμ.alloc trivial⟩
   | mkCons _ hl hcp =>
     intro hc hcl hμ
@@ -173,15 +189,15 @@ theorem Step.ok (hR : ClosedFns R) {μ μ' : Store} {e e' : Term} (hs : Step μ 
     obtain ⟨h1, h2⟩ := hcp.ok hμ ⟨hc.2.2, trivial⟩
     exact .inl ⟨trivial, h1.setCell h2⟩
   | unrollRoll _ => intro hc hcl hμ; exact .inl ⟨hc, hμ⟩
-  | unpackPack _ => intro hc hcl hμ; exact .inl ⟨Term.Ok.subst0 hR hc.2 hc.1, hμ⟩
+  | unpackPack _ => intro hc hcl hμ; exact .inl ⟨Term.Ok.subst0 hR.terms hc.2 hc.1, hμ⟩
   | anew _ _ => intro hc _ _; exact hc.elim
   | @anewz _ p _ _ _ ih =>
     intro hc hcl hμ
     exact wrap (fun t => .anewz p t)
       ⟨⟨.anewz, .anewz, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
-        fun _ _ h h' => by simp only [Term.Ok] at h ⊢; simp_all,
-        fun _ h => by simp only [Term.Ok] at h; simp_all,
-        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih hc hcl hμ
+        fun _ h' => by simp only [Term.Ok] at hc ⊢; simp_all,
+        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih
+      (by simp only [Term.Ok] at hc; simp_all) hcl hμ
   | cut _ _ _ => intro hc _ _; exact hc.elim
   | acutA _ _ => intro hc _ _; exact hc.elim
   | acutN _ _ _ => intro hc _ _; exact hc.elim
@@ -189,268 +205,270 @@ theorem Step.ok (hR : ClosedFns R) {μ μ' : Store} {e e' : Term} (hs : Step μ 
     intro hc hcl hμ
     exact wrap (fun t => .op1 o t)
       ⟨⟨.op1, .op1, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
-        fun _ _ h h' => by simp only [Term.Ok] at h ⊢; simp_all,
-        fun _ h => by simp only [Term.Ok] at h; simp_all,
-        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih hc hcl hμ
+        fun _ h' => by simp only [Term.Ok] at hc ⊢; simp_all,
+        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih
+      (by simp only [Term.Ok] at hc; simp_all) hcl hμ
   | @op2L _ o _ _ b _ ih =>
     intro hc hcl hμ
     exact wrap (fun t => .op2 o t b)
       ⟨⟨.op2L, .op2L, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
-        fun _ _ h h' => by simp only [Term.Ok] at h ⊢; simp_all,
-        fun _ h => by simp only [Term.Ok] at h; simp_all,
-        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih hc hcl hμ
+        fun _ h' => by simp only [Term.Ok] at hc ⊢; simp_all,
+        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih
+      (by simp only [Term.Ok] at hc; simp_all) hcl hμ
   | @op2R _ o a _ _ ha _ ih =>
     intro hc hcl hμ
     exact wrap (fun t => .op2 o a t)
       ⟨⟨(.op2R ha), (.op2R ha), fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
-        fun _ _ h h' => by simp only [Term.Ok] at h ⊢; simp_all,
-        fun _ h => by simp only [Term.Ok] at h; simp_all,
-        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih hc hcl hμ
+        fun _ h' => by simp only [Term.Ok] at hc ⊢; simp_all,
+        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih
+      (by simp only [Term.Ok] at hc; simp_all) hcl hμ
   | @ite _ _ _ t e _ ih =>
     intro hc hcl hμ
     exact wrap (fun x => .ite x t e)
       ⟨⟨.ite, .ite, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
-        fun _ _ h h' => by simp only [Term.Ok] at h ⊢; simp_all,
-        fun _ h => by simp only [Term.Ok] at h; simp_all,
-        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih hc hcl hμ
+        fun _ h' => by simp only [Term.Ok] at hc ⊢; simp_all,
+        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih
+      (by simp only [Term.Ok] at hc; simp_all) hcl hμ
   | @appL _ _ _ a _ ih =>
     intro hc hcl hμ
-    exact wrap (fun t => .app t a)
-      ⟨⟨.appL, .appL, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
-        fun _ _ h h' => by simp only [Term.Ok] at h ⊢; simp_all,
-        fun _ h => by simp only [Term.Ok] at h; simp_all,
-        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih hc hcl hμ
+    rcases hc with hc | hc
+    · exact wrap (fun t => .app t a)
+        ⟨⟨.appL, .appL, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
+          fun _ h' => .inl ⟨h', hc.2⟩,
+          fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih hc.1 hcl hμ
+    · exact .inr ⟨fun t => t, _, GCtx.id, rfl, .inr ⟨_, _, rfl, hc⟩⟩
   | @appR _ f _ _ hf _ ih =>
     intro hc hcl hμ
-    exact wrap (fun t => .app f t)
-      ⟨⟨(.appR hf), (.appR hf), fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
-        fun _ _ h h' => by simp only [Term.Ok] at h ⊢; simp_all,
-        fun _ h => by simp only [Term.Ok] at h; simp_all,
-        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih hc hcl hμ
+    rcases hc with hc | hc
+    · exact wrap (fun t => .app f t)
+        ⟨⟨(.appR hf), (.appR hf), fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
+          fun _ h' => .inl ⟨hc.1, h'⟩,
+          fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih hc.2 hcl hμ
+    · exact .inr ⟨fun t => t, _, GCtx.id, rfl, .inr ⟨_, _, rfl, hc⟩⟩
   | @let_ _ _ _ b _ ih =>
     intro hc hcl hμ
     exact wrap (fun t => .let_ t b)
       ⟨⟨.let_, .let_, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
-        fun _ _ h h' => by simp only [Term.Ok] at h ⊢; simp_all,
-        fun _ h => by simp only [Term.Ok] at h; simp_all,
-        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih hc hcl hμ
+        fun _ h' => by simp only [Term.Ok] at hc ⊢; simp_all,
+        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih
+      (by simp only [Term.Ok] at hc; simp_all) hcl hμ
   | @recConsL _ l _ _ r _ ih =>
     intro hc hcl hμ
     exact wrap (fun t => .recCons l t r)
       ⟨⟨.recConsL, .recConsL, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
-        fun _ _ h h' => by simp only [Term.Ok] at h ⊢; simp_all,
-        fun _ h => by simp only [Term.Ok] at h; simp_all,
-        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih hc hcl hμ
+        fun _ h' => by simp only [Term.Ok] at hc ⊢; simp_all,
+        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih
+      (by simp only [Term.Ok] at hc; simp_all) hcl hμ
   | @recConsR _ l e _ _ he _ ih =>
     intro hc hcl hμ
     exact wrap (fun t => .recCons l e t)
       ⟨⟨(.recConsR he), (.recConsR he), fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
-        fun _ _ h h' => by simp only [Term.Ok] at h ⊢; simp_all,
-        fun _ h => by simp only [Term.Ok] at h; simp_all,
-        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih hc hcl hμ
+        fun _ h' => by simp only [Term.Ok] at hc ⊢; simp_all,
+        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih
+      (by simp only [Term.Ok] at hc; simp_all) hcl hμ
   | @argConsL _ l _ _ r _ ih =>
     intro hc hcl hμ
     exact wrap (fun t => .argCons l t r)
       ⟨⟨.argConsL, .argConsL, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
-        fun _ _ h h' => by simp only [Term.Ok] at h ⊢; simp_all,
-        fun _ h => by simp only [Term.Ok] at h; simp_all,
-        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih hc hcl hμ
+        fun _ h' => by simp only [Term.Ok] at hc ⊢; simp_all,
+        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih
+      (by simp only [Term.Ok] at hc; simp_all) hcl hμ
   | @argConsR _ l e _ _ he _ ih =>
     intro hc hcl hμ
     exact wrap (fun t => .argCons l e t)
       ⟨⟨(.argConsR he), (.argConsR he), fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
-        fun _ _ h h' => by simp only [Term.Ok] at h ⊢; simp_all,
-        fun _ h => by simp only [Term.Ok] at h; simp_all,
-        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih hc hcl hμ
+        fun _ h' => by simp only [Term.Ok] at hc ⊢; simp_all,
+        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih
+      (by simp only [Term.Ok] at hc; simp_all) hcl hμ
   | @proj _ _ _ l _ ih =>
     intro hc hcl hμ
     exact wrap (fun t => .proj t l)
       ⟨⟨.proj, .proj, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
-        fun _ _ h h' => by simp only [Term.Ok] at h ⊢; simp_all,
-        fun _ h => by simp only [Term.Ok] at h; simp_all,
-        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih hc hcl hμ
+        fun _ h' => by simp only [Term.Ok] at hc ⊢; simp_all,
+        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih
+      (by simp only [Term.Ok] at hc; simp_all) hcl hμ
   | @rsetE _ _ _ l v _ ih =>
     intro hc hcl hμ
     exact wrap (fun t => .rset t l v)
       ⟨⟨.rsetE, .rsetE, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
-        fun _ _ h h' => by simp only [Term.Ok] at h ⊢; simp_all,
-        fun _ h => by simp only [Term.Ok] at h; simp_all,
-        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih hc hcl hμ
+        fun _ h' => by simp only [Term.Ok] at hc ⊢; simp_all,
+        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih
+      (by simp only [Term.Ok] at hc; simp_all) hcl hμ
   | @rsetV _ e l _ _ he _ ih =>
     intro hc hcl hμ
     exact wrap (fun t => .rset e l t)
       ⟨⟨(.rsetV he), (.rsetV he), fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
-        fun _ _ h h' => by simp only [Term.Ok] at h ⊢; simp_all,
-        fun _ h => by simp only [Term.Ok] at h; simp_all,
-        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih hc hcl hμ
+        fun _ h' => by simp only [Term.Ok] at hc ⊢; simp_all,
+        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih
+      (by simp only [Term.Ok] at hc; simp_all) hcl hμ
   | @inj _ l _ _ _ ih =>
     intro hc hcl hμ
     exact wrap (fun t => .inj l t)
       ⟨⟨.inj, .inj, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
-        fun _ _ h h' => by simp only [Term.Ok] at h ⊢; simp_all,
-        fun _ h => by simp only [Term.Ok] at h; simp_all,
-        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih hc hcl hμ
+        fun _ h' => by simp only [Term.Ok] at hc ⊢; simp_all,
+        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih
+      (by simp only [Term.Ok] at hc; simp_all) hcl hμ
   | @vcase _ _ _ l b r _ ih =>
     intro hc hcl hμ
     exact wrap (fun t => .vcase t l b r)
       ⟨⟨.vcase, .vcase, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
-        fun _ _ h h' => by simp only [Term.Ok] at h ⊢; simp_all,
-        fun _ h => by simp only [Term.Ok] at h; simp_all,
-        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih hc hcl hμ
+        fun _ h' => by simp only [Term.Ok] at hc ⊢; simp_all,
+        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih
+      (by simp only [Term.Ok] at hc; simp_all) hcl hμ
   | @absurd _ _ _ _ ih =>
     intro hc hcl hμ
     exact wrap (fun t => .absurd t)
       ⟨⟨.absurd, .absurd, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
-        fun _ _ h h' => by simp only [Term.Ok] at h ⊢; simp_all,
-        fun _ h => by simp only [Term.Ok] at h; simp_all,
-        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih hc hcl hμ
+        fun _ h' => by simp only [Term.Ok] at hc ⊢; simp_all,
+        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih
+      (by simp only [Term.Ok] at hc; simp_all) hcl hμ
   | @arrConsL _ _ _ a _ ih =>
     intro hc hcl hμ
     exact wrap (fun t => .arrCons t a)
       ⟨⟨.arrConsL, .arrConsL, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
-        fun _ _ h h' => by simp only [Term.Ok] at h ⊢; simp_all,
-        fun _ h => by simp only [Term.Ok] at h; simp_all,
-        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih hc hcl hμ
+        fun _ h' => by simp only [Term.Ok] at hc ⊢; simp_all,
+        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih
+      (by simp only [Term.Ok] at hc; simp_all) hcl hμ
   | @arrConsR _ e _ _ he _ ih =>
     intro hc hcl hμ
     exact wrap (fun t => .arrCons e t)
       ⟨⟨(.arrConsR he), (.arrConsR he), fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
-        fun _ _ h h' => by simp only [Term.Ok] at h ⊢; simp_all,
-        fun _ h => by simp only [Term.Ok] at h; simp_all,
-        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih hc hcl hμ
+        fun _ h' => by simp only [Term.Ok] at hc ⊢; simp_all,
+        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih
+      (by simp only [Term.Ok] at hc; simp_all) hcl hμ
   | @aidxL _ k _ _ i _ ih =>
     intro hc hcl hμ
     exact wrap (fun t => .aidx k t i)
       ⟨⟨.aidxL, .aidxL, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
-        fun _ _ h h' => by simp only [Term.Ok] at h ⊢; simp_all,
-        fun _ h => by simp only [Term.Ok] at h; simp_all,
-        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih hc hcl hμ
+        fun _ h' => by simp only [Term.Ok] at hc ⊢; simp_all,
+        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih
+      (by simp only [Term.Ok] at hc; simp_all) hcl hμ
   | @aidxR _ k a _ _ ha _ ih =>
     intro hc hcl hμ
     exact wrap (fun t => .aidx k a t)
       ⟨⟨(.aidxR ha), (.aidxR ha), fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
-        fun _ _ h h' => by simp only [Term.Ok] at h ⊢; simp_all,
-        fun _ h => by simp only [Term.Ok] at h; simp_all,
-        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih hc hcl hμ
+        fun _ h' => by simp only [Term.Ok] at hc ⊢; simp_all,
+        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih
+      (by simp only [Term.Ok] at hc; simp_all) hcl hμ
   | @acellL _ k ls _ _ i _ ih =>
     intro hc hcl hμ
     exact wrap (fun t => .acell k ls t i)
       ⟨⟨.acellL, .acellL, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
-        fun _ _ h h' => by simp only [Term.Ok] at h ⊢; simp_all,
-        fun _ h => by simp only [Term.Ok] at h; simp_all,
-        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih hc hcl hμ
+        fun _ h' => by simp only [Term.Ok] at hc ⊢; simp_all,
+        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih
+      (by simp only [Term.Ok] at hc; simp_all) hcl hμ
   | @acellR _ k ls a _ _ ha _ ih =>
     intro hc hcl hμ
     exact wrap (fun t => .acell k ls a t)
       ⟨⟨(.acellR ha), (.acellR ha), fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
-        fun _ _ h h' => by simp only [Term.Ok] at h ⊢; simp_all,
-        fun _ h => by simp only [Term.Ok] at h; simp_all,
-        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih hc hcl hμ
+        fun _ h' => by simp only [Term.Ok] at hc ⊢; simp_all,
+        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih
+      (by simp only [Term.Ok] at hc; simp_all) hcl hμ
   | @alen _ _ _ _ ih =>
     intro hc hcl hμ
     exact wrap (fun t => .alen t)
       ⟨⟨.alen, .alen, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
-        fun _ _ h h' => by simp only [Term.Ok] at h ⊢; simp_all,
-        fun _ h => by simp only [Term.Ok] at h; simp_all,
-        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih hc hcl hμ
+        fun _ h' => by simp only [Term.Ok] at hc ⊢; simp_all,
+        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih
+      (by simp only [Term.Ok] at hc; simp_all) hcl hμ
   | @asetA _ k _ _ i v _ ih =>
     intro hc hcl hμ
     exact wrap (fun t => .aset k t i v)
       ⟨⟨.asetA, .asetA, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
-        fun _ _ h h' => by simp only [Term.Ok] at h ⊢; simp_all,
-        fun _ h => by simp only [Term.Ok] at h; simp_all,
-        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih hc hcl hμ
+        fun _ h' => by simp only [Term.Ok] at hc ⊢; simp_all,
+        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih
+      (by simp only [Term.Ok] at hc; simp_all) hcl hμ
   | @asetI _ k a _ _ v ha _ ih =>
     intro hc hcl hμ
     exact wrap (fun t => .aset k a t v)
       ⟨⟨(.asetI ha), (.asetI ha), fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
-        fun _ _ h h' => by simp only [Term.Ok] at h ⊢; simp_all,
-        fun _ h => by simp only [Term.Ok] at h; simp_all,
-        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih hc hcl hμ
+        fun _ h' => by simp only [Term.Ok] at hc ⊢; simp_all,
+        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih
+      (by simp only [Term.Ok] at hc; simp_all) hcl hμ
   | @asetV _ k a i _ _ ha hi _ ih =>
     intro hc hcl hμ
     exact wrap (fun t => .aset k a i t)
       ⟨⟨(.asetV ha hi), (.asetV ha hi), fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
-        fun _ _ h h' => by simp only [Term.Ok] at h ⊢; simp_all,
-        fun _ h => by simp only [Term.Ok] at h; simp_all,
-        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih hc hcl hμ
+        fun _ h' => by simp only [Term.Ok] at hc ⊢; simp_all,
+        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih
+      (by simp only [Term.Ok] at hc; simp_all) hcl hμ
   | @fidxL _ k _ _ i _ ih =>
     intro hc hcl hμ
     exact wrap (fun t => .fidx k t i)
       ⟨⟨.fidxL, .fidxL, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
-        fun _ _ h h' => by simp only [Term.Ok] at h ⊢; simp_all,
-        fun _ h => by simp only [Term.Ok] at h; simp_all,
-        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih hc hcl hμ
+        fun _ h' => by simp only [Term.Ok] at hc ⊢; simp_all,
+        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih
+      (by simp only [Term.Ok] at hc; simp_all) hcl hμ
   | @fidxR _ k a _ _ ha _ ih =>
     intro hc hcl hμ
     exact wrap (fun t => .fidx k a t)
       ⟨⟨(.fidxR ha), (.fidxR ha), fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
-        fun _ _ h h' => by simp only [Term.Ok] at h ⊢; simp_all,
-        fun _ h => by simp only [Term.Ok] at h; simp_all,
-        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih hc hcl hμ
+        fun _ h' => by simp only [Term.Ok] at hc ⊢; simp_all,
+        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih
+      (by simp only [Term.Ok] at hc; simp_all) hcl hμ
   | @flen _ _ _ _ ih =>
     intro hc hcl hμ
     exact wrap (fun t => .flen t)
       ⟨⟨.flen, .flen, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
-        fun _ _ h h' => by simp only [Term.Ok] at h ⊢; simp_all,
-        fun _ h => by simp only [Term.Ok] at h; simp_all,
-        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih hc hcl hμ
+        fun _ h' => by simp only [Term.Ok] at hc ⊢; simp_all,
+        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih
+      (by simp only [Term.Ok] at hc; simp_all) hcl hμ
   | @fsetA _ k _ _ i v _ ih =>
     intro hc hcl hμ
     exact wrap (fun t => .fset k t i v)
       ⟨⟨.fsetA, .fsetA, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
-        fun _ _ h h' => by simp only [Term.Ok] at h ⊢; simp_all,
-        fun _ h => by simp only [Term.Ok] at h; simp_all,
-        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih hc hcl hμ
+        fun _ h' => by simp only [Term.Ok] at hc ⊢; simp_all,
+        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih
+      (by simp only [Term.Ok] at hc; simp_all) hcl hμ
   | @fsetI _ k a _ _ v ha _ ih =>
     intro hc hcl hμ
     exact wrap (fun t => .fset k a t v)
       ⟨⟨(.fsetI ha), (.fsetI ha), fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
-        fun _ _ h h' => by simp only [Term.Ok] at h ⊢; simp_all,
-        fun _ h => by simp only [Term.Ok] at h; simp_all,
-        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih hc hcl hμ
+        fun _ h' => by simp only [Term.Ok] at hc ⊢; simp_all,
+        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih
+      (by simp only [Term.Ok] at hc; simp_all) hcl hμ
   | @fsetV _ k a i _ _ ha hi _ ih =>
     intro hc hcl hμ
     exact wrap (fun t => .fset k a i t)
       ⟨⟨(.fsetV ha hi), (.fsetV ha hi), fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
-        fun _ _ h h' => by simp only [Term.Ok] at h ⊢; simp_all,
-        fun _ h => by simp only [Term.Ok] at h; simp_all,
-        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih hc hcl hμ
+        fun _ h' => by simp only [Term.Ok] at hc ⊢; simp_all,
+        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih
+      (by simp only [Term.Ok] at hc; simp_all) hcl hμ
   | @roll _ _ _ _ ih =>
     intro hc hcl hμ
     exact wrap (fun t => .roll t)
       ⟨⟨.roll, .roll, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
-        fun _ _ h h' => by simp only [Term.Ok] at h ⊢; simp_all,
-        fun _ h => by simp only [Term.Ok] at h; simp_all,
-        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih hc hcl hμ
+        fun _ h' => by simp only [Term.Ok] at hc ⊢; simp_all,
+        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih
+      (by simp only [Term.Ok] at hc; simp_all) hcl hμ
   | @unroll _ _ _ _ ih =>
     intro hc hcl hμ
     exact wrap (fun t => .unroll t)
       ⟨⟨.unroll, .unroll, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
-        fun _ _ h h' => by simp only [Term.Ok] at h ⊢; simp_all,
-        fun _ h => by simp only [Term.Ok] at h; simp_all,
-        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih hc hcl hμ
+        fun _ h' => by simp only [Term.Ok] at hc ⊢; simp_all,
+        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih
+      (by simp only [Term.Ok] at hc; simp_all) hcl hμ
   | @rtail _ _ _ _ ih =>
     intro hc hcl hμ
     exact wrap (fun t => .rtail t)
       ⟨⟨.rtail, .rtail, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
-        fun _ _ h h' => by simp only [Term.Ok] at h ⊢; simp_all,
-        fun _ h => by simp only [Term.Ok] at h; simp_all,
-        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih hc hcl hμ
+        fun _ h' => by simp only [Term.Ok] at hc ⊢; simp_all,
+        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih
+      (by simp only [Term.Ok] at hc; simp_all) hcl hμ
   | @pack _ _ _ _ ih =>
     intro hc hcl hμ
     exact wrap (fun t => .pack t)
       ⟨⟨.pack, .pack, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
-        fun _ _ h h' => by simp only [Term.Ok] at h ⊢; simp_all,
-        fun _ h => by simp only [Term.Ok] at h; simp_all,
-        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih hc hcl hμ
+        fun _ h' => by simp only [Term.Ok] at hc ⊢; simp_all,
+        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih
+      (by simp only [Term.Ok] at hc; simp_all) hcl hμ
   | @unpack _ _ _ b _ ih =>
     intro hc hcl hμ
     exact wrap (fun t => .unpack t b)
       ⟨⟨.unpack, .unpack, fun h => by cases h; exact ⟨_, by assumption⟩, by idxctx⟩,
-        fun _ _ h h' => by simp only [Term.Ok] at h ⊢; simp_all,
-        fun _ h => by simp only [Term.Ok] at h; simp_all,
-        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih hc hcl hμ
+        fun _ h' => by simp only [Term.Ok] at hc ⊢; simp_all,
+        fun _ _ h => by simp only [Term.Clean] at h; simp_all⟩ ih
+      (by simp only [Term.Ok] at hc; simp_all) hcl hμ
 
 /-!
 ## Runs of a known length
@@ -566,18 +584,31 @@ theorem fillsOwn_of_rec (hF : ∀ F, R F → FillsOwnRec R F) : ∀ F, R F → F
   exact fun F h => FillsOwnN.all (fun n => key n F h)
 
 /--
-A call of a function of the registry that has not come back: the term is what
-the call has run to, `t`, inside what was around the call, and where the call
-was made the term was `Ok R` and everything in the store was written. The
-call was made at most `n` steps ago.
+What entering the registry at `c` gives, of the runs of at most `n` steps: a
+function of it called does as `FillsOwnN` says, and a call that is in it as
+`RunsOwn` says.
+-/
+theorem Enters.runs (hR : ClosedFns R) {n : Nat} (hF : ∀ F, R F → FillsOwnN R n F) {c : Term}
+    (hc : Enters R c) {μ1 : Store} {S1 : Ctx} {B : Ty} (hcl : c.Clean T) (hμ1 : SoundM R T μ1)
+    (hfr1 : Framed T μ1) (hok1 : StoreOk S1 μ1) (ht1 : HasType S1 [] c B) {k : Nat} {μ : Store}
+    {t : Term} (hk : k ≤ n) (hrun : StepsN k μ1 c μ t) :
+    ¬ Fault .unwritten μ t ∧ (Value t → t.Ok R ∧ SoundM R T μ) := by
+  rcases hc with ⟨F, v, rfl, hRF, hv, hvok⟩ | ⟨f, a, rfl, hreg⟩
+  · exact hF F hRF T μ1 v S1 B hμ1 hfr1 hvok hcl.2 hv hok1 ht1 _ _ _ hk hrun
+  · exact (hR _ hreg).2.2.2.2 T μ1 S1 B hμ1 hok1 ht1 _ _ hrun.steps
+
+/--
+The registry was entered and the run has not come back: the term is what
+that has run to, `t`, inside what was around it, and where it was entered
+everything in the store was written. That was at most `n` steps ago.
 -/
 structure InCall (R : Term → Prop) (T : Nat → Prop) (n : Nat) (μ : Store) (e : Term) :
     Prop where
   intro ::
-  run : ∃ (C : Term → Term) (F v t : Term) (μ1 : Store) (S1 : Ctx) (A1 : Ty) (k : Nat),
-    GCtx R C ∧ R F ∧ Value v ∧ (C (.app F v)).Ok R ∧ (C (.app F v)).Clean T ∧ SoundM R T μ1 ∧
+  run : ∃ (C : Term → Term) (c t : Term) (μ1 : Store) (S1 : Ctx) (A1 : Ty) (k : Nat),
+    GCtx R C ∧ Enters R c ∧ (C c).Clean T ∧ SoundM R T μ1 ∧
     Framed T μ1 ∧ StoreOk S1 μ1 ∧
-    HasType S1 [] (C (.app F v)) A1 ∧ k ≤ n ∧ StepsN k μ1 (.app F v) μ t ∧ e = C t ∧ ¬ Value t
+    HasType S1 [] (C c) A1 ∧ k ≤ n ∧ StepsN k μ1 c μ t ∧ e = C t ∧ ¬ Value t
 
 /-- Where a run of a program that is `Ok R` has got to, after at most `n` steps. -/
 def Inv (R : Term → Prop) (T : Nat → Prop) (n : Nat) (μ : Store) (e : Term) : Prop :=
@@ -586,10 +617,10 @@ def Inv (R : Term → Prop) (T : Nat → Prop) (n : Nat) (μ : Store) (e : Term)
 variable {n : Nat}
 
 /-- A step of a term that is in a call. -/
-theorem InCall.step (hF : ∀ F, R F → FillsOwnN R (n + 1) F) {μ μ' : Store} {e e' : Term}
-    {S : Ctx} {A : Ty} (h : InCall R T n μ e) (hok : StoreOk S μ) (ht : HasType S [] e A)
-    (hs : Step μ e μ' e') : Inv R T (n + 1) μ' e' := by
-  obtain ⟨C, F, v, t, μ1, S1, A1, k, hC, hRF, hv, hce, hcl1, hμ1, hfr1, hok1, ht1, hk, hrun, rfl,
+theorem InCall.step (hR : ClosedFns R) (hF : ∀ F, R F → FillsOwnN R (n + 1) F) {μ μ' : Store}
+    {e e' : Term} {S : Ctx} {A : Ty} (h : InCall R T n μ e) (hok : StoreOk S μ)
+    (ht : HasType S [] e A) (hs : Step μ e μ' e') : Inv R T (n + 1) μ' e' := by
+  obtain ⟨C, c, t, μ1, S1, A1, k, hC, hc, hcl1, hμ1, hfr1, hok1, ht1, hk, hrun, rfl,
     hnv⟩ := h.run
   obtain ⟨B, htB⟩ := hC.ev.typed ht
   rcases progress hok htB with hval | ⟨μ2, t2, hst⟩ | ⟨q, hq⟩
@@ -598,11 +629,10 @@ theorem InCall.step (hF : ∀ F, R F → FillsOwnN R (n + 1) F) {μ μ' : Store}
     have hrun2 := hrun.snoc hst
     by_cases hv2 : Value t2
     · obtain ⟨B1, htB1⟩ := hC.ev.typed ht1
-      have hcall := hC.sub _ hce
-      obtain ⟨h1, h2⟩ := (hF F hRF T μ1 v S1 B1 hμ1 hfr1 hcall.2 (hC.clean T _ hcl1).2 hv hok1
-        htB1 _ _ _ (Nat.succ_le_succ hk) hrun2).2 hv2
-      exact .inl ⟨hC.ok _ _ hce h1, h2⟩
-    · exact .inr ⟨C, F, v, t2, μ1, S1, A1, k + 1, hC, hRF, hv, hce, hcl1, hμ1, hfr1, hok1, ht1,
+      obtain ⟨h1, h2⟩ := (hc.runs hR hF (hC.clean T _ hcl1) hμ1 hfr1 hok1 htB1
+        (Nat.succ_le_succ hk) hrun2).2 hv2
+      exact .inl ⟨hC.ok _ h1, h2⟩
+    · exact .inr ⟨C, c, t2, μ1, S1, A1, k + 1, hC, hc, hcl1, hμ1, hfr1, hok1, ht1,
         Nat.succ_le_succ hk, hrun2, rfl, hv2⟩
   · exact ((hC.ev.fault hq).no_step hs).elim
 
@@ -611,20 +641,21 @@ theorem Inv.step (hR : ClosedFns R) (hF : ∀ F, R F → FillsOwnN R (n + 1) F) 
     {e e' : Term} {S : Ctx} {A : Ty} (h : Inv R T n μ e) (hcl : e.Clean T) (hfr : Framed T μ)
     (hok : StoreOk S μ) (ht : HasType S [] e A) (hs : Step μ e μ' e') : Inv R T (n + 1) μ' e' := by
   rcases h with ⟨he, hμ⟩ | h
-  · rcases hs.ok hR he hcl hμ with h1 | ⟨C, F, v, hC, rfl, hRF, hv⟩
+  · rcases hs.ok hR he hcl hμ with h1 | ⟨C, c, hC, rfl, hc⟩
     · exact .inl h1
-    · exact InCall.step hF ⟨C, F, v, _, μ, S, A, 0, hC, hRF, hv, he, hcl, hμ, hfr, hok, ht,
-        Nat.zero_le _, .refl, rfl, fun h => by cases h⟩ hok ht hs
-  · exact h.step hF hok ht hs
+    · exact InCall.step hR hF ⟨C, c, _, μ, S, A, 0, hC, hc, hcl, hμ, hfr, hok, ht,
+        Nat.zero_le _, .refl, rfl, hc.not_value⟩ hok ht hs
+  · exact h.step hR hF hok ht hs
 
 /-- Where a run has got to, it is not about to read what was not written. -/
-theorem Inv.no_unwritten (hF : ∀ F, R F → FillsOwnN R n F) {μ : Store} {e : Term} {S : Ctx}
+theorem Inv.no_unwritten (hR : ClosedFns R) (hF : ∀ F, R F → FillsOwnN R n F) {μ : Store}
+    {e : Term} {S : Ctx}
     {A : Ty} (h : Inv R T n μ e) (hcl : e.Clean T) (hok : StoreOk S μ) (ht : HasType S [] e A) :
     ¬ Fault .unwritten μ e := by
   intro hq
   rcases h with ⟨_, hμ⟩ | h
   · exact sound_no_unwritten hq hcl hμ rfl
-  · obtain ⟨C, F, v, t, μ1, S1, A1, k, hC, hRF, hv, hce, hcl1, hμ1, hfr1, hok1, ht1, hk, hrun,
+  · obtain ⟨C, c, t, μ1, S1, A1, k, hC, hc, hcl1, hμ1, hfr1, hok1, ht1, hk, hrun,
       rfl, hnv⟩ := h.run
     obtain ⟨B, htB⟩ := hC.ev.typed ht
     rcases progress hok htB with hval | ⟨μ2, t2, hst⟩ | ⟨q, hq0⟩
@@ -633,15 +664,14 @@ theorem Inv.no_unwritten (hF : ∀ F, R F → FillsOwnN R n F) {μ : Store} {e :
     · have := (hC.ev.fault hq0).kind_unique hq
       subst this
       obtain ⟨B1, htB1⟩ := hC.ev.typed ht1
-      exact (hF F hRF T μ1 v S1 B1 hμ1 hfr1 (hC.sub _ hce).2 (hC.clean T _ hcl1).2 hv hok1 htB1
-        _ _ _ hk hrun).1 hq0
+      exact (hc.runs hR hF (hC.clean T _ hcl1) hμ1 hfr1 hok1 htB1 hk hrun).1 hq0
 
 /-- Where a run has come to a value, the value is `Ok R` and the store is written. -/
 theorem Inv.value {μ : Store} {e : Term} {S : Ctx} {A : Ty} (h : Inv R T n μ e)
     (hok : StoreOk S μ) (ht : HasType S [] e A) (hv : Value e) : e.Ok R ∧ SoundM R T μ := by
   rcases h with h | h
   · exact h
-  · obtain ⟨C, F, v, t, μ1, S1, A1, k, hC, hRF, hv1, hce, hcl1, hμ1, hfr1, hok1, ht1, hk, hrun,
+  · obtain ⟨C, c, t, μ1, S1, A1, k, hC, hc, hcl1, hμ1, hfr1, hok1, ht1, hk, hrun,
       rfl, hnv⟩ := h.run
     obtain ⟨B, htB⟩ := hC.ev.typed ht
     rcases progress hok htB with hval | ⟨μ2, t2, hst⟩ | ⟨q, hq0⟩
@@ -673,7 +703,7 @@ theorem ok_runN (hR : ClosedFns R) (hF : ∀ F, R F → FillsOwnN R n F) {k : Na
   obtain ⟨S', hi, hcl', _, hok', ht'⟩ :=
     Inv.steps hR hF hs (j := 0) (by omega) (.inl ⟨he, hμ⟩) hcl hfr hok ht
   rw [Nat.zero_add] at hi
-  exact ⟨(hi.no_unwritten (fun F hRF => (hF F hRF).mono hk) hcl' hok' ht'), hi.value hok' ht'⟩
+  exact ⟨(hi.no_unwritten hR (fun F hRF => (hF F hRF).mono hk) hcl' hok' ht'), hi.value hok' ht'⟩
 
 /--
 A run of `m` steps of `C t`: it is still in `t`, or `t` came to a value in
@@ -763,7 +793,8 @@ theorem ok_run (hR : ClosedFns R) (hF : ∀ F, R F → FillsOwn R F) {μ μ' : S
 /--
 **A program that allocates only through functions that fill what they
 allocate never reads what was not written.** `R` is a set of closed
-functions, each shown to be `FillsOwn R`. A closed, well-typed program whose only
+functions, each shown to be `FillsOwn R`, and of closed calls, each shown to
+be `RunsOwn R` (`ClosedFns`). A closed, well-typed program whose only
 `newArray` and `newPrim` are inside functions of `R`, however long it runs,
 starting with nothing in the store, is never about to read a cell or a member
 that was not written.

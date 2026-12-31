@@ -263,12 +263,12 @@ theorem mwSpec_fills (hR : ClosedFns R) {NN : Nat}
       intro m1 T1 C μc μ1 S1 A1 n1 e1 hm1 hC hfr1 hcl1 hbase hP hok1 ht1 h1
       have hsT : SoundM R T1 μc :=
         hP.grow hbase hfr1.bound (fun l o _ hn hl => (hP.1 l o hl).1 hn)
-      rcases ok_call hR (fun G hG => hrec m1 (by omega) G hG) hC hfr1 hcl1 ⟨hfok, trivial⟩
+      rcases ok_call hR (fun G hG => hrec m1 (by omega) G hG) hC hfr1 hcl1 (.inl ⟨hfok, trivial⟩)
           hsT hok1 ht1 h1 with
         ⟨hnf, hnv⟩ | ⟨j1, μv, w, Sv, hj, hw, hcb, hrest, _, hwok, hsv, hfrv, heq, hokv, htv⟩
       · exact .inl ⟨hnf, fun hv' => (hnv hv').elim⟩
       · exact .inr ⟨j1, μv, w, Sv, hj, hw, hrest, hsv.restore hP hbase heq, hfrv, heq,
-          ok_kept hR hcb hw ⟨hfok, trivial⟩ hsT hok1 (hC.typed ht1).choose_spec, hokv, htv⟩
+          ok_kept hR hcb hw (.inl ⟨hfok, trivial⟩) hsT hok1 (hC.typed ht1).choose_spec, hokv, htv⟩
     final := fun _ _ hP hr' hw' _ =>
       ⟨Value.loc.no_fault, fun _ => ⟨trivial, hP.done hr' hw'⟩⟩ }
 

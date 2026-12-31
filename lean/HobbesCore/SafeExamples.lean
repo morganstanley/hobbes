@@ -42,7 +42,7 @@ theorem repeatEx_typed : HasType [] [] repeatEx (.prim .long) :=
   repeatEx_erase ▸ infer_sound repeatExA [] _ (by decide)
 
 theorem repeatEx_safe : repeatEx.SafeWith Filling :=
-  ⟨by decide, .inl (show Filling repeatFn by simp [Filling]), by simp [Term.Ok]⟩
+  ⟨by decide, .inl ⟨.inl (show Filling repeatFn by simp [Filling, Filling0]), by simp [Term.Ok]⟩⟩
 
 /-- So wherever it has run to, it is a value, steps, or has stopped with an error. -/
 theorem repeatEx_runs {μ' : Store} {e' : Term} (hs : Steps [] repeatEx μ' e') :
@@ -105,7 +105,7 @@ theorem selectKeysEx_typed : HasType [] [] selectKeysEx (.prim .long) :=
   selectKeysEx_erase ▸ infer_sound selectKeysExA [] _ (by decide)
 
 theorem selectKeysEx_safe : selectKeysEx.SafeWith Filling :=
-  ⟨by decide, .inl (show Filling selectKeysFn by simp [Filling]), by simp [Term.Ok]⟩
+  ⟨by decide, .inl ⟨.inl (show Filling selectKeysFn by simp [Filling, Filling0]), by simp [Term.Ok]⟩⟩
 
 /-- So wherever it has run to, it is a value, steps, or has stopped with an error. -/
 theorem selectKeysEx_runs {μ' : Store} {e' : Term} (hs : Steps [] selectKeysEx μ' e') :
@@ -198,7 +198,7 @@ theorem mergeWithEx_typed : HasType [] [] mergeWithEx (.prim .long) :=
   mergeWithEx_erase ▸ infer_sound mergeWithExA [] _ (by decide)
 
 theorem mergeWithEx_safe : mergeWithEx.SafeWith Filling :=
-  ⟨by decide, .inl (show Filling mergeWithFn by simp [Filling]), by simp [Term.Ok]⟩
+  ⟨by decide, .inl ⟨.inl (show Filling mergeWithFn by simp [Filling, Filling0]), by simp [Term.Ok]⟩⟩
 
 /-- So wherever it has run to, it is a value, steps, or has stopped with an error. -/
 theorem mergeWithEx_runs {μ' : Store} {e' : Term} (hs : Steps [] mergeWithEx μ' e') :
