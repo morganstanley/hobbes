@@ -295,6 +295,49 @@ jobs:
         with:
           name: gcc8-llvm8-build-logs
           path: build/
+  gcc82-llvm8-build:
+    # GCC 8.2, whose library is not that of the GCC 8.4 above (see
+    # docker/build/gcc82-llvm8.Dockerfile). The image is the one
+    # build-image.yml publishes for this Dockerfile; where there is none yet
+    # (the Dockerfile has changed, or the registry can't be read), it is built
+    # here, which takes about half an hour.
+    #
+    # The image's glibc is older than the actions need, so the steps run on
+    # the runner and the build runs in the image with `docker run`.
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Get the image
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          tag="$(sha256sum docker/build/gcc82-llvm8.Dockerfile | cut -c1-16)"
+          image="ghcr.io/morganstanley/hobbes/gcc82-llvm8:$tag"
+          echo "IMAGE=$image" >> "$GITHUB_ENV"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin || true
+          if ! docker pull "$image"; then
+            echo "no published image for this Dockerfile: building it"
+            docker build --progress=plain -t "$image" -f docker/build/gcc82-llvm8.Dockerfile docker/build
+          fi
+      - name: Build and test hobbes
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src "$IMAGE" bash -c '
+            set -e
+            gcc --version | head -1
+            cmake -B build -DCMAKE_BUILD_TYPE=Release -DLLVM_DIR="$LLVM_DIR"
+            cmake --build build -j"$(nproc)"
+            cd build && ctest --output-on-failure
+          '
+      - name: Upload build logs
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: gcc82-llvm8-build-logs
+          path: build/
   rhel10-build:
     runs-on: ubuntu-latest
     permissions:
