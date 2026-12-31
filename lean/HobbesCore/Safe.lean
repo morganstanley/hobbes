@@ -53,6 +53,7 @@ def Term.allocFree : Term → Bool
   | .flen a => a.allocFree
   | .fidx _ a i => a.allocFree && i.allocFree
   | .fset _ a i v => a.allocFree && i.allocFree && v.allocFree
+  | .fcopy _ a s n => a.allocFree && s.allocFree && n.allocFree
   | .loc _ => true
   | .roll e => e.allocFree
   | .unroll e => e.allocFree
@@ -145,6 +146,10 @@ theorem RecRef.full {v : Term} {a k : Nat} (h : RecRef v a k) : v.allocFree = tr
   induction h with
   | loc => rfl
   | tail _ ih => simpa [Term.allocFree] using ih
+
+theorem copyTm_allocFree (l r : Nat) : ∀ (m i : Nat), (copyTm l r i m).allocFree = true
+  | 0, _ => rfl
+  | m + 1, i => by simp [copyTm, Term.allocFree, copyTm_allocFree l r m (i + 1)]
 
 theorem allocFree_rename (e : Term) :
     ∀ (ξ : Nat → Nat), (e.rename ξ).allocFree = e.allocFree := by
@@ -344,6 +349,7 @@ theorem Step.allocFree {μ μ' : Store} {e e' : Term} (hs : Step μ e μ' e') :
     intro hc hμ; simp [Term.allocFree] at hc
     obtain ⟨h1, h2⟩ := hcp.full hμ (by simp [cellsFull, hc])
     exact ⟨rfl, h1.setCell h2⟩
+  | fcopy _ _ _ _ _ => intro _ hμ; exact ⟨copyTm_allocFree _ _ _ _, hμ⟩
   | unrollRoll _ => intro hc hμ; simp [Term.allocFree] at hc; exact ⟨hc, hμ⟩
   | unpackPack _ =>
     intro hc hμ; simp [Term.allocFree] at hc
@@ -374,6 +380,7 @@ theorem storeFull_no_unwritten {q : FaultKind} {μ : Store} {e : Term} (h : Faul
   | @writeIndex _ k _ _ _ _ _ _ _ => intro _; cases k <;> simp [Bounds.fault]
   | @freadIndex _ k _ _ _ _ _ => intro _; cases k <;> simp [Bounds.fault]
   | @fwriteIndex _ k _ _ _ _ _ _ _ => intro _; cases k <;> simp [Bounds.fault]
+  | @fcopyCount _ k _ _ _ _ _ _ _ _ => intro _; cases k <;> simp [Bounds.fault]
   | readUnwritten hl _ hk => intro hμ; exact (cellsFull_no_blank _ _ (hμ _ _ hl) hk).elim
   | freadUnwritten hl _ hk => intro hμ; exact (cellsFull_no_blank _ _ (hμ _ _ hl) hk).elim
   | projUnwritten _ hl _ hk => intro hμ; exact (cellsFull_no_blank _ _ (hμ _ _ hl) hk).elim

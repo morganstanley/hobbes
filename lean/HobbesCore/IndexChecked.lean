@@ -43,6 +43,7 @@ def Term.idxOk : Term → Bool
   | .flen a => a.idxOk
   | .fidx k a i => k = .checked && a.idxOk && i.idxOk
   | .fset k a i v => k = .checked && a.idxOk && i.idxOk && v.idxOk
+  | .fcopy k a s n => k = .checked && a.idxOk && s.idxOk && n.idxOk
   | .loc _ => true
   | .roll e => e.idxOk
   | .unroll e => e.idxOk
@@ -135,6 +136,10 @@ theorem idxOk_outOfBounds_cut {q : FaultKind} {μ : Store} {e : Term} (h : Fault
     intro hc; cases k
     · simp [Bounds.fault]
     · simp [Term.idxOk] at hc
+  | @fcopyCount _ k _ _ _ _ _ _ _ _ =>
+    intro hc; cases k
+    · simp [Bounds.fault]
+    · simp [Term.idxOk] at hc
   | cutLength _ _ => intro _ _; simp [Term.noCut]
   | readUnwritten _ _ _ => intro _ h; cases h
   | freadUnwritten _ _ _ => intro _ h; cases h
@@ -169,6 +174,10 @@ theorem RecRef.idxOk {v : Term} {a k : Nat} (h : RecRef v a k) : v.idxOk = true 
   induction h with
   | loc => rfl
   | tail _ ih => simpa [Term.idxOk] using ih
+
+theorem copyTm_idxOk (l r : Nat) : ∀ (m i : Nat), (copyTm l r i m).idxOk = true
+  | 0, _ => rfl
+  | m + 1, i => by simp [copyTm, Term.idxOk, copyTm_idxOk l r m (i + 1)]
 
 theorem idxOk_rename (e : Term) :
     ∀ (ξ : Nat → Nat), (e.rename ξ).idxOk = e.idxOk := by
@@ -366,6 +375,7 @@ theorem Step.idxOk {μ μ' : Store} {e e' : Term} (hs : Step μ e μ' e') :
     intro hc hμ; simp [Term.idxOk] at hc
     obtain ⟨h1, h2⟩ := hcp.idxOk hμ (by simp [cellsIdxOk, hc])
     exact ⟨rfl, h1.setCell h2⟩
+  | fcopy _ _ _ _ _ => intro _ hμ; exact ⟨copyTm_idxOk _ _ _ _, hμ⟩
   | cut hl _ _ => intro _ hμ; exact ⟨rfl, hμ.set (cellsIdxOk_take _ _ (hμ _ _ hl))⟩
   | unrollRoll _ => intro hc hμ; simp [Term.idxOk] at hc; exact ⟨hc, hμ⟩
   | unpackPack _ =>

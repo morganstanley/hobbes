@@ -49,6 +49,7 @@ def Term.Ok (R : Term → Prop) : Term → Prop
   | .flen a => a.Ok R
   | .fidx _ a i => a.Ok R ∧ i.Ok R
   | .fset _ a i v => a.Ok R ∧ i.Ok R ∧ v.Ok R
+  | .fcopy _ a s n => a.Ok R ∧ s.Ok R ∧ n.Ok R
   | .loc _ => True
   | .roll e => e.Ok R
   | .unroll e => e.Ok R
@@ -57,6 +58,10 @@ def Term.Ok (R : Term → Prop) : Term → Prop
   | .unpack e b => e.Ok R ∧ b.Ok R
 
 variable {R : Term → Prop}
+
+theorem copyTm_ok (l r : Nat) : ∀ (m i : Nat), (copyTm l r i m).Ok R
+  | 0, _ => trivial
+  | m + 1, i => ⟨⟨trivial, trivial, trivial, trivial⟩, copyTm_ok l r m (i + 1)⟩
 
 theorem Term.Ok.rename (hR : ClosedTerms R) (e : Term) :
     ∀ (ξ : Nat → Nat), e.Ok R → (e.rename ξ).Ok R := by

@@ -48,6 +48,10 @@ theorem cutOk_idxOk_not_outOfBounds {q : FaultKind} {μ : Store} {e : Term} (h :
     intro hc _; cases k
     · simp [Bounds.fault]
     · simp [Term.idxOk] at hc
+  | @fcopyCount _ k _ _ _ _ _ _ _ _ =>
+    intro hc _; cases k
+    · simp [Bounds.fault]
+    · simp [Term.idxOk] at hc
   | cutLength _ _ => intro _ hk; simp [Term.cutOk] at hk
   | readUnwritten _ _ _ => intro _ _ h; cases h
   | freadUnwritten _ _ _ => intro _ _ h; cases h

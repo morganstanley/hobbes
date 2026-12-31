@@ -103,7 +103,8 @@
  *     array;
  *   - newPrim() at a fixed-length array type becomes a new array of that
  *     length, salength and saelem its length and an element, and an
- *     assignment to saelem a write;
+ *     assignment to saelem a write, and saacopy(a, s, n) the model's copy of
+ *     the first n elements of an array to a fixed-length array;
  *   - newPrimZ() at a record type becomes the record of zeros, and at a
  *     fixed-length array type an array with a zero in each element;
  *   - a function the compiler wrote for a type class instance becomes a
@@ -713,6 +714,9 @@ std::string apply(const App* a, Scope& s) {
       }
       if (name == "saelem" && args.size() == 2) {
         return std::string(indexIsChecked() ? "(fidx " : "(fidxU ") + term(args[0], s) + " " + term(args[1], s) + ")";
+      }
+      if (name == "saacopy" && args.size() == 3) {
+        return std::string(indexIsChecked() ? "(fcopy " : "(fcopyU ") + term(args[0], s) + " " + term(args[1], s) + " " + term(args[2], s) + ")";
       }
       if (name == "unsafeSetLength" && args.size() == 2) {
         return "(acut " + term(args[0], s) + " " + term(args[1], s) + ")";
@@ -1989,6 +1993,9 @@ struct Back {
     if (t.isList("fset", 4) || t.isList("fsetU", 4)) {
       return ExprPtr(new Assign(call("saelem", list(term(t.items[1]), term(t.items[2]))), term(t.items[3]), la));
     }
+    if (t.isList("fcopy", 4) || t.isList("fcopyU", 4)) {
+      return call("saacopy", list(term(t.items[1]), term(t.items[2]), term(t.items[3])));
+    }
     if (t.isList("rzero", 2)) {
       return assume(call("newPrimZ", list(ExprPtr(new Unit(la)))), type(t.items[1]), la);
     }
@@ -2109,6 +2116,35 @@ TEST(LeanDivergences, Listed) {
   }
 }
 
+// whether a term has an index or a count the compiler was told not to compare
+// (aidxU and the like): read back, the compiler compares it, so a term whose
+// value came from going past an array does not come back with that value
+bool uncompared(const Sexp& t) {
+  if (t.kind != Sexp::List) {
+    return false;
+  }
+  if (!t.items.empty() && t.items[0].kind == Sexp::Atom) {
+    for (const char* op : {"aidxU", "asetU", "acellU", "fidxU", "fsetU", "fcopyU"}) {
+      if (t.items[0].text == op) {
+        return true;
+      }
+    }
+  }
+  for (const auto& i : t.items) {
+    if (uncompared(i)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// whether a run was stopped by the comparison of an index or a count with the
+// length of an array (failArrayIndex and failArrayCount in eval/funcdefs.C)
+bool stoppedPastAnArray(const std::string& why) {
+  return why.find("Array index out of range") != std::string::npos ||
+         why.find("Array length out of range") != std::string::npos;
+}
+
 // every closed expression in the file HOBBES_LEAN_ROUNDTRIP names (what a
 // run of the tests wrote) that has a value: its term is read back as an
 // expression, compiled and written again, and has to have the type and value
@@ -2118,7 +2154,8 @@ TEST(LeanDivergences, Listed) {
 //   (alike ...)       as another term with the same type and value
 //   (differ ...)      with another type or value, which fails the test
 //   (uncompiled ...)  read back, the compiler would not take it
-//   (noway ...)       the term has a part with no expression to read it as
+//   (noway ...)       the term has a part with no expression to read it as,
+//                     or went past an array the compiler was told not to check
 TEST(LeanRoundTrip, Written) {
   const char* path = std::getenv("HOBBES_LEAN_ROUNDTRIP");
   const char* dest = std::getenv("HOBBES_LEAN_ROUNDTRIP_OUT");
@@ -2158,7 +2195,9 @@ TEST(LeanRoundTrip, Written) {
         continue;
       }
       const Export& x = exported();
-      if (!x.lastIsCase) {
+      if (!x.lastIsCase && uncompared(k.items[2]) && stoppedPastAnArray(x.lastWhy)) {
+        out << "(noway " << src << " " << quote("it was compiled without the comparison that stops it when read back: " + x.lastWhy) << ")\n";
+      } else if (!x.lastIsCase) {
         out << "(differ " << src << " " << quote("read back and compiled, it is outside the model: " + x.lastWhy) << ")\n";
         ++differ;
       } else if (x.lastType != show(k.items[3])) {

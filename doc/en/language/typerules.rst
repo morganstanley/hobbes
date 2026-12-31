@@ -362,6 +362,16 @@ A new record can be of any record type with those members; none is written yet.
    ----------------------------------------------
    Γ ⊢ saelem(a, i) <- v : ()
 
+``fcopy``
+
+``saacopy``: the two arrays have the same element type, and the count is a ``long``.
+
+.. code-block:: text
+
+   Γ ⊢ a : [:A|n:]     Γ ⊢ s : [A]     Γ ⊢ c : long
+   ------------------------------------------------
+   Γ ⊢ saacopy(a, s, c) : ()
+
 ``locFarr``
 
 .. code-block:: text
@@ -906,6 +916,16 @@ As for an array: an element that is a record, a variant or a fixed-length array 
    ------------------------------------------------------------------------------------------
    μ | saelem(#l, n) <- v  ⟶  μ'[#l.n := c] | ()
 
+``fcopy``
+
+``saacopy(a, s, n)``, where neither array has fewer than ``n`` elements: the count is compared once, and then each element is read from ``s`` and written to ``a``, as an assignment to an element writes it (a record, a variant or a fixed-length array by value). An element of ``s`` that was never written stops the copy where it is read.
+
+.. code-block:: text
+
+   μ(#l) = fixed ds     μ(#r) = array ss     0 <= n     n <= length(ds)     n <= length(ss)
+   ----------------------------------------------------------------------------------------
+   saacopy(#l, #r, n)  ⟶  saelem(#l, 0) <- #r[0]; ...; saelem(#l, n - 1) <- #r[n - 1]
+
 ``unrollRoll``
 
 .. code-block:: text
@@ -1250,6 +1270,30 @@ A new zeroed fixed-length array of ``n`` elements has ``n`` cells, each the zero
    ---------------------------------------------------
    μ | saelem(a, i) <- v  ⟶  μ' | saelem(a, i) <- v'
 
+``fcopyA``
+
+.. code-block:: text
+
+   μ | a  ⟶  μ' | a'
+   -----------------------------------------------
+   μ | saacopy(a, s, n)  ⟶  μ' | saacopy(a', s, n)
+
+``fcopyS``
+
+.. code-block:: text
+
+   a is a value     μ | s  ⟶  μ' | s'
+   -----------------------------------------------
+   μ | saacopy(a, s, n)  ⟶  μ' | saacopy(a, s', n)
+
+``fcopyN``
+
+.. code-block:: text
+
+   a is a value     s is a value     μ | n  ⟶  μ' | n'
+   ---------------------------------------------------
+   μ | saacopy(a, s, n)  ⟶  μ' | saacopy(a, s, n')
+
 ``roll``
 
 .. code-block:: text
@@ -1370,6 +1414,16 @@ does then is not defined.
    v is a value     μ(#l) = fixed cs     n < 0 or length(cs) <= n
    --------------------------------------------------------------
    saelem(#l, n) <- v is outside the array
+
+``fcopyCount``
+
+``saacopy`` of more elements than one of the arrays has, or of a negative number: Hobbes compares the count with both lengths and stops with an error (``failArrayCount``); where nothing is compared the copy reads or writes past the end of an array.
+
+.. code-block:: text
+
+   μ(#l) = fixed ds     μ(#r) = array ss     n < 0 or length(ds) < n or length(ss) < n
+   -----------------------------------------------------------------------------------
+   saacopy(#l, #r, n) is outside the array
 
 ``projUnwritten``
 
@@ -1716,6 +1770,30 @@ An array of 2^63 elements cannot be made: no machine has the memory, and its len
    a is a value     i is a value     v fails
    -----------------------------------------
    saelem(a, i) <- v fails
+
+``fcopyA``
+
+.. code-block:: text
+
+   a fails
+   ----------------------
+   saacopy(a, s, n) fails
+
+``fcopyS``
+
+.. code-block:: text
+
+   a is a value     s fails
+   ------------------------
+   saacopy(a, s, n) fails
+
+``fcopyN``
+
+.. code-block:: text
+
+   a is a value     s is a value     n fails
+   -----------------------------------------
+   saacopy(a, s, n) fails
 
 ``roll``
 

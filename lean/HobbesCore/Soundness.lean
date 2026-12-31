@@ -147,6 +147,7 @@ theorem HasType.tsubst {S Γ : Ctx} {e : Term} {T : Ty} (h : HasType S Γ e T) :
   | aset _ _ _ iha ihi ihv => intro σ; exact .aset (iha σ) (ihi σ) (ihv σ)
   | acut _ _ iha ihn => intro σ; exact .acut (iha σ) (ihn σ)
   | fset _ _ _ iha ihi ihv => intro σ; exact .fset (iha σ) (ihi σ) (ihv σ)
+  | fcopy _ _ _ iha ihi ihv => intro σ; exact .fcopy (iha σ) (ihi σ) (ihv σ)
   | locArr hl => intro σ; exact .locArr (lookup_substCtx σ _ _ _ hl)
   | locFarr hl => intro σ; exact .locFarr (lookup_substCtx σ _ _ _ hl)
   | locRec hl => intro σ; exact .locRec (lookup_substCtx σ _ _ _ hl)
@@ -222,6 +223,7 @@ theorem HasType.weakenStore {S Γ : Ctx} {e : Term} {T : Ty} (h : HasType S Γ e
   | aset _ _ _ iha ihi ihv => intro X; exact .aset (iha X) (ihi X) (ihv X)
   | acut _ _ iha ihn => intro X; exact .acut (iha X) (ihn X)
   | fset _ _ _ iha ihi ihv => intro X; exact .fset (iha X) (ihi X) (ihv X)
+  | fcopy _ _ _ iha ihi ihv => intro X; exact .fcopy (iha X) (ihi X) (ihv X)
   | locArr hl => intro X; exact .locArr (lookup_append_left X hl)
   | locFarr hl => intro X; exact .locFarr (lookup_append_left X hl)
   | locRec hl => intro X; exact .locRec (lookup_append_left X hl)
@@ -295,6 +297,7 @@ theorem HasType.rename {S Γ : Ctx} {e : Term} {T : Ty} (h : HasType S Γ e T) :
   | aset _ _ _ iha ihi ihv => intro Δ ξ hξ; exact .aset (iha ξ hξ) (ihi ξ hξ) (ihv ξ hξ)
   | acut _ _ iha ihn => intro Δ ξ hξ; exact .acut (iha ξ hξ) (ihn ξ hξ)
   | fset _ _ _ iha ihi ihv => intro Δ ξ hξ; exact .fset (iha ξ hξ) (ihi ξ hξ) (ihv ξ hξ)
+  | fcopy _ _ _ iha ihi ihv => intro Δ ξ hξ; exact .fcopy (iha ξ hξ) (ihi ξ hξ) (ihv ξ hξ)
   | locArr hl => intro Δ ξ hξ; exact .locArr hl
   | locFarr hl => intro Δ ξ hξ; exact .locFarr hl
   | locRec hl => intro Δ ξ hξ; exact .locRec hl
@@ -369,6 +372,7 @@ theorem HasType.subst {S Γ : Ctx} {e : Term} {T : Ty} (h : HasType S Γ e T) :
   | aset _ _ _ iha ihi ihv => intro Δ σ hσ; exact .aset (iha σ hσ) (ihi σ hσ) (ihv σ hσ)
   | acut _ _ iha ihn => intro Δ σ hσ; exact .acut (iha σ hσ) (ihn σ hσ)
   | fset _ _ _ iha ihi ihv => intro Δ σ hσ; exact .fset (iha σ hσ) (ihi σ hσ) (ihv σ hσ)
+  | fcopy _ _ _ iha ihi ihv => intro Δ σ hσ; exact .fcopy (iha σ hσ) (ihi σ hσ) (ihv σ hσ)
   | locArr hl => intro Δ σ hσ; exact .locArr hl
   | locFarr hl => intro Δ σ hσ; exact .locFarr hl
   | locRec hl => intro Δ σ hσ; exact .locRec hl
@@ -1697,6 +1701,26 @@ theorem progress_aux {S Γ : Ctx} {e : Term} {T : Ty} (ht : HasType S Γ e T) :
       · exact .inr (.inr ⟨_, .fsetI hva hb⟩)
     · exact .inr (.inl ⟨_, _, .fsetA hs⟩)
     · exact .inr (.inr ⟨_, .fsetA hb⟩)
+  | fcopy ha hs hn iha ihs ihn =>
+    intro μ hΓ hok
+    subst hΓ
+    rcases iha μ rfl hok with hva | ⟨_, _, hst⟩ | ⟨_, hb⟩
+    · rcases ihs μ rfl hok with hvs | ⟨_, _, hst⟩ | ⟨_, hb⟩
+      · rcases ihn μ rfl hok with hvn | ⟨_, _, hst⟩ | ⟨_, hb⟩
+        · obtain ⟨l, rfl, hl⟩ := canon_farr hva ha
+          obtain ⟨r, rfl, hr⟩ := canon_arr hvs hs
+          obtain ⟨n, rfl⟩ := canon_long hvn hn
+          obtain ⟨ds, hds, _, _⟩ := hok.farr hl
+          obtain ⟨ss, hss, _⟩ := hok.arr hr
+          by_cases hc : n.toInt < 0 ∨ ds.length < n.toInt.toNat ∨ ss.length < n.toInt.toNat
+          · exact .inr (.inr ⟨_, .fcopyCount hds hss hc⟩)
+          · exact .inr (.inl ⟨_, _, .fcopy hds hss (by omega) (by omega) (by omega)⟩)
+        · exact .inr (.inl ⟨_, _, .fcopyN hva hvs hst⟩)
+        · exact .inr (.inr ⟨_, .fcopyN hva hvs hb⟩)
+      · exact .inr (.inl ⟨_, _, .fcopyS hva hst⟩)
+      · exact .inr (.inr ⟨_, .fcopyS hva hb⟩)
+    · exact .inr (.inl ⟨_, _, .fcopyA hst⟩)
+    · exact .inr (.inr ⟨_, .fcopyA hb⟩)
   | locFarr _ => intro μ _ _; exact .inl .loc
   | alen ha ih =>
     intro μ hΓ hok
@@ -1823,6 +1847,14 @@ theorem progress {S : Ctx} {μ : Store} {e : Term} {T : Ty} (hok : StoreOk S μ)
   progress_aux ht μ rfl hok
 
 /-! ## Preservation -/
+
+/-- What `saacopy` unfolds to has the type `saacopy` has. -/
+theorem copyTm_typed {S : Ctx} {l r : Nat} {A : Ty} {n : Nat} (hl : lookup S l = some (.farr A n))
+    (hr : lookup S r = some (.arr A)) :
+    ∀ (m i : Nat) (Γ : Ctx), HasType S Γ (copyTm l r i m) (.prim .unit)
+  | 0, _, _ => .lit
+  | m + 1, i, _ =>
+    .let_ (.fset (.locFarr hl) .lit (.aidx (.locArr hr) .lit)) (copyTm_typed hl hr m (i + 1) _)
 
 /-- A step that leaves the store alone. -/
 theorem pres_same {S : Ctx} {μ : Store} {e : Term} {T : Ty} (hok : StoreOk S μ)
@@ -2198,6 +2230,32 @@ theorem preservation {μ μ' : Store} {e e' : Term} (hs : Step μ e μ' e') :
     | fset ha hi hv =>
       obtain ⟨X, hok', h'⟩ := ih hok hv
       exact ⟨X, hok', .fset (ha.weakenStore X) (hi.weakenStore X) h'⟩
+  | fcopy _ _ _ _ _ =>
+    intro S T hok ht
+    cases ht with
+    | fcopy ha hs _ =>
+      cases ha with
+      | locFarr hl =>
+        cases hs with
+        | locArr hr => exact pres_same hok (copyTm_typed hl hr _ _ _)
+  | fcopyA _ ih =>
+    intro S T hok ht
+    cases ht with
+    | fcopy ha hs hn =>
+      obtain ⟨X, hok', h'⟩ := ih hok ha
+      exact ⟨X, hok', .fcopy h' (hs.weakenStore X) (hn.weakenStore X)⟩
+  | fcopyS _ _ ih =>
+    intro S T hok ht
+    cases ht with
+    | fcopy ha hs hn =>
+      obtain ⟨X, hok', h'⟩ := ih hok hs
+      exact ⟨X, hok', .fcopy (ha.weakenStore X) h' (hn.weakenStore X)⟩
+  | fcopyN _ _ _ ih =>
+    intro S T hok ht
+    cases ht with
+    | fcopy ha hs hn =>
+      obtain ⟨X, hok', h'⟩ := ih hok hn
+      exact ⟨X, hok', .fcopy (ha.weakenStore X) (hs.weakenStore X) h'⟩
   | unrollRoll _ =>
     intro S T hok ht
     cases ht with

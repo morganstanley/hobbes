@@ -40,6 +40,7 @@ def Term.boundsChecked : Term → Bool
   | .flen a => a.boundsChecked
   | .fidx k a i => k = .checked && a.boundsChecked && i.boundsChecked
   | .fset k a i v => k = .checked && a.boundsChecked && i.boundsChecked && v.boundsChecked
+  | .fcopy k a s n => k = .checked && a.boundsChecked && s.boundsChecked && n.boundsChecked
   | .loc _ => true
   | .roll e => e.boundsChecked
   | .unroll e => e.boundsChecked
@@ -121,6 +122,10 @@ theorem boundsChecked_no_outOfBounds {q : FaultKind} {μ : Store} {e : Term} (h 
     intro hc; cases k
     · simp [Bounds.fault]
     · simp [Term.boundsChecked] at hc
+  | @fcopyCount _ k _ _ _ _ _ _ _ _ =>
+    intro hc; cases k
+    · simp [Bounds.fault]
+    · simp [Term.boundsChecked] at hc
   | cutLength _ _ => intro hc; simp [Term.boundsChecked] at hc
   | acutA _ _ => intro hc; simp [Term.boundsChecked] at hc
   | acutN _ _ _ => intro hc; simp [Term.boundsChecked] at hc
@@ -157,6 +162,10 @@ theorem RecRef.checked {v : Term} {a k : Nat} (h : RecRef v a k) : v.boundsCheck
   induction h with
   | loc => rfl
   | tail _ ih => simpa [Term.boundsChecked] using ih
+
+theorem copyTm_boundsChecked (l r : Nat) : ∀ (m i : Nat), (copyTm l r i m).boundsChecked = true
+  | 0, _ => rfl
+  | m + 1, i => by simp [copyTm, Term.boundsChecked, copyTm_boundsChecked l r m (i + 1)]
 
 theorem boundsChecked_rename (e : Term) :
     ∀ (ξ : Nat → Nat), (e.rename ξ).boundsChecked = e.boundsChecked := by
@@ -354,6 +363,7 @@ theorem Step.boundsChecked {μ μ' : Store} {e e' : Term} (hs : Step μ e μ' e'
     intro hc hμ; simp [Term.boundsChecked] at hc
     obtain ⟨h1, h2⟩ := hcp.checked hμ (by simp [cellsChecked, hc])
     exact ⟨rfl, h1.setCell h2⟩
+  | fcopy _ _ _ _ _ => intro _ hμ; exact ⟨copyTm_boundsChecked _ _ _ _, hμ⟩
   | cut _ _ _ => intro hc; simp [Term.boundsChecked] at hc
   | acutA _ _ => intro hc; simp [Term.boundsChecked] at hc
   | acutN _ _ _ => intro hc; simp [Term.boundsChecked] at hc

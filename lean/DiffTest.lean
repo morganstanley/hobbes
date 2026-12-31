@@ -369,6 +369,10 @@ partial def toTerm (s : Sexp) : Except String ATerm := do
     return .fset .checked (← toTerm a) (← toTerm i) (← toTerm v)
   | .list [.atom "fsetU", a, i, v] =>
     return .fset .unchecked (← toTerm a) (← toTerm i) (← toTerm v)
+  | .list [.atom "fcopy", a, s, n] =>
+    return .fcopy .checked (← toTerm a) (← toTerm s) (← toTerm n)
+  | .list [.atom "fcopyU", a, s, n] =>
+    return .fcopy .unchecked (← toTerm a) (← toTerm s) (← toTerm n)
   | .list [.atom "roll", t, e] =>
     match ← toTy t with
     | .mu b => return .roll b (← toTerm e)
@@ -449,6 +453,16 @@ partial def zeroes : Sexp → Bool
   | .list xs => xs.any zeroes
   | _ => false
 
+/--
+Whether an exported term has an index or a count that the compiler was told
+not to compare with the length of its array (`checkArrayBounds(false)`).
+-/
+partial def uncompared : Sexp → Bool
+  | .list (.atom a :: xs) =>
+    ["aidxU", "asetU", "acellU", "fidxU", "fsetU", "fcopyU"].contains a || xs.any uncompared
+  | .list xs => xs.any uncompared
+  | _ => false
+
 /-- The store with a value in every cell that nothing was written to. -/
 def written (μ : Store) : Store :=
   let fill : Cells → Cells := List.map (fun c => some (c.getD (.lit .unit)))
@@ -482,6 +496,12 @@ def check (term type value : Sexp) : Outcome :=
             -- were written: the compiled code read a zero there, and the model has none)
             else if zeroes term && (step? (written store) stopped).isSome then
               .outside "it reads a zero of a zeroed array, and the model's new arrays have none"
+            -- (stopped at an index or a count past the end of an array that the compiler was
+            -- told not to compare, `Fault .outOfBounds` by `pastUnchecked_sound`: the compiled
+            -- code reads or writes there what is not the array's, which the model gives no
+            -- value to. Any other stop of such a term is a difference)
+            else if uncompared term && pastUnchecked store stopped then
+              .outside "it stops in the model past the end of an array, at an index or a count the compiler was told not to compare"
             else .differ "the model's evaluation stops before reaching a constant"
         | _ => .agreeType
 
@@ -582,6 +602,7 @@ partial def sameTerm : Term → Term → Bool
   | .flen a, .flen a' => sameTerm a a'
   | .fidx k a i, .fidx k' a' i' => k == k' && sameTerm a a' && sameTerm i i'
   | .fset k a i v, .fset k' a' i' v' => k == k' && sameTerm a a' && sameTerm i i' && sameTerm v v'
+  | .fcopy k a s n, .fcopy k' a' s' n' => k == k' && sameTerm a a' && sameTerm s s' && sameTerm n n'
   -- (the terms that are pinned are made of the above)
   | _, _ => false
 
@@ -1113,6 +1134,8 @@ partial def safeGapsWith (fam : Term → Bool) : Term → List String
   | .fidx k a i => uncheckedGap "read of a fixed-length array" k ++ safeGapsWith fam a ++ safeGapsWith fam i
   | .fset k a i v =>
     uncheckedGap "write to a fixed-length array" k ++ safeGapsWith fam a ++ safeGapsWith fam i ++ safeGapsWith fam v
+  | .fcopy k a s n =>
+    uncheckedGap "copy to a fixed-length array" k ++ safeGapsWith fam a ++ safeGapsWith fam s ++ safeGapsWith fam n
   | .anew n => "a newArray outside the functions proved to fill theirs" :: safeGapsWith fam n
   | .acut a n => "an unsafeSetLength outside the functions proved to set theirs" :: safeGapsWith fam a ++ safeGapsWith fam n
   | .fnew _ => ["a new fixed-length array (newPrim) outside the functions proved to fill theirs"]
@@ -1153,7 +1176,7 @@ partial def callsFn (f : Term) : Term → Bool
   | .op2 _ a b | .app a b | .let_ a b | .recCons _ a b | .argCons _ a b | .rset a _ b
   | .arrCons a b | .unpack a b | .aidx _ a b | .acell _ _ a b | .fidx _ a b | .acut a b =>
     callsFn f a || callsFn f b
-  | .ite a b c | .vcase a _ b c | .aset _ a b c | .fset _ a b c =>
+  | .ite a b c | .vcase a _ b c | .aset _ a b c | .fset _ a b c | .fcopy _ a b c =>
     callsFn f a || callsFn f b || callsFn f c
   | .fixfn b => sameTerm (.fixfn b) f || callsFn f b
 
@@ -1447,6 +1470,7 @@ partial def mutants : ATerm → List (String × ATerm)
   | .flen a => sub a (.flen ·)
   | .fidx k a i => sub a (.fidx k · i) ++ sub i (.fidx k a ·)
   | .fset k a i v => sub a (.fset k · i v) ++ sub i (.fset k a · v) ++ sub v (.fset k a i ·)
+  | .fcopy k a s n => sub a (.fcopy k · s n) ++ sub s (.fcopy k a · n) ++ sub n (.fcopy k a s ·)
   | .roll T e => sub e (.roll T ·)
   | .unroll e => sub e (.unroll ·)
   | .rtail e => sub e (.rtail ·)
@@ -1657,6 +1681,8 @@ partial def showTerm : ATerm → String
   | .fidx k a i => s!"({if k = .checked then "fidx" else "fidxU"} {showTerm a} {showTerm i})"
   | .fset k a i v =>
     s!"({if k = .checked then "fset" else "fsetU"} {showTerm a} {showTerm i} {showTerm v})"
+  | .fcopy k a s n =>
+    s!"({if k = .checked then "fcopy" else "fcopyU"} {showTerm a} {showTerm s} {showTerm n})"
   | .roll T e => s!"(roll {showTy (.mu T)} {showTerm e})"
   | .unroll e => s!"(unroll {showTerm e})"
   | .rtail e => s!"(rtail {showTerm e})"

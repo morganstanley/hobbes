@@ -247,6 +247,15 @@ inductive Step : Store → Term → Store → Term → Prop
       Value v → nth? μ l = some (.farray cs) → 0 ≤ n.toInt → nth? cs n.toInt.toNat = some d →
       CopyAll μ [d] [some v] μ' [c] →
       Step μ (.fset k (.loc l) (.lit (.long n)) v) (setCell μ' l n.toInt.toNat c) (.lit .unit)
+  /-- `saacopy(a, s, n)`, where neither array has fewer than `n` elements: the
+  count is compared once, and then each element is read from `s` and written
+  to `a`, as an assignment to an element writes it (a record, a variant or a
+  fixed-length array by value). An element of `s` that was never written
+  stops the copy where it is read. -/
+  | fcopy {μ : Store} {k : Bounds} {l r : Nat} {ds ss : Cells} {n : Int64} :
+      nth? μ l = some (.farray ds) → nth? μ r = some (.array ss) → 0 ≤ n.toInt →
+      n.toInt.toNat ≤ ds.length → n.toInt.toNat ≤ ss.length →
+      Step μ (.fcopy k (.loc l) (.loc r) (.lit (.long n))) μ (copyTm l r 0 n.toInt.toNat)
   | unrollRoll {μ : Store} {v : Term} : Value v → Step μ (.unroll (.roll v)) μ v
   | unpackPack {μ : Store} {v b : Term} : Value v → Step μ (.unpack (.pack v) b) μ (b.subst0 v)
   -- evaluation inside a term
@@ -306,6 +315,12 @@ inductive Step : Store → Term → Store → Term → Prop
       Value a → Step μ i μ' i' → Step μ (.fset k a i v) μ' (.fset k a i' v)
   | fsetV {μ μ' : Store} {k : Bounds} {a i v v' : Term} :
       Value a → Value i → Step μ v μ' v' → Step μ (.fset k a i v) μ' (.fset k a i v')
+  | fcopyA {μ μ' : Store} {k : Bounds} {a a' s n : Term} :
+      Step μ a μ' a' → Step μ (.fcopy k a s n) μ' (.fcopy k a' s n)
+  | fcopyS {μ μ' : Store} {k : Bounds} {a s s' n : Term} :
+      Value a → Step μ s μ' s' → Step μ (.fcopy k a s n) μ' (.fcopy k a s' n)
+  | fcopyN {μ μ' : Store} {k : Bounds} {a s n n' : Term} :
+      Value a → Value s → Step μ n μ' n' → Step μ (.fcopy k a s n) μ' (.fcopy k a s n')
   | roll {μ μ' : Store} {e e' : Term} : Step μ e μ' e' → Step μ (.roll e) μ' (.roll e')
   | unroll {μ μ' : Store} {e e' : Term} : Step μ e μ' e' → Step μ (.unroll e) μ' (.unroll e')
   | rtail {μ μ' : Store} {e e' : Term} : Step μ e μ' e' → Step μ (.rtail e) μ' (.rtail e')
@@ -385,6 +400,14 @@ inductive Fault : FaultKind → Store → Term → Prop
   | fwriteIndex {μ : Store} {k : Bounds} {l : Nat} {cs : Cells} {n : Int64} {v : Term} :
       Value v → nth? μ l = some (.farray cs) → n.toInt < 0 ∨ cs.length ≤ n.toInt.toNat →
       Fault k.fault μ (.fset k (.loc l) (.lit (.long n)) v)
+  /-- `saacopy` of more elements than one of the arrays has, or of a negative
+  number: Hobbes compares the count with both lengths and stops with an error
+  (`failArrayCount`); where nothing is compared the copy reads or writes past
+  the end of an array. -/
+  | fcopyCount {μ : Store} {k : Bounds} {l r : Nat} {ds ss : Cells} {n : Int64} :
+      nth? μ l = some (.farray ds) → nth? μ r = some (.array ss) →
+      n.toInt < 0 ∨ ds.length < n.toInt.toNat ∨ ss.length < n.toInt.toNat →
+      Fault k.fault μ (.fcopy k (.loc l) (.loc r) (.lit (.long n)))
   | projUnwritten {μ : Store} {l : String} {rv : Term} {r j k : Nat} {ls : List String}
       {cs : Cells} :
       RecRef rv r j → nth? μ r = some (.record ls cs) → idx? (viewLabels ls j) l = some k →
@@ -451,6 +474,12 @@ inductive Fault : FaultKind → Store → Term → Prop
   | fsetI {q : FaultKind} {μ : Store} {k : Bounds} {a i v : Term} : Value a → Fault q μ i → Fault q μ (.fset k a i v)
   | fsetV {q : FaultKind} {μ : Store} {k : Bounds} {a i v : Term} :
       Value a → Value i → Fault q μ v → Fault q μ (.fset k a i v)
+  | fcopyA {q : FaultKind} {μ : Store} {k : Bounds} {a s n : Term} :
+      Fault q μ a → Fault q μ (.fcopy k a s n)
+  | fcopyS {q : FaultKind} {μ : Store} {k : Bounds} {a s n : Term} :
+      Value a → Fault q μ s → Fault q μ (.fcopy k a s n)
+  | fcopyN {q : FaultKind} {μ : Store} {k : Bounds} {a s n : Term} :
+      Value a → Value s → Fault q μ n → Fault q μ (.fcopy k a s n)
   | roll {q : FaultKind} {μ : Store} {e : Term} : Fault q μ e → Fault q μ (.roll e)
   | unroll {q : FaultKind} {μ : Store} {e : Term} : Fault q μ e → Fault q μ (.unroll e)
   | rtail {q : FaultKind} {μ : Store} {e : Term} : Fault q μ e → Fault q μ (.rtail e)

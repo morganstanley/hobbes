@@ -159,6 +159,20 @@ says a checked index makes. `test/Arrays.C` tests that it does; Lean does not
 prove it. It is about `a[i]` and `a[i] <- v` for an array of type `[a]`, and
 `saelem(a, i)` and `saelem(a, i) <- v` for a fixed-length array, whose index
 the compiler compares with the length in the array's type.
+`saacopy(a, s, n)` copies the first `n` elements of the array `s` into the
+fixed-length array `a`. The compiler compares `n` once with both lengths
+(`failArrayCount`) and then copies the memory. The model compares the count
+the same way in one step (`Step.fcopy`, and `Fault.fcopyCount` where it is
+negative or over either length), and that step leaves `n` assignments to
+run, `saelem(a, i) <- s[i]` for each `i` below `n` (`copyTm`), each one the
+checked read and the checked write the model already has. So a copy writes
+an element as an assignment writes it, a source cell that was never written
+stops the run at the read as any other read of one does, and every theorem
+about a step has a short case for the copy: the store is the same after it,
+and what it leaves is typed, checked and free of allocations
+(`copyTm_typed` and the lemmas like it). `test/Arrays.C` tests that the
+compiled code makes the comparison.
+
 `<std.string>`, `<std.string_view>`, C strings and pointers are read through
 other functions, which the model does not have. Those compare an index with
 the string's length, or with the length a pointer was paired with
@@ -346,6 +360,7 @@ many as it needs.
 | `HobbesCore/Syntax.lean` | Primitive types, constants and operators; types, terms, renaming and substitution |
 | `HobbesCore/Typing.lean` | The typing rules (`HasType`) |
 | `HobbesCore/Store.lean` | The store that arrays, fixed-length arrays, records and variants live in |
+| `HobbesCore/PastEnd.lean` | Whether a term has stopped past the end of an array at an index or a count that is not compared, as a test the differential test runs |
 | `HobbesCore/Semantics.lean` | Values, storing a value in an object, single steps against a store, and the failures the types allow |
 | `HobbesCore/TypeSubst.lean` | How substitutions of type variables compose |
 | `HobbesCore/Soundness.lean` | Progress, preservation, type safety |
@@ -408,6 +423,7 @@ Each typing rule is the declarative reading of one case of `expTypeInfF` in
 | `flen` | `salength(a)` | the type of the built-in `salength` |
 | `fidx` | `saelem(a, i)`, checked or not | the type of the built-in `saelem` |
 | `fset` | `saelem(a, i) <- v`, checked or not | `with(Assign*)`, where the left side is an element of a fixed-length array |
+| `fcopy` | `saacopy(a, s, n)`, with the count compared or not | the type of the built-in `saacopy` |
 | `roll`, `unroll` | `roll`, `unroll` | the constraint in `preds/recty.C` |
 | `pack`, `unpack` | `pack`, `unpack` | `with(Pack*)`, `with(Unpack*)` |
 | `ite` | `if c then t else e` | none: an application of the built-in function `if` |
@@ -559,6 +575,22 @@ covers the closed expressions only. The two directions are written by the
 same hand in the same file, so a misreading of the compiler's tree that both
 share would go round unnoticed; what it rules out is a translation that loses
 information.
+
+A test compiled with the comparisons turned off is written with the
+unchecked form of each index and count (`aidxU`, `fsetU`, `fcopyU` and the
+others). The model does not say what such a term does past the end of an
+array: it stops there (`Fault .outOfBounds`), where the compiled code reads
+or writes the memory that follows. One test in `test/Arrays.C` is meant to
+do that, a `saacopy` of three elements into an array of two that writes the
+record's next member. A closed term with an unchecked form is counted
+outside the model, and not as a difference, only when the model has stopped
+at exactly that: an unchecked index or count past the end of its array
+(`pastUnchecked`, in `HobbesCore/PastEnd.lean`, which `pastUnchecked_sound`
+proves accepts only a term at `Fault .outOfBounds`). Any other stop of such
+a term is a difference. Read back, the term is compiled with the comparison,
+and it is counted among those with no way back only when the compiled code
+then stops with the error of that comparison (`Array index out of range`,
+`Array length out of range`); any other failure is a difference there too.
 
 How much a wrong translation would show is also measured, with
 `lake exe difftest <file> --mutate`. For each of the 477 expressions that
@@ -2266,7 +2298,7 @@ its allocation lemma for one object at a time.
 - **Type-level numbers, strings and functions.** A fixed-length array is in
   the model when its length is a number, and not when it is a type variable
   or is computed. One of no elements, or of elements of no size, which is a
-  unit to the compiler, is left out as well, and so is `saacopy`, which copies an array into one.
+  unit to the compiler, is left out as well.
 - **Anything done to a C++ value.** Its type is in the model as a name, and
   the functions a program binds from C++ to work on one are not. Passing an
   object as one of its base classes is not either.

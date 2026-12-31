@@ -42,6 +42,7 @@ def Term.noCut : Term → Bool
   | .flen a => a.noCut
   | .fidx _ a i => a.noCut && i.noCut
   | .fset _ a i v => a.noCut && i.noCut && v.noCut
+  | .fcopy _ a s n => a.noCut && s.noCut && n.noCut
   | .loc _ => true
   | .roll e => e.noCut
   | .unroll e => e.noCut
@@ -120,6 +121,10 @@ theorem RecRef.noCut {v : Term} {a k : Nat} (h : RecRef v a k) : v.noCut = true 
   induction h with
   | loc => rfl
   | tail _ ih => simpa [Term.noCut] using ih
+
+theorem copyTm_noCut (l r : Nat) : ∀ (m i : Nat), (copyTm l r i m).noCut = true
+  | 0, _ => rfl
+  | m + 1, i => by simp [copyTm, Term.noCut, copyTm_noCut l r m (i + 1)]
 
 theorem noCut_rename (e : Term) :
     ∀ (ξ : Nat → Nat), (e.rename ξ).noCut = e.noCut := by
@@ -317,6 +322,7 @@ theorem Step.noCut {μ μ' : Store} {e e' : Term} (hs : Step μ e μ' e') :
     intro hc hμ; simp [Term.noCut] at hc
     obtain ⟨h1, h2⟩ := hcp.noCut hμ (by simp [cellsNoCut, hc])
     exact ⟨rfl, h1.setCell h2⟩
+  | fcopy _ _ _ _ _ => intro _ hμ; exact ⟨copyTm_noCut _ _ _ _, hμ⟩
   | cut _ _ _ => intro hc; simp [Term.noCut] at hc
   | acutA _ _ => intro hc; simp [Term.noCut] at hc
   | acutN _ _ _ => intro hc; simp [Term.noCut] at hc

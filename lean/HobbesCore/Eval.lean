@@ -565,6 +565,25 @@ def stepWith (cp : Store → Cells → Cells → Option (Store × Cells)) (μ : 
         else inside (.fset k a i) (stepWith cp μ v)
       else inside (fun i' => .fset k a i' v) (stepWith cp μ i)
     else inside (fun a' => .fset k a' i v) (stepWith cp μ a)
+  | .fcopy k a s n =>
+    if a.isValue then
+      if s.isValue then
+        if n.isValue then
+          match a, s, n with
+          | .loc l, .loc r, .lit (.long c) =>
+            match nth? μ l with
+            | some (.farray ds) =>
+              match nth? μ r with
+              | some (.array ss) =>
+                if 0 ≤ c.toInt ∧ c.toInt.toNat ≤ ds.length ∧ c.toInt.toNat ≤ ss.length then
+                  some (μ, copyTm l r 0 c.toInt.toNat)
+                else none
+              | _ => none
+            | _ => none
+          | _, _, _ => none
+        else inside (.fcopy k a s) (stepWith cp μ n)
+      else inside (fun s' => .fcopy k a s' n) (stepWith cp μ s)
+    else inside (fun a' => .fcopy k a' s n) (stepWith cp μ a)
   | .roll e => inside .roll (stepWith cp μ e)
   | .unroll e =>
     if e.isValue then
@@ -971,6 +990,34 @@ theorem stepWith_sound {cp : Store → Cells → Cells → Option (Store × Cell
         exact .fsetI (isValue_sound _ hva) (ihi _ _ hx)
     · obtain ⟨x, hx, rfl⟩ := inside_some h
       exact .fsetA (iha _ _ hx)
+  | fcopy k a s n iha ihs ihn =>
+    intro μ r h
+    simp only [stepWith] at h
+    split at h
+    · next hva =>
+      split at h
+      · next hvs =>
+        split at h
+        · next hvn =>
+          split at h
+          · split at h
+            · next hds =>
+              split at h
+              · next hss =>
+                split at h
+                · next hc =>
+                  cases h
+                  exact .fcopy hds hss hc.1 hc.2.1 hc.2.2
+                · cases h
+              · cases h
+            · cases h
+          · cases h
+        · obtain ⟨x, hx, rfl⟩ := inside_some h
+          exact .fcopyN (isValue_sound _ hva) (isValue_sound _ hvs) (ihn _ _ hx)
+      · obtain ⟨x, hx, rfl⟩ := inside_some h
+        exact .fcopyS (isValue_sound _ hva) (ihs _ _ hx)
+    · obtain ⟨x, hx, rfl⟩ := inside_some h
+      exact .fcopyA (iha _ _ hx)
   | fnew n => intro μ r h; simp only [stepWith] at h; cases h; exact .newFarray
   | fnewz p n => intro μ r h; simp only [stepWith] at h; cases h; exact .newFarrayZ
   | rnew ls => intro μ r h; simp only [stepWith] at h; cases h; exact .newRecord
