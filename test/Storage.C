@@ -4666,6 +4666,60 @@ TEST(Storage, CorruptStoredLengthsAreRejected) {
   }
 }
 
+// A series is read forward: a reader follows each node once. The nodes it has
+// followed are counted over its whole life and held against what the file has
+// room for, so links that lead back to a node already read are refused where
+// the batches on the way hold values as well as where they are empty.
+TEST(Storage, ASeriesReaderFollowsEachNodeOnce) {
+  std::string fname = mkFName();
+  try {
+    {
+      fregion::writer w(fname);
+      auto& s = w.series<int>("s", 4);
+      for (int i = 0; i < 6; ++i) { s(100 + i); }
+      // (and one of many nodes)
+      auto& t = w.series<int>("t", 4);
+      for (int i = 0; i < 1000; ++i) { t(i); }
+    }
+
+    // a series of many nodes reads to its end, each value once
+    {
+      fregion::reader r(fname);
+      auto& t = r.series<int>("t");
+      int  x = 0;
+      long n = 0, sum = 0;
+      while (t.next(&x)) { ++n; sum += x; }
+      EXPECT_EQ(n, 1000L);
+      EXPECT_EQ(sum, 999L * 1000L / 2L);
+    }
+
+    // (the nodes of 's', found as in CorruptStoredLengthsAreRejected)
+    size_t batch1 = findWord(fname, 4);
+    size_t node1  = findWord(fname, batch1) - sizeof(uint64_t);
+    size_t node2  = readWord(fname, node1 + 2*sizeof(uint64_t));
+    EXPECT_EQ(readWord(fname, readWord(fname, node2 + sizeof(uint64_t))), uint64_t(2));
+
+    // the second node, whose batch has two values, linked to itself
+    std::string self = mkFName();
+    copyFile(fname, self);
+    pokeWord(self, node2 + 2*sizeof(uint64_t), node2);
+    EXPECT_EXCEPTION(readSeriesToEnd<int>(self, "s"));
+    unlink(self.c_str());
+
+    // and linked back to the first node, whose batch is full
+    std::string back = mkFName();
+    copyFile(fname, back);
+    pokeWord(back, node2 + 2*sizeof(uint64_t), node1);
+    EXPECT_EXCEPTION(readSeriesToEnd<int>(back, "s"));
+    unlink(back.c_str());
+
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
+}
+
 TEST(Storage, DArrayLengthIsBoundedByItsCapacity) {
   // a 'darray' (every array in a file written before version 2) is stored as
   // its capacity in bytes, then its length, then its elements. The capacity
