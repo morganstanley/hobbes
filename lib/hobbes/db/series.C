@@ -245,6 +245,19 @@ static void* storageFunction(cc*c, const MonoTypePtr& ty, const MonoTypePtr& sto
   }
 }
 
+// where are the values in a batch of this type?
+// (as its type is laid out, which is where compiled code that reads the batch looks for them:
+//  they don't come right after the count if they have to be aligned to more than 8 bytes)
+static size_t valuesOffset(const MonoTypePtr& batchType) {
+  if (const Record* r = is<Record>(repType(batchType))) {
+    const Record::Member* values = r->mmember("buffer");
+    if (values != nullptr && values->offset > 0) {
+      return static_cast<size_t>(values->offset);
+    }
+  }
+  throw std::runtime_error("Internal error, series batch type has no layout: " + show(batchType));
+}
+
 // encapsulate storage of a stream of data within a file
 RawStoredSeries::RawStoredSeries(cc* c, writer* outputFile, const std::string& fieldName, const MonoTypePtr& ty, size_t batchSize) : outputFile(outputFile), recordType(ty), batchSize(batchSize) {
   // determine the type of this stored stream in the file
@@ -252,6 +265,7 @@ RawStoredSeries::RawStoredSeries(cc* c, writer* outputFile, const std::string& f
   this->storageSize      = storageSizeOf(this->storedType);
   this->batchType        = carrayty(this->storedType, tlong(this->batchSize));
   this->batchStorageSize = storageSizeOf(this->batchType);
+  this->batchDataOffset  = valuesOffset(this->batchType);
   this->storeFn          = reinterpret_cast<StoreFn>(storageFunction(c, ty, this->storedType, LexicalAnnotation::null()));
 
   auto seriesTy = storedStreamOf(this->storedType, this->batchSize);
@@ -277,6 +291,7 @@ RawStoredSeries::RawStoredSeries(cc* c, writer* outputFile, ufileref root, const
   this->storageSize      = storageSizeOf(this->storedType);
   this->batchType        = carrayty(this->storedType, tlong(this->batchSize));
   this->batchStorageSize = storageSizeOf(this->batchType);
+  this->batchDataOffset  = valuesOffset(this->batchType);
   this->storeFn          = reinterpret_cast<StoreFn>(storageFunction(c, ty, this->storedType, LexicalAnnotation::null()));
 
   auto seriesTy = storedStreamOf(this->storedType, this->batchSize);
@@ -436,7 +451,7 @@ void RawStoredSeries::consBatchNode(uint64_t nextPtr) {
 // (any step of this can fail, and the series has to be usable as it was if one does)
 RawStoredSeries::Batch RawStoredSeries::allocBatch(uint64_t nextPtr) {
   Batch b;
-  b.dataRef = this->outputFile->unsafeStoreToOffset(this->batchStorageSize, sizeof(size_t));
+  b.dataRef = this->outputFile->unsafeStoreToOffset(this->batchStorageSize, alignment(this->batchType));
   b.data    = this->outputFile->unsafeLoad(b.dataRef, this->batchStorageSize);
   try {
     b.node = allocBatchNode(this->outputFile, this->outputFile->unsafeOffsetOf(this->batchType, b.data), nextPtr);
@@ -451,7 +466,7 @@ RawStoredSeries::Batch RawStoredSeries::allocBatch(uint64_t nextPtr) {
 void RawStoredSeries::startBatch(const Batch& b) {
   this->batchDataRef = b.dataRef;
   this->batchData    = b.data;
-  this->batchHead    = reinterpret_cast<uint8_t*>(this->batchData) + sizeof(long);
+  this->batchHead    = reinterpret_cast<uint8_t*>(this->batchData) + this->batchDataOffset;
   this->batchNode    = b.node;
   this->batchUsed    = 0;
 
@@ -481,7 +496,7 @@ void RawStoredSeries::restartFromBatchNode() {
   // so it is only used while it leaves room in the batch
   size_t stored = *reinterpret_cast<size_t*>(this->batchData);
   if (stored < this->batchSize) {
-    this->batchHead = reinterpret_cast<uint8_t*>(this->batchData) + sizeof(long) + (stored*this->storageSize);
+    this->batchHead = reinterpret_cast<uint8_t*>(this->batchData) + this->batchDataOffset + (stored*this->storageSize);
     this->batchUsed = stored;
     return;
   }
