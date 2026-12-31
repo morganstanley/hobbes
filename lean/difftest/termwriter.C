@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <set>
 #include <sstream>
 
 namespace hobbes_lean {
@@ -147,11 +148,18 @@ std::string modelType(const MonoTypePtr& t, TyEnv& tenv) {
     // (a variant without its first constructors is typed as the variant with those
     // hidden, under names that begin '.p': Variant::tailType in lang/type.C. Nothing
     // makes a value with a hidden constructor, and the model's type has the ones left)
+    //
+    // (a compiled value has only the number of its constructor, so it is a value of each
+    // constructor with that number, and in the model it is a value of the one it was made with)
     std::string s      = "(variant";
     bool        hidden = true;
+    std::set<unsigned int> ids;
     for (const auto& m : v->members()) {
       hidden = hidden && m.selector.substr(0, 2) == ".p";
       if (!hidden) {
+        if (!ids.insert(m.id).second) {
+          throw Outside("a variant with constructors that share a number");
+        }
         s += " (" + quote(m.selector) + " " + modelType(m.type, tenv) + ")";
       }
     }
@@ -487,8 +495,10 @@ std::string caseChain(const Case* c, const Variant::Members& ms, size_t i, const
   ExprPtr     body;
   for (const auto& b : c->bindings()) {
     if (b.selector == ms[i].selector) {
+      // (the first, if it is named more than once)
       name = b.vname;
       body = b.exp;
+      break;
     }
   }
   if (!body) {
