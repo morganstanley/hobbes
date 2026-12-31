@@ -879,6 +879,8 @@ template <typename K, typename T>
     static void read(const NetREPLSocket& s, std::map<K,T>* x) {
       size_t n = 0;
       io<size_t>::read(s, &n);
+      // (what is read is the map that was sent, whatever the map held before)
+      x->clear();
       for (size_t i = 0; i < n; ++i) {
         K k;
         io<K>::read(s, &k);
@@ -906,6 +908,14 @@ template <typename K, typename T>
       o->readS = ReadS::LenS;
       io<size_t>::prepare(&o->lenS);
     }
+    // each pair is read into a key and a value that hold nothing of the pair
+    // before it, as the fresh ones that read makes for each pair do
+    static void beginPair(async_read_state* o) {
+      o->k = K();
+      o->t = T();
+      o->readS = ReadS::KS;
+      io<K>::prepare(&o->kS);
+    }
     static bool accum(const NetREPLSocket& s, async_read_state* o, std::map<K,T>* x) {
       // (a state that has read every pair is complete, and reads no more)
       if (o->readS != ReadS::LenS && o->len == 0) {
@@ -914,8 +924,8 @@ template <typename K, typename T>
       switch (o->readS) {
       case ReadS::LenS:
         if (io<size_t>::accum(s, &o->lenS, &o->len)) {
-          o->readS = ReadS::KS;
-          io<K>::prepare(&o->kS);
+          x->clear();
+          beginPair(o);
         }
         break;
       case ReadS::KS:
@@ -926,10 +936,10 @@ template <typename K, typename T>
         break;
       case ReadS::TS:
         if (io<T>::accum(s, &o->tS, &o->t)) {
-          x->insert(std::pair<K,T>(o->k, o->t));
+          // (as read does: of two pairs with one key, the later is kept)
+          (*x)[o->k] = o->t;
           --o->len;
-          o->readS = ReadS::KS;
-          io<K>::prepare(&o->kS);
+          beginPair(o);
         }
         break;
       }

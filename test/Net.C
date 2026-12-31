@@ -2744,6 +2744,133 @@ TEST(Net, aClaimedLengthDoesNotSizeAClientRead) {
   }
 }
 
+// A map in a reply is read by a blocking client all at once and by an
+// asynchronous client in steps, and both read the same map from the same
+// bytes: each pair into a key and a value that hold nothing of the pair
+// before, the later of two pairs with one key kept, and nothing kept of what
+// the map held before the reply.
+namespace {
+struct ReplyBytes {
+  std::vector<uint8_t> bytes;
+  template <typename T>
+  ReplyBytes& operator<<(T x) {
+    const auto* p = reinterpret_cast<const uint8_t*>(&x);
+    this->bytes.insert(this->bytes.end(), p, p + sizeof(T));
+    return *this;
+  }
+};
+
+// read a reply into 'x', all at once or in steps (with the reply arriving a
+// byte at a time for the steps, so that every state is stepped through)
+template <typename T>
+void readReplyBytes(const ReplyBytes& reply, bool async, T* x) {
+  int fds[2] = {-1, -1};
+  if (::socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0) { throw std::runtime_error("socketpair"); }
+  try {
+    net::NetREPLSocket in(fds[0]);
+    if (async) {
+      typename net::io<T>::async_read_state st;
+      net::io<T>::prepare(&st);
+      bool done = false;
+      for (uint8_t b : reply.bytes) {
+        if (done) { throw std::runtime_error("a reply was read before all of it was sent"); }
+        fdwrite(fds[1], reinterpret_cast<const char*>(&b), 1);
+        // (a step is taken only when there is something for it to read)
+        struct pollfd pfd = {fds[0], POLLIN, 0};
+        while (!done && ::poll(&pfd, 1, 0) == 1) { done = net::io<T>::accum(in, &st, x); }
+      }
+      // (a step that was left to take reads the end of the reply, and says so)
+      ::shutdown(fds[1], SHUT_WR);
+      for (size_t i = 0; i < 64 && !done; ++i) { done = net::io<T>::accum(in, &st, x); }
+      if (!done) { throw std::runtime_error("a reply was not read when all of it was sent"); }
+    } else {
+      fdwrite(fds[1], reinterpret_cast<const char*>(reply.bytes.data()), reply.bytes.size());
+      net::io<T>::read(in, x);
+    }
+  } catch (...) {
+    ::close(fds[0]);
+    ::close(fds[1]);
+    throw;
+  }
+  ::close(fds[0]);
+  ::close(fds[1]);
+}
+}
+
+TEST(Net, aMapInAReplyIsReadTheSameAtOnceAndInSteps) {
+  using Ints   = std::map<int32_t, int32_t>;
+  using Nested = std::map<int32_t, Ints>;
+  using Lists  = std::map<int32_t, std::vector<std::string>>;
+
+  // {1:{10:100, 11:101}, 2:{20:200}}
+  ReplyBytes nested;
+  nested << static_cast<size_t>(2)
+         << static_cast<int32_t>(1) << static_cast<size_t>(2) << static_cast<int32_t>(10) << static_cast<int32_t>(100) << static_cast<int32_t>(11) << static_cast<int32_t>(101)
+         << static_cast<int32_t>(2) << static_cast<size_t>(1) << static_cast<int32_t>(20) << static_cast<int32_t>(200);
+  Nested wantNested;
+  wantNested[1][10] = 100;
+  wantNested[1][11] = 101;
+  wantNested[2][20] = 200;
+
+  // two pairs with one key: (5, 1) and then (5, 2)
+  ReplyBytes repeated;
+  repeated << static_cast<size_t>(2)
+           << static_cast<int32_t>(5) << static_cast<int32_t>(1)
+           << static_cast<int32_t>(5) << static_cast<int32_t>(2);
+  Ints wantRepeated;
+  wantRepeated[5] = 2;
+
+  // the same for a value that is itself read in steps: (7, {8:80, 9:90}) and then (7, {9:91})
+  ReplyBytes repeatedNested;
+  repeatedNested << static_cast<size_t>(2)
+                 << static_cast<int32_t>(7) << static_cast<size_t>(2) << static_cast<int32_t>(8) << static_cast<int32_t>(80) << static_cast<int32_t>(9) << static_cast<int32_t>(90)
+                 << static_cast<int32_t>(7) << static_cast<size_t>(1) << static_cast<int32_t>(9) << static_cast<int32_t>(91);
+  Nested wantRepeatedNested;
+  wantRepeatedNested[7][9] = 91;
+
+  // an empty map
+  ReplyBytes none;
+  none << static_cast<size_t>(0);
+
+  for (bool async : {false, true}) {
+    Nested n;
+    readReplyBytes(nested, async, &n);
+    EXPECT_TRUE(n == wantNested);
+
+    Ints r;
+    readReplyBytes(repeated, async, &r);
+    EXPECT_TRUE(r == wantRepeated);
+
+    Nested rn;
+    readReplyBytes(repeatedNested, async, &rn);
+    EXPECT_TRUE(rn == wantRepeatedNested);
+
+    // a map that held something is left holding what was sent, and no more
+    Nested held;
+    held[1][12] = 102;
+    held[3][30] = 300;
+    readReplyBytes(nested, async, &held);
+    EXPECT_TRUE(held == wantNested);
+    readReplyBytes(none, async, &held);
+    EXPECT_TRUE(held.empty());
+
+    Ints heldInts;
+    heldInts[5] = 9;
+    heldInts[6] = 9;
+    readReplyBytes(repeated, async, &heldInts);
+    EXPECT_TRUE(heldInts == wantRepeated);
+
+    // and maps as they are written are read as they were
+    Lists lists;
+    for (int32_t i = 0; i < 500; ++i) {
+      for (int32_t j = 0; j < i % 7; ++j) { lists[i].push_back(std::string(static_cast<size_t>(j), 'q')); }
+    }
+    lists[1000]; // (a key with nothing after a key with something)
+    EXPECT_TRUE(sentAndReadBack(lists, async) == lists);
+    EXPECT_TRUE(sentAndReadBack(wantNested, async) == wantNested);
+  }
+}
+
 // A reply is retired -- its continuation taken, its read state renewed, its
 // reader off the queue -- before its continuation runs. The continuation ran
 // first, so one that threw (or that called step() itself) left a read state
