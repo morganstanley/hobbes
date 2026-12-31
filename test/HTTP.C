@@ -1555,6 +1555,73 @@ TEST(HTTP, AReplyThatThrowsPutsStdoutBack) {
 #endif
 
 namespace {
+std::string translatedPage(const std::string& page) {
+  std::istringstream in(page);
+  std::ostringstream out;
+  hi::translateHxpFile(in, out);
+  return out.str();
+}
+}
+
+// A page's text is written once, as it is, wherever the page ends: after a
+// character of text, after "%>", or part of the way into a "<%".
+TEST(HTTP, APageIsTranslatedToItsEnd) {
+  const std::string open = "let _ = fdWriteChars(fd, \"";
+  const std::string shut = "\") in ()";
+
+  EXPECT_EQ(translatedPage(""), open + shut);
+  EXPECT_EQ(translatedPage("a"), open + "a" + shut);
+  EXPECT_EQ(translatedPage("hello\n"), open + "hello\\n" + shut);
+  EXPECT_EQ(translatedPage("<%= x %>"), open + "\"); _ = fdWriteChars(fd,  x ); _ = fdWriteChars(fd, \"" + shut);
+  EXPECT_EQ(translatedPage("a<% y = 1 %>b"), open + "a\");  y = 1 ; _ = fdWriteChars(fd, \"b" + shut);
+
+  // a '<' that begins no "<%" is text, and so is what follows it
+  EXPECT_EQ(translatedPage("<\"q"), open + "<\\\"q" + shut);
+  EXPECT_EQ(translatedPage("<\n<b>"), open + "<\\n<b>" + shut);
+  EXPECT_EQ(translatedPage("<<%= x %>"), open + "<\"); _ = fdWriteChars(fd,  x ); _ = fdWriteChars(fd, \"" + shut);
+  EXPECT_EQ(translatedPage("x<"), open + "x<" + shut);
+  EXPECT_EQ(translatedPage("x<%"), open + "x<%" + shut);
+
+  // a '%' that begins no "%>" is a part of its expression
+  EXPECT_EQ(translatedPage("<%= 5 % 3 %>"), open + "\"); _ = fdWriteChars(fd,  5 % 3 ); _ = fdWriteChars(fd, \"" + shut);
+  EXPECT_EQ(translatedPage("<%= x %"), open + "\"); _ = fdWriteChars(fd,  x %) in ()");
+  EXPECT_EQ(translatedPage("<%= x"), open + "\"); _ = fdWriteChars(fd,  x) in ()");
+}
+
+// and a page that is served is its text and the values of its expressions,
+// each once and in order
+TEST(HTTP, APageIsServedAsItsTextAndItsValues) {
+  ScratchDir s;
+  EXPECT_EQ(mkdir((s / "www").c_str(), 0700), 0);
+  EXPECT_EQ(mkdir((s / "www/htdocs").c_str(), 0700), 0);
+  writeFile(s / "www/htdocs/page.hxp", "a \"q\" <b>\n<%= \"mid\" %><% y = \"end\" %><%= y %>%>\n<");
+  writeFile(s / "www/htdocs/empty.hxp", "");
+  writeFile(s / "www/htdocs/value.hxp", "<%= \"v\" %>");
+
+  struct PutBack {
+    hi::FileDescriptor out{dup(STDOUT_FILENO)};
+    ~PutBack() { dup2(this->out.get(), STDOUT_FILENO); }
+  } putBack;
+
+  WorkingDirectory in(s.path());
+  cc c;
+  hi::WWWServer www(0, &c, {"Safe"}, true, "s3cret");
+  const auto ask = [&www](const std::string& what) {
+    return wholeAnswerTo(www.listener(), "GET " + what + " HTTP/1.0\r\nX-Hobbes-Proxy-Secret: s3cret\r\n\r\n");
+  };
+  const std::string head = "HTTP 200 OK\nContent-Type: text/html\n\n";
+
+  const std::string page  = ask("/page.hxp");
+  const std::string empty = ask("/empty.hxp");
+  const std::string value = ask("/value.hxp");
+  in.restore();
+
+  EXPECT_EQ(page, head + "a \"q\" <b>\nmidend%>\n<");
+  EXPECT_EQ(empty, head);
+  EXPECT_EQ(value, head + "v");
+}
+
+namespace {
 
 // accept() as the listeners of the tests below call it (see
 // setAcceptConnection): it fails with 'acceptFailsWith', while that is not 0,

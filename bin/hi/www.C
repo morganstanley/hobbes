@@ -139,35 +139,43 @@ bool sysPathToFSPath(const std::string& sysPath, WWWFile* file) { return catPath
 bool urlPathToFSPath(const std::string& urlPath, WWWFile* file) { return catPathToFSPath("htdocs", urlPath, file); }
 
 // translate a *.hxp file to an expression that compiles to a value in int -> ()
+//
+// The text of a page is written as it is, "<%= e %>" writes the value of the
+// expression e, and "<% d %>" puts the definitions d in scope for the rest of
+// the page. A '<' that does not begin "<%" is text like any other, and so is
+// what follows it; a "<%" that the page ends with is text too, and so is a
+// '%' in an expression or in definitions that does not begin "%>".
 void translateHxpFile(std::istream& in, std::ostream& out) {
   out << "let _ = fdWriteChars(fd, \"";
 
   enum State { AccChars, AccExp, AccCode };
   State s = AccChars;
 
-  while (in) {
-    char c;
-    in.get(c);
+  // the next character of the page, if it is 'want' (and then it is taken)
+  const auto next = [&in](char want) {
+    if (in.peek() == std::char_traits<char>::to_int_type(want)) {
+      in.get();
+      return true;
+    }
+    return false;
+  };
+  const auto atEnd = [&in]() {
+    return in.peek() == std::char_traits<char>::eof();
+  };
 
+  char c = 0;
+  while (in.get(c)) {
     switch (s) {
     case AccChars:
-      if (c == '<') {
-        char c1 = 0;
-        in.get(c1);
-        char c2 = 0;
-        in.get(c2);
-
-        if (c1 == '%' && c2 == '=') {
+      if (c == '<' && next('%')) {
+        if (atEnd()) {
+          out << "<%";
+        } else if (next('=')) {
           out << "\"); _ = fdWriteChars(fd, ";
           s = AccExp;
-        } else if (c1 == '%') {
-          out << "\"); ";
-          out.put(c2);
-          s = AccCode;
         } else {
-          out.put('<');
-          out.put(c1);
-          out.put(c2);
+          out << "\"); ";
+          s = AccCode;
         }
       } else {
         switch (c) {
@@ -187,17 +195,9 @@ void translateHxpFile(std::istream& in, std::ostream& out) {
       break;
     case AccExp:
     case AccCode:
-      if (c == '%') {
-        char c1 = 0;
-        in.get(c1);
-
-        if (c1 == '>') {
-          out << ((s == AccExp) ? ")" : "") << "; _ = fdWriteChars(fd, \"";
-          s = AccChars;
-        } else {
-          out.put('%');
-          out.put(c1);
-        }
+      if (c == '%' && next('>')) {
+        out << ((s == AccExp) ? ")" : "") << "; _ = fdWriteChars(fd, \"";
+        s = AccChars;
       } else {
         out.put(c);
       }
