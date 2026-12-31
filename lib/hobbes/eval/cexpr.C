@@ -10,6 +10,8 @@
 #include <llvm/IR/Instruction.h>
 #include <llvm/IR/LLVMContext.h>
 
+#include <algorithm>
+
 namespace hobbes {
 
 Values removeUnit(const Values& vs, const MonoTypes& mts) {
@@ -67,6 +69,93 @@ private:
 
 llvm::ConstantInt* toLLVMConstantInt(const PrimitivePtr& p) {
   return switchOf(p, compileIntConstF());
+}
+
+// Code that opens a package doesn't know the type that it hides. It sees a stand-in (see unpackedType)
+// that takes up space, stored directly after the function, and always passes a pointer to it. What is
+// packed has to be laid out and called that way, whatever is hidden, and a pack is the only place where
+// both types are known. The next two functions make up the difference where there is one.
+
+// A function has no parameter for a unit value, but one that is packed with unit (as a closure is, if it
+// captures nothing that takes up space) is still passed the pointer. So it is compiled with a parameter
+// for that, or it would take each argument for the one before it.
+static ExprPtr withHiddenParameters(const Pack* v) {
+  const MonoTypePtr vty = requireMonotype(v->type());
+  const MonoTypePtr pty = repType(requireMonotype(v->expr()->type()));
+  const auto*       ety = is<Exists>(vty);
+  const auto*       rty = is<Record>(pty);
+  if (ety == nullptr || rty == nullptr || rty->members().size() != 2 || !isUnit(rty->members()[1].type)) {
+    return v->expr();
+  }
+
+  const MonoTypePtr uty  = unpackedType(ety);
+  const auto*       urty = is<Record>(uty);
+  const auto*       fty  = is<Func>(rty->members()[0].type);
+  const auto*       ufty = urty != nullptr ? is<Func>(urty->members()[0].type) : nullptr;
+  if (fty == nullptr || ufty == nullptr) {
+    return v->expr();
+  }
+
+  MonoTypes       ps  = fty->parameters();
+  const MonoTypes ups = ufty->parameters();
+  bool            dropped = false; // is there a parameter that callers pass and the function doesn't have?
+  bool            shifted = false; // and one that it does have after that?
+  for (size_t i = 0; i < std::min(ps.size(), ups.size()); ++i) {
+    if (!isUnit(ps[i])) {
+      shifted = shifted || dropped;
+    } else if (!isUnit(ups[i])) {
+      ps[i]   = ups[i];
+      dropped = true;
+    }
+  }
+  if (!dropped) {
+    return v->expr();
+  }
+
+  const auto* rec = is<MkRecord>(stripAssumpHead(v->expr()));
+  if (const auto* f = rec != nullptr ? is<Fn>(stripAssumpHead(rec->fields()[0].second)) : nullptr) {
+    ExprPtr nf = fn(f->varNames(), f->body(), f->la());
+    nf->type(qualtype(functy(ps, fty->result())));
+
+    MkRecord::FieldDefs fds = rec->fields();
+    fds[0].second = nf;
+    return mkrecord(fds, rec->la());
+  } else if (shifted) {
+    throw annotated_error(*v, "Can't pack a value of no size with a function that is defined elsewhere, and that takes other arguments after it (write the function out where it is packed)");
+  } else {
+    return v->expr();
+  }
+}
+
+// A hidden value that is aligned more strictly than its stand-in (as anything with an int128 in it is) is
+// not directly after the function: there is a hole between them. This is the size of that hole.
+static int hiddenValueGap(const MonoTypePtr& packed, const MonoTypePtr& unpacked) {
+  const auto* prty = is<Record>(packed);
+  const auto* urty = is<Record>(unpacked);
+  if (prty == nullptr || urty == nullptr || prty->members().size() != 2 || urty->members().size() != 2) {
+    return 0;
+  }
+  return prty->members()[1].offset - urty->members()[1].offset;
+}
+
+// The record 'e' with that hole put ahead of the function, so that the two are together again
+// (a record written at the pack, as every closure is, is just built that way. Any other can be in use
+//  elsewhere, so a copy of it is packed)
+static ExprPtr withLeadingPadding(const ExprPtr& e, const MonoTypePtr& ty, int len) {
+  const auto*         made = is<MkRecord>(stripAssumpHead(e));
+  const std::string   rn   = freshName();
+  MkRecord::FieldDefs fds;
+  Record::Members     ms;
+
+  ms.push_back(Record::Member(".pad", arrayty(primty("char"), static_cast<size_t>(len))));
+  for (const auto& m : is<Record>(ty)->members()) {
+    ms.push_back(Record::Member(m.field, m.type));
+    fds.push_back(MkRecord::FieldDef(m.field, proj(var(rn, ty, e->la()), m.field, e->la())));
+  }
+
+  ExprPtr r(new MkRecord(made != nullptr ? made->fields() : fds, e->la()));
+  r->type(qualtype(Record::make(ms)));
+  return made != nullptr ? r : let(rn, e, r, e->la());
 }
 
 // compilation is just a case analysis on expression constructors
@@ -704,10 +793,20 @@ public:
   }
 
   llvm::Value* with(const Pack* v) const override {
-    llvm::Value* ev = compile(v->expr());
+    const ExprPtr     e   = withHiddenParameters(v);
+    const MonoTypePtr pty = repType(requireMonotype(e->type()));
+    const int         gap = hiddenValueGap(pty, unpackedType(requireMonotype(v->type())));
+
+    llvm::Value* ev = compile(gap > 0 ? withLeadingPadding(e, pty, gap) : e);
     llvm::Type*  et = toLLVM(requireMonotype(v->type()), true);
 
-    return withContext([&](auto&) { return builder()->CreateBitCast(ev, et); });
+    return withContext([&](auto&) {
+      if (gap > 0) {
+        // (the package starts at its function)
+        ev = offset(builder(), byteType(), builder()->CreateBitCast(ev, ptrType(byteType())), gap);
+      }
+      return builder()->CreateBitCast(ev, et);
+    });
   }
 
   llvm::Value* with(const Unpack* v) const override {
