@@ -2303,6 +2303,23 @@ size_t acksFor(const SessionGroupPtr& sg, const std::string& dir, const hobbes::
   return acks;
 }
 
+// the acknowledgements hog sends a producer for the frames in 'stream'
+size_t acksForStream(const std::string& dir, std::vector<uint8_t> stream) {
+  auto   sessions = newSessionGroup(false);
+  size_t acks     = 0;
+  hog::runRecvConnection(sessions.get(), std::make_unique<AckCountingConnection>(std::move(stream), &acks), dir + "/$GROUP/");
+  return acks;
+}
+
+// how many more of them it sends when one more frame, 'segment', follows a
+// session's opening: one if the segment is taken, and none if it is not
+size_t acksForSegment(const std::string& dir, const hobbes::storage::statements& stmts, const std::vector<uint8_t>& segment) {
+  const std::vector<uint8_t> opening = producerStream(stmts);
+  std::vector<uint8_t> stream = opening;
+  appendFrame(&stream, segment);
+  return acksForStream(dir, stream) - acksForStream(dir, opening);
+}
+
 size_t logFilesIn(const std::string& dir) {
   size_t n = 0;
   for (const auto& e : std::filesystem::recursive_directory_iterator(dir)) {
@@ -3748,6 +3765,86 @@ int namedHogTransports() {
 // hog is told with --auth how its network peers are authenticated: "none" for
 // the built-in transport, unless authentication is required, or a transport
 // that the program registered.
+// A segment is acknowledged when all of it has been read, which is when its
+// compressed data has ended. Data that stops before that is a file that was
+// cut off: it was refused when it stopped after some of what it held had come
+// out, and taken as a segment of nothing when it stopped before any had.
+TEST(Hog, ASegmentIsAcknowledgedOnlyWhenItsCompressedDataHasEnded) {
+  TempDir tmpDir("/tmp/hobbes-hog-segment-end-XXXXXX");
+  const std::string dir = tmpDir.str();
+  const hobbes::storage::statements stmts = {statementOf("S", 0, hobbes::primty("long"))};
+
+  // a segment of two transactions, each one statement, and a segment of none
+  std::vector<uint8_t> txn;
+  appendValue(&txn, uint32_t{0});
+  appendValue(&txn, uint64_t{42});
+  std::vector<uint8_t> txns;
+  appendSized(&txns, txn);
+  appendSized(&txns, txn);
+  const std::vector<uint8_t> whole = zlibCompress(txns);
+  const std::vector<uint8_t> none  = zlibCompress(std::vector<uint8_t>{});
+
+  // whole segments, and two in one frame (as a file that was appended to is)
+  EXPECT_EQ(acksForSegment(dir, stmts, whole), size_t{1});
+  EXPECT_EQ(acksForSegment(dir, stmts, none), size_t{1});
+  std::vector<uint8_t> two = whole;
+  two.insert(two.end(), whole.begin(), whole.end());
+  EXPECT_EQ(acksForSegment(dir, stmts, two), size_t{1});
+
+  // the same cut off: after the header of a gzip file and of zlib data, a
+  // byte before the end, and at each length between
+  EXPECT_EQ(acksForSegment(dir, stmts, std::vector<uint8_t>{0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3}), size_t{0});
+  EXPECT_EQ(acksForSegment(dir, stmts, std::vector<uint8_t>(whole.begin(), whole.begin() + 2)), size_t{0});
+  EXPECT_EQ(acksForSegment(dir, stmts, std::vector<uint8_t>(whole.begin(), whole.end() - 1)), size_t{0});
+  EXPECT_EQ(acksForSegment(dir, stmts, std::vector<uint8_t>(none.begin(), none.end() - 1)), size_t{0});
+  size_t taken = 0;
+  for (size_t n = 0; n < whole.size(); ++n) {
+    taken += acksForSegment(dir, stmts, std::vector<uint8_t>(whole.begin(), whole.begin() + static_cast<std::ptrdiff_t>(n)));
+  }
+  EXPECT_EQ(taken, size_t{0});
+  // (and the second of two)
+  EXPECT_EQ(acksForSegment(dir, stmts, std::vector<uint8_t>(two.begin(), two.end() - 1)), size_t{0});
+  EXPECT_EQ(acksForSegment(dir, stmts, std::vector<uint8_t>(two.begin(), two.begin() + static_cast<std::ptrdiff_t>(whole.size()) + 2)), size_t{0});
+
+  // A segment that inflates to exactly the megabyte that the receiver
+  // inflates at a time, and to two of them: the data may fill the buffer
+  // before zlib has said that it ended, and then the next buffer has nothing
+  // in it. That is the end of whole data, and every transaction is stored.
+  const size_t bufferBytes = 1024 * 1024;
+  for (size_t buffers = 1; buffers <= 2; ++buffers) {
+    // (a transaction of n statements is 8 + 12n bytes, and of one is 20: some
+    //  of one, and then one of as many as fill what is left)
+    size_t ones = 1;
+    while ((buffers * bufferBytes - 20 * ones - 8) % 12 != 0) { ++ones; }
+    const size_t statements = (buffers * bufferBytes - 20 * ones - 8) / 12;
+    std::vector<uint8_t> large;
+    for (size_t i = 0; i < statements; ++i) {
+      appendValue(&large, uint32_t{0});
+      appendValue(&large, uint64_t{i * 2654435761ULL});
+    }
+    std::vector<uint8_t> filling;
+    for (size_t i = 0; i < ones; ++i) { appendSized(&filling, txn); }
+    appendSized(&filling, large);
+    EXPECT_EQ(filling.size(), buffers * bufferBytes);
+
+    TempDir fillDir("/tmp/hobbes-hog-segment-fill-XXXXXX");
+    std::vector<uint8_t> stream = producerStream(stmts, {});
+    const size_t opening = acksForStream(fillDir.str() + "/o", stream);
+    appendFrame(&stream, zlibCompress(filling));
+    EXPECT_EQ(acksForStream(fillDir.str() + "/s", stream), opening + 1);
+
+    size_t stored = 0;
+    for (const auto& e : std::filesystem::recursive_directory_iterator(fillDir.str() + "/s")) {
+      if (e.path().extension() == ".log") {
+        hobbes::cc c;
+        c.define("f", "inputFile :: (LoadFile \"" + e.path().string() + "\" w) => w");
+        stored += static_cast<size_t>(c.compileFn<long()>("size(f.S[:0])")());
+      }
+    }
+    EXPECT_EQ(stored, statements + ones);
+  }
+}
+
 TEST(Hog, AuthArgumentNamesTheTransport) {
   const char* recv[] = {"hog", "-s", "1234", "--auth", "none"};
   EXPECT_EQ(hog::config(5, recv).auth, std::string("none"));
