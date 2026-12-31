@@ -797,6 +797,53 @@ TEST(TypeInf, DecodeRejectsNonPrimitiveSwitchSelector) {
   EXPECT_TRUE(*rt == *sw);
 }
 
+// Every kind of constant that encode writes is one decode reads back. A float
+// was written and not read: an expression with a float in it could be encoded
+// and then was refused as an unknown kind of expression.
+TEST(TypeInf, DecodeReadsEveryKindOfConstantEncodeWrites) {
+  const LexicalAnnotation la = LexicalAnnotation::null();
+  auto back = [](const ExprPtr& e) {
+    std::vector<uint8_t> enc;
+    encode(e, &enc);
+    ExprPtr r;
+    decode(enc, &r);
+    return r;
+  };
+
+  ExprPtr     fe = back(ExprPtr(new Float(1.5F, la)));
+  const Float* f = is<Float>(fe);
+  EXPECT_TRUE(f != nullptr);
+  if (f != nullptr) { EXPECT_TRUE(f->value() == 1.5F); }
+
+  // (and inside another expression)
+  ExprPtr fs = back(ExprPtr(new MkArray(list(ExprPtr(new Float(-0.25F, la)), ExprPtr(new Float(3.0F, la))), la)));
+  const MkArray* a = is<MkArray>(fs);
+  EXPECT_TRUE(a != nullptr && a->values().size() == 2);
+  if (a != nullptr && a->values().size() == 2) {
+    const Float* f0 = is<Float>(a->values()[0]);
+    EXPECT_TRUE(f0 != nullptr && f0->value() == -0.25F);
+  }
+
+  // the other kinds, as before
+  const std::vector<ExprPtr> constants = {
+    ExprPtr(new Unit(la)),
+    ExprPtr(new Bool(true, la)),
+    ExprPtr(new Char('c', la)),
+    ExprPtr(new Byte(0xfe, la)),
+    ExprPtr(new Short(-3, la)),
+    ExprPtr(new Int(70000, la)),
+    ExprPtr(new Long(1L << 40, la)),
+    ExprPtr(new Int128(int128_t(1) << 100, la)),
+    ExprPtr(new Float(2.5F, la)),
+    ExprPtr(new Double(2.5, la)),
+  };
+  for (const auto& c : constants) {
+    ExprPtr r = back(c);
+    EXPECT_EQ(r->case_id(), c->case_id());
+    EXPECT_TRUE(show(r) == show(c));
+  }
+}
+
 TEST(TypeInf, DecodeRejectsEmptySwitchBindings) {
   std::ostringstream out;
   encode(Switch::type_case_id, out);

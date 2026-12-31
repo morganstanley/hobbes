@@ -2736,6 +2736,7 @@ ExprPtr decodeExprNode(int cid, std::istream& in) {
   case Int::type_case_id:       return decodePrim<Int,    int>(in);
   case Long::type_case_id:      return decodePrim<Long,   long>(in);
   case Int128::type_case_id:    return decodePrim<Int128, int128_t>(in);
+  case Float::type_case_id:     return decodePrim<Float,  float>(in);
   case Double::type_case_id:    return decodePrim<Double, double>(in);
   case Var::type_case_id:       return decodeVar(in);
   case Let::type_case_id:       return decodeLet(in);
