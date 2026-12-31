@@ -98,7 +98,7 @@ whereBs bv i e ns j =
 {-# UNSAFE whereBs #-}
 
 whereB :: bitvec -> [long]
-whereB bv = whereBs(bv, 0L, bvLength(bv), newArrayZ(counts(bvCount8, 0L, convert(bv) :: [byte], 1L)), 0L)
+whereB bv = whereBs(bv, 0L, bvLength(bv), newArray(counts(bvCount8, 0L, convert(bv) :: [byte], 1L)), 0L)
 {-# SAFE whereB #-}
 
 // select from an array according to an index sequence
@@ -137,7 +137,7 @@ selectB xs idxs =
     idxs,
     0L,
     bvLength(idxs),
-    newArrayZ(counts(bvCount8, 0L, convert(idxs) :: [byte], 1L)),
+    newArray(counts(bvCount8, 0L, convert(idxs) :: [byte], 1L)),
     0L
   )
 {-# SAFE selectB #-}

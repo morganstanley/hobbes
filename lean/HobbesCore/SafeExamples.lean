@@ -3,8 +3,9 @@
 
 `filling_safe_type_safety` is of a closed, well-typed program whose indexes
 are all checked and whose only `newArray`, `newPrim` and `unsafeSetLength` are
-inside the functions of `Filling`. These are three such programs, and one
-that allocates a zeroed array in its own code, so that the
+inside the functions of `Filling`. These are three such programs, one
+that allocates a zeroed array in its own code, and one as `option Safe`
+translates it, so that the
 theorem is not about nothing: each is a test expression as the compiler
 compiles it (`DiffTest.lean` holds the exported term to the one here), given
 its type by the model's checker, and shown to be in the subset.
@@ -13,6 +14,7 @@ import HobbesCore.Filling
 import HobbesCore.Check
 import HobbesCore.Eval
 import HobbesCore.Safe
+import HobbesCore.SafeIndex
 
 namespace HobbesCore
 
@@ -247,5 +249,67 @@ theorem zeroedEx_value : ∃ μ, Steps [] zeroedEx μ (.lit (.int 7)) :=
     have hv : (run 40 [] zeroedEx).2 = .lit (.int 7) := by rfl
     rw [hv] at h
     exact h⟩
+
+/-!
+## A program as option Safe accepts it
+
+Under `option Safe` the compiler writes `elementM` for an array index
+(`HobbesCore/SafeIndex.lean`), so `[1, 2, 3][3]` is not the checked read that
+stops the program: it is a call that answers an optional value, and has the
+type `(() + int)`. `DiffTest.lean` holds what the exporter writes for the
+option's translation of that expression to the term here, and its value to
+what the compiled code returns.
+-/
+
+/-- `atm`, which the option's translation calls: `elementM` of the instance for `[a]`. -/
+def atmFn : Term :=
+  .fixfn (.app elementMFn (.argCons ".f0" (.proj (.var 0) ".f0")
+    (.argCons ".f1" (.proj (.var 0) ".f1") .recNil)))
+
+/-- `[1, 2, 3]`. -/
+def threeInts : Term :=
+  .arrCons (.lit (.int 1)) (.arrCons (.lit (.int 2)) (.arrCons (.lit (.int 3)) .arrNil))
+
+/-- `[1, 2, 3][3]`, as the compiler compiles it under `option Safe`. -/
+def safeIndexEx : Term :=
+  .app atmFn (.argCons ".f0" threeInts
+    (.argCons ".f1" (.op1 (.conv .i2l) (.lit (.int 3))) .recNil))
+
+/-- The same expression as the compiler compiles it without the option. -/
+def indexEx : Term := .aidx .checked threeInts (.op1 (.conv .i2l) (.lit (.int 3)))
+
+theorem safeIndexEx_typed : HasType [] [] safeIndexEx (optionTy (.prim .int)) :=
+  .app (.fixfn (.app (elementMFn_typed _ _ (.prim .int))
+      (.argCons (.proj (.var rfl) rfl) (.argCons (.proj (.var rfl) rfl) .recNil))))
+    (.argCons (.arrCons .lit (.arrCons .lit (.arrCons .lit .arrNil)))
+      (.argCons (.op1 rfl .lit) .recNil))
+
+theorem safeIndexEx_safeWith : safeIndexEx.SafeWith Filling :=
+  ⟨by decide, by
+    simp [safeIndexEx, atmFn, threeInts, elementMFn, getElementByIndexFn, indexFn, Term.Ok]⟩
+
+/-- So wherever it has run to, it is a value, steps, or has stopped with an error. -/
+theorem safeIndexEx_runs {μ' : Store} {e' : Term} (hs : Steps [] safeIndexEx μ' e') :
+    (Value e' ∨ (∃ μ'' e'', Step μ' e' μ'' e'') ∨ Fault .error μ' e') ∧
+      ¬ Fault .outOfBounds μ' e' ∧ ¬ Fault .unwritten μ' e' :=
+  filling_safe_type_safety hs safeIndexEx_typed safeIndexEx_safeWith
+
+/-- And it does not stop: the place is not one the array has, and it runs to no value. -/
+theorem safeIndexEx_value :
+    ∃ μ p, Steps [] safeIndexEx μ (.loc p) ∧ nth? μ p = some (.variant ".f0" (.lit .unit)) := by
+  refine ⟨(run 80 [] safeIndexEx).1, 15, ?_, ?_⟩
+  · have h := run_steps 80 [] safeIndexEx
+    have hv : (run 80 [] safeIndexEx).2 = .loc 15 := by rfl
+    rw [hv] at h
+    exact h
+  · rfl
+
+/-- Without the option the same index stops the program with an error. -/
+theorem indexEx_stops : ∃ μ e, Steps [] indexEx μ e ∧ Fault .error μ e := by
+  refine ⟨(run 80 [] indexEx).1, (run 80 [] indexEx).2, run_steps 80 [] indexEx, ?_⟩
+  have hv : (run 80 [] indexEx).2 = .aidx .checked (.loc 3) (.lit (.long 3)) := by rfl
+  rw [hv]
+  exact Fault.readIndex (k := .checked) (cs := [some (.lit (.int 1)), some (.lit (.int 2)),
+    some (.lit (.int 3))]) (by rfl) (.inr (by decide))
 
 end HobbesCore

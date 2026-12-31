@@ -61,12 +61,18 @@ theorem arr_shape {S : Ctx} {μ : Store} {x : Term} {A : Ty} (hok : StoreOk S μ
     exact ⟨xs, _, rfl, ho,
       fun m y hy => hcells.all_typed (fun _ h => List.eq_of_mem_replicate h) hy⟩
 
-theorem selectKeyStep_arg {S Γ : Ctx} {A B C D E F G : Ty}
-    (h : HasType S Γ selectKeyStep (.fn (.record (.rowCons ".f0" A (.rowCons ".f1" B
+/-- A comparison that has a type is at a type that has an order, and of two of that type. -/
+theorem cmp_sig {o : Cmp} {P p r : Prim} (h : (Op2.cmp o P).sig = some (p, r)) :
+    P.isArith = true ∧ p = P ∧ r = .bool := by
+  cases hP : P.isArith <;> simp [Op2.sig, hP] at h
+  exact ⟨rfl, h.1.symm, h.2.symm⟩
+
+theorem selectKeyStep_arg {P : Prim} {S Γ : Ctx} {A B C D E F G : Ty}
+    (h : HasType S Γ (selectKeyStepG P) (.fn (.record (.rowCons ".f0" A (.rowCons ".f1" B
       (.rowCons ".f2" C (.rowCons ".f3" D (.rowCons ".f4" E (.rowCons ".f5" F .rowNil))))))) G)) :
-    (∃ Rk, A = .arr (.record Rk) ∧ Rk.field? ".f0" = some (.prim .long)) ∧
-      C = .arr (.prim .long) := by
-  unfold selectKeyStep at h
+    P.isArith = true ∧ (∃ Rk, A = .arr (.record Rk) ∧ Rk.field? ".f0" = some (.prim P)) ∧
+      C = .arr (.prim P) := by
+  unfold selectKeyStepG at h
   cases h with
   | fixfn hb =>
     cases hb with
@@ -75,7 +81,7 @@ theorem selectKeyStep_arg {S Γ : Ctx} {A B C D E F G : Ty}
       | ite hc _ _ =>
         cases hc with
         | op2 hsig hl hr =>
-          cases hsig
+          obtain ⟨hP, rfl, _⟩ := cmp_sig hsig
           cases hr with
           | aidx hks _ =>
             cases hks with
@@ -93,7 +99,7 @@ theorem selectKeyStep_arg {S Γ : Ctx} {A B C D E F G : Ty}
                       | var hl0 =>
                         cases hl0
                         simp [Ty.field?] at hf0 hf2
-                        exact ⟨⟨_, hf0, hfld⟩, hf2⟩
+                        exact ⟨hP, ⟨_, hf0, hfld⟩, hf2⟩
 
 /-- An object that is put in the store has no `unsafeSetLength` in it. -/
 syntax "cokobj" : tactic
@@ -115,9 +121,10 @@ cell written, to an error, or to a read of what was not written, and that
 only from a store where not everything its argument reaches is written.
 Where it comes to the array, nothing that was in the store is changed.
 -/
-theorem selectKeys_reaches {S : Ctx} {μ : Store} {v : Term} {A : Ty} (hok : StoreOk S μ)
-    (hv : Value v) (ht : HasType S [] (.app selectKeysFn v) A) :
-    ∃ μf ef, Steps μ (.app selectKeysFn v) μf ef ∧
+theorem selectKeysG_reaches {P : Prim} {S : Ctx} {μ : Store} {v : Term} {A : Ty}
+    (hok : StoreOk S μ)
+    (hv : Value v) (ht : HasType S [] (.app (selectKeysG P) v) A) :
+    ∃ μf ef, Steps μ (.app (selectKeysG P) v) μf ef ∧
       ((∃ dcs, ef = .loc μ.length ∧ nth? μf μ.length = some (.array dcs) ∧ Written dcs ∧
           (∀ T, SoundM R T μ → SoundM R T μf) ∧ (StoreCutOk R μ → StoreCutOk R μf) ∧
           (∀ l, l < μ.length → nth? μf l = nth? μ l)) ∨
@@ -127,11 +134,12 @@ theorem selectKeys_reaches {S : Ctx} {μ : Store} {v : Term} {A : Ty} (hok : Sto
   cases ht with
   | app hf ha =>
     haveI : Closed v := ha.closedTm
-    obtain ⟨Rk, hRk, hp0, hp1⟩ : ∃ Rk, Rk.field? ".f0" = some (.prim .long) ∧
+    obtain ⟨Rk, hP, hRk, hp0, hp1⟩ : ∃ Rk, P.isArith = true ∧
+        Rk.field? ".f0" = some (.prim P) ∧
         HasType S [] (.proj v ".f0") (.arr (.record Rk)) ∧
-        HasType S [] (.proj v ".f1") (.arr (.prim .long)) := by
+        HasType S [] (.proj v ".f1") (.arr (.prim P)) := by
       have hf' := hf
-      unfold selectKeysFn at hf'
+      unfold selectKeysG at hf'
       cases hf' with
       | fixfn hbody =>
         cases hbody with
@@ -153,7 +161,7 @@ theorem selectKeys_reaches {S : Ctx} {μ : Store} {v : Term} {A : Ty} (hok : Sto
                         cases hr5 with
                         | argCons _ hnil =>
                           cases hnil
-                          obtain ⟨⟨Rk, rfl, hRk⟩, rfl⟩ := selectKeyStep_arg hstep
+                          obtain ⟨hP, ⟨Rk, rfl, hRk⟩, rfl⟩ := selectKeyStep_arg hstep
                           cases h0 with
                           | proj hvar0 hfld0 =>
                             cases hvar0 with
@@ -164,13 +172,13 @@ theorem selectKeys_reaches {S : Ctx} {μ : Store} {v : Term} {A : Ty} (hok : Sto
                                 cases hvar2 with
                                 | var hl2 =>
                                   cases hl2
-                                  exact ⟨Rk, hRk, .proj ha hfld0, .proj ha hfld2⟩
+                                  exact ⟨Rk, hP, hRk, .proj ha hfld0, .proj ha hfld2⟩
     obtain ⟨b, j, ls, cs0, k1, hr, hb, hi1, hc1⟩ := proj_shape hok hv hp1
     obtain ⟨b', j', ls', cs0', k0, hr', hb', hi0, hc0⟩ := proj_shape hok hv hp0
     obtain ⟨rfl, rfl⟩ := hr.same hr'
     rw [hb] at hb'
     cases hb'
-    refine (?_ : Reaches μ (.app selectKeysFn v) _) S A hok ht0
+    refine (?_ : Reaches μ (.app (selectKeysG P) v) _) S A hok ht0
     apply Reaches.step (selectKeysFn_callv hv)
     rcases hc1 with hc1 | ⟨x1, hc1, hx1, S1, hok1, hx1t⟩
     · -- the array of keys was not written to the argument
@@ -181,15 +189,15 @@ theorem selectKeys_reaches {S : Ctx} {μ : Store} {v : Term} {A : Ty} (hok : Sto
     case neg =>
       adv
       exact Reaches.done (.inr (.inl (.let_ (.newNegative (by omega)))))
-    have hks : LongCells ics := by
+    have hks : PrimCells P ics := by
       intro m hm
       obtain ⟨c, hc⟩ := nth?_of_lt ics m hm
       cases c with
       | none => exact .inl hc
       | some y =>
         obtain ⟨hy, hyt⟩ := hict m y hc
-        obtain ⟨n, rfl⟩ := canon_long hy hyt
-        exact .inr ⟨n, hc⟩
+        obtain ⟨n, rfl, hnP⟩ := canon_prim hy hyt
+        exact .inr ⟨n, hc, hnP⟩
     rcases hc0 with hc0 | ⟨x0, hc0, hx0, S0, hok0, hx0t⟩
     · -- the array of pairs was not written to the argument
       adv
@@ -199,7 +207,7 @@ theorem selectKeys_reaches {S : Ctx} {μ : Store} {v : Term} {A : Ty} (hok : Sto
     obtain ⟨kvs, scs, rfl, hkvs, hsct⟩ := arr_shape hok0 hx0 hx0t
     have hkl := nth?_lt _ _ _ hkvs
     have hsl := nth?_lt _ _ _ hkss
-    have hkv : KeyCells μ μ.length scs := by
+    have hkv : KeyCells P μ μ.length scs := by
       intro m x hx
       obtain ⟨hxv, hxt⟩ := hsct m x hx
       obtain ⟨b1, j1, ls1, cs1, k1', hr1, hb1, hi1', hc1'⟩ :=
@@ -207,13 +215,13 @@ theorem selectKeys_reaches {S : Ctx} {μ : Store} {v : Term} {A : Ty} (hok : Sto
       refine ⟨b1, j1, ls1, cs1, k1', hr1, nth?_lt _ _ _ hb1, hb1, hi1', ?_⟩
       rcases hc1' with hc1' | ⟨y, hc1', hy, S2, _, hyt⟩
       · exact .inl hc1'
-      · obtain ⟨n, rfl⟩ := canon_long hy hyt
-        exact .inr ⟨n, hc1'⟩
+      · obtain ⟨n, rfl, hnP⟩ := canon_prim hy hyt
+        exact .inr ⟨n, hc1', hnP⟩
     have h0 : (0 : Int64).toInt = 0 := by decide
     adv
     apply Reaches.let_
     · refine selectKeyStep_runs (R := R) (r := μ.length) (μ0 := μ) (kvs := kvs) (ks := ks)
-        (scs := scs) (ics := ics) hkl hsl hkv hks hn _ 0 0 0 _ _
+        (scs := scs) (ics := ics) hP hkl hsl hkv hks hn _ 0 0 0 _ _
         (List.replicate (Int64.ofNat ics.length).toInt.toNat none) ?ha ?hk ?hs ?hr ?hlen ?hsame
         ?hrl (by decide) (by rw [h0]; exact hn) (fun _ _ => by decide) ?hf (Nat.le_refl _)
       case ha => sto
@@ -241,9 +249,9 @@ theorem selectKeys_reaches {S : Ctx} {μ : Store} {v : Term} {A : Ty} (hok : Sto
           exact cellsOk_no_blank _ _ (hμ.ok_rec hb1 (fun _ h => by cases h)) hblank
 
 /-- `selectKeys` fills what it allocates. -/
-theorem selectKeys_FillsOwn : FillsOwn R selectKeysFn := by
+theorem selectKeysG_FillsOwn (P : Prim) : FillsOwn R (selectKeysG P) := by
   intro T μ v S A hμ hfr _ hcl hv hok ht
-  obtain ⟨μf, ef, hrun, hq⟩ := selectKeys_reaches (R := R) hok hv ht
+  obtain ⟨μf, ef, hrun, hq⟩ := selectKeysG_reaches (R := R) hok hv ht
   rcases hq with ⟨dcs, rfl, _, _, hs, _, _⟩ | hq | ⟨_, hno⟩
   · exact fills_of_run hrun (.inl ⟨.loc, trivial, hs T hμ⟩)
   · exact fills_of_run hrun (.inr ⟨_, hq, fun e => by cases e⟩)
@@ -253,9 +261,9 @@ theorem selectKeys_FillsOwn : FillsOwn R selectKeysFn := by
 `selectKeys` leaves every array that was in the store as long as it was: the
 array whose length it sets is the one it made.
 -/
-theorem selectKeys_Keeps : Keeps R selectKeysFn := by
+theorem selectKeysG_Keeps (P : Prim) : Keeps R (selectKeysG P) := by
   intro μ v S A hμ _ hv hok ht μ' w hs hw
-  obtain ⟨μf, ef, hrun, hq⟩ := selectKeys_reaches (R := R) hok hv ht
+  obtain ⟨μf, ef, hrun, hq⟩ := selectKeysG_reaches (R := R) hok hv ht
   have hrest := hrun.past_value hs hw
   rcases hq with ⟨dcs, rfl, _, _, _, hc, hsame⟩ | hq | ⟨hq, _⟩
   · cases hrest with
@@ -270,11 +278,11 @@ theorem selectKeys_Keeps : Keeps R selectKeysFn := by
     | refl => exact (hw.no_fault hq).elim
     | step h _ => exact (hq.no_step h).elim
 
-theorem selectKeyStep_argJ {S Γ : Ctx} {A B C D E F G : Ty}
-    (h : HasType S Γ selectKeyStep (.fn (.record (.rowCons ".f0" A (.rowCons ".f1" B
+theorem selectKeyStep_argJ {P : Prim} {S Γ : Ctx} {A B C D E F G : Ty}
+    (h : HasType S Γ (selectKeyStepG P) (.fn (.record (.rowCons ".f0" A (.rowCons ".f1" B
       (.rowCons ".f2" C (.rowCons ".f3" D (.rowCons ".f4" E (.rowCons ".f5" F .rowNil))))))) G)) :
     D = .prim .long := by
-  unfold selectKeyStep at h
+  unfold selectKeyStepG at h
   cases h with
   | fixfn hb =>
     cases hb with
@@ -302,9 +310,10 @@ nothing that was in the store is changed. The place `i` is any number: the
 loop stops at once at one past the keys, and with an error at one before them
 unless there are no pairs.
 -/
-theorem selectKeysFrom_reaches {S : Ctx} {μ : Store} {v : Term} {A : Ty} (hok : StoreOk S μ)
-    (hv : Value v) (ht : HasType S [] (.app selectKeysFromFn v) A) :
-    ∃ μf ef, Steps μ (.app selectKeysFromFn v) μf ef ∧
+theorem selectKeysFromG_reaches {P : Prim} {S : Ctx} {μ : Store} {v : Term} {A : Ty}
+    (hok : StoreOk S μ)
+    (hv : Value v) (ht : HasType S [] (.app (selectKeysFromG P) v) A) :
+    ∃ μf ef, Steps μ (.app (selectKeysFromG P) v) μf ef ∧
       ((∃ a, ef = .loc a ∧
           (∀ T, SoundM R T μ → SoundM R T μf) ∧ (StoreCutOk R μ → StoreCutOk R μf) ∧
           (∀ l, l < μ.length → nth? μf l = nth? μ l)) ∨
@@ -314,12 +323,13 @@ theorem selectKeysFrom_reaches {S : Ctx} {μ : Store} {v : Term} {A : Ty} (hok :
   cases ht with
   | app hf ha =>
     haveI : Closed v := ha.closedTm
-    obtain ⟨Rk, hRk, hp0, hp1, hp2⟩ : ∃ Rk, Rk.field? ".f0" = some (.prim .long) ∧
+    obtain ⟨Rk, hP, hRk, hp0, hp1, hp2⟩ : ∃ Rk, P.isArith = true ∧
+        Rk.field? ".f0" = some (.prim P) ∧
         HasType S [] (.proj v ".f0") (.arr (.record Rk)) ∧
-        HasType S [] (.proj v ".f1") (.arr (.prim .long)) ∧
+        HasType S [] (.proj v ".f1") (.arr (.prim P)) ∧
         HasType S [] (.proj v ".f2") (.prim .long) := by
       have hf' := hf
-      unfold selectKeysFromFn at hf'
+      unfold selectKeysFromG at hf'
       cases hf' with
       | fixfn hbody =>
         cases hbody with
@@ -341,7 +351,7 @@ theorem selectKeysFrom_reaches {S : Ctx} {μ : Store} {v : Term} {A : Ty} (hok :
                         cases hr5 with
                         | argCons _ hnil =>
                           cases hnil
-                          obtain ⟨⟨Rk, rfl, hRk⟩, rfl⟩ := selectKeyStep_arg hstep
+                          obtain ⟨hP, ⟨Rk, rfl, hRk⟩, rfl⟩ := selectKeyStep_arg hstep
                           cases h0 with
                           | proj hvar0 hfld0 =>
                             cases hvar0 with
@@ -359,14 +369,14 @@ theorem selectKeysFrom_reaches {S : Ctx} {μ : Store} {v : Term} {A : Ty} (hok :
                                     cases hvar3 with
                                     | var hl3 =>
                                       cases hl3
-                                      exact ⟨Rk, hRk, .proj ha hfld0, .proj ha hfld2,
+                                      exact ⟨Rk, hP, hRk, .proj ha hfld0, .proj ha hfld2,
                                         .proj ha hfld3⟩
     obtain ⟨b, j, ls, cs0, k1, hr, hb, hi1, hc1⟩ := proj_shape hok hv hp1
     obtain ⟨b', j', ls', cs0', k0, hr', hb', hi0, hc0⟩ := proj_shape hok hv hp0
     obtain ⟨rfl, rfl⟩ := hr.same hr'
     rw [hb] at hb'
     cases hb'
-    refine (?_ : Reaches μ (.app selectKeysFromFn v) _) S A hok ht0
+    refine (?_ : Reaches μ (.app (selectKeysFromG P) v) _) S A hok ht0
     obtain ⟨b2, j2, ls2, cs2, k2, hr2, hb2, hi2, hc2⟩ := proj_shape hok hv hp2
     obtain ⟨rfl, rfl⟩ := hr.same hr2
     rw [hb] at hb2
@@ -381,15 +391,15 @@ theorem selectKeysFrom_reaches {S : Ctx} {μ : Store} {v : Term} {A : Ty} (hok :
     case neg =>
       adv
       exact Reaches.done (.inr (.inl (.let_ (.newNegative (by omega)))))
-    have hks : LongCells ics := by
+    have hks : PrimCells P ics := by
       intro m hm
       obtain ⟨c, hc⟩ := nth?_of_lt ics m hm
       cases c with
       | none => exact .inl hc
       | some y =>
         obtain ⟨hy, hyt⟩ := hict m y hc
-        obtain ⟨n, rfl⟩ := canon_long hy hyt
-        exact .inr ⟨n, hc⟩
+        obtain ⟨n, rfl, hnP⟩ := canon_prim hy hyt
+        exact .inr ⟨n, hc, hnP⟩
     rcases hc0 with hc0 | ⟨x0, hc0, hx0, S0, hok0, hx0t⟩
     · -- the array of pairs was not written to the argument
       adv
@@ -399,7 +409,7 @@ theorem selectKeysFrom_reaches {S : Ctx} {μ : Store} {v : Term} {A : Ty} (hok :
     obtain ⟨kvs, scs, rfl, hkvs, hsct⟩ := arr_shape hok0 hx0 hx0t
     have hkl := nth?_lt _ _ _ hkvs
     have hsl := nth?_lt _ _ _ hkss
-    have hkv : KeyCells μ μ.length scs := by
+    have hkv : KeyCells P μ μ.length scs := by
       intro m x hx
       obtain ⟨hxv, hxt⟩ := hsct m x hx
       obtain ⟨b1, j1, ls1, cs1, k1', hr1, hb1, hi1', hc1'⟩ :=
@@ -407,8 +417,8 @@ theorem selectKeysFrom_reaches {S : Ctx} {μ : Store} {v : Term} {A : Ty} (hok :
       refine ⟨b1, j1, ls1, cs1, k1', hr1, nth?_lt _ _ _ hb1, hb1, hi1', ?_⟩
       rcases hc1' with hc1' | ⟨y, hc1', hy, S2, _, hyt⟩
       · exact .inl hc1'
-      · obtain ⟨n, rfl⟩ := canon_long hy hyt
-        exact .inr ⟨n, hc1'⟩
+      · obtain ⟨n, rfl, hnP⟩ := canon_prim hy hyt
+        exact .inr ⟨n, hc1', hnP⟩
     have h0 : (0 : Int64).toInt = 0 := by decide
     rcases hc2 with hc2 | ⟨x2, hc2, hx2, S2, hok2, hx2t⟩
     · -- the place in the keys was not written to the argument
@@ -420,7 +430,7 @@ theorem selectKeysFrom_reaches {S : Ctx} {μ : Store} {v : Term} {A : Ty} (hok :
     adv
     apply Reaches.let_
     · refine selectKeyStep_runs (R := R) (r := μ.length) (μ0 := μ) (kvs := kvs) (ks := ks)
-        (scs := scs) (ics := ics) hkl hsl hkv hks hn _ 0 i0 0 _ _
+        (scs := scs) (ics := ics) hP hkl hsl hkv hks hn _ 0 i0 0 _ _
         (List.replicate (Int64.ofNat ics.length).toInt.toNat none) ?ha ?hk ?hs ?hr ?hlen ?hsame
         ?hrl (by decide) (by rw [h0]; exact hn) (fun h _ => by rw [h0]; exact h) ?hf (Nat.le_refl _)
       case ha => sto
@@ -455,9 +465,9 @@ theorem selectKeysFrom_reaches {S : Ctx} {μ : Store} {v : Term} {A : Ty} (hok :
           exact cellsOk_no_blank _ _ (hμ.ok_rec hb1 (fun _ h => by cases h)) hblank
 
 /-- `selectKeysFrom` fills what it allocates. -/
-theorem selectKeysFrom_FillsOwn : FillsOwn R selectKeysFromFn := by
+theorem selectKeysFromG_FillsOwn (P : Prim) : FillsOwn R (selectKeysFromG P) := by
   intro T μ v S A hμ hfr _ hcl hv hok ht
-  obtain ⟨μf, ef, hrun, hq⟩ := selectKeysFrom_reaches (R := R) hok hv ht
+  obtain ⟨μf, ef, hrun, hq⟩ := selectKeysFromG_reaches (R := R) hok hv ht
   rcases hq with ⟨a, rfl, hs, _, _⟩ | hq | ⟨_, hno⟩
   · exact fills_of_run hrun (.inl ⟨.loc, trivial, hs T hμ⟩)
   · exact fills_of_run hrun (.inr ⟨_, hq, fun e => by cases e⟩)
@@ -467,9 +477,9 @@ theorem selectKeysFrom_FillsOwn : FillsOwn R selectKeysFromFn := by
 `selectKeysFrom` leaves every array that was in the store as long as it was:
 the array whose length it sets is the one it made.
 -/
-theorem selectKeysFrom_Keeps : Keeps R selectKeysFromFn := by
+theorem selectKeysFromG_Keeps (P : Prim) : Keeps R (selectKeysFromG P) := by
   intro μ v S A hμ _ hv hok ht μ' w hs hw
-  obtain ⟨μf, ef, hrun, hq⟩ := selectKeysFrom_reaches (R := R) hok hv ht
+  obtain ⟨μf, ef, hrun, hq⟩ := selectKeysFromG_reaches (R := R) hok hv ht
   have hrest := hrun.past_value hs hw
   rcases hq with ⟨a, rfl, _, hc, hsame⟩ | hq | ⟨hq, _⟩
   · cases hrest with
@@ -489,9 +499,9 @@ theorem selectKeysFrom_Keeps : Keeps R selectKeysFromFn := by
 that `selectKeys_reaches` follows, to the new array, an error, or a read of what was
 not written, and the length it sets is no more than the array it made holds.
 -/
-theorem selectKeys_InBounds : InBounds R selectKeysFn :=
+theorem selectKeysG_InBounds (P : Prim) : InBounds R (selectKeysG P) :=
   inBounds_of_reaches (fun μ v S A hok hv ht => by
-    obtain ⟨μf, ef, hrun, hq⟩ := selectKeys_reaches (R := R) hok hv ht
+    obtain ⟨μf, ef, hrun, hq⟩ := selectKeysG_reaches (R := R) hok hv ht
     refine ⟨μf, ef, hrun, ?_⟩
     rcases hq with ⟨_, rfl, _⟩ | hq | ⟨hq, _⟩
     · exact .inl .loc
@@ -503,13 +513,52 @@ theorem selectKeys_InBounds : InBounds R selectKeysFn :=
 that `selectKeysFrom_reaches` follows, to the new array, an error, or a read of what was
 not written, and the length it sets is no more than the array it made holds.
 -/
-theorem selectKeysFrom_InBounds : InBounds R selectKeysFromFn :=
+theorem selectKeysFromG_InBounds (P : Prim) : InBounds R (selectKeysFromG P) :=
   inBounds_of_reaches (fun μ v S A hok hv ht => by
-    obtain ⟨μf, ef, hrun, hq⟩ := selectKeysFrom_reaches (R := R) hok hv ht
+    obtain ⟨μf, ef, hrun, hq⟩ := selectKeysFromG_reaches (R := R) hok hv ht
     refine ⟨μf, ef, hrun, ?_⟩
     rcases hq with ⟨_, rfl, _⟩ | hq | ⟨hq, _⟩
     · exact .inl .loc
     · exact .inr (.inl hq)
     · exact .inr (.inr hq))
+
+/-! ## At keys that are `long`
+
+The theorems above are for keys of any type that has an order. These are
+the ones for `long`, under the names they had when they were proved for that
+type alone.
+-/
+
+theorem selectKeys_reaches {S : Ctx} {μ : Store} {v : Term} {A : Ty} (hok : StoreOk S μ)
+    (hv : Value v) (ht : HasType S [] (.app selectKeysFn v) A) :
+    ∃ μf ef, Steps μ (.app selectKeysFn v) μf ef ∧
+      ((∃ dcs, ef = .loc μ.length ∧ nth? μf μ.length = some (.array dcs) ∧ Written dcs ∧
+          (∀ T, SoundM R T μ → SoundM R T μf) ∧ (StoreCutOk R μ → StoreCutOk R μf) ∧
+          (∀ l, l < μ.length → nth? μf l = nth? μ l)) ∨
+        Fault .error μf ef ∨
+        (Fault .unwritten μf ef ∧ ∀ T, SoundM R T μ → Framed T μ → v.Clean T → False)) :=
+  selectKeysG_reaches hok hv ht
+
+theorem selectKeys_FillsOwn : FillsOwn R selectKeysFn := selectKeysG_FillsOwn .long
+
+theorem selectKeys_Keeps : Keeps R selectKeysFn := selectKeysG_Keeps .long
+
+theorem selectKeys_InBounds : InBounds R selectKeysFn := selectKeysG_InBounds .long
+
+theorem selectKeysFrom_reaches {S : Ctx} {μ : Store} {v : Term} {A : Ty} (hok : StoreOk S μ)
+    (hv : Value v) (ht : HasType S [] (.app selectKeysFromFn v) A) :
+    ∃ μf ef, Steps μ (.app selectKeysFromFn v) μf ef ∧
+      ((∃ a, ef = .loc a ∧
+          (∀ T, SoundM R T μ → SoundM R T μf) ∧ (StoreCutOk R μ → StoreCutOk R μf) ∧
+          (∀ l, l < μ.length → nth? μf l = nth? μ l)) ∨
+        Fault .error μf ef ∨
+        (Fault .unwritten μf ef ∧ ∀ T, SoundM R T μ → Framed T μ → v.Clean T → False)) :=
+  selectKeysFromG_reaches hok hv ht
+
+theorem selectKeysFrom_FillsOwn : FillsOwn R selectKeysFromFn := selectKeysFromG_FillsOwn .long
+
+theorem selectKeysFrom_Keeps : Keeps R selectKeysFromFn := selectKeysFromG_Keeps .long
+
+theorem selectKeysFrom_InBounds : InBounds R selectKeysFromFn := selectKeysFromG_InBounds .long
 
 end HobbesCore
