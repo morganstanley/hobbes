@@ -3393,7 +3393,7 @@ TEST(Storage, CompressedVoidHasNoSymbolModel) {
     hobbes::cc rc;
     rc.define("cf", "inputFile :: (LoadFile \"" + fname + "\" w) => w");
     EXPECT_TRUE(rc.compileFn<bool()>("[y | |y=y| <- cf.vs[0:]] == [3, 7]")());
-    EXPECT_TRUE(rc.compileFn<bool()>("[size(x) | x <- cf.as[0:]] == [0L, 0L]")());
+    EXPECT_TRUE(rc.compileFn<bool()>("[length(x) | x <- cf.as[0:]] == [0L, 0L]")());
 
     unlink(fname.c_str());
   } catch (...) {
