@@ -412,7 +412,7 @@ public:
       if (isLargeType(aity)) {
         return p;
       } else {
-        return builder()->CreateLoad(elemLLTy, p, false);
+        return loadValue(builder(), elemLLTy, p);
       }
 #else
       llvm::Value* ard = structOffset(builder(), ar, 1); // get the array's data pointer
@@ -421,11 +421,7 @@ public:
       if (isLargeType(aity)) {
         return p;
       } else {
-#if LLVM_VERSION_MAJOR < 16
-        return builder()->CreateLoad(p, false);
-#else
-        return builder()->CreateLoad(p->getType()->getPointerElementType(), p, false);
-#endif
+        return loadValue(builder(), p->getType()->getPointerElementType(), p);
       }
 #endif
     });
@@ -529,15 +525,11 @@ public:
             // (and functions are stored as pointers)
             llvm::Type*  lty      = toLLVM(valty, is<Func>(valty) != nullptr);
 #if LLVM_VERSION_MAJOR >= 18
-            llvm::Value* val      = isLargeType(valty) ? pval : builder()->CreateLoad(lty, pval, false);
+            llvm::Value* pointval = pval;
 #else
             llvm::Value* pointval = builder()->CreateBitCast(pval, ptrType(lty));
-#if LLVM_VERSION_MAJOR < 16
-            llvm::Value* val      = isLargeType(valty) ? pointval : builder()->CreateLoad(pointval, false);
-#else
-            llvm::Value* val      = isLargeType(valty) ? pointval : builder()->CreateLoad(pointval->getType()->getPointerElementType(), pointval, false);
 #endif
-#endif
+            llvm::Value* val      = isLargeType(valty) ? pointval : loadValue(builder(), lty, pointval);
 
             beginScope(b.vname, val);
             scoped = true;
@@ -688,11 +680,9 @@ public:
         return rp;
       } else {
 #if LLVM_VERSION_MAJOR >= 18
-        return builder()->CreateLoad(toLLVM(fty, true), rp, false);
-#elif LLVM_VERSION_MAJOR >= 16
-        return builder()->CreateLoad(rp->getType()->getPointerElementType(), rp, false);
+        return loadValue(builder(), toLLVM(fty, true), rp);
 #else
-        return builder()->CreateLoad(rp, false);
+        return loadValue(builder(), rp->getType()->getPointerElementType(), rp);
 #endif
       }
     });

@@ -245,7 +245,7 @@ template <typename K, typename V>
     static size_t size() { return sizeof(slnode<K,V>); }
     static size_t alignment() { return alignof(slnode<K,V>); }
     static void write(imagefile*, void* p, const slnode<K,V>& x) { memcpy(p, &x, sizeof(x)); }
-    static void read(imagefile*, const void* p, slnode<K,V>* x) { memcpy(x, p, sizeof(*x)); }
+    static void read(imagefile*, const void* p, slnode<K,V>* x) { memcpy(x, p, sizeof(*x)); maskStoredBools(&x->key); maskStoredBools(&x->value); }
   };
 }
 
@@ -318,7 +318,7 @@ template <typename K, typename V>
     static size_t size() { return sizeof(slmapdata<K,V>); }
     static size_t alignment() { return alignof(slmapdata<K,V>); }
     static void write(imagefile*, void* p, const slmapdata<K,V>& x) { memcpy(p, &x, sizeof(x)); }
-    static void read(imagefile*, const void* p, slmapdata<K,V>* x) { memcpy(x, p, sizeof(*x)); }
+    static void read(imagefile*, const void* p, slmapdata<K,V>* x) { memcpy(x, p, sizeof(*x)); maskStoredBools(&x->root.key); maskStoredBools(&x->root.value); }
   };
 }
 

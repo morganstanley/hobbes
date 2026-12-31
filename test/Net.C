@@ -2383,6 +2383,127 @@ static void readReply(bool async, int s, V* v) {
   }
 }
 
+template <typename V>
+static void readReplyFrom(bool async, const std::string& reply, V* v) {
+  int fds[2] = {-1, -1};
+  EXPECT_TRUE(::socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
+  fdwrite(fds[1], reply.data(), reply.size());
+  ::close(fds[1]);
+  try {
+    readReply(async, fds[0], v);
+  } catch (...) {
+    ::close(fds[0]);
+    throw;
+  }
+  ::close(fds[0]);
+}
+
+// the n bytes that memory holds for bools, without loading any as a bool
+static std::string bytesAt(const void* p, size_t n) {
+  return std::string(static_cast<const char*>(p), n);
+}
+
+using WireFlags = bool[2];
+DEFINE_STRUCT(WireFlagged, (bool, flag), (WireFlags, flags));
+DEFINE_TYPE_ALIAS(WireFlag, bool);
+DEFINE_PACKED_ENUM(WireBoolEnum, bool, (Only));
+
+TEST(Net, aBoolInAReplyIsStoredAsItsLowBit) {
+  // the byte a server sent for a bool used to be received directly into it,
+  // and compiled code may use a bool as an index
+  const std::string sent("\x05\xfe", 2);
+  const std::string kept("\x01\x00", 2);
+  const std::string two("\x02\0\0\0\0\0\0\0", 8);
+
+  for (bool async : {false, true}) {
+    for (int b = 0; b < 256; ++b) {
+      bool got = false;
+      readReplyFrom(async, std::string(1, static_cast<char>(b)), &got);
+      EXPECT_TRUE(bytesAt(&got, 1) == std::string(1, static_cast<char>(b & 1)));
+    }
+
+    WireFlagged r{};
+    readReplyFrom(async, "\x03" + sent, &r);
+    EXPECT_TRUE(bytesAt(&r.flag, 1) == "\x01" && bytesAt(r.flags, 2) == kept);
+
+    WireFlag aliases[2];
+    readReplyFrom(async, sent, &aliases);
+    EXPECT_TRUE(bytesAt(aliases, 2) == kept);
+
+    std::vector<WireFlag> aliasv;
+    readReplyFrom(async, two + sent, &aliasv);
+    EXPECT_TRUE(aliasv.size() == 2 && bytesAt(aliasv.data(), 2) == kept);
+
+    WireBoolEnum e;
+    readReplyFrom(async, sent, &e);
+    EXPECT_TRUE(bytesAt(&e, 1) == "\x01");
+
+    std::vector<WireBoolEnum> enumv;
+    readReplyFrom(async, two + sent, &enumv);
+    EXPECT_TRUE(enumv.size() == 2 && bytesAt(enumv.data(), 2) == kept);
+
+    // an array longer than one receive, complete and then ending early
+    bool many[3000] = {};
+    readReplyFrom(async, std::string(3000, '\xff'), &many);
+    EXPECT_TRUE(bytesAt(many, 3000) == std::string(3000, '\x01'));
+    EXPECT_EXCEPTION(readReplyFrom(async, std::string(2500, '\x03'), &many));
+    EXPECT_TRUE(bytesAt(many, 3000) == std::string(3000, '\x01'));
+  }
+}
+
+TEST(Net, anArrayOfBoolsThatHasArrivedIsReadInOneStep) {
+  using Bools = bool[3000];
+  int fds[2] = {-1, -1};
+  EXPECT_TRUE(::socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
+  net::setBlockingBit(fds[0], false);
+
+  Bools got = {};
+  net::io<Bools>::async_read_state st;
+  net::io<Bools>::prepare(&st);
+  EXPECT_FALSE(net::io<Bools>::accum(fds[0], &st, &got));
+
+  const std::string reply(3000, '\x07');
+  fdwrite(fds[1], reply.data(), 1024);
+  EXPECT_FALSE(net::io<Bools>::accum(fds[0], &st, &got));
+  fdwrite(fds[1], reply.data(), reply.size() - 1024);
+  EXPECT_TRUE(net::io<Bools>::accum(fds[0], &st, &got));
+  EXPECT_TRUE(bytesAt(got, 3000) == std::string(3000, '\x01'));
+
+  ::close(fds[0]);
+  ::close(fds[1]);
+}
+
+// a bool on the wire, but something else in memory
+struct WireSwitch {
+  int setting = 0;
+};
+
+namespace hobbes { namespace net {
+template <>
+  struct io<WireSwitch> : io<bool> {
+    static void write(int s, const WireSwitch& x) { io<bool>::write(s, x.setting > 0); }
+    static void read(int s, WireSwitch* x) { bool on = false; io<bool>::read(s, &on); x->setting = on ? 1 : -1; }
+    static bool accum(int s, async_read_state* o, WireSwitch* x) {
+      bool on = false;
+      const bool done = io<bool>::accum(s, o, &on);
+      x->setting = on ? 1 : -1;
+      return done;
+    }
+  };
+}}
+
+TEST(Net, aCodecDerivedFromTheOneForBoolReadsItsOwnElements) {
+  for (bool async : {false, true}) {
+    std::vector<WireSwitch> v;
+    readReplyFrom(async, std::string("\x02\0\0\0\0\0\0\0\x01\x00", 10), &v);
+    EXPECT_TRUE(v.size() == 2 && v[0].setting == 1 && v[1].setting == -1);
+
+    WireSwitch a[2];
+    readReplyFrom(async, std::string("\x00\x01", 2), &a);
+    EXPECT_TRUE(a[0].setting == -1 && a[1].setting == 1);
+  }
+}
+
 // a variant is destroyed according to its tag, so its tag has to name the
 // payload it holds at every point where reading into it can fail. The tag in
 // a reply used to be received straight into the variant, ahead of the payload:

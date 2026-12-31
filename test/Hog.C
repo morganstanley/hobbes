@@ -2,6 +2,7 @@
 
 #include "../bin/hog/config.H"
 #include "../bin/hog/batchrecv.H"
+#include "../bin/hog/boot/gen/boot.H"
 #include "../bin/hog/batchsend.H"
 #include "../bin/hog/local.H"
 #include "../bin/hog/hstore_bridge.H"
@@ -3758,4 +3759,57 @@ TEST(Hog, AuthArgumentNamesTheTransport) {
   EXPECT_EXCEPTION_MSG(hog::config(4, missing), std::runtime_error, "no authentication mode specified");
 
   EXPECT_EQ(inAChildThatRequiresAuth(&namedHogTransports), 0);
+}
+
+TEST(Hog, ABoolIsReadOutOfATransactionAsItsLowBit) {
+  // The value read here is the one that goes into the log, where the code that
+  // reads it may index by a bool. So a bool is 0 or 1 whatever byte a producer
+  // sends for it, and whatever type it is sent inside of.
+  hobbes::cc c;
+  c.bind("hstoreCanRead",              &hog::hstoreCanRead);
+  c.bind("hstoreCanMake",              &hog::hstoreCanMake);
+  c.bind("hstoreUnsafeRead",           &hog::hstoreUnsafeRead);
+  c.bind("hstoreUnsafeReadFixedArray", &hog::hstoreUnsafeReadFixedArray);
+  hog::compileBootCode(c);
+  hobbes::compile(&c, c.readModule("data Flags = [:bool|2:]"));
+
+  const std::string sent("\x05\xfe", 2), kept("\x01\x00", 2);
+  const std::string len1("\1\0\0\0\0\0\0\0", 8), len2("\2\0\0\0\0\0\0\0", 8), tag1("\1\0\0\0", 4);
+
+  // (the type, the bytes sent for a value of it, and the bytes of that value in memory)
+  const struct { std::string ty, txn, value; } cases[] = {
+    {"{x:bool}",                     "\x05",           "\x01"},
+    {"{x:bool, y:bool}",             sent,             kept},
+    {"{x:byte, y:bool}",             "\x05\x05",       "\x05\x01"},
+    {"(bool*byte)",                  "\x05\x05",       "\x01\x05"},
+    {"{x:{y:bool}, z:bool}",         sent,             kept},
+    {"{x:byte, y:[:bool|2:]}",       "\x05" + sent,    "\x05" + kept},
+    {"{x:byte, y:Flags}",            "\x05" + sent,    "\x05" + kept},
+    {"[:bool|2:]",                   sent,             kept},
+    {"[:{x:bool}|2:]",               sent,             kept},
+    {"[:[:bool|2:]|2:]",             sent + sent,      kept + kept},
+    {"[:(penum bool |A, B|)|2:]",    sent,             kept},
+    {"[bool]",                       len2 + sent,      len2 + kept},
+    {"[byte]",                       len2 + sent,      len2 + sent},
+    {"[{x:bool}]",                   len2 + sent,      len2 + kept},
+    {"[[:bool|2:]]",                 len1 + sent,      len1 + kept},
+    {"[{x:bool, y:byte}]",           len1 + sent,      len1 + "\x01\xfe"},
+    {"|x:int, y:bool|",              tag1 + "\x05",    tag1 + "\x01"},
+    {"|x:int, y:[:bool|2:]|",        tag1 + sent,      tag1 + kept}
+  };
+
+  for (const auto& t : cases) {
+    auto read = c.compileFn<const char*(hobbes::storage::Transaction*)>("txn", "either(hstoreRead(txn) :: (()+" + t.ty + "), newPrim(), \\x.unsafeCast(x))");
+    hobbes::storage::Transaction txn(reinterpret_cast<const uint8_t*>(t.txn.data()), t.txn.size());
+    EXPECT_TRUE(std::string(read(&txn), t.value.size()) == t.value);
+    EXPECT_FALSE(txn.canRead(1));
+  }
+
+  // (the length of an array is up to the producer, so cutting each bool in it down can't take stack for each)
+  const size_t n = 2000000;
+  std::string many(sizeof(n) + n, '\x03');
+  memcpy(&many[0], &n, sizeof(n));
+  auto readMany = c.compileFn<const char*(hobbes::storage::Transaction*)>("txn", "either(hstoreRead(txn) :: (()+[bool]), newPrim(), \\x.unsafeCast(x))");
+  hobbes::storage::Transaction txn(reinterpret_cast<const uint8_t*>(many.data()), many.size());
+  EXPECT_TRUE(std::string(readMany(&txn) + sizeof(n), n) == std::string(n, '\x01'));
 }

@@ -227,6 +227,10 @@ inline size_t claimedLengthStep(size_t have, size_t n) {
   return std::min(n - have, std::max<size_t>(1, maxClaimedLengthStepBytes / sizeof(T)));
 }
 
+// how to receive the bytes of several T at once (see below, with the codecs that it depends on)
+template <typename T, typename P = void>
+  struct recvRun;
+
 // read 'n' values of a mem-copyable type into a string or vector
 template <typename Container>
 inline void recvSized(const NetREPLSocket& socket, size_t n, Container* x) {
@@ -237,7 +241,7 @@ inline void recvSized(const NetREPLSocket& socket, size_t n, Container* x) {
     const size_t have = x->size();
     const size_t step = claimedLengthStep<T>(have, n);
     x->resize(have + step);
-    recvData(socket, reinterpret_cast<uint8_t*>(&(*x)[have]), sizeof(T) * step);
+    recvRun<T>::whole(socket, reinterpret_cast<uint8_t*>(&(*x)[have]), sizeof(T) * step);
   }
 }
 
@@ -257,7 +261,7 @@ inline bool recvSizedPartial(const NetREPLSocket& socket, size_t n, size_t* byte
     x->resize(x->size() + claimedLengthStep<T>(x->size(), n));
   }
   auto* buf = reinterpret_cast<uint8_t*>(&(*x)[0]);
-  *bytesRead += recvDataPartial(socket, buf + *bytesRead, sizeof(T) * x->size() - *bytesRead);
+  *bytesRead += recvRun<T>::partial(socket, buf + *bytesRead, sizeof(T) * x->size() - *bytesRead);
   return *bytesRead == byteLen;
 }
 
@@ -460,7 +464,6 @@ template <typename T, typename P = void>
       static void prepare(uint8_t* o) { *o = 0; } \
       static bool accum(const NetREPLSocket& s, uint8_t* o, T* x) { *o += recvDataPartial(s, reinterpret_cast<uint8_t*>(x) + *o, sizeof(T) - *o); return *o == sizeof(T); } \
     }
-PRIV_HNET_DEFINE_PRIMTYS(bool,     "bool");
 PRIV_HNET_DEFINE_PRIMTYS(uint8_t,  "byte");
 PRIV_HNET_DEFINE_PRIMTYS(char,     "char");
 PRIV_HNET_DEFINE_PRIMTYS(int16_t,  "short");
@@ -474,6 +477,68 @@ PRIV_HNET_DEFINE_PRIMTYS(size_t,   "long");
 #endif
 PRIV_HNET_DEFINE_PRIMTYS(float,    "float");
 PRIV_HNET_DEFINE_PRIMTYS(double,   "double");
+
+// The value of a bool on the wire is the low bit of its byte. That is the only
+// bit hobbes defines, so a well-behaved server can send a byte with others set,
+// whereas C++ takes a bool to be 0 or 1 and compiles code that depends on it (a
+// plain if/else can become an index by the byte). The bytes are therefore
+// received into a buffer of our own and only their low bits reach 'd', also when
+// the read fails part way. With 'wait' this takes all 'n' bytes, without it just
+// those that have arrived so far, and the result is the number taken.
+inline size_t recvBools(const NetREPLSocket& s, uint8_t* d, size_t n, bool wait) {
+  uint8_t buf[1024];
+  size_t  got = 0;
+  while (got < n) {
+    const size_t want = std::min(n - got, sizeof(buf));
+    size_t       k    = want;
+    if (wait) {
+      recvData(s, buf, want);
+    } else {
+      k = recvDataPartial(s, buf, want);
+    }
+    for (size_t i = 0; i < k; ++i) {
+      buf[i] &= 1;
+    }
+    memcpy(d + got, buf, k);
+    got += k;
+    if (k < want) {
+      break;
+    }
+  }
+  return got;
+}
+
+template <>
+  struct io<bool> {
+    static const bool can_memcpy = false;
+    using bool_type = bool;
+
+    static ty::desc type()                                       { return ty::prim("bool"); }
+    static void     write(const NetREPLSocket& s, const bool& x) { sendData(s, reinterpret_cast<const uint8_t*>(&x), sizeof(x)); }
+    static void     read (const NetREPLSocket& s, bool* x)       { recvBools(s, reinterpret_cast<uint8_t*>(x), sizeof(bool), true); }
+
+    using async_read_state = uint8_t;
+    static void prepare(uint8_t* o) { *o = 0; }
+    static bool accum(const NetREPLSocket& s, uint8_t* o, bool* x) { *o += recvBools(s, reinterpret_cast<uint8_t*>(x) + *o, sizeof(bool) - *o, false); return *o == sizeof(bool); }
+  };
+
+// How to receive the bytes of several T at once, where T is mem-copyable or is
+// a bool in memory as well as on the wire (such as an alias for bool). A codec
+// marks the second kind by naming its own T as 'bool_type'. (The name is what
+// keeps a codec that derives from such a one out of it: the 'bool_type' that it
+// inherits is some other type, and its elements go on being read by it.)
+template <typename T, typename P>
+  struct recvRun {
+    static const bool bools = false;
+    static void   whole  (const NetREPLSocket& s, uint8_t* d, size_t n) { recvData(s, d, n); }
+    static size_t partial(const NetREPLSocket& s, uint8_t* d, size_t n) { return recvDataPartial(s, d, n); }
+  };
+template <typename T>
+  struct recvRun<T, typename tbool<std::is_same<typename io<T>::bool_type, T>::value>::type> {
+    static const bool bools = true;
+    static void   whole  (const NetREPLSocket& s, uint8_t* d, size_t n) { recvBools(s, d, n, true); }
+    static size_t partial(const NetREPLSocket& s, uint8_t* d, size_t n) { return recvBools(s, d, n, false); }
+  };
 
 // support unit
 template <>
@@ -492,7 +557,8 @@ template <>
 // support enumerations
 template <typename T>
   struct io<T, typename tbool<T::is_hmeta_enum>::type> {
-    static const bool can_memcpy = true;
+    static const bool can_memcpy = !std::is_same<typename T::rep_t, bool>::value;
+    using bool_type = typename TIfF<can_memcpy, void, T>::type;
 
     static ty::desc type()                   { return ty::enumdef(io<typename T::rep_t>::type(), T::meta()); }
     static void     write(const NetREPLSocket& s, const T& x) { io<typename T::rep_t>::write(s, static_cast<typename T::rep_t>(x.value)); }
@@ -500,7 +566,7 @@ template <typename T>
 
     using async_read_state = uint8_t;
     static void prepare(uint8_t* o) { *o = 0; }
-    static bool accum(const NetREPLSocket& s, uint8_t* o, T* x) { *o += recvDataPartial(s, reinterpret_cast<uint8_t*>(x) + *o, sizeof(typename T::rep_t) - *o); return *o == sizeof(typename T::rep_t); }
+    static bool accum(const NetREPLSocket& s, uint8_t* o, T* x) { *o += recvRun<T>::partial(s, reinterpret_cast<uint8_t*>(x) + *o, sizeof(typename T::rep_t) - *o); return *o == sizeof(typename T::rep_t); }
   };
 
 // support variants
@@ -681,7 +747,7 @@ template <typename U, typename V>
     }
   };
 
-// support fixed-length array of mem-copyable type
+// support fixed-length array of mem-copyable type (or of bool)
 template <typename T, size_t N>
   struct FixedArrTyDesc {
     static ty::desc type() { return ty::array(io<T>::type(), ty::nat(N)); }
@@ -691,7 +757,7 @@ template <typename T, size_t N>
   struct FixedArrMemcpyReadWrite {
     static const bool can_memcpy = false;
 
-    static void read(const NetREPLSocket& s, T (*x)[N]) { recvData(s, reinterpret_cast<uint8_t*>(x), sizeof(T) * N); }
+    static void read(const NetREPLSocket& s, T (*x)[N]) { recvRun<T>::whole(s, reinterpret_cast<uint8_t*>(x), sizeof(T) * N); }
     static void write(const NetREPLSocket& s, const T (&x)[N]) { sendData(s, reinterpret_cast<const uint8_t*>(x), sizeof(T) * N); }
 
     struct async_read_state {
@@ -706,7 +772,7 @@ template <typename T, size_t N>
       const auto len = sizeof(T) * N;
       if (o->bytesRead < len) {
         auto* buf = reinterpret_cast<uint8_t*>(&((*x)[0]));
-        o->bytesRead += recvDataPartial(s, buf + o->bytesRead, len - o->bytesRead);
+        o->bytesRead += recvRun<T>::partial(s, buf + o->bytesRead, len - o->bytesRead);
       }
       return o->bytesRead >= len;
     }
@@ -717,13 +783,13 @@ template <typename T, size_t N>
     static const bool can_memcpy = false;
 
     static void read(const NetREPLSocket& s, T (*x)[N]) {
-      for (auto i = 0; i < N; ++i) {
+      for (size_t i = 0; i < N; ++i) {
         io<T>::read(s, &(*x)[i]);
       }
     }
 
     static void write(const NetREPLSocket& s, const T (&x)[N]) {
-      for (auto i = 0; i < N; ++i) {
+      for (size_t i = 0; i < N; ++i) {
         io<T>::write(s, x[i]);
       }
     }
@@ -751,14 +817,14 @@ template <typename T, size_t N>
   };
 
 template <typename T, size_t N>
-struct io<T[N], typename tbool<io<T>::can_memcpy>::type> : FixedArrTyDesc<T, N>, FixedArrMemcpyReadWrite<T, N> {};
+struct io<T[N], typename tbool<io<T>::can_memcpy || recvRun<T>::bools>::type> : FixedArrTyDesc<T, N>, FixedArrMemcpyReadWrite<T, N> {};
 
 template <typename T, size_t N>
-struct io<T[N], typename tbool<!io<T>::can_memcpy>::type> : FixedArrTyDesc<T, N>, FixedArrIterReadWrite<T, N> {};
+struct io<T[N], typename tbool<!io<T>::can_memcpy && !recvRun<T>::bools>::type> : FixedArrTyDesc<T, N>, FixedArrIterReadWrite<T, N> {};
 
-// support vectors of mem-copyable type
+// support vectors of mem-copyable type (or of bool)
 template <typename T>
-  struct io<std::vector<T>, typename tbool<io<T>::can_memcpy>::type> {
+  struct io<std::vector<T>, typename tbool<io<T>::can_memcpy || recvRun<T>::bools>::type> {
     static const bool can_memcpy = false;
     static ty::desc type() { return ty::array(io<T>::type()); }
     static void write(const NetREPLSocket& s, const std::vector<T>& x) { size_t n = x.size(); io<size_t>::write(s, n); if (n > 0) sendData(s, reinterpret_cast<const uint8_t*>(&x[0]), sizeof(T) * n); }
@@ -797,7 +863,7 @@ template <typename T>
   };
 
 template <typename T>
-  struct io<std::vector<T>, typename tbool<!io<T>::can_memcpy>::type> {
+  struct io<std::vector<T>, typename tbool<!io<T>::can_memcpy && !recvRun<T>::bools>::type> {
     static const bool can_memcpy = false;
     static ty::desc type() { return ty::array(io<T>::type()); }
     static void write(const NetREPLSocket& s, const std::vector<T>& x) {
@@ -1097,6 +1163,7 @@ template <typename T>
   struct io<T, typename tbool<T::is_hmeta_alias>::type> {
     using RT = typename T::type;
     static const bool can_memcpy = io<RT>::can_memcpy;
+    using bool_type = typename TIfF<recvRun<RT>::bools, T, void>::type;
 
     static ty::desc type()                   { return ty::prim(T::name(), io<RT>::type()); }
     static void     write(const NetREPLSocket& s, const T& x) { io<RT>::write(s, x.value); }

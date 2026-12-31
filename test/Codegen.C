@@ -197,6 +197,31 @@ TEST(Codegen, SubWordValuesCrossToCPP) {
   EXPECT_EQ(xc.compileFn<int()>("widenShort(negShort())")(), -2);
 }
 
+// a bool can be read from a byte that a file or a peer chose, and whatever that byte is the bool is its low bit
+static std::string showEach(const std::string& e) {
+  return makeStdString(c().compileFn<const array<char>*()>("show(" + e + ")")());
+}
+
+TEST(Codegen, LoadedBoolIsItsLowBit) {
+  static unsigned char storedBool = 0xff;
+  if (!c().hasValueBinding("storedBools")) {
+    c().bind(polytype(primty("bool")), "storedBool", &storedBool);
+    c().define("storedBools", "[tl2b(x) | x <- [0L, 1L, 2L, 3L, 255L]]");
+  }
+  const std::string bits = "[0, 1, 0, 1, 1]";
+
+  // an array element, a record field, a fixed-length array element, a variant payload and a global
+  EXPECT_EQ(showEach("[if b then 1L else 0L | b <- unsafeCast(storedBools)::[bool]]"), bits);
+  EXPECT_EQ(showEach("[if r.b then 1L else 0L | r <- unsafeCast(storedBools)::[{b:bool}]]"), bits);
+  EXPECT_EQ(showEach("[if saelem(a, 0L) then 1L else 0L | a <- unsafeCast(storedBools)::[[:bool|1:]]]"), bits);
+  EXPECT_EQ(showEach("[case v of |0:b=if b then 1L else 0L, 1:_=9L| | v <- unsafeCast([(0, x) | x <- storedBools])::[bool+()]]"), bits);
+  EXPECT_EQ(showEach("[variantSplit(v, toClosure(\\b.if b then 1L else 0L), toClosure(\\_.9L)) | v <- unsafeCast([(0, x) | x <- storedBools])::[bool+()]]"), bits);
+  EXPECT_EQ(c().compileFn<long()>("if storedBool then 1L else 0L")(), 1L);
+
+  // (the low bit is also what is stored when such a bool is written somewhere else)
+  EXPECT_EQ(showEach("[b2l((unsafeCast({b=r.b})::{b:byte}).b) | r <- unsafeCast(storedBools)::[{b:bool}]]"), bits);
+}
+
 // type conversions exercise cast operations in func.C
 TEST(Codegen, TypeConversions) {
   EXPECT_TRUE(c().compileFn<bool()>("i2d(42) > 41.9")());
