@@ -488,6 +488,8 @@ many as it needs.
 | `HobbesCore/NetHandshake.lean` | What a listener does with a connection before it serves a request: the word, the mechanism's name and the tokens, read as they arrive; apart from the calculus (see [The handshake of a network listener](#the-handshake-of-a-network-listener)) |
 | `HobbesCore/NetRecord.lean` | The reading of the records of a protected session, and that what is sent protected is what is read; apart from the calculus (see [The records of a protected session](#the-records-of-a-protected-session)) |
 | `HobbesCore/NetReply.lean` | A client's reading of the replies a server sends, waiting for them or as they arrive: within the bytes sent, with room made as they arrive, and stopping; apart from the calculus (see [The replies a client reads](#the-replies-a-client-reads)) |
+| `HobbesCore/HogWire.lean` | What hog asks of the type a network session declares for a statement before it reads a value of it: that no value takes more memory than is allowed for its bytes, and that the types of a session cost no more than the limit (see [The types a log session declares](#the-types-a-log-session-declares)) |
+| `HobbesCore/HogSegment.lean` | How hog's receiver reads a frame of gzip data: the count of inflated bytes against the limit, values that begin with their length, the statements of a session and the transactions of a segment, and the names it accepts (see [The segments a log receiver reads](#the-segments-a-log-receiver-reads)) |
 | `HobbesCore/Layout.lean` | The size and alignment of a type and the offsets of a record's members; apart from the calculus (see [Where a value's parts are](#where-a-values-parts-are)) |
 | `HobbesCore/Match.lean` | What a match means and the tests it is compiled to; apart from the calculus (see [Matches](#matches)) |
 | `HobbesCore/MatchShare.lean` | When a state made for one table of patterns can be used for another |
@@ -2209,6 +2211,137 @@ refused; how many bytes were left in the socket; the size the string or
 array was left with; and the calls of `accum` made. The model has to say
 the same of all 10,604, and does: 2,202 values read, 6,945 replies that end
 early and 1,457 refused.
+
+## The types a log session declares
+
+`HobbesCore/HogWire.lean` is about what hog does with the type that a
+producer on the network declares for a statement, before it reads any value
+of that type (`checkStatementTypes` in `bin/hog/batchrecv.C`). A reader makes
+room for a value before all of it has been read, and a variant takes the
+size of its largest constructor whichever one was sent, so `checkWireType`
+works out the fewest bytes a value of the type has in a transaction and
+refuses a type with a value that can take more memory than `maxMemoryFor`
+of those bytes (`bin/hog/limits.H`): 16 times them and 64K. It also refuses
+an array whose elements have no data, whose length no count of bytes limits.
+Preparing to store a type is work as well, and `CompileCost` adds up an
+estimate of it for a session's statements and refuses the session past a
+limit.
+
+The model is of the types these tell apart: the primitive types, a
+type-level number, arrays, fixed-length arrays, records and variants, with
+the names of their members. A type's size in memory is the size
+`HobbesCore/Layout.lean` gives its shape (see [Where a value's parts
+are](#where-a-values-parts-are)).
+
+| Lean | C++ |
+|---|---|
+| `least`, with `addC` and `mulC` | `WireBytes::least`, with `add` and `mul` (`bin/hog/session.C`) |
+| `bad`, `large`, `noVal`, `nothing` | `tooLargeFor` and where it is asked; `noValues`; `arrayOfNothing` |
+| `checkWire`, `plain` | `checkWireType`; what `checkStatementType` refuses of these types (a member with a hidden name) |
+| `maxMemoryFor`, `size` | `maxMemoryFor` (`bin/hog/limits.H`); `sizeOf` |
+| `wire`, `HasTy` | none: the bytes of a value in a transaction, and the values of a type |
+| `charge`, with `withMemo`, `level`, `add` | `chargeType` (`bin/hog/typecost.C`), with `charge`, `level`, `add` |
+| `modelled` | `ModelledBytes::in` |
+| `addDescription`, `addStatement`, `session` | `CompileCost::addDescription`, `addStatement`; the loop of `checkStatementTypes`, for what it costs |
+
+| Theorem | Statement |
+|---|---|
+| `least_le_wire` | No value of a type has fewer bytes in a transaction than `least` says of the type. |
+| `accepted_memory` | A value of a type that `checkWire` accepts takes no more memory than `maxMemoryFor` of the bytes it has in a transaction, which is what `limits.H` says of `checkWireType`. |
+| `accepted_arr`, `accepted_farr` | The element of an accepted array, of either kind, is accepted too, and has data: the same holds of the room made for each element. |
+| `arr_len_le_wire` | An array whose elements have data has no more elements than it has bytes in a transaction. |
+| `least_le_most`, `add_no_wrap`, `maxMemoryFor_no_wrap` | Every count of bytes is at most 2^40, so the sums `WireBytes::add` makes and `maxMemoryFor` of a count are under 2^64: the 64-bit arithmetic of the check does not wrap. (`mul` asks the compiler whether its product fits.) |
+| `charge_within`, `session_within` | Charging for a type never lowers the total, and a total that was within the limit is still within it if the type is accepted; a session whose statements are all accepted has cost no more than the limit. |
+| `charge_again` | A type that has been charged for is charged nothing more when it is asked again. |
+| `addend_lt` | What a record or a variant adds to the total at one time is under 2^62, if it has fewer than 2^31 members with fewer than 2^31 bytes of names. With `charge_within`, no sum of the cost wraps in 64 bits for a limit under 2^62. |
+
+The checks are functions by recursion on the type, so they end on every
+type. What bounds the recursion of the code is the depth that `WireBytes`
+counts, which it stops at `maxDecodeNesting` (2,000).
+
+Not here: named types and applied type functions, which the code looks at as
+what they stand for, with the budget for reducing them; a type the compiler
+gives no layout to (one of more than 2^32 - 1 bytes, or a record past the
+last offset); and the expressions and type variables `checkStatementType`
+looks for, which these types do not have. `wire` is the form of a value in a
+transaction as `session.C` describes it, and is not compared with a writer.
+`WireBytes` and `chargeType` look at a part of a type once however often it
+appears: `charge` does the same, but `checkWire` takes the depth of a type as
+it is written, which can be more than the code counts for a type with a part
+that appears twice (and is never past the limit for a type the decoder gave).
+`addend_lt` and `charge_within` are not joined into one theorem about 64-bit
+sums, and nothing is proved about how the estimate relates to the time taken.
+
+`lean/difftest/hogwire.C` makes types by hand and at random: variants with
+one large constructor at and either side of what their bytes allow, in
+arrays, records, fixed-length arrays and other variants; arrays of `()`, of
+empty fixed-length arrays and of type-level numbers; fixed-length arrays of
+up to 2^40 elements; members with hidden names; variants of up to 90
+constructors with no payloads, and members with names of some kilobytes;
+and arrays nested 1,990 to 2,040 deep. For each it writes what
+`checkStatementType` and `checkWireType` said, `sizeOf`, and what
+`CompileCost` has for the type as one statement, without and with
+compression models. It then has `CompileCost` add up 603 sessions of those
+types, with limits that few statements pass and with the default, and
+writes the units of each or which statement was refused, and whether for
+its description or its type. The model has to say the same of each, and does:
+of 4,612 lines, 3,897 types (980 of them refused by one of the checks) and
+603 sessions (160 of them refused for their cost) agree; the other 112 are
+types the compiler has no layout for, which are counted and not compared.
+
+## The segments a log receiver reads
+
+`HobbesCore/HogSegment.lean` is about how `hog` reads what a producer's
+`hog` sends it (`bin/hog/batchrecv.C`): a group name, a frame of gzip data
+that describes the session, and frames that are segments of transactions.
+A frame is inflated a megabyte at a time, and the bytes inflated are
+counted against the limit on a segment. zlib is not modelled: a frame is
+taken as the buffers of bytes that `decompressChunk` gets from it in turn,
+one of no bytes where the data ends, and none left where zlib refuses it.
+
+| Lean | C++ |
+|---|---|
+| `counterAdd64`, `counterAdd` | `InflatedByteCounter::add` (`bin/hog/limits.H`), as computed and over numbers that do not wrap |
+| `Rd`, `read` (`readFrom`), `eof` | `gzbuffer`, with `read`, `eof` and what they do with a buffer from `decompressChunk` |
+| `sizedFrom`, `readSized` | the loop that makes room a step at a time (`claimedLengthStep`) and reads it, and `readSized` |
+| `readStmt`, `readStmts`, `initMessage` | `read(gzbuffer*, storage::statements*)`, and the first frame as `runRecvConnection` reads it |
+| `txnStep`, `txnsFrom`, `segment` | the loop in `runRecvConnection` that reads a segment into `txn` and `txnLens` |
+| `groupNameOk`, `statementNameOk` | `isValidGroupName` (`bin/hog/path.H`), `checkStatementName` (`bin/hog/session.C`) |
+
+| Theorem | Says |
+|---|---|
+| `counterAdd64_eq`, `counterAdd_some` | The count does not wrap: with a total within the limit, the subtraction and comparison over 64 bits are the model's, and a total that is taken is within the limit. |
+| `segment_sound` | Whatever a frame inflates to and whatever lengths it claims: a segment that is read has lengths that add up to the size of the buffer; what was read of it, and the count of inflated bytes, are within the limit; and read or not, the buffer is never given room for more than the frame inflates to, or the limit if that is less, and one step of 64K. |
+| `handed_inside` | Each transaction handed on starts and ends inside the buffer. |
+| `readSized_room` | A string or an array is never given room for more than the bytes that can still be read and one step, whatever length is claimed. |
+| `read_moved`, `eof_moved` | A read takes the bytes asked for or fails, and leaves the count the bytes of the buffers inflated. |
+| `readSized_written`, `segment_written` | A string or an array written as its length and its bytes is read back, and the transactions a sender writes are the ones handed on, however zlib cuts them into buffers of a byte or more. |
+| `groupNameOk_sound` | A group name that is accepted is not empty, does not begin with `.` (so is neither `.` nor `..`), and has no `/` and no zero byte. |
+| `statementNameOk_sound` | A statement name that is accepted begins with a letter or `_`, is letters, digits and `_` throughout, and is not `log`, `transactions` or `statements`. |
+
+The loops are defined by recursion that Lean accepts without a count of
+turns: each turn of a loop over a claimed length reads a byte or more, and
+each turn of the loop over a segment reads eight, so they end on every
+input. Not proved: anything of zlib; that the statements a sender writes
+are the ones read (they are compared, below); and what `hog` does with a
+session's types and with a transaction once it is handed on.
+
+`lean/difftest/hogsegment.C` has `runRecvConnection` read sessions from a
+connection of its own, with a session group of its own that notes the
+statements, the settings and each transaction it is handed. The frames are
+gzip and zlib data made with zlib: descriptions of up to three statements
+with names that are and are not accepted, and segments of up to five
+transactions, some of them longer than a step and than the megabyte
+inflated at a time; whole, cut short, of data cut short or with a length
+set to 0, to one more or less, to what is left and one past, and to 2^32,
+2^63 and 2^64-1; with a byte changed; of two gzip members; of data that
+wants a dictionary, data that stops after its header and a frame of
+nothing; and read under a
+limit that is the size they inflate to, one less, or small. For each frame
+it writes what zlib inflates it to, and what the receiver did. The model
+has to say the same of all 15,145 lines, and does: 3,000 names, 3,954
+descriptions read (561 with statements, 971 in all), 2,701 segments read
+(4,601 transactions) and 5,490 frames refused.
 
 ## Where a value's parts are
 

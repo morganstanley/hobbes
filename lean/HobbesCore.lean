@@ -116,5 +116,7 @@ import HobbesCore.ExprCodec
 import HobbesCore.FRegionValues
 import HobbesCore.Uncompress
 import HobbesCore.NetReply
+import HobbesCore.HogWire
+import HobbesCore.HogSegment
 import HobbesCore.Filling
 import HobbesCore.ArithRange

@@ -86,6 +86,17 @@ bool hasSessionReadyFor(SessionGroup*, const hobbes::storage::statements& stmts)
 // Does the group store what it's sent compressed?
 bool storesCompressed(const SessionGroup*);
 
+// support merging log session data where type structures are identical
+// (what the functions above ask of a group: makeSessionGroup gives one of the
+// two in session.C)
+class SessionGroup {
+public:
+  virtual ~SessionGroup() = default;
+  virtual ProcessTxnF appendStorageSession(const std::string& dirPfx, hobbes::storage::PipeQOS qos, hobbes::storage::CommitMethod cm, const hobbes::storage::statements& stmts) = 0;
+  virtual bool hasSessionReadyFor(const hobbes::storage::statements& stmts) = 0;
+  virtual hobbes::StoredSeries::StorageMode storageMode() const = 0;
+};
+
 // common way to prepare output directories from dir prefix patterns
 std::string ensureDirExists(const std::string& dirPfx);
 

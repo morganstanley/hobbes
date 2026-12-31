@@ -382,6 +382,27 @@ echo "== replies read by a client"
 (ulimit -s 1048576 2>/dev/null || true
  lake exe difftest --netreply "$out/netreply.txt" --min-agree 10500)
 
+echo "== hog statement types"
+# types made by hand and at random (variants with one large constructor,
+# arrays of what has no data, fixed-length arrays of great length, arrays
+# nested about as deep as a description can be), each asked of
+# checkStatementType, checkWireType, sizeOf and CompileCost, and sessions of
+# them added up by CompileCost: the model has to say the same of each
+(cd "$out" && HOBBES_LEAN_HOGWIRE="$out/hogwire.txt" \
+  "$build/hobbes-lean-export" --tests LeanHogWire > "$out/hogwire.log" 2>&1) ||
+  { tail -5 "$out/hogwire.log"; exit 1; }
+lake exe difftest --hogwire "$out/hogwire.txt" --min-agree 4400
+
+echo "== hog segments"
+# sessions read by hog's receiver from a peer: descriptions and segments of
+# gzip data, whole, cut short, with lengths changed, of several members and
+# under limits they pass, and names of groups and statements: the model has to
+# read the same statements and transactions from what zlib inflates each to
+(cd "$out" && HOBBES_LEAN_HOGSEGMENT="$out/hogsegment.txt" \
+  "$build/hobbes-lean-export" --tests LeanHogSegment > "$out/hogsegment.log" 2>&1) ||
+  { tail -5 "$out/hogsegment.log"; exit 1; }
+lake exe difftest --hogsegment "$out/hogsegment.txt" --min-agree 15000
+
 echo "== prelude equality"
 # pairs of values of types made at random, compared with ===: the model has
 # to call the same pairs equal
