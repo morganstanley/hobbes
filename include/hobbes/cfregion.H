@@ -118,6 +118,33 @@ inline cbatchseg* mapCSegment(imagefile* f, uint64_t ref) {
   return reinterpret_cast<cbatchseg*>(mapAlignedInFile(f, ref, sizeof(cbatchseg), "compressed series segment"));
 }
 
+// map a batch or a segment for a writer that goes on from what a file has
+//
+// A writer stores into what it maps: it clears the bits after the stored
+// position of a batch's last segment and then puts bits there. So where a
+// reader needs only that an offset is inside the file, a writer needs it to
+// be where a batch or a segment can be: in pages that the file's own table
+// has as data, which is where every one of them is allocated. An offset of 0,
+// which a stored link has when it was never set, is the file's header.
+inline void ensureInDataPages(imagefile* f, uint64_t ref, size_t sz, const char* what) {
+  ensureDataInFile(f, ref, sz, what);
+  const uint64_t page0 = ref / f->page_size;
+  const uint64_t pageN = (ref + sz - 1) / f->page_size;
+  for (uint64_t p = page0; p <= pageN; ++p) {
+    if (ref == 0 || p >= f->pages.size() || f->pages[p].type() != pagetype::data) {
+      throw std::runtime_error(std::string(what) + " at offset " + hobbes::string::from(ref) + " is not in the file's data, file is corrupt");
+    }
+  }
+}
+inline cbatch* mapCBatchToWrite(imagefile* f, uint64_t ref) {
+  ensureInDataPages(f, ref, sizeof(cbatch), "compressed series batch");
+  return mapCBatch(f, ref);
+}
+inline cbatchseg* mapCSegmentToWrite(imagefile* f, uint64_t ref) {
+  ensureInDataPages(f, ref, sizeof(cbatchseg), "compressed series segment");
+  return mapCSegment(f, ref);
+}
+
 // does a series go on at this node? (if so, what the node refers to can be read after this)
 // (by a fence and not an atomic load, as nodes aren't only allocated here and nothing else needs them aligned)
 inline bool isCSeqNode(const uint64_t* node) {
@@ -176,6 +203,15 @@ struct cwbitstream {
     // the file before it is mapped
     this->batchNode = reinterpret_cast<size_t*>(mapFileDataInFile(this->file, rootNode, 3*sizeof(size_t), "compressed series node"));
 
+    // A node is empty (0) until a batch is stored with it (1). A writer fills
+    // an empty node, so a node that is neither is not one to write to.
+    const auto checkNode = [](const size_t* node, uint64_t ref) {
+      if (node[0] > 1) {
+        throw std::runtime_error("Compressed series node at offset " + hobbes::string::from(ref) + " is neither empty nor a batch, can't append to it");
+      }
+    };
+    checkNode(this->batchNode, rootNode);
+
     // seek to the last buffer (where the next pointer goes to the null batch node)
     if (this->batchNode[0] == 1) {
       // (a walk that has to end even if the links do not)
@@ -188,9 +224,11 @@ struct cwbitstream {
         this->batchNode = nextNode;
         nextNode = reinterpret_cast<size_t*>(mapFileDataInFile(this->file, this->batchNode[2], 3*sizeof(size_t), "compressed series node"));
       }
+      // (the node after the last batch's is the one that the next batch is stored with)
+      checkNode(nextNode, this->batchNode[2]);
       unmapFileData(this->file, nextNode, 3*sizeof(size_t));
 
-      this->buffer = mapCBatch(this->file, this->batchNode[1]);
+      this->buffer = mapCBatchToWrite(this->file, this->batchNode[1]);
       checkWriteState();
     } else {
       // (the node is marked as used only once everything that it leads to is there)
@@ -217,10 +255,10 @@ struct cwbitstream {
     // (the segments are a linked list in the file too, bounded the same way)
     size_t segSteps = 0;
 
-    this->seg = mapCSegment(this->file, this->buffer->headBitBuffer);
+    this->seg = mapCSegmentToWrite(this->file, this->buffer->headBitBuffer);
     while (this->seg->nextRef != 0) {
       ensureLinksEndInFile(this->file, ++segSteps, sizeof(cbatchseg), "compressed series segment");
-      auto* nextSeg = mapCSegment(this->file, this->seg->nextRef);
+      auto* nextSeg = mapCSegmentToWrite(this->file, this->seg->nextRef);
       unmapFileData(this->file, this->seg, sizeof(cbatchseg));
       this->seg = nextSeg;
     }
