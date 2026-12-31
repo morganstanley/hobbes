@@ -83,6 +83,18 @@ add_fuzzer(fuzz-hog-session
 # boot.C includes a header the build generates (see embed_boot_scripts)
 add_dependencies(fuzz-hog-session bootdata)
 
+# the compiler against the Lean model's type check (fuzz_lean_check.C). Only
+# in a build that asks for the model's check: in this process with
+# HOBBES_LEAN_CHECK, or with HOBBES_LEAN_FUZZ_LINES as a harness that has no
+# Lean runtime in it and writes each expression for the check to be made
+# afterwards
+if(HOBBES_LEAN_FUZZ_LINES)
+  add_fuzzer(fuzz-lean-check fuzz_lean_check.C ${CMAKE_SOURCE_DIR}/lean/difftest/termwriter.C)
+elseif(HOBBES_LEAN_CHECK)
+  add_fuzzer(fuzz-lean-check fuzz_lean_check.C)
+  hobbes_link_leancheck(fuzz-lean-check)
+endif()
+
 # Replay each harness's checked-in corpus as part of `ctest`.
 #
 # The corpus is where reproducers land when a fuzzing service reports a crash,
@@ -121,3 +133,8 @@ add_corpus_replay_test(fuzz-fregion-reader fregion-reader)
 add_corpus_replay_test(fuzz-parse-expr parse-expr)
 add_corpus_replay_test(fuzz-typecheck-expr typecheck-expr)
 add_corpus_replay_test(fuzz-hog-session hog-session)
+# (in the build without the Lean runtime the harness only writes lines, for a
+# check that is not made here)
+if(HOBBES_LEAN_CHECK AND NOT HOBBES_LEAN_FUZZ_LINES)
+  add_corpus_replay_test(fuzz-lean-check lean-check)
+endif()

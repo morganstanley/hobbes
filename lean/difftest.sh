@@ -45,6 +45,15 @@ else
   trap 'rm -rf "$out"' EXIT
 fi
 
+# where the build has the model's type check linked into the exporter
+# (cmake -DHOBBES_LEAN_CHECK=ON), the exporter checks each expression in its
+# own process as it writes it, and the libraries it links have to be there
+checked=
+if grep -q '^HOBBES_LEAN_CHECK:BOOL=ON' "$build/CMakeCache.txt" 2>/dev/null; then
+  checked=1
+  (cd "$root/lean" && lake build HobbesCore:static HobbesCheck:static)
+fi
+
 # (hi and mock-proc are what some of the tests launch)
 # (set HOBBES_LEAN_JOBS to build with that many compilers at once, where one
 #  for every processor would take more memory than the machine has)
@@ -56,6 +65,7 @@ cmake --build "$build" --target hobbes-lean-export hi mock-proc --parallel "${HO
 # and whether option Safe would accept each expression, for the count of the safe subset)
 (cd "$out" && HOBBES_LEAN_EXPORT="$out/tests.sexp" HOBBES_LEAN_RESOLUTIONS="$out/resolutions.sexp" \
   HOBBES_LEAN_MEMBERS="$out/members.sexp" HOBBES_LEAN_SAFE="$out/safe.sexp" \
+  HOBBES_LEAN_CHECK_OUT="${checked:+$out/verdicts.txt}" \
   "$build/hobbes-lean-export" > "$out/tests.log" 2>&1) ||
   echo "(some tests failed while their expressions were written: see hobbes-test)"
 (cd "$out" && HOBBES_LEAN_EXPORT="$out/divergences.sexp" HOBBES_LEAN_DIVERGENCES="$root/lean/difftest/divergences.txt" \
@@ -98,6 +108,23 @@ lake exe difftest "$out/tests.sexp" --safe-subset --safe-accepted "$out/safe.sex
 
 echo "== changed terms"
 # how many one-place changes to the exported terms the check notices, which is
+# what the exporter was told in its own process, by the check linked into
+# it, has to be what the model says here of each expression
+if [ -n "$checked" ]; then
+  echo "== the type check in the exporter's process"
+  tail -n 1 "$out/tests.log"
+  lake exe difftest "$out/tests.sexp" --types --against "$out/verdicts.txt"
+  # the switch that has a program's compilers check what they compile
+  # (lean/difftest/leanswitch.H), by its tests and then in hi
+  echo "== the type check as a switch of the compiler"
+  (cd "$out" && "$build/hobbes-lean-export" --tests LeanSwitch > "$out/leanswitch.log" 2>&1) ||
+    { cat "$out/leanswitch.log"; echo "the tests of the switch failed"; exit 1; }
+  printf 'x = 5\nx + 1\n[y*2|y<-[1,2,3]]\n:q\n' | HOBBES_LEAN_CHECK=report "$build/hi" -s > "$out/hi.log" 2>&1 || true
+  tail -n 1 "$out/hi.log"
+  grep -q "^the model's type check: 2 typed as the compiler typed them, 0 outside the model, 0 typed otherwise$" "$out/hi.log" ||
+    { cat "$out/hi.log"; echo "hi was expected to have the model type the two expressions it compiled"; exit 1; }
+fi
+
 # what an agreement is worth: see "--mutate" in lean/README.md
 mutate_failed=0
 if [ -n "${mutate_pid:-}" ]; then

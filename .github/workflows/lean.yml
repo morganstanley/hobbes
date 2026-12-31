@@ -111,8 +111,10 @@ jobs:
             lake-difftest-${{ hashFiles('lean/lean-toolchain', 'lean/lake-manifest.json', 'lean/lakefile.toml') }}-
       - name: Configure
         run: |
+          # (HOBBES_LEAN_CHECK: the exporter also has the model type each
+          #  expression in its own process, and difftest.sh compares the answers)
           CC=clang-18 CXX=clang++-18 cmake -B build -DCMAKE_BUILD_TYPE=Release \
-            -DLLVM_DIR=/usr/lib/llvm-18/lib/cmake/llvm
+            -DLLVM_DIR=/usr/lib/llvm-18/lib/cmake/llvm -DHOBBES_LEAN_CHECK=ON
       - name: Check the compiler against the model
         run: lean/difftest.sh build
       - name: Save the model's build
