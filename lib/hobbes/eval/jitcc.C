@@ -1290,6 +1290,35 @@ ExprPtr jitcc::globalDefinition(const std::string& vn) const {
   return ge == this->globalExprs.end() ? ExprPtr() : ge->second;
 }
 
+namespace {
+// calls a function at the end of a scope, however it is left (the function
+// can't let an exception out)
+template <typename F>
+struct AtExit {
+  F f;
+  explicit AtExit(F f) : f(std::move(f)) {}
+  ~AtExit() { this->f(); }
+  AtExit(const AtExit&) = delete;
+  AtExit& operator=(const AtExit&) = delete;
+};
+
+// puts the thread's memory region back to the one given at the end of a scope,
+// however it is left
+struct RestoreRegion {
+  size_t r;
+  explicit RestoreRegion(size_t r) : r(r) {}
+  ~RestoreRegion() {
+    try {
+      setThreadRegion(this->r);
+    } catch (...) {
+      setThreadRegion(0); // that one was removed meanwhile; the scratch region never is
+    }
+  }
+  RestoreRegion(const RestoreRegion&) = delete;
+  RestoreRegion& operator=(const RestoreRegion&) = delete;
+};
+}
+
 void jitcc::defineGlobal(const std::string& vn, const ExprPtr& ue) {
   std::string vname = vn.empty() ? (".global" + freshName()) : vn;
   this->globalExprs[vn] = ue;
@@ -1299,9 +1328,11 @@ void jitcc::defineGlobal(const std::string& vn, const ExprPtr& ue) {
   if (isUnit(uety)) {
     // no storage necessary for units
     Thunk f = reinterpret_cast<Thunk>(reifyMachineCodeForFn(uety, list<std::string>(), list<MonoTypePtr>(), ue));
+    const AtExit cleanUp([&]() {
+      releaseMachineCode(reinterpret_cast<void*>(f));
+      resetMemoryPool();
+    });
     f();
-    releaseMachineCode(reinterpret_cast<void*>(f));
-    resetMemoryPool();
   } else if (llvm::Constant *c = toLLVMConstant(this, vname, ue)) {
     // make a global constant ...
 #if LLVM_VERSION_MAJOR >= 11
@@ -1367,21 +1398,22 @@ void jitcc::defineGlobal(const std::string& vn, const ExprPtr& ue) {
     // (make sure that any allocation happens in the global context iff we need it)
     auto f = reinterpret_cast<Thunk>(getMachineCode(initfn));
 
-    if (hasPointerRep(uety)) {
-      size_t oldregion = pushGlobalRegion();
-      f();
-      popGlobalRegion(oldregion);
-    } else {
-      f();
-      resetMemoryPool();
-    }
-
-    // clean up
-    releaseMachineCode(reinterpret_cast<void*>(f));
-    withContext([this, ibb](auto&) { this->builder()->SetInsertPoint(ibb); });
+    // (an initializer that throws leaves the global bound, with no value given to it)
+    const AtExit cleanUp([&]() {
+      releaseMachineCode(reinterpret_cast<void*>(f));
+      withContext([this, ibb](auto&) { restoreInsertPoint(ibb); });
 #if LLVM_VERSION_MAJOR < 11
-    initfn->eraseFromParent();
+      initfn->eraseFromParent();
 #endif
+    });
+
+    if (hasPointerRep(uety)) {
+      const RestoreRegion was(pushGlobalRegion());
+      f();
+    } else {
+      const AtExit release([]() { resetMemoryPool(); });
+      f();
+    }
   }
 }
 
@@ -1394,15 +1426,9 @@ size_t jitcc::pushGlobalRegion() {
   return setThreadRegion(grid);
 }
 
-void jitcc::popGlobalRegion(size_t x) {
-  setThreadRegion(x);
-}
-
 void* jitcc::memalloc(size_t sz, size_t asz) {
-  size_t r = pushGlobalRegion();
-  void* result = ::hobbes::memalloc(sz, asz);
-  popGlobalRegion(r);
-  return result;
+  const RestoreRegion was(pushGlobalRegion());
+  return ::hobbes::memalloc(sz, asz);
 }
 
 // A local variable is a value of the function that bound it (an argument, or

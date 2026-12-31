@@ -8,6 +8,7 @@
 #include <cctype>
 #include <climits>
 #include <cstdlib>
+#include <iosfwd>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -392,6 +393,11 @@ inline bool isWebEvalRequest(const hobbes::HTTPRequest& req) {
   return hobbes::str::relativePathInRoot(p.first, &normalizedPath) &&
          isHxpPath(normalizedPath);
 }
+
+// Translate the text of a .hxp page to the expression that writes the page:
+// the text as it is, the value of e for "<%= e %>", with the definitions d of
+// "<% d %>" in scope for what follows them.
+void translateHxpFile(std::istream& in, std::ostream& out);
 
 class WWWServer {
 public:

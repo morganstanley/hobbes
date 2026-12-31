@@ -33,12 +33,14 @@ struct gzbuffer {
   std::vector<uint8_t>*  outb;
   size_t   off;
   size_t   avail;
+  bool     ended;
   InflatedByteCounter inflated;
 
   gzbuffer(const std::vector<uint8_t>& inb, std::vector<uint8_t>* outb, uint64_t maxInflatedBytes)
     :outb(outb),
      off(0),
      avail(0),
+     ended(false),
      inflated(maxInflatedBytes)
   {
     memset(&this->zin, 0, sizeof(this->zin));
@@ -66,6 +68,14 @@ struct gzbuffer {
       return false;
     } else {
       decompressChunk();
+      // nothing more comes out of a stream that has ended, and also out of
+      // one that stops short where inflate has nothing yet to give (after its
+      // header, say). Only the first is the end of the batch: a file that was
+      // cut off is not all there, wherever it was cut, and is refused as one
+      // cut off further on is.
+      if (this->avail == 0 && !this->ended) {
+        throw std::runtime_error("gzip segment stops before the end of its compressed data");
+      }
       return this->avail == 0;
     }
   }
@@ -82,10 +92,11 @@ struct gzbuffer {
   void decompressChunk() {
     this->zin.next_out  = outb->data();
     this->zin.avail_out = outb->size();
+    int rc = Z_OK;
     while (true) {
       // hand checkZLibRC the return code itself: comparing it against zero first
       // reduced every result to 0 or 1, so a corrupt segment was never reported
-      int rc = inflate(&this->zin, Z_NO_FLUSH);
+      rc = inflate(&this->zin, Z_NO_FLUSH);
       checkZLibRC(rc);
 
       // a segment file the sender re-opened for append (batchsend allocFile,
@@ -101,6 +112,8 @@ struct gzbuffer {
       }
       break;
     }
+    // (the compressed data has ended when its last member has, with nothing after it)
+    this->ended = rc == Z_STREAM_END && this->zin.avail_in == 0;
     this->off   = 0;
     this->avail = this->outb->size() - this->zin.avail_out;
 

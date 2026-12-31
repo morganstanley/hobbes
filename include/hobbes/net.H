@@ -19,6 +19,7 @@
 #include <string>
 #include <sstream>
 #include <tuple>
+#include <type_traits>
 #include <map>
 #include <stdexcept>
 
@@ -230,6 +231,36 @@ inline size_t claimedLengthStep(size_t have, size_t n) {
 // how to receive the bytes of several T at once (see below, with the codecs that it depends on)
 template <typename T, typename P = void>
   struct recvRun;
+
+// Whether a value of a type is sent as no bytes at all: unit is, and so is a
+// pair, a tuple, a struct, an alias or a fixed-length array of nothing but
+// such types. Every other type is sent as a byte at least (a variant has its
+// tag, and a string, a vector and a map their count).
+template <typename T, typename P = void>
+  struct sentAsNoBytes : std::false_type { };
+template <>
+  struct sentAsNoBytes<unit> : std::true_type { };
+template <typename U, typename V>
+  struct sentAsNoBytes<std::pair<U,V>> : std::integral_constant<bool, sentAsNoBytes<U>::value && sentAsNoBytes<V>::value> { };
+template <typename T, size_t N>
+  struct sentAsNoBytes<T[N]> : sentAsNoBytes<T> { };
+template <typename ... Fs>
+  struct sentAsNoBytes<tuple<Fs...>> : std::conjunction<sentAsNoBytes<Fs>...> { };
+template <typename T>
+  struct sentAsNoBytes<T, typename tbool<T::is_hmeta_struct>::type> : sentAsNoBytes<typename T::as_tuple_type> { };
+template <typename T>
+  struct sentAsNoBytes<T, typename tbool<T::is_hmeta_alias>::type> : sentAsNoBytes<typename T::type> { };
+
+// The elements of a vector or a map are read one at a time as they arrive,
+// so that what a peer is given room for is what it has sent. Elements that
+// are sent as no bytes never have to arrive: their count is all that a peer
+// sends of them, and it is held to what one step makes room for.
+template <typename T>
+inline void checkClaimedCountOf(size_t n) {
+  if (sentAsNoBytes<T>::value && n > std::max<size_t>(1, maxClaimedLengthStepBytes / sizeof(T))) {
+    throw std::length_error("Remote process sent a count of values of no size that is past what is read at a time");
+  }
+}
 
 // read 'n' values of a mem-copyable type into a string or vector
 template <typename Container>
@@ -877,6 +908,7 @@ template <typename T>
       size_t n = 0;
       io<size_t>::read(s, &n);
       checkClaimedCount(*x, n);
+      checkClaimedCountOf<T>(n);
       // an element at a time, as each arrives (not n of them on the peer's word)
       x->clear();
       for (size_t i = 0; i < n; ++i) {
@@ -908,6 +940,7 @@ template <typename T>
       if (o->readLen) {
         if (io<size_t>::accum(s, &o->lenS, &o->len)) {
           checkClaimedCount(*x, o->len);
+          checkClaimedCountOf<T>(o->len);
           x->clear();
           o->idx     = 0;
           o->readLen = false;
@@ -945,6 +978,9 @@ template <typename K, typename T>
     static void read(const NetREPLSocket& s, std::map<K,T>* x) {
       size_t n = 0;
       io<size_t>::read(s, &n);
+      checkClaimedCountOf<std::pair<K,T>>(n);
+      // (what is read is the map that was sent, whatever the map held before)
+      x->clear();
       for (size_t i = 0; i < n; ++i) {
         K k;
         io<K>::read(s, &k);
@@ -972,6 +1008,14 @@ template <typename K, typename T>
       o->readS = ReadS::LenS;
       io<size_t>::prepare(&o->lenS);
     }
+    // each pair is read into a key and a value that hold nothing of the pair
+    // before it, as the fresh ones that read makes for each pair do
+    static void beginPair(async_read_state* o) {
+      o->k = K();
+      o->t = T();
+      o->readS = ReadS::KS;
+      io<K>::prepare(&o->kS);
+    }
     static bool accum(const NetREPLSocket& s, async_read_state* o, std::map<K,T>* x) {
       // (a state that has read every pair is complete, and reads no more)
       if (o->readS != ReadS::LenS && o->len == 0) {
@@ -980,8 +1024,9 @@ template <typename K, typename T>
       switch (o->readS) {
       case ReadS::LenS:
         if (io<size_t>::accum(s, &o->lenS, &o->len)) {
-          o->readS = ReadS::KS;
-          io<K>::prepare(&o->kS);
+          checkClaimedCountOf<std::pair<K,T>>(o->len);
+          x->clear();
+          beginPair(o);
         }
         break;
       case ReadS::KS:
@@ -992,10 +1037,10 @@ template <typename K, typename T>
         break;
       case ReadS::TS:
         if (io<T>::accum(s, &o->tS, &o->t)) {
-          x->insert(std::pair<K,T>(o->k, o->t));
+          // (as read does: of two pairs with one key, the later is kept)
+          (*x)[o->k] = o->t;
           --o->len;
-          o->readS = ReadS::KS;
-          io<K>::prepare(&o->kS);
+          beginPair(o);
         }
         break;
       }
