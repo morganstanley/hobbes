@@ -1123,6 +1123,19 @@ TEST(Arrays, FoldGroupsCCutsItsArrayToTheGroupsItFound) {
   EXPECT_EQ(c().compileFn<long()>("(\\k.do { xs = [3L, 1L, 3L, 2L]; r = foldGroupsC(\\x.x+k, \\x s.s+x, xs, 0L); return length(xs) * 10L + length(r) })(10L)")(), 43L);
 }
 
+// foldGroups and foldGroupsC at keys of the other primitive types that have an
+// order: the loop is the same but for the two comparisons of keys
+// (lean/HobbesCore/RegistryGroups.lean, foldGroupsG); the first, third and last
+// expressions are the ones the proof's terms are pinned to
+TEST(Arrays, FoldGroupsAtKeysOfOtherPrimitiveTypes) {
+  EXPECT_EQ(c().compileFn<long()>("size(foldGroups(\\x.x, \\x s.s+1L, [3, 1, 3, 2], 0L))")(), 3L);
+  EXPECT_TRUE(c().compileFn<bool()>("foldGroups(\\x.x, \\x s.s+1L, [3, 1, 3, 2], 0L) == [(1, 1L), (2, 1L), (3, 2L)]")());
+  EXPECT_EQ(c().compileFn<long()>("size(foldGroups(\\x.x, \\x s.s+1L, [2.5, 1.5, 2.5], 0L))")(), 2L);
+  EXPECT_TRUE(c().compileFn<bool()>("countBy(\\x.x, ['b', 'a', 'b', 'c']) == [('a', 1L), ('b', 2L), ('c', 1L)]")());
+  EXPECT_EQ(c().compileFn<long()>("size(foldGroups(\\x.x, \\x s.s+1L, [] :: [short], 0L))")(), 0L);
+  EXPECT_EQ(c().compileFn<long()>("size((\\k.foldGroupsC(\\x.x+k, \\x s.s+1L, [3, 1, 3, 2], 0L))(10))")(), 3L);
+}
+
 // a new group's value is worked out before the group's cell is written, in
 // foldGroups and in foldGroupsC, where the loops used to write the key, call f
 // and then write the value. What they answer is what the loop that did answers
@@ -1216,6 +1229,15 @@ TEST(Arrays, MergeGroupsCutsItsArrayToWhatItWrote) {
   EXPECT_EQ(c().compileFn<long()>("size(mergeGroups([(1L, [10L])], []::[long*[long]]))")(), 1L);
   EXPECT_EQ(c().compileFn<long()>("sum(map(\\g.g.0 * 100L + size(g.1) * 10L + size(g.2), mergeGroups([(1L, [10L]), (3L, [30L, 31L])], [(2L, [20L]), (3L, [32L]), (7L, [70L])])))")(), 1333L);
   EXPECT_TRUE(c().compileFn<bool()>("preJoinBy(id, [1,2,2,5], id, [2,3,5,5]) == [(1,[1],[]),(2,[2,2],[2]),(3,[],[3]),(5,[5],[5,5])]")());
+}
+
+// mergeGroups at keys of another primitive type that has an order
+// (lean/HobbesCore/FillMergeGroups.lean, mergeGroupsG); the first expression is
+// the one the proof's term is pinned to
+TEST(Arrays, MergeGroupsAtKeysOfOtherPrimitiveTypes) {
+  EXPECT_EQ(c().compileFn<long()>("size(mergeGroups([(1, [10L]), (3, [30L, 31L])], [(2, [20L]), (3, [32L]), (7, [70L])]))")(), 4L);
+  EXPECT_EQ(c().compileFn<long()>("sum(map(\\g.i2l(g.0) * 100L + size(g.1) * 10L + size(g.2), mergeGroups([(1, [10L]), (3, [30L, 31L])], [(2, [20L]), (3, [32L]), (7, [70L])])))")(), 1333L);
+  EXPECT_EQ(c().compileFn<long()>("size(joinBy(\\x.x.0, [(1, 'a'), (2, 'b')], \\x.x.0, [(2, 'x'), (3, 'y')]))")(), 1L);
 }
 
 // zip writes the two members of each cell of its new array one at a time, and
@@ -1334,6 +1356,24 @@ TEST(Arrays, FixedArraysAreWrittenWhole) {
     EXPECT_TRUE(c().compileFn<bool()>("fmap(\\x.x*2L, fixedRange::[:long|9:])[0:] == [0L, 2L, 4L, 6L, 8L, 10L, 12L, 14L, 16L]")());
     hobbes::resetMemoryPool();
   }
+}
+
+// fmap over a fixed-length array writes as many elements as its result has
+// (the loop's bound is the length of the array it writes to, which is the
+// length of the one it reads: lean/HobbesCore/RegistryFixedMap.lean), at
+// each length and for a result of another type
+TEST(Arrays, FmapOverAFixedArrayWritesEachElementOfItsResult) {
+  EXPECT_EQ(c().compileFn<long()>("salength(fmap(\\x.x+1L, fixedRange::[:long|1:]))")(), 1L);
+  EXPECT_TRUE(c().compileFn<bool()>("fmap(\\x.x+1L, fixedRange::[:long|1:])[0:] == [1L]")());
+  EXPECT_TRUE(c().compileFn<bool()>("fmap(\\x.x+1L, fixedRange::[:long|4:])[0:] == [1L, 2L, 3L, 4L]")());
+  EXPECT_TRUE(c().compileFn<bool()>("fmap(\\x.x*x, fixedRange::[:long|7:])[0:] == [0L, 1L, 4L, 9L, 16L, 25L, 36L]")());
+  // a result with elements of another size than those read
+  EXPECT_TRUE(c().compileFn<bool()>("fmap(\\x.x == 2L, fixedRange::[:long|4:])[0:] == [false, false, true, false]")());
+  EXPECT_TRUE(c().compileFn<bool()>("fmap(\\x.(x, x+1L), fixedRange::[:long|3:])[0:] == [(0L, 1L), (1L, 2L), (2L, 3L)]")());
+  EXPECT_EQ(c().compileFn<long()>("salength(fmap(\\x.[x], fixedRange::[:long|5:]))")(), 5L);
+  EXPECT_EQ(c().compileFn<long()>("sum(concat(fmap(\\x.[x, x], fixedRange::[:long|5:])[0:]))")(), 20L);
+  // and mapped again
+  EXPECT_TRUE(c().compileFn<bool()>("fmap(\\x.x+1L, fmap(\\x.x*2L, fixedRange::[:long|3:]))[0:] == [1L, 3L, 5L]")());
 }
 
 // a bit vector's first byte, and then the rest, are written before it is

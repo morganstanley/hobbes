@@ -430,6 +430,11 @@ def pinnedArrays : List (String × (Term → Bool)) :=
       match t with
       | .alen (.app f _) => sameTerm f mergeGroupsFn
       | _ => false),
+   ("size(mergeGroups([(1, [10L]), (3, [30L, 31L])], [(2, [20L]), (3, [32L]), (7, [70L])]))",
+    fun t =>
+      match t with
+      | .alen (.app f _) => sameTerm f (mergeGroupsG .int)
+      | _ => false),
    ("size(zip([1L, 2L], [3L, 4L, 5L]))",
     fun t =>
       match t with
@@ -501,6 +506,20 @@ def intoFamOf (f : Term) : Option (List (String × Wrap)) :=
     | some ws =>
       if [false, true].any (fun tup => sameTerm f (newInto tup ls (wrapMembers ws))) &&
           headsB ls 0 (ws.map (·.1)) && ls.length == ws.length then some ws else none
+    | none => none
+  | _ => none
+
+/--
+What a function would be made of if it were one of the registry's family,
+for `Term.safeB` to check: nothing is taken on trust from this.
+-/
+def intoPartsOf (f : Term) : Option IntoParts :=
+  match f with
+  | .fixfn (.let_ (.let_ _ (.rnew ls)) (.let_ (.app chain _) _)) =>
+    match chainOf chain with
+    | some ws =>
+      [false, true].findSome? (fun tup =>
+        if sameTerm f (newInto tup ls (wrapMembers ws)) then some (tup, ls, ws) else none)
     | none => none
   | _ => none
 
@@ -619,6 +638,29 @@ def pinnedGroups : List (String × (Term → Bool)) :=
     fun t =>
       match t with
       | .alen (.app (.lam (.let_ _ (.app f _))) _) => sameTerm f foldGroupsCFn
+      | _ => false),
+   -- and at keys of other primitive types: `int`, `double`, and `int` with a closure
+   ("size(foldGroups(\\(.arg0).(let .t.rv0 = .arg0 in .t.rv0), " ++
+      "\\(.arg0, .arg1).(let .t.rv0 = .arg0 in let .t.rv1 = .arg1 in +(.t.rv1, 1L)), " ++
+      "[3, 1, 3, 2], 0L))",
+    fun t =>
+      match t with
+      | .alen (.app f _) => sameTerm f (foldGroupsG .int)
+      | _ => false),
+   ("size(foldGroups(\\(.arg0).(let .t.rv0 = .arg0 in .t.rv0), " ++
+      "\\(.arg0, .arg1).(let .t.rv0 = .arg0 in let .t.rv1 = .arg1 in +(.t.rv1, 1L)), " ++
+      "[2.5, 1.5, 2.5], 0L))",
+    fun t =>
+      match t with
+      | .alen (.app f _) => sameTerm f (foldGroupsG .double)
+      | _ => false),
+   ("size((\\(.arg0).(let .t.rv0 = .arg0 in foldGroupsC(" ++
+      "\\(.arg0).(let .t.rv0 = .arg0 in +(.t.rv0, .t.rv0)), " ++
+      "\\(.arg0, .arg1).(let .t.rv0 = .arg0 in let .t.rv1 = .arg1 in +(.t.rv1, 1L)), " ++
+      "[3, 1, 3, 2], 0L)))(10))",
+    fun t =>
+      match t with
+      | .alen (.app (.lam (.let_ _ (.app f _))) _) => sameTerm f (foldGroupsCG .int)
       | _ => false)]
 
 /--
@@ -768,11 +810,15 @@ def checkPinned (lines : Array String) : IO Bool := do
 
 `filling_safe_type_safety` is of a program whose indexes are all checked and
 whose only `newArray`, `newPrim` and `unsafeSetLength` are inside the functions
-of `Filling`. `--safe-subset` counts how many of the test expressions are such
-programs, and what keeps the others out. The counts are a measurement, and
-nothing fails on them. With `--safe-accepted` the expressions `option Safe`
-translates to another type are run as well, as the option translates them,
-and one of those that differs from the compiled code does fail it.
+of `Filling`, and `checked_program_memory_safe` of those and of `convert` at a
+record with records inside it, with members read of the result.
+`--safe-subset` counts how many of the test expressions are such programs,
+and what keeps the others out. With `--safe-accepted` it fails if a closed
+expression `option Safe` accepts, which the model types, is not one; if the
+option does not refuse the names the model's terms outside the subset are
+written from (`deniedNames`); and the expressions the option translates to
+another type are run as well, as the option translates them, and one of
+those that differs from the compiled code fails it.
 -/
 
 /-- The functions of `Filling0`: the registry but for its family. -/
@@ -786,6 +832,9 @@ def fillingFns : List Term :=
   -- (`selectKeys` and `selectKeysFrom` at keys of the other types that have an order)
   [Prim.char, .byte, .short, .int, .int128, .float, .double].flatMap
     (fun p => [selectKeysG p, selectKeysFromG p]) ++
+  -- (`foldGroups`, `foldGroupsC` and `mergeGroups` at keys of the other types that have an order)
+  [Prim.char, .byte, .short, .int, .int128, .float, .double].flatMap
+    (fun p => [foldGroupsG p, foldGroupsCG p, mergeGroupsG p]) ++
   -- (`range` at `int`)
   [rangeIFn]
 
@@ -796,6 +845,15 @@ Whether a term is one of the calls of the registry: `fixedRange` at a type
 def isFillingCall : Term → Bool
   | .app f (.argCons l (.let_ u (.fnew n)) r) =>
     decide (n < 2 ^ 63) && sameTerm (.app f (.argCons l (.let_ u (.fnew n)) r)) (fixedRangeTm n)
+  | _ => false
+
+/-- Whether a function is `fmap` over a fixed-length array of some length, with either `apply`. -/
+def isFixedFmap : Term → Bool
+  | .fixfn (.app g (.argCons l0 a0 (.argCons l1 a1 (.argCons l2 a2
+      (.argCons l3 (.let_ u (.fnew n)) r))))) =>
+    let f := Term.fixfn (.app g (.argCons l0 a0 (.argCons l1 a1 (.argCons l2 a2
+      (.argCons l3 (.let_ u (.fnew n)) r)))))
+    decide (n < 2 ^ 63) && (sameTerm f (fixedFmapG applyFn n) || sameTerm f (fixedFmapG applyCFn n))
   | _ => false
 
 /-- An index that is not checked, by what it does. -/
@@ -817,7 +875,9 @@ partial def safeGapsWith (fam : Term → Bool) : Term → List String
   | .arrCons a b | .unpack a b => safeGapsWith fam a ++ safeGapsWith fam b
   | .app a b => if isFillingCall (.app a b) then [] else safeGapsWith fam a ++ safeGapsWith fam b
   | .ite a b c | .vcase a _ b c => safeGapsWith fam a ++ safeGapsWith fam b ++ safeGapsWith fam c
-  | .fixfn b => if fillingFns.any (sameTerm (.fixfn b)) || fam (.fixfn b) then [] else safeGapsWith fam b
+  | .fixfn b =>
+    if fillingFns.any (sameTerm (.fixfn b)) || isFixedFmap (.fixfn b) || fam (.fixfn b) then []
+    else safeGapsWith fam b
   | .aidx k a i => uncheckedGap "read of an array" k ++ safeGapsWith fam a ++ safeGapsWith fam i
   | .acell k _ a i => uncheckedGap "write to a member of an array's element" k ++ safeGapsWith fam a ++ safeGapsWith fam i
   | .aset k a i v => uncheckedGap "write to an array" k ++ safeGapsWith fam a ++ safeGapsWith fam i ++ safeGapsWith fam v
@@ -856,7 +916,102 @@ def isIntoFam (f : Term) : Bool :=
 What keeps a term out of the safe subset with the registry. None, where
 `Term.SafeWith Filling` holds of the term.
 -/
-def safeGaps : Term → List String := safeGapsWith isIntoFam
+def safeGapsReg : Term → List String := safeGapsWith isIntoFam
+
+/-- The members read of a term, and what they are read of: `t.a.y` is `(["a", "y"], t)`. -/
+def peelProjs : Term → List String × Term
+  | .proj t l => let (ps, b) := peelProjs t; (ps ++ [l], b)
+  | t => ([], t)
+
+/--
+The tree of a chain for a record with records inside it (`intoN`), read off
+the chain and off what makes the record ready (`initN`), which has the
+members of each record inside.
+-/
+partial def treesOf : Term → Term → Option (List WTree)
+  | .fixfn (.lit .unit), _ => some []
+  | .fixfn (.let_ (.rset _ l v) (.let_ (.app next _) _)), .lam (.app init _) => do
+    let w ← wrapOf (.proj (.var 0) ".f0") v
+    let rest ← treesOf next init
+    pure (.val l w :: rest)
+  | .fixfn (.let_ (.app g (.argCons _ v (.argCons _ (.proj _ l) .recNil))) (.let_ (.app next _) _)),
+    .lam (.let_ (.rset _ _ (.rnew ils)) (.let_ (.app i _) (.app init _))) => do
+    let w ← wrapOf (.proj (.var 0) ".f0") v
+    let inner ← treesOf g i
+    let rest ← treesOf next init
+    let tup := sameTerm g (intoN true (Tree.members (WTree.trees inner)))
+    pure (.inl l w tup ils inner :: rest)
+  | _, _ => none
+
+/--
+What a term would be made of if it were `convert` at a record with records
+inside it and members read of the result, for `Term.nestedB` to check: nothing
+is taken on trust from this.
+-/
+def nestedPartsOf (e : Term) : Option NestedParts :=
+  let (ps, b) := peelProjs e
+  match b with
+  | .app (.fixfn (.let_ (.let_ u (.let_ (.rnew ls) (.let_ (.app init x) y))) (.let_ (.app chain z) w)))
+      (.argCons _ s .recNil) =>
+    match treesOf chain init with
+    | some ts =>
+      let f : Term :=
+        .fixfn (.let_ (.let_ u (.let_ (.rnew ls) (.let_ (.app init x) y))) (.let_ (.app chain z) w))
+      some (sameTerm f (newIntoN true ls (Tree.members (WTree.trees ts))), ls, ts, ps, s)
+    | none => none
+  | _ => none
+
+/-- The functions the code for the values in a tree calls. -/
+partial def treeFns : List WTree → List Term
+  | [] => []
+  | .val _ w :: rest => wrapFns w ++ treeFns rest
+  | .inl _ w _ _ ts :: rest => wrapFns w ++ treeFns ts ++ treeFns rest
+
+/-- Whether each record of a tree has a member for each label, written through the first
+label of what the chain is handed. -/
+partial def treeHeads (ls : List String) (ts : List WTree) : Bool :=
+  headsB ls 0 (ts.map WTree.label) && ls.length == ts.length &&
+    ts.all (fun t => match t with
+      | .val _ _ => true
+      | .inl _ _ _ ils inner => treeHeads ils inner)
+
+/--
+Whether a term is `convert` at a record with records inside it, called with a
+source of the safe subset, and members that are in the record read of the
+result: what `nested_never_unwritten` is of.
+-/
+def isNestedProgram (e : Term) : Bool :=
+  match nestedPartsOf e with
+  | some (tup, ls, ts, ps, s) =>
+    sameTerm e (NestedParts.term (tup, ls, ts, ps, s)) && treeHeads ls ts &&
+      Tree.pathB ls (WTree.trees ts) ps && (safeGapsReg s).isEmpty &&
+      (treeFns ts).all (fun g => isClosedFn g && (safeGapsWith (fun _ => false) g).isEmpty)
+  | none => false
+
+/--
+What keeps a term out of what `checked_program_memory_safe` is of. None, where
+`Term.SafeWith Filling` holds of the term, or it is a program
+`isNestedProgram` accepts.
+-/
+def safeGaps (e : Term) : List String :=
+  if isNestedProgram e then [] else safeGapsReg e
+
+/--
+What `option Safe` is to make of a name on its own, for each name the
+exporter writes one of the model's terms outside the safe subset from
+(`lean/difftest/termwriter.C`), and of two names it has no reason to refuse
+(so that an exporter that answered `refused` to everything would be noticed).
+-/
+def deniedNames : List (String × String × String) :=
+  [("newArray", "refused", "anew"),
+   ("newPrim", "refused", "fnew and rnew"),
+   ("newPrimZ", "refused", "a zeroed record with a member that has no zero"),
+   ("unsafeSetLength", "refused", "acut"),
+   ("saelem", "refused", "unchecked fidx and fset"),
+   ("saacopy", "refused", "unchecked fcopy"),
+   ("element", "\"elementM\"", "unchecked aidx, aset and acell"),
+   ("salength", "accepted", "flen"),
+   ("length", "accepted", "alen")]
 
 /-- Whether a function occurs in a term (as `sameTerm` has it). -/
 partial def callsFn (f : Term) : Term → Bool
@@ -896,6 +1051,7 @@ def safeSubset (lines : Array String) (verbose : Bool) (accepted : Option (Array
   let mut counts : Std.HashMap String (Nat × Nat × Nat) := {}
   let mut kinds : Std.HashMap String (Std.HashMap String Nat) := {}
   let mut refusals : Std.HashMap String Nat := {}
+  let mut unproved := 0
   for line in lines do
     let src := match parseSexp line.toList with
       | .ok (.list (.atom _ :: .str src :: _), _) => src
@@ -921,7 +1077,14 @@ def safeSubset (lines : Array String) (verbose : Bool) (accepted : Option (Array
     if let .ok (.list [.atom "case", .str _, term, type, _], _) := parseSexp line.toList then
       match toTerm term, toTy type with
       | .ok a, .ok t =>
-        if infer [] a == some t then verdict := some (safeGaps a.erase).eraseDups
+        if infer [] a == some t then
+          let gaps := (safeGaps a.erase).eraseDups
+          verdict := some gaps
+          -- `checked_program_memory_safe` is of the terms `Term.safeNB`
+          -- accepts: those are the ones counted, and `safeGaps` says why not
+          if a.erase.safeNB intoPartsOf nestedPartsOf != gaps.isEmpty then
+            unproved := unproved + 1
+            IO.println s!"NOT AS PROVED  {src}\n              Term.safeNB answers {a.erase.safeNB intoPartsOf nestedPartsOf}, and what keeps it out is {gaps}"
       | _, _ => pure ()
     for cls in ["all", answer] do
       let (i, n, o) := counts.getD cls (0, 0, 0)
@@ -945,7 +1108,7 @@ def safeSubset (lines : Array String) (verbose : Bool) (accepted : Option (Array
     m.toArray.qsort (fun a b => a.2 > b.2 || (a.2 == b.2 && a.1 < b.1))
   let report (cls : String) : IO Unit := do
     let (i, n, o) := counts.getD cls (0, 0, 0)
-    IO.println s!"  {i} are in the safe subset with the registry"
+    IO.println s!"  {i} are in the safe subset with the registry, as checked_program_memory_safe has it"
     IO.println s!"  {n} are not{if n == 0 then "" else ", for having (an expression can have several):"}"
     for (why, c) in byCount (kinds.getD cls {}) do
       IO.println s!"    {c}  {why}"
@@ -956,7 +1119,7 @@ def safeSubset (lines : Array String) (verbose : Bool) (accepted : Option (Array
   if accepted.isSome then
     IO.println s!"{total "yes"} of them are accepted under option Safe at the type they were compiled at"
     report "yes"
-    IO.println s!"{total "retyped"} are accepted under option Safe at another type (an array index gives an optional value)"
+    IO.println s!"{total "retyped"} are accepted under option Safe as another expression than the one compiled (an array index gives an optional value, and an element is assigned with its index compared whatever the compiler was told)"
     report "retyped"
     IO.println s!"{total "refused"} are refused under option Safe"
     report "refused"
@@ -965,8 +1128,23 @@ def safeSubset (lines : Array String) (verbose : Bool) (accepted : Option (Array
       IO.println s!"    {c}  {why}"
     if total "unrecorded" != 0 then
       IO.println s!"{total "unrecorded"} have no record of what option Safe makes of them"
-  -- what the option makes of each expression it accepts at another type,
-  -- compiled and run by the exporter: the expression as Safe accepts it,
+  -- what the option makes of the names the model's terms outside the safe
+  -- subset are written from, as the exporter asked the compiler
+  if accepted.isSome then
+    let mut denied : Std.HashMap String String := {}
+    for line in accepted.getD #[] do
+      match parseSexp line.toList with
+      | .ok (.list [.atom "deny", .str name, .atom v], _) => denied := denied.insert name v
+      | .ok (.list [.atom "deny", .str name, .str other], _) => denied := denied.insert name s!"\"{other}\""
+      | _ => pure ()
+    let mut wrong := 0
+    for (name, want, terms) in deniedNames do
+      let got := denied.getD name "not recorded"
+      if got != want then
+        wrong := wrong + 1
+        IO.println s!"NOT DENIED  option Safe makes of {name}: {got} (for the model's {terms}: {want})"
+    if wrong != 0 then return 1
+    IO.println s!"option Safe refuses each name the model's unwritten memory, set lengths and unchecked indexes of fixed-length arrays are written from ({", ".intercalate ((deniedNames.filter (·.2.1 == "refused")).map (·.1))}), has elementM in place of element, and leaves salength and length"
   -- which is typed and run here as a test's expression is
   let mut agreeV := 0
   let mut agreeT := 0
@@ -1002,6 +1180,9 @@ def safeSubset (lines : Array String) (verbose : Bool) (accepted : Option (Array
             pinnedSeen := true
             if !sameTerm a.erase safeIndexEx then pinnedHeld := false
           let gaps := (safeGaps a.erase).eraseDups
+          if a.erase.safeNB intoPartsOf nestedPartsOf != gaps.isEmpty then
+            unproved := unproved + 1
+            IO.println s!"NOT AS PROVED  {src}   (as option Safe translates it)\n              Term.safeNB answers {a.erase.safeNB intoPartsOf nestedPartsOf}, and what keeps it out is {gaps}"
           if gaps.isEmpty then
             inSubset := inSubset + 1
             if verbose then IO.println s!"safe        {src}   (as option Safe translates it)"
@@ -1032,7 +1213,7 @@ def safeSubset (lines : Array String) (verbose : Bool) (accepted : Option (Array
     IO.println s!"  {agreeO} agree on type (uses names its test binds, so nothing to run)"
     IO.println s!"  {differ} differ"
     IO.println s!"  {out} are outside the model"
-    IO.println s!"  of the closed ones the model types, {inSubset} are in the safe subset with the registry"
+    IO.println s!"  of the closed ones the model types, {inSubset} are in the safe subset with the registry, as checked_program_memory_safe has it"
     IO.println s!"  {notIn} are not{if notIn == 0 then "" else ", for having (an expression can have several):"}"
     for (why, c) in byCount gapKinds do
       IO.println s!"    {c}  {why}"
@@ -1046,6 +1227,17 @@ def safeSubset (lines : Array String) (verbose : Bool) (accepted : Option (Array
       return 1
     if pinnedSeen then
       IO.println "  ([1, 2, 3])[arrayIndexFrom(3)] is translated to the term safeIndexEx"
+  if unproved != 0 then
+    IO.println s!"{unproved} terms that Term.safeNB and the count above disagree on"
+    return 1
+  IO.println "every term counted in the safe subset is one Term.safeNB accepts (checked_program_memory_safe), and no other is"
+  -- what option Safe accepts and the model has a term for is what the theorem is of
+  if accepted.isSome then
+    let (_, n, _) := counts.getD "yes" (0, 0, 0)
+    if n + notIn != 0 then
+      IO.println s!"NOT PROVED  {n} expressions that option Safe accepts as they are, and {notIn} of its translations, are closed terms the model types that checked_program_memory_safe is not of"
+      return 1
+    IO.println "every closed expression option Safe accepts that the model types, as it is or as the option translates it, is one checked_program_memory_safe is of"
   return (if differ == 0 then 0 else 1)
 
 def checkLine (line : String) : Except String (String × Outcome) := do
@@ -3344,6 +3536,131 @@ def regexCheck (path : String) (minAgree : Nat) : IO UInt32 := do
     return 1
   return 0
 
+/-- A regular expression with groups as `lean/difftest/capture.C` writes
+it. -/
+partial def parseCRe : List String → Option (Capture.CRe × List String)
+  | "E" :: rest => some (.eps, rest)
+  | "(" :: "R" :: lo :: hi :: ")" :: rest => do some (.range (← lo.toNat?) (← hi.toNat?), rest)
+  | "(" :: "*" :: rest => do
+    let (a, rest) ← parseCRe rest
+    match rest with
+    | ")" :: rest => some (.star a, rest)
+    | _ => none
+  | "(" :: "S" :: rest => do
+    let (a, rest) ← parseCRe rest
+    let (b, rest) ← parseCRe rest
+    match rest with
+    | ")" :: rest => some (.seq a b, rest)
+    | _ => none
+  | "(" :: "A" :: rest => do
+    let (a, rest) ← parseCRe rest
+    let (b, rest) ← parseCRe rest
+    match rest with
+    | ")" :: rest => some (.alt a b, rest)
+    | _ => none
+  | "(" :: "G" :: s :: rest => do
+    let (a, rest) ← parseCRe rest
+    match rest with
+    | ")" :: rest => some (.group (← s.toNat?) a, rest)
+    | _ => none
+  | _ => none
+
+/--
+For each expression with groups the group `LeanCapture` compiled a match on
+(`lean/difftest/capture.C`), its table as the compiler made it, and each
+text: whether the model's readers (`Capture.captureSpans`) give the
+positions the compiled code gave, reading nothing outside the table, the
+trace, the slots or the text; whether those are the positions of the
+matcher that backtracks (`Capture.specSpans`) wherever the text matches;
+whether they cut out of the text what the compiled match bound each group
+to; and whether the backward pass over the table is exact for the text
+(`Capture.exactB`). Every table is required to be one the readers can read
+(`Capture.wfB`) and to hold the program the model makes of the expression
+(`Capture.compile`).
+-/
+def captureCheck (path : String) (minAgree : Nat) : IO UInt32 := do
+  let lines := (← IO.FS.lines path).filter (fun l => !l.trim.isEmpty)
+  let words (t : String) := (t.splitOn " ").filter (· != "")
+  let slice (cs : List Nat) (b e : Int) : List Nat :=
+    if b < e then (cs.drop b.toNat).take (e.toNat - b.toNat)
+    else ((cs.drop e.toNat).take (b.toNat - e.toNat)).reverse
+  let mut agree := 0
+  let mut differ := 0
+  let mut withDfa := 0
+  let mut without := 0
+  let mut matched := 0
+  let mut bound := 0
+  for l in lines do
+    let parsed : Option (Capture.CRe × Nat × List Int × List String) :=
+      match l.splitOn " | " with
+      | [hd, runs] =>
+        match hd.splitOn " ; " with
+        | [re, slots, tbl] =>
+          match parseCRe (words re), slots.trim.toNat?, (words tbl).mapM String.toInt? with
+          | some (r, []), some slots, some t => some (r, slots, t, words runs)
+          | _, _, _ => none
+        | _ => none
+      | _ => none
+    match parsed with
+    | none => differ := differ + 1; IO.println s!"DIFFER unreadable: {l.take 100}"
+    | some (r, slots, t, runs) =>
+      if !Capture.wfB t then
+        differ := differ + 1
+        IO.println s!"DIFFER a table the readers cannot read: {l.take 200}"
+      else if !Capture.holdsProgram t (Capture.compile r) then
+        differ := differ + 1
+        IO.println s!"DIFFER a table that does not hold the model's program of the expression: {l.take 200}"
+      else if Capture.rd t Capture.hSlots != some (Int.ofNat slots) then
+        differ := differ + 1
+        IO.println s!"DIFFER a table with other slots than the expression's groups: {l.take 200}"
+      else
+        if Capture.rd t Capture.hSimulated == some 0 then withDfa := withDfa + 1 else without := without + 1
+        for run in runs do
+          let parts := match run.splitOn "=" with
+            | [text, res] => (unhexOrNone text).map fun (bs : List UInt8) => (bs.map UInt8.toNat, res.splitOn ":")
+            | _ => none
+          match parts with
+          | some (cs, way :: theirs :: more) =>
+            let spec := Capture.specSpans r slots cs
+            match Capture.captureSpans t cs with
+            | none =>
+              differ := differ + 1
+              IO.println s!"DIFFER {l.take 200}\n  on {run}: the model reads outside the table, the trace, the slots or the text"
+            | some sp =>
+              let cut := (List.range (slots / 2)).map fun j =>
+                slice cs (sp.getD (2 * j) 0) (sp.getD (2 * j + 1) 0)
+              let theirCut := ((more.headD "").splitOn ",").mapM fun h =>
+                (unhexOrNone h).map fun (bs : List UInt8) => bs.map UInt8.toNat
+              if !Capture.exactB t (Capture.compile r).2 cs then
+                differ := differ + 1
+                IO.println s!"DIFFER {l.take 200}\n  on {run}: the backward pass is not exact"
+              else if ",".intercalate (sp.map toString) != theirs then
+                differ := differ + 1
+                IO.println s!"DIFFER {l.take 200}\n  on {run}: the model gives {sp}"
+              else if spec.isSome != Regex.accepts r.erase cs then
+                differ := differ + 1
+                IO.println s!"DIFFER {l.take 200}\n  on {run}: the matcher that backtracks and what the expression means differ on whether the text matches"
+              else if spec.isSome && spec != some sp then
+                differ := differ + 1
+                IO.println s!"DIFFER {l.take 200}\n  on {run}: the matcher that backtracks settles on {spec}"
+              else if way == "T" && (spec.isNone || theirCut != some cut) then
+                differ := differ + 1
+                IO.println s!"DIFFER {l.take 200}\n  on {run}: the positions cut {cut} out of the text"
+              else
+                agree := agree + 1
+                if spec.isSome then matched := matched + 1
+                if way == "T" then bound := bound + 1
+          | _ => differ := differ + 1; IO.println s!"DIFFER unreadable: {run}"
+  IO.println s!"{lines.size} tables of expressions with groups ({withDfa} with an automaton, {without} without), each one the readers can read and holding the model's program of its expression; {agree + differ} runs: {agree} agree, the backward pass exact in each ({matched} on a text that matches, where the positions are those of the matcher that backtracks, {bound} of them bound by the compiled match; {agree - matched} on a text that does not), {differ} differ"
+  if withDfa == 0 || without == 0 then
+    IO.eprintln "tables of only one kind"
+    return 1
+  if differ != 0 then return 1
+  if agree < minAgree then
+    IO.eprintln s!"only {agree} agree, fewer than the {minAgree} expected"
+    return 1
+  return 0
+
 /-- A list of ranges as `lean/difftest/rangecut.C` writes it. -/
 def parseRanges (t : String) : Option (List (Nat × Nat)) :=
   ((t.splitOn " ").filter (· != "")).mapM fun r =>
@@ -3407,6 +3724,180 @@ def rangeCutCheck (path : String) (minAgree : Nat) : IO UInt32 := do
           IO.println s!"DIFFER {l}\n  the model cuts them to {mine}"
     | _ => differ := differ + 1; IO.println s!"DIFFER unreadable: {l.take 100}"
   IO.println s!"{lines.size} pairs of lists of ranges and maps: {agree} agree ({pieces} ranges cut, {merged} ranges merged), {differ} differ"
+  if differ != 0 then return 1
+  if agree < minAgree then
+    IO.eprintln s!"only {agree} agree, fewer than the {minAgree} expected"
+    return 1
+  return 0
+
+/--
+For each function of the prelude the model has a type for
+(`preludeSigs`), whether the type the compiler gave the expression that
+names it (`lean/difftest/preludetypes.C`) is that type.
+-/
+def preludeTypesCheck (path : String) : IO UInt32 := do
+  let lines := (← IO.FS.lines path).filter (fun l => !l.trim.isEmpty)
+  let mut agree := 0
+  let mut differ := 0
+  let mut seen : List String := []
+  for l in lines do
+    match parseSexp l.toList with
+    | .ok (.list [.atom "sig", .str src, type], _) =>
+      match preludeSigs.find? (·.expr == src), toTy type with
+      | some sig, .ok ty =>
+        if ty == sig.ty then
+          agree := agree + 1
+          seen := src :: seen
+        else
+          differ := differ + 1
+          IO.println s!"DIFFER {src}\n  the compiler's type is {repr ty}\n  the model's theorem is about {repr sig.ty}"
+      | none, _ => differ := differ + 1; IO.println s!"DIFFER not a function the model has a type for: {src}"
+      | _, .error why => differ := differ + 1; IO.println s!"DIFFER {src}: {why}"
+    | .ok (.list [.atom "untyped", .str src, .str why], _) =>
+      differ := differ + 1
+      IO.println s!"DIFFER {src}\n  the compiler does not give it that type: {why}"
+    | _ => differ := differ + 1; IO.println s!"DIFFER unreadable: {l.take 100}"
+  for sig in preludeSigs do
+    if !seen.contains sig.expr then
+      differ := differ + 1
+      IO.println s!"DIFFER not typed by the compiler: {sig.expr}"
+  IO.println s!"{preludeSigs.length} functions of the prelude: {agree} have for the compiler the type the model proves, {differ} differ"
+  return (if differ == 0 then 0 else 1)
+
+/--
+For each table and way of making it a function
+(`lean/difftest/dfafn.C`), whether the model's function of that way
+(`DfaFn.exprFn`, `DfaFn.interpFn`) gives for each text what the compiled
+function gave, reading nothing outside the text or the table. Every table,
+the compiler's own of regular expressions among them (marked `R`), is
+required to be `DfaFn.Table.Wf`.
+-/
+def dfaFnCheck (path : String) (minAgree : Nat) : IO UInt32 := do
+  let lines := (← IO.FS.lines path).filter (fun l => !l.trim.isEmpty)
+  let words (t : String) := (t.splitOn " ").filter (· != "")
+  let rec chainB : Nat → List ((Nat × Nat) × Nat) → Bool
+    | _, [] => true
+    | lb, ((lo, hi), _) :: r => decide (lb ≤ lo) && decide (lo ≤ hi) && chainB (hi + 1) r
+  let mut agree := 0
+  let mut differ := 0
+  let mut accepted := 0
+  let mut compilerMade := 0
+  for l in lines do
+    let parsed : Option (String × DfaFn.Table × List (String × String)) :=
+      match l.splitOn " | " with
+      | [tbl, runs] =>
+        match tbl.splitOn " ;" with
+        | way :: sts => do
+          let d ← sts.mapM fun st => do
+            let ws := words st
+            let acc ← (← ws.getLast?).drop 1 |>.toInt?
+            let trans ← ws.dropLast.mapM fun w =>
+              match w.splitOn ">" with
+              | [r, t] =>
+                match r.splitOn "-" with
+                | [a, b] => do some (((← a.toNat?), (← b.toNat?)), (← t.toNat?))
+                | _ => none
+              | _ => none
+            some ({ trans := trans, acc := acc } : DfaFn.St)
+          let rs ← (words runs).mapM fun r =>
+            match r.splitOn "=" with
+            | [t, v] => some (t, v)
+            | _ => none
+          some (way.trim, d, rs)
+        | _ => none
+      | _ => none
+    match parsed with
+    | some (way, d, rs) =>
+      let wf := d.all fun st => chainB 0 st.trans && st.trans.all (·.2 < d.length)
+      let made := way.startsWith "R"
+      let way := if made then way.drop 1 else way
+      if made then compilerMade := compilerMade + 1
+      if way != "E" && way != "I" then
+        differ := differ + 1
+        IO.println s!"DIFFER unreadable: {l.take 100}"
+      else if !(wf && d.length > 0) then
+        differ := differ + 1
+        IO.println s!"DIFFER a table whose ranges are not in order and apart, or that leads out of itself: {l.take 100}"
+      else
+        for (text, theirs) in rs do
+          match unhexOrNone text with
+          | some bs =>
+            let cs := bs.map (·.toNat)
+            let mine :=
+              if way == "E" then DfaFn.exprFn d cs cs.length (cs.length + 1) 0 0
+              else DfaFn.interpFn d cs cs.length (cs.length + 1) 0 0
+            match mine with
+            | some r =>
+              if toString r == theirs then
+                agree := agree + 1
+                if r ≥ 0 then accepted := accepted + 1
+              else
+                differ := differ + 1
+                IO.println s!"DIFFER {l.take 200}\n  on {text}: the compiled function gives {theirs}, the model {r}"
+            | none =>
+              differ := differ + 1
+              IO.println s!"DIFFER {l.take 200}\n  on {text}: the model reads outside the text or the table"
+          | none => differ := differ + 1; IO.println s!"DIFFER unreadable: {text}"
+    | none => differ := differ + 1; IO.println s!"DIFFER unreadable: {l.take 100}"
+  IO.println s!"{lines.size} tables made into functions ({compilerMade} of them the compiler's, of regular expressions), each with its ranges in order and apart and leading only to its own states; {agree + differ} runs: {agree} agree ({accepted} accept, {agree - accepted} do not), {differ} differ"
+  if compilerMade == 0 then
+    IO.eprintln "no table of the compiler's among them"
+    return 1
+  if differ != 0 then return 1
+  if agree < minAgree then
+    IO.eprintln s!"only {agree} agree, fewer than the {minAgree} expected"
+    return 1
+  return 0
+
+/--
+For each graph of joins by nothing `findEpsClosure` was given
+(`lean/difftest/epswalk.C`), whether the model's walk (`Regex.walkRun`)
+stops within a turn for each state entered, each join followed and each
+state left, and gives each state the closure the compiler gave it.
+-/
+def epsWalkCheck (path : String) (minAgree : Nat) : IO UInt32 := do
+  let lines := (← IO.FS.lines path).filter (fun l => !l.trim.isEmpty)
+  let words (t : String) := (t.splitOn " ").filter (· != "")
+  let mut agree := 0
+  let mut held := 0
+  let mut differ := 0
+  for l in lines do
+    let parsed : Option (Nat × List (Nat × Nat) × List (List Nat)) :=
+      match l.splitOn "|" with
+      | [n, es, cs] => do
+        let n ← n.trim.toNat?
+        let es ← (words es).mapM fun e =>
+          match e.splitOn ">" with
+          | [a, b] => do some ((← a.toNat?), (← b.toNat?))
+          | _ => none
+        let cs ← (words cs).mapM fun c => (c.splitOn ",").mapM (·.toNat?)
+        some (n, es, cs)
+      | _ => none
+    match parsed with
+    | some (n, es, cs) =>
+      if cs.length != n then
+        differ := differ + 1
+        IO.println s!"DIFFER not a closure for each state: {l.take 100}"
+      else
+        let nfa : Regex.Nfa := { size := n, eps := es, chr := [], acc := [] }
+        match Regex.epsClosures nfa (2 * n + es.length + 1) with
+        | none =>
+          differ := differ + 1
+          IO.println s!"DIFFER the model's walk does not stop in time: {l.take 100}"
+        | some ec =>
+          let same := (List.range n).all fun s =>
+            match ec s, cs[s]? with
+            | some mine, some theirs =>
+              mine.all (theirs.contains ·) && theirs.all (mine.contains ·)
+            | _, _ => false
+          if same then
+            agree := agree + 1
+            held := held + (cs.map (·.length)).sum
+          else
+            differ := differ + 1
+            IO.println s!"DIFFER {l}"
+    | none => differ := differ + 1; IO.println s!"DIFFER unreadable: {l.take 100}"
+  IO.println s!"{lines.size} graphs of joins by nothing: {agree} agree ({held} states in closures), {differ} differ"
   if differ != 0 then return 1
   if agree < minAgree then
     IO.eprintln s!"only {agree} agree, fewer than the {minAgree} expected"
@@ -3809,11 +4300,34 @@ def main (args : List String) : IO UInt32 := do
       | IO.eprintln "usage: difftest --rangecut FILE [--min-agree N]"
         return 2
     return ← rangeCutCheck path minAgree
+  if args.head? == some "--preludetypes-list" then
+    for sig in preludeSigs do IO.println sig.expr
+    return 0
+  if args.head? == some "--preludetypes" then
+    let some path := args[1]?
+      | IO.eprintln "usage: difftest --preludetypes FILE"
+        return 2
+    return ← preludeTypesCheck path
+  if args.head? == some "--dfafn" then
+    let some path := args[1]?
+      | IO.eprintln "usage: difftest --dfafn FILE [--min-agree N]"
+        return 2
+    return ← dfaFnCheck path minAgree
+  if args.head? == some "--epswalk" then
+    let some path := args[1]?
+      | IO.eprintln "usage: difftest --epswalk FILE [--min-agree N]"
+        return 2
+    return ← epsWalkCheck path minAgree
   if args.head? == some "--regex" then
     let some path := args[1]?
       | IO.eprintln "usage: difftest --regex FILE [--min-agree N]"
         return 2
     return ← regexCheck path minAgree
+  if args.head? == some "--capture" then
+    let some path := args[1]?
+      | IO.eprintln "usage: difftest --capture FILE [--min-agree N]"
+        return 2
+    return ← captureCheck path minAgree
   if args.head? == some "--blockcodec" then
     let some path := args[1]?
       | IO.eprintln "usage: difftest --blockcodec FILE [--min-agree N]"

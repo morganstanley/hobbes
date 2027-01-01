@@ -3615,6 +3615,167 @@ TEST(Storage, CFRegion_FailedSegmentSwitchStaysInSegment) {
   }
 }
 
+// A writer that goes on from a stored series clears what follows the stored
+// position in the last segment of the last batch, and then writes there. The
+// batch and its segments are found by offsets stored in the file, and one of
+// those that is not where a batch or a segment can be (0, as a link that was
+// never set is, or anywhere else outside the file's data) is refused before
+// anything is stored. So is a node that is neither empty nor a batch's.
+TEST(Storage, CFRegion_WriterRefusesLinksOutsideTheFilesData) {
+  using namespace hobbes::fregion;
+
+  std::string fname = mkFName();
+  imagefile* f = nullptr;
+  try {
+    f = openFile(fname, false);
+
+    uint64_t root = 0;
+    {
+      cwbitstream w(f);
+      root = w.initFresh(0, 0);
+      // (enough for a second segment)
+      for (size_t i = 0; i < csegm::bitsLen + 100; ++i) { w.putbits(0x5A, 8); }
+    }
+    auto* node  = reinterpret_cast<size_t*>(mapFileData(f, root, 3 * sizeof(size_t)));
+    EXPECT_EQ(node[0], size_t(1));
+    auto* batch = reinterpret_cast<cbatch*>(mapFileData(f, node[1], sizeof(cbatch)));
+    auto* next  = reinterpret_cast<size_t*>(mapFileData(f, node[2], 3 * sizeof(size_t)));
+    auto* head  = reinterpret_cast<cbatchseg*>(mapFileData(f, batch->headBitBuffer, sizeof(cbatchseg)));
+    EXPECT_EQ(next[0], size_t(0));
+    EXPECT_TRUE(head->nextRef != 0);
+    auto* tail  = reinterpret_cast<cbatchseg*>(mapFileData(f, head->nextRef, sizeof(cbatchseg)));
+    EXPECT_EQ(tail->nextRef, uint64_t(0));
+
+    const auto fileBytes = [&fname]() {
+      std::ifstream in(fname, std::ios::binary);
+      return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    };
+    // with 'word' set to 'value', a writer refuses the series and stores nothing
+    const auto refusedWith = [&](uint64_t* word, uint64_t value) {
+      const uint64_t was = *word;
+      *word = value;
+      const std::string before = fileBytes();
+      bool refused = false;
+      try {
+        cwbitstream w(f);
+        w.initFromRoot(root, 0);
+      } catch (std::exception&) {
+        refused = true;
+      }
+      const bool unchanged = fileBytes() == before;
+      *word = was;
+      return refused && unchanged;
+    };
+    auto* nodeWords = reinterpret_cast<uint64_t*>(node);
+    auto* nextWords = reinterpret_cast<uint64_t*>(next);
+
+    // the head of the batch's segments, and the link from one to the next:
+    // the file's header, a place in its first page, the batch's own node,
+    // past the end and not aligned
+    for (uint64_t* link : {&batch->headBitBuffer, &head->nextRef}) {
+      if (link != &head->nextRef) { // (a link of 0 from a segment says that it is the last)
+        EXPECT_TRUE(refusedWith(link, 0));
+      }
+      EXPECT_TRUE(refusedWith(link, 8));
+      EXPECT_TRUE(refusedWith(link, sizeof(size_t) * (f->file_size / sizeof(size_t))));
+      EXPECT_TRUE(refusedWith(link, f->file_size + 4096));
+      EXPECT_TRUE(refusedWith(link, *link + 1));
+    }
+    // the batch itself
+    EXPECT_TRUE(refusedWith(&nodeWords[1], 0));
+    EXPECT_TRUE(refusedWith(&nodeWords[1], 8));
+    EXPECT_TRUE(refusedWith(&nodeWords[1], f->file_size + 4096));
+    // a node that is neither empty nor a batch's: the first, and the one after the last batch's
+    EXPECT_TRUE(refusedWith(&nodeWords[0], 2));
+    EXPECT_TRUE(refusedWith(&nodeWords[0], static_cast<uint64_t>(-1)));
+    EXPECT_TRUE(refusedWith(&nextWords[0], 2));
+
+    // the series as it was stored is one to go on from, and what is put then reads back after what was there
+    const uint32_t stored = batch->bitIndex;
+    {
+      cwbitstream w(f);
+      w.initFromRoot(root, 0);
+      for (size_t i = 0; i < 100; ++i) { w.putbits(0xA5, 8); }
+    }
+    EXPECT_EQ(batch->bitIndex, stored + 800);
+
+    crbitstream r(f);
+    r.seg      = head;
+    r.bitIndex = 0;
+    bool ok = true;
+    for (size_t i = 0; i < csegm::bitsLen + 100; ++i) {
+      for (size_t b = 0; b < 8; ++b) { ok = (r.getbit() == (((0x5A >> b) & 1) != 0)) && ok; }
+    }
+    for (size_t i = 0; i < 100; ++i) {
+      for (size_t b = 0; b < 8; ++b) { ok = (r.getbit() == (((0xA5 >> b) & 1) != 0)) && ok; }
+    }
+    EXPECT_TRUE(ok);
+
+    closeFile(f);
+    unlink(fname.c_str());
+  } catch (...) {
+    if (f != nullptr) { closeFile(f); }
+    unlink(fname.c_str());
+    throw;
+  }
+}
+
+// and a file of compressed series that is opened again to be written to goes
+// on from what it has: across the end of a batch, and of a segment
+TEST(Storage, CompressedSeriesGoOnWhenTheirFileIsOpenedAgain) {
+  std::string fname = mkFName();
+  try {
+    const std::string def = "writeFile(\"" + fname + "\")::(UCModel long sm _)=>(file _ {xs:(cseq long sm 100)})";
+    {
+      hobbes::cc wc;
+      wc.define("cdb", def);
+      wc.compileFn<void()>("cdb.xs <- initCSeq(cdb)")();
+      wc.compileFn<void()>("cseqPut(cdb.xs, [7L*i | i <- [0L..49L]])")();
+    }
+    {
+      hobbes::cc wc;
+      wc.define("cdb", def);
+      wc.compileFn<void()>("cseqPut(cdb.xs, [7L*i | i <- [50L..119L]])")();
+    }
+    {
+      hobbes::cc wc;
+      wc.define("cdb", def);
+      wc.compileFn<void()>("cseqPut(cdb.xs, [i*i*i | i <- [120L..9999L]])")();
+    }
+
+    hobbes::cc rc;
+    rc.define("cf", "inputFile :: (LoadFile \"" + fname + "\" w) => w");
+    EXPECT_EQ(rc.compileFn<long()>("size(cf.xs)")(), 10000L);
+    EXPECT_TRUE(rc.compileFn<bool()>("cf.xs[0:] == [7L*i | i <- [0L..119L]] ++ [i*i*i | i <- [120L..9999L]]")());
+
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
+
+  // A series that was declared and never made (with initCSeq) is at no place
+  // in its file. It is not one to write to, and the file stays as it was.
+  std::string unmade = mkFName();
+  try {
+    hobbes::cc wc;
+    wc.define("cdb", "writeFile(\"" + unmade + "\")::(UCModel long sm _)=>(file _ {xs:(cseq long sm 100)})");
+    const auto fileBytes = [&unmade]() {
+      std::ifstream in(unmade, std::ios::binary);
+      return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    };
+    const std::string before = fileBytes();
+#if !defined(__APPLE__) // (an exception can't pass through compiled code there)
+    EXPECT_EXCEPTION(wc.compileFn<void()>("cseqPut(cdb.xs, [1L, 2L, 3L])")());
+#endif
+    EXPECT_TRUE(fileBytes() == before);
+    unlink(unmade.c_str());
+  } catch (...) {
+    unlink(unmade.c_str());
+    throw;
+  }
+}
+
 // the encoder narrows its range for each symbol, then puts the bits that the
 // range has settled and shifts them out of it. If the bits can't be put, the
 // stored range has to stay as it was: left narrowed but not shifted, it is not

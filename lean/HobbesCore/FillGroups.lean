@@ -31,15 +31,18 @@ def keyLam : Term := .lam (.proj (.proj (.var 0) ".f0") ".f0")
 
 @[unfolds] theorem keyLam_rename (ξ : Nat → Nat) : keyLam.rename ξ = keyLam := rfl
 
-def lowerBoundFi : Term :=
-  .fixfn (.ite (.op2 (.cmp .lte .long) (.proj (.var 0) ".f4") (.lit (.long 0))) (.proj (.var 0) ".f3") (.let_ (.op2 (.arith .div .long) (.proj (.var 0) ".f4") (.lit (.long 2))) (.let_ (.op2 (.arith .add .long) (.proj (.var 1) ".f3") (.var 0)) (.ite (.op2 (.cmp .lt .long) (.app (.proj (.var 2) ".f1") (.argCons ".f0" (.aidx .checked (.proj (.var 2) ".f0") (.var 0)) .recNil)) (.proj (.var 2) ".f2")) (.app (.var 3) (.argCons ".f0" (.proj (.var 2) ".f0") (.argCons ".f1" (.proj (.var 2) ".f1") (.argCons ".f2" (.proj (.var 2) ".f2") (.argCons ".f3" (.op2 (.arith .add .long) (.var 0) (.lit (.long 1))) (.argCons ".f4" (.op2 (.arith .sub .long) (.proj (.var 2) ".f4") (.op2 (.arith .add .long) (.var 1) (.lit (.long 1)))) .recNil)))))) (.app (.var 3) (.argCons ".f0" (.proj (.var 2) ".f0") (.argCons ".f1" (.proj (.var 2) ".f1") (.argCons ".f2" (.proj (.var 2) ".f2") (.argCons ".f3" (.proj (.var 2) ".f3") (.argCons ".f4" (.var 1) .recNil))))))))))
+def lowerBoundFi (K : Prim) : Term :=
+  .fixfn (.ite (.op2 (.cmp .lte .long) (.proj (.var 0) ".f4") (.lit (.long 0))) (.proj (.var 0) ".f3") (.let_ (.op2 (.arith .div .long) (.proj (.var 0) ".f4") (.lit (.long 2))) (.let_ (.op2 (.arith .add .long) (.proj (.var 1) ".f3") (.var 0)) (.ite (.op2 (.cmp .lt K) (.app (.proj (.var 2) ".f1") (.argCons ".f0" (.aidx .checked (.proj (.var 2) ".f0") (.var 0)) .recNil)) (.proj (.var 2) ".f2")) (.app (.var 3) (.argCons ".f0" (.proj (.var 2) ".f0") (.argCons ".f1" (.proj (.var 2) ".f1") (.argCons ".f2" (.proj (.var 2) ".f2") (.argCons ".f3" (.op2 (.arith .add .long) (.var 0) (.lit (.long 1))) (.argCons ".f4" (.op2 (.arith .sub .long) (.proj (.var 2) ".f4") (.op2 (.arith .add .long) (.var 1) (.lit (.long 1)))) .recNil)))))) (.app (.var 3) (.argCons ".f0" (.proj (.var 2) ".f0") (.argCons ".f1" (.proj (.var 2) ".f1") (.argCons ".f2" (.proj (.var 2) ".f2") (.argCons ".f3" (.proj (.var 2) ".f3") (.argCons ".f4" (.var 1) .recNil))))))))))
 
-@[unfolds] theorem lowerBoundFi_subst (σ : Nat → Term) : lowerBoundFi.subst σ = lowerBoundFi := rfl
+@[unfolds] theorem lowerBoundFi_subst (K : Prim) (σ : Nat → Term) :
+    (lowerBoundFi K).subst σ = lowerBoundFi K := rfl
 
-@[unfolds] theorem lowerBoundFi_rename (ξ : Nat → Nat) : lowerBoundFi.rename ξ = lowerBoundFi := rfl
+@[unfolds] theorem lowerBoundFi_rename (K : Prim) (ξ : Nat → Nat) :
+    (lowerBoundFi K).rename ξ = lowerBoundFi K := rfl
 
-theorem lowerBoundFi_call {μ : Store} {a : Nat} : Step μ (.app lowerBoundFi (.loc a)) μ
-    (.ite (.op2 (.cmp .lte .long) (.proj (.loc a) ".f4") (.lit (.long 0))) (.proj (.loc a) ".f3") (.let_ (.op2 (.arith .div .long) (.proj (.loc a) ".f4") (.lit (.long 2))) (.let_ (.op2 (.arith .add .long) (.proj (.loc a) ".f3") (.var 0)) (.ite (.op2 (.cmp .lt .long) (.app (.proj (.loc a) ".f1") (.argCons ".f0" (.aidx .checked (.proj (.loc a) ".f0") (.var 0)) .recNil)) (.proj (.loc a) ".f2")) (.app lowerBoundFi (.argCons ".f0" (.proj (.loc a) ".f0") (.argCons ".f1" (.proj (.loc a) ".f1") (.argCons ".f2" (.proj (.loc a) ".f2") (.argCons ".f3" (.op2 (.arith .add .long) (.var 0) (.lit (.long 1))) (.argCons ".f4" (.op2 (.arith .sub .long) (.proj (.loc a) ".f4") (.op2 (.arith .add .long) (.var 1) (.lit (.long 1)))) .recNil)))))) (.app lowerBoundFi (.argCons ".f0" (.proj (.loc a) ".f0") (.argCons ".f1" (.proj (.loc a) ".f1") (.argCons ".f2" (.proj (.loc a) ".f2") (.argCons ".f3" (.proj (.loc a) ".f3") (.argCons ".f4" (.var 1) .recNil)))))))))) :=
+theorem lowerBoundFi_call {K : Prim} {μ : Store} {a : Nat} :
+    Step μ (.app (lowerBoundFi K) (.loc a)) μ
+    (.ite (.op2 (.cmp .lte .long) (.proj (.loc a) ".f4") (.lit (.long 0))) (.proj (.loc a) ".f3") (.let_ (.op2 (.arith .div .long) (.proj (.loc a) ".f4") (.lit (.long 2))) (.let_ (.op2 (.arith .add .long) (.proj (.loc a) ".f3") (.var 0)) (.ite (.op2 (.cmp .lt K) (.app (.proj (.loc a) ".f1") (.argCons ".f0" (.aidx .checked (.proj (.loc a) ".f0") (.var 0)) .recNil)) (.proj (.loc a) ".f2")) (.app (lowerBoundFi K) (.argCons ".f0" (.proj (.loc a) ".f0") (.argCons ".f1" (.proj (.loc a) ".f1") (.argCons ".f2" (.proj (.loc a) ".f2") (.argCons ".f3" (.op2 (.arith .add .long) (.var 0) (.lit (.long 1))) (.argCons ".f4" (.op2 (.arith .sub .long) (.proj (.loc a) ".f4") (.op2 (.arith .add .long) (.var 1) (.lit (.long 1)))) .recNil)))))) (.app (lowerBoundFi K) (.argCons ".f0" (.proj (.loc a) ".f0") (.argCons ".f1" (.proj (.loc a) ".f1") (.argCons ".f2" (.proj (.loc a) ".f2") (.argCons ".f3" (.proj (.loc a) ".f3") (.argCons ".f4" (.var 1) .recNil)))))))))) :=
   Step.betaFix .loc
 
 theorem step_div2 {μ : Store} {n : Int64} :
@@ -69,11 +72,11 @@ theorem int64_sub_small {a b : Int64} (h2 : 0 ≤ b.toInt) (h : b.toInt ≤ a.to
 Each of the first `w` cells is written, with a record whose key is a `long`
 or was not written.
 -/
-def GKeys (μ : Store) (dcs : Cells) (w : Nat) : Prop :=
+def GKeys (K : Prim) (μ : Store) (dcs : Cells) (w : Nat) : Prop :=
   ∀ m, m < w → ∃ (x : Term) (b jb : Nat) (ls : List String) (cs : Cells) (k : Nat),
     nth? dcs m = some (some x) ∧ Value x ∧ RecRef x b jb ∧ nth? μ b = some (.record ls cs) ∧
     idx? (viewLabels ls jb) ".f0" = some k ∧
-    (nth? cs (k + jb) = some none ∨ ∃ n, nth? cs (k + jb) = some (some (.lit (.long n))))
+    (nth? cs (k + jb) = some none ∨ ∃ c, nth? cs (k + jb) = some (some (.lit c)) ∧ c.prim = K)
 
 /-- The key of each of the first `w` cells is written. -/
 def GKeysW (μ : Store) (dcs : Cells) (w : Nat) : Prop :=
@@ -81,8 +84,8 @@ def GKeysW (μ : Store) (dcs : Cells) (w : Nat) : Prop :=
     nth? μ b = some (.record ls cs) → idx? (viewLabels ls jb) ".f0" = some k →
     nth? cs (k + jb) ≠ some none
 
-theorem GKeys.ext {μ μ' : Store} {dcs : Cells} {w : Nat} (h : GKeys μ dcs w) (e : Ext μ μ') :
-    GKeys μ' dcs w := by
+theorem GKeys.ext {K : Prim} {μ μ' : Store} {dcs : Cells} {w : Nat} (h : GKeys K μ dcs w)
+    (e : Ext μ μ') : GKeys K μ' dcs w := by
   intro m hm
   obtain ⟨x, b, jb, ls, cs, k, h1, hv, h2, h3, h4, h5⟩ := h m hm
   exact ⟨x, b, jb, ls, cs, k, h1, hv, h2, e.nth h3, h4, h5⟩
@@ -116,16 +119,17 @@ written and `i + c` is no more than `w`: it runs to a place from `i` to
 `i + c`, or to a read of a key that was not written. It adds records to the
 store and changes nothing.
 -/
-theorem lowerBound_runs {dcs : Cells} {μ0 : Store} {w : Nat} {gv : Int64}
-    (hr0 : nth? μ0 r = some (.array dcs)) (hgk : GKeys μ0 dcs w) (hwl : w ≤ dcs.length)
+theorem lowerBound_runs {K : Prim} {dcs : Cells} {μ0 : Store} {w : Nat} {gc : Const}
+    (hK : K.isArith = true) (hgc : gc.prim = K)
+    (hr0 : nth? μ0 r = some (.array dcs)) (hgk : GKeys K μ0 dcs w) (hwl : w ≤ dcs.length)
     (hd63 : dcs.length < 2 ^ 63) :
     ∀ (k : Nat) (iv cv : Int64) (μ : Store) (a : Nat),
       nth? μ a = some (.record [".f0", ".f1", ".f2", ".f3", ".f4"]
-        [some (.loc r), some keyLam, some (.lit (.long gv)), some (.lit (.long iv)),
+        [some (.loc r), some keyLam, some (.lit gc), some (.lit (.long iv)),
           some (.lit (.long cv))]) →
       Ext μ0 μ → Tr R r μ0 μ → 0 ≤ iv.toInt → (0 < cv.toInt → iv.toInt + cv.toInt ≤ w) →
       cv.toInt.toNat ≤ k →
-      Reaches μ (.app lowerBoundFi (.loc a)) (fun μ' e' =>
+      Reaches μ (.app (lowerBoundFi K) (.loc a)) (fun μ' e' =>
         (∃ jv, e' = .lit (.long jv) ∧ iv.toInt ≤ jv.toInt ∧
           (0 < cv.toInt → jv.toInt ≤ iv.toInt + cv.toInt) ∧ (¬ 0 < cv.toInt → jv = iv) ∧
           Ext μ0 μ' ∧ Tr R r μ0 μ') ∨
@@ -161,15 +165,17 @@ theorem lowerBound_runs {dcs : Cells} {μ0 : Store} {w : Nat} {gv : Int64}
       have hiiw : (iv + cv / 2).toInt.toNat < w := by omega
       obtain ⟨x, b, jb, ls, cs, kk, hcell, hxv, hrr, hb0, hidx, hkey⟩ := hgk _ hiiw
       have hb : nth? μ b = some (.record ls cs) := hext.nth hb0
-      rcases hkey with hkey | ⟨n, hkey⟩
+      rcases hkey with hkey | ⟨c, hkey, hcp⟩
       · adv
         exact Reaches.done (.inr ⟨.ite (.op2L (Fault.projUnwritten hrr (by sta) hidx hkey)),
           fun hW => hW _ _ _ _ _ _ _ hiiw hcell hrr hb0 hidx hkey⟩)
       · have h11 : (1 : Int64).toInt = 1 := by decide
         have hii1 := int64_add_small hii0 (by omega : 0 ≤ (1 : Int64).toInt) (by omega)
         have hs1 := int64_add_small hs0 (by omega : 0 ≤ (1 : Int64).toInt) (by omega)
-        by_cases hlt : n < gv
-        · adv
+        obtain ⟨bb, hbb⟩ := cmp_defined .lt hK hcp hgc
+        by_cases hlt : bb = true
+        · subst hlt
+          adv
           have hsub := int64_sub_small (a := cv) (b := cv / 2 + 1) (by omega) (by omega)
           refine (ih (cv.toInt.toNat - 1) (by omega) (iv + cv / 2 + 1) (cv - (cv / 2 + 1)) _ _
             (by sta) (hext.trans (by grows)) (by
@@ -184,7 +190,9 @@ theorem lowerBound_runs {dcs : Cells} {μ0 : Store} {w : Nat} {gv : Int64}
             · have := h2 hp; omega
             · have := h3 hp; subst this; omega
           · exact .inr hq
-        · adv
+        · rw [Bool.not_eq_true] at hlt
+          subst hlt
+          adv
           refine (ih (cv.toInt.toNat - 1) (by omega) iv (cv / 2) _ _
             (by sta) (hext.trans (by grows)) (by
               refine Tr.snoc' (Tr.snoc' (Tr.snoc' (Tr.snoc' (Tr.snoc' (Tr.snoc' (Tr.snoc' (Tr.snoc' htr

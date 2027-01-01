@@ -907,6 +907,28 @@ stateset epsState(const EpsClosure& ec, const stateset& ss) {
   return r;
 }
 
+std::vector<std::set<uint32_t>> epsClosureOf(const std::vector<std::set<uint32_t>>& eps) {
+  NFA nfa(eps.size());
+  for (size_t s = 0; s < eps.size(); ++s) {
+    for (uint32_t t : eps[s]) {
+      if (t >= eps.size()) {
+        throw std::runtime_error("eps edge to a state that is not in the graph");
+      }
+    }
+    nfa[s].eps = eps[s];
+  }
+
+  EpsClosure ec;
+  findEpsClosure(nfa, &ec);
+
+  std::vector<std::set<uint32_t>> r;
+  r.reserve(eps.size());
+  for (state s = 0; s < eps.size(); ++s) {
+    r.push_back(epsState(ec, s));
+  }
+  return r;
+}
+
 void print(std::ostream& out, const stateset& ss) {
   out << "{";
   auto s = ss.begin();
@@ -1376,6 +1398,30 @@ static size_t dfaTransitions(const DFA& dfa) {
 // (see CaptureProgram). The function now only says which regexes matched.
 void makeDFAFunc(cc* c, const std::string& fname, const DFA& dfa, const LexicalAnnotation& rootLA) {
   if (dfa.size() < c->regexMaxExprDFASize() && dfaTransitions(dfa) < c->regexMaxExprDFATransitions()) {
+    makeExprDFAFunc(c, fname, dfa, rootLA);
+  } else {
+    makeInterpDFAFunc(c, fname, dfa, rootLA);
+  }
+}
+
+void defineRegexDFAFn(cc* c, const std::string& fname, const RegexDFATable& table, bool asExpression, const LexicalAnnotation& rootLA) {
+  DFA dfa(table.size());
+  for (size_t s = 0; s < table.size(); ++s) {
+    int last = -1;
+    for (const auto& t : table[s].transitions) {
+      if (static_cast<int>(t.first.first) <= last || t.first.second < t.first.first) {
+        throw std::runtime_error("the ranges of a DFA state are not in order and apart");
+      }
+      if (t.second >= table.size()) {
+        throw std::runtime_error("a DFA state leads to a state that is not in the table");
+      }
+      last = t.first.second;
+      dfa[s].chars.insert(t.first, t.second);
+    }
+    dfa[s].acc = table[s].acc < 0 ? nullResult : static_cast<result>(table[s].acc);
+  }
+
+  if (asExpression) {
     makeExprDFAFunc(c, fname, dfa, rootLA);
   } else {
     makeInterpDFAFunc(c, fname, dfa, rootLA);
@@ -2053,6 +2099,46 @@ std::string regexFnKey(const Regexes& regexes) {
   return k;
 }
 
+// the DFA that a column of regexes is matched by (each already passed by
+// rejectOversizedRegex), and which regexes each of its results stands for
+static DFA regexDFA(cc* c, const Regexes& regexes, RStates* rstates) {
+  // our NFA will non-deterministically jump to every possible start state
+  NFA nfa;
+  nfa.resize(1);
+  for (size_t i = 0; i < regexes.size(); ++i) {
+    auto s = accumRegex(regexes[i], i, &nfa);
+    nfa[0].eps.insert(s);
+  }
+
+  // now map this NFA to a DFA
+  DFA dfa;
+  RStates fstates;
+  disambiguate(c, nfa, &dfa, &fstates);
+
+  // make all char ranges compact and minimize the results to avoid redundant work in the caller
+  mergeCharRangesAndEqResults(&dfa, fstates, rstates);
+
+  // in case of blowup, minimize the size of this DFA
+  return removeEquivStates(dfa, findEquivStates(dfa));
+}
+
+RegexDFATable regexDFATableOf(cc* c, const Regexes& regexes) {
+  for (const auto& r : regexes) {
+    rejectOversizedRegex(r);
+  }
+  RStates rstates;
+  const DFA dfa = regexDFA(c, regexes, &rstates);
+
+  RegexDFATable table(dfa.size());
+  for (size_t s = 0; s < dfa.size(); ++s) {
+    for (const auto& t : dfa[s].chars.mapping()) {
+      table[s].transitions.push_back(std::make_pair(t.first, static_cast<uint32_t>(t.second)));
+    }
+    table[s].acc = dfa[s].acc == nullResult ? -1 : static_cast<int>(dfa[s].acc);
+  }
+  return table;
+}
+
 CRegexes makeRegexFn(cc* c, const Regexes& regexes, const LexicalAnnotation& rootLA) {
   CRegexes result;
 
@@ -2083,24 +2169,8 @@ CRegexes makeRegexFn(cc* c, const Regexes& regexes, const LexicalAnnotation& roo
     return result;
   }
 
-  // our NFA will non-deterministically jump to every possible start state
-  NFA nfa;
-  nfa.resize(1);
-  for (size_t i = 0; i < regexes.size(); ++i) {
-    auto s = accumRegex(regexes[i], i, &nfa);
-    nfa[0].eps.insert(s);
-  }
-
-  // now map this NFA to a DFA
-  DFA dfa;
-  RStates fstates;
-  disambiguate(c, nfa, &dfa, &fstates);
-
-  // make all char ranges compact and minimize the results to avoid redundant work in the caller
-  mergeCharRangesAndEqResults(&dfa, fstates, &result.rstates);
-
-  // in case of blowup, minimize the size of this DFA
-  dfa = removeEquivStates(dfa, findEquivStates(dfa));
+  // the DFA of these regexes, minimized
+  const DFA dfa = regexDFA(c, regexes, &result.rstates);
 
   // translate this DFA to a function
   std::string fname = ".regex." + freshName();

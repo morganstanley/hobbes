@@ -1122,6 +1122,101 @@ TEST(Hog, ClosedConnectionDoesNotHoldUpItsGroupHost) {
   EXPECT_TRUE(p.log(20 * TestProducer::queueSize));
 }
 
+namespace {
+// what a producer puts in its segment to describe a session of 'stmts'
+std::vector<uint8_t> sessionDescription(const hobbes::storage::statements& stmts, uint32_t count) {
+  std::vector<uint8_t> d;
+  appendValue(&d, static_cast<uint32_t>(HSTORE_VERSION));
+  appendValue(&d, static_cast<int>(hobbes::storage::Reliable));
+  appendValue(&d, static_cast<int>(hobbes::storage::AutoCommit));
+  appendValue(&d, count);
+  for (const auto& s : stmts) {
+    appendSized(&d, s.name);
+    appendValue(&d, s.flags);
+    appendSized(&d, s.fmtstr);
+    appendSized(&d, s.file);
+    appendValue(&d, s.line);
+    appendValue(&d, s.id);
+    appendSized(&d, s.type);
+  }
+  return d;
+}
+
+// the statements read from a description, or nothing if it is refused
+bool describes(const std::vector<uint8_t>& d, hobbes::storage::statements* stmts) {
+  int qos = -1, cm = -1;
+  stmts->clear();
+  try {
+    hobbes::storage::readSessionDescription(hobbes::storage::reader::MetaData(d.data(), d.size()), &qos, &cm, stmts);
+    return qos == static_cast<int>(hobbes::storage::Reliable) && cm == static_cast<int>(hobbes::storage::AutoCommit);
+  } catch (std::exception&) {
+    stmts->clear();
+    return false;
+  }
+}
+}
+
+// The description of a session comes out of a producer's segment. It is read
+// as far as its bytes go: one that ends before a field of a statement, or
+// that counts more statements than it has, is refused, and no statement is
+// made out of bytes that are not there.
+TEST(Hog, ASessionDescriptionIsReadOnlyAsFarAsItsBytesGo) {
+  using hobbes::storage::statement;
+  using hobbes::storage::statements;
+
+  // a statement that nothing was read into has numbers of its own, whatever was there before it
+  {
+    alignas(statement) unsigned char room[sizeof(statement)];
+    memset(room, 0xff, sizeof(room));
+    auto* s = new (room) statement;
+    EXPECT_EQ(s->flags, uint64_t{0});
+    EXPECT_EQ(s->line, uint32_t{0});
+    EXPECT_EQ(s->id, uint32_t{0});
+    s->~statement();
+  }
+
+  statements two(2);
+  two[0].name = "first"; two[0].flags = 1; two[0].fmtstr = "$0"; two[0].file = "a.C"; two[0].line = 12; two[0].id = 0;
+  hobbes::encode(hobbes::primty("long"), &two[0].type);
+  two[1].name = ""; two[1].flags = 0; two[1].fmtstr = ""; two[1].file = ""; two[1].line = 0; two[1].id = 1; // (and nothing for its type)
+
+  // what was written is what is read, texts of no bytes among it
+  statements read;
+  const std::vector<uint8_t> whole = sessionDescription(two, 2);
+  EXPECT_TRUE(describes(whole, &read));
+  EXPECT_TRUE(read == two);
+  EXPECT_TRUE(describes(sessionDescription(statements(), 0), &read));
+  EXPECT_TRUE(read.empty());
+
+  // cut short anywhere, it describes nothing
+  size_t taken = 0;
+  for (size_t n = 0; n < whole.size(); ++n) {
+    if (describes(std::vector<uint8_t>(whole.begin(), whole.begin() + static_cast<std::ptrdiff_t>(n)), &read) || !read.empty()) {
+      ++taken;
+    }
+  }
+  EXPECT_EQ(taken, size_t{0});
+
+  // nor does one that counts statements it does not have: one, four, and as many as can be counted
+  for (uint32_t count : {uint32_t{1}, uint32_t{4}, uint32_t{30000000}, uint32_t{0xffffffff}}) {
+    EXPECT_TRUE(!describes(sessionDescription(statements(), count), &read));
+    EXPECT_TRUE(read.empty());
+  }
+  EXPECT_TRUE(!describes(sessionDescription(two, 3), &read));
+  EXPECT_TRUE(read.empty());
+
+  // a text whose length is more than the bytes after it
+  std::vector<uint8_t> longName = sessionDescription(statements(), 1);
+  appendValue(&longName, static_cast<size_t>(-1));
+  longName.resize(longName.size() + 64);
+  EXPECT_TRUE(!describes(longName, &read));
+
+  // (one that counts fewer than it has is the statements that it counts)
+  EXPECT_TRUE(describes(sessionDescription(two, 1), &read));
+  EXPECT_EQ(read.size(), size_t{1});
+  EXPECT_TRUE(read[0] == two[0]);
+}
+
 TEST(Hog, QueueThatCannotBeReadEndsItsSessionAlone) {
   // neither the session nor what discards a failed session's queue can use
   // this one, and neither may throw

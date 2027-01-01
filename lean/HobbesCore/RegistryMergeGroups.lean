@@ -15,7 +15,7 @@ import HobbesCore.RegistrySelectKeys
 
 namespace HobbesCore
 
-variable {R : Term → Prop}
+variable {R : Term → Prop} {K : Prim}
 
 /-! ## What the loop's type says of its arguments -/
 
@@ -70,11 +70,11 @@ The loop has a type only where each of its two arrays holds records with a
 `long` for a key and an array for the members.
 -/
 theorem mergeGroupsStep_arg {S Γ : Ctx} {A B C D E F G : Ty}
-    (h : HasType S Γ mergeGroupsStep (.fn (.record (.rowCons ".f0" A (.rowCons ".f1" B
+    (h : HasType S Γ (mergeGroupsStep K) (.fn (.record (.rowCons ".f0" A (.rowCons ".f1" B
       (.rowCons ".f2" C (.rowCons ".f3" D (.rowCons ".f4" E (.rowCons ".f5" F .rowNil))))))) G)) :
-    ∃ Rx Ry X Y, A = .arr (.record Rx) ∧ Rx.field? ".f0" = some (.prim .long) ∧
+    K.isArith = true ∧ ∃ Rx Ry X Y, A = .arr (.record Rx) ∧ Rx.field? ".f0" = some (.prim K) ∧
       Rx.field? ".f1" = some (.arr X) ∧ C = .arr (.record Ry) ∧
-      Ry.field? ".f0" = some (.prim .long) ∧ Ry.field? ".f1" = some (.arr Y) := by
+      Ry.field? ".f0" = some (.prim K) ∧ Ry.field? ".f1" = some (.arr Y) := by
   unfold mergeGroupsStep at h
   cases h with
   | fixfn hb =>
@@ -96,7 +96,7 @@ theorem mergeGroupsStep_arg {S Γ : Ctx} {A B C D E F G : Ty}
                   | ite hc _ _ =>
                     cases hc with
                     | op2 hsig hl hr =>
-                      cases hsig
+                      obtain ⟨hKa, rfl, -⟩ := cmp_sig hsig
                       obtain ⟨A0, A1, A2, hE2, h21, h22⟩ := inv_aset3 hset2 rfl
                       obtain ⟨B0, B1, B2, hE3, h31, h32⟩ := inv_aset3 hset3 rfl
                       obtain ⟨X, rfl⟩ := inv_arrNil h21
@@ -112,14 +112,14 @@ theorem mergeGroupsStep_arg {S Γ : Ctx} {A B C D E F G : Ty}
                       cases hA'
                       cases hC'
                       cases hE3
-                      exact ⟨_, _, _, _, rfl, hkx, hgx, rfl, hky, hgy⟩
+                      exact ⟨hKa, _, _, _, _, rfl, hkx, hgx, rfl, hky, hgy⟩
 
 /-- The cells of an array of groups, from the type of the groups. -/
 theorem groupCells_of_typed {S1 : Ctx} {μ : Store} {scs : Cells} {Rx X : Ty}
-    (hok1 : StoreOk S1 μ) (h0 : Rx.field? ".f0" = some (.prim .long))
+    (hok1 : StoreOk S1 μ) (h0 : Rx.field? ".f0" = some (.prim K))
     (h1 : Rx.field? ".f1" = some (.arr X))
     (hct : ∀ m y, nth? scs m = some (some y) → Value y ∧ HasType S1 [] y (.record Rx)) :
-    GroupCells μ μ.length scs := by
+    GroupCells K μ μ.length scs := by
   intro m x hx
   obtain ⟨hxv, hxt⟩ := hct m x hx
   obtain ⟨b, jb, ls, cs, k0, hr, hb, hi0, hc0⟩ := proj_shape hok1 hxv (.proj hxt h0)
@@ -130,8 +130,8 @@ theorem groupCells_of_typed {S1 : Ctx} {μ : Store} {scs : Cells} {Rx X : Ty}
   refine ⟨b, jb, ls, cs, k0, k1, hr, nth?_lt _ _ _ hb, hb, hi0, ?_, hi1, ?_⟩
   · rcases hc0 with hc0 | ⟨y, hc0, hy, S2, _, hyt⟩
     · exact .inl hc0
-    · obtain ⟨n, rfl⟩ := canon_long hy hyt
-      exact .inr ⟨n, hc0⟩
+    · obtain ⟨c, rfl, hcp⟩ := canon_prim hy hyt
+      exact .inr ⟨c, hc0, hcp⟩
   · rcases hc1 with hc1 | ⟨y, hc1, hy, S2, hok2, hyt⟩
     · exact .inl hc1
     · obtain ⟨g, gcs, rfl, hg, _⟩ := arr_shape hok2 hy hyt
@@ -155,8 +155,8 @@ that only from a store where not everything its argument reaches is written.
 Where it comes to the array, nothing that was in the store is changed.
 -/
 theorem mergeGroups_reaches {S : Ctx} {μ : Store} {v : Term} {A : Ty} (hok : StoreOk S μ)
-    (hv : Value v) (ht : HasType S [] (.app mergeGroupsFn v) A) :
-    ∃ μf ef, Steps μ (.app mergeGroupsFn v) μf ef ∧
+    (hv : Value v) (ht : HasType S [] (.app (mergeGroupsG K) v) A) :
+    ∃ μf ef, Steps μ (.app (mergeGroupsG K) v) μf ef ∧
       ((∃ dcs, ef = .loc μ.length ∧ nth? μf μ.length = some (.array dcs) ∧ Written dcs ∧
           (∀ T, SoundM R T μ → SoundM R T μf) ∧ (StoreCutOk R μ → StoreCutOk R μf) ∧
           (∀ l, l < μ.length → nth? μf l = nth? μ l)) ∨
@@ -166,13 +166,13 @@ theorem mergeGroups_reaches {S : Ctx} {μ : Store} {v : Term} {A : Ty} (hok : St
   cases ht with
   | app hf ha =>
     haveI : Closed v := ha.closedTm
-    obtain ⟨Rx, Ry, X, Y, hRx0, hRx1, hRy0, hRy1, hp0, hp1⟩ : ∃ Rx Ry X Y,
-        Rx.field? ".f0" = some (.prim .long) ∧ Rx.field? ".f1" = some (.arr X) ∧
-        Ry.field? ".f0" = some (.prim .long) ∧ Ry.field? ".f1" = some (.arr Y) ∧
+    obtain ⟨hKa, Rx, Ry, X, Y, hRx0, hRx1, hRy0, hRy1, hp0, hp1⟩ : K.isArith = true ∧ ∃ Rx Ry X Y,
+        Rx.field? ".f0" = some (.prim K) ∧ Rx.field? ".f1" = some (.arr X) ∧
+        Ry.field? ".f0" = some (.prim K) ∧ Ry.field? ".f1" = some (.arr Y) ∧
         HasType S [] (.proj v ".f0") (.arr (.record Rx)) ∧
         HasType S [] (.proj v ".f1") (.arr (.record Ry)) := by
       have hf' := hf
-      unfold mergeGroupsFn at hf'
+      unfold mergeGroupsG at hf'
       cases hf' with
       | fixfn hbody =>
         cases hbody with
@@ -190,7 +190,7 @@ theorem mergeGroups_reaches {S : Ctx} {μ : Store} {v : Term} {A : Ty} (hok : St
                     cases hr5 with
                     | argCons _ hnil =>
                       cases hnil
-                      obtain ⟨Rx, Ry, X, Y, rfl, hx0, hx1, rfl, hy0, hy1⟩ :=
+                      obtain ⟨hKa, Rx, Ry, X, Y, rfl, hx0, hx1, rfl, hy0, hy1⟩ :=
                         mergeGroupsStep_arg hstep
                       cases h0 with
                       | proj hvar0 hfld0 =>
@@ -202,14 +202,14 @@ theorem mergeGroups_reaches {S : Ctx} {μ : Store} {v : Term} {A : Ty} (hok : St
                             cases hvar2 with
                             | var hl2 =>
                               cases hl2
-                              exact ⟨Rx, Ry, X, Y, hx0, hx1, hy0, hy1, .proj ha hfld0,
+                              exact ⟨hKa, Rx, Ry, X, Y, hx0, hx1, hy0, hy1, .proj ha hfld0,
                                 .proj ha hfld2⟩
     obtain ⟨b, j, ls, cs0, k0, hr, hb, hi0, hc0⟩ := proj_shape hok hv hp0
     obtain ⟨b', j', ls', cs0', k1, hr', hb', hi1, hc1⟩ := proj_shape hok hv hp1
     obtain ⟨rfl, rfl⟩ := hr.same hr'
     rw [hb] at hb'
     cases hb'
-    refine (?_ : Reaches μ (.app mergeGroupsFn v) _) S A hok ht0
+    refine (?_ : Reaches μ (.app (mergeGroupsG K) v) _) S A hok ht0
     apply Reaches.step (mergeGroupsFn_callv hv)
     rcases hc0 with hc0 | ⟨x0, hc0, hx0, S0, hok0, hx0t⟩
     · -- the first array was not written to the argument
@@ -228,11 +228,11 @@ theorem mergeGroups_reaches {S : Ctx} {μ : Store} {v : Term} {A : Ty} (hok : St
     case neg =>
       adv
       exact Reaches.done (.inr (.inl (by flt (Fault.newNegative (by omega)))))
-    have hgx : GroupCells μ μ.length scs := groupCells_of_typed hok0 hRx0 hRx1 hsct
-    have hgy : GroupCells μ μ.length ycs := groupCells_of_typed hok1 hRy0 hRy1 hyct
+    have hgx : GroupCells K μ μ.length scs := groupCells_of_typed hok0 hRx0 hRx1 hsct
+    have hgy : GroupCells K μ μ.length ycs := groupCells_of_typed hok1 hRy0 hRy1 hyct
     adv
     refine (mergeGroupsStep_runs (R := R) (r := μ.length) (μ0 := μ) (xs := xs) (ys := ys)
-      (scs := scs) (ycs := ycs) (nth?_lt _ _ _ hxs) (nth?_lt _ _ _ hys) hgx hgy _ 0 0 0 _ _
+      (scs := scs) (ycs := ycs) hKa (nth?_lt _ _ _ hxs) (nth?_lt _ _ _ hys) hgx hgy _ 0 0 0 _ _
       (List.replicate (Int64.ofNat scs.length + Int64.ofNat ycs.length).toInt.toNat none)
       ?ha ?hxs ?hys ?hr ?hsame ?hrl (Nat.zero_le _) (Nat.zero_le _) (Nat.le_refl _) ?hlen
       (FilledTo.new _) (Nat.le_refl _)).imp ?post
@@ -264,7 +264,7 @@ theorem mergeGroups_reaches {S : Ctx} {μ : Store} {v : Term} {A : Ty} (hok : St
 /-! ## The two proofs -/
 
 /-- `mergeGroups` fills what it allocates. -/
-theorem mergeGroups_FillsOwn : FillsOwn R mergeGroupsFn := by
+theorem mergeGroups_FillsOwn : FillsOwn R (mergeGroupsG K) := by
   intro T μ v S A hμ hfr _ hcl hv hok ht
   obtain ⟨μf, ef, hrun, hq⟩ := mergeGroups_reaches (R := R) hok hv ht
   rcases hq with ⟨dcs, rfl, _, _, hs, _, _⟩ | hq | ⟨_, hno⟩
@@ -276,7 +276,7 @@ theorem mergeGroups_FillsOwn : FillsOwn R mergeGroupsFn := by
 `mergeGroups` leaves every array that was in the store as long as it was: the
 array whose length it sets is the one it made.
 -/
-theorem mergeGroups_Keeps : Keeps R mergeGroupsFn := by
+theorem mergeGroups_Keeps : Keeps R (mergeGroupsG K) := by
   intro μ v S A hμ _ hv hok ht μ' w hs hw
   obtain ⟨μf, ef, hrun, hq⟩ := mergeGroups_reaches (R := R) hok hv ht
   have hrest := hrun.past_value hs hw
@@ -298,7 +298,7 @@ theorem mergeGroups_Keeps : Keeps R mergeGroupsFn := by
 that `mergeGroups_reaches` follows, to the new array, an error, or a read of what was
 not written, and the length it sets is no more than the array it made holds.
 -/
-theorem mergeGroups_InBounds : InBounds R mergeGroupsFn :=
+theorem mergeGroups_InBounds : InBounds R (mergeGroupsG K) :=
   inBounds_of_reaches (fun μ v S A hok hv ht => by
     obtain ⟨μf, ef, hrun, hq⟩ := mergeGroups_reaches (R := R) hok hv ht
     refine ⟨μf, ef, hrun, ?_⟩

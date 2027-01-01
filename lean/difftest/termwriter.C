@@ -4,6 +4,7 @@
  */
 #include "termwriter.H"
 
+#include <hobbes/eval/func.H>
 #include <hobbes/lang/preds/class.H>
 #include <hobbes/util/stream.H>
 
@@ -749,8 +750,48 @@ std::string letrecChain(const LetRec* l, const std::vector<size_t>& order, size_
 // whether the compiler that made the expression compares an index with the
 // length of its array (cc::checkArrayBounds): the model has both kinds of
 // index, aidx and aset that do and aidxU and asetU that do not
+//
+// An assignment written under option Safe carries the option's marker
+// (safeAssignMarker), and every index on the way to the place it assigns is
+// compared whatever the compiler was told (cexpr.C): while such a place is
+// written, the indexes in it are the checked ones
+size_t& checkedPlaces() {
+  static size_t n = 0;
+  return n;
+}
+struct InCheckedPlace {
+  bool on;
+  explicit InCheckedPlace(bool on) : on(on) { if (on) { ++checkedPlaces(); } }
+  ~InCheckedPlace() { if (this->on) { --checkedPlaces(); } }
+  InCheckedPlace(const InCheckedPlace&) = delete;
+  InCheckedPlace& operator=(const InCheckedPlace&) = delete;
+};
+
+struct OutsideCheckedPlace {
+  size_t was;
+  OutsideCheckedPlace() : was(checkedPlaces()) { checkedPlaces() = 0; }
+  ~OutsideCheckedPlace() { checkedPlaces() = this->was; }
+  OutsideCheckedPlace(const OutsideCheckedPlace&) = delete;
+  OutsideCheckedPlace& operator=(const OutsideCheckedPlace&) = delete;
+};
+
 bool indexIsChecked() {
-  return exporting() == nullptr || exporting()->checkArrayBounds();
+  return checkedPlaces() != 0 || exporting() == nullptr || exporting()->checkArrayBounds();
+}
+
+// what an assignment assigns: under option Safe it is given through the
+// option's marker, which is the identity
+ExprPtr assignedValue(const Assign* as, bool* marked) {
+  ExprPtr right = stripAssumptions(as->right());
+  if (const App* ap = is<App>(right)) {
+    const Var* f = is<Var>(stripAssumptions(ap->fn()));
+    if (f != nullptr && f->value() == safeAssignMarker() && ap->args().size() == 1) {
+      *marked = true;
+      return ap->args()[0];
+    }
+  }
+  *marked = false;
+  return as->right();
 }
 
 // whether the model has what newPrimZ gives at a type: a zero of a primitive
@@ -901,6 +942,15 @@ std::string term(const ExprPtr& ae, Scope& s) {
   }
   if (const Assign* as = is<Assign>(e)) {
     ExprPtr left = stripAssumptions(as->left());
+    // (the value is outside the place: an index in it is as the compiler has
+    // indexes)
+    bool           marked = false;
+    const ExprPtr  value  = assignedValue(as, &marked);
+    InCheckedPlace place(marked);
+    auto right = [&]() {
+      OutsideCheckedPlace outside;
+      return term(value, s);
+    };
     if (const Proj* member = is<Proj>(left)) {
       // (a member of an array's element, xs[i].f <- v: the element is the array's own memory,
       // there to be written to whether or not anything was written to it before; acell says
@@ -909,26 +959,26 @@ std::string term(const ExprPtr& ae, Scope& s) {
       if (const AIndex* cell = is<AIndex>(rec)) {
         if (is<Record>(typeOf(rec)) != nullptr) {
           return std::string("(rset (") + (indexIsChecked() ? "acell " : "acellU ") + modelType(typeOf(rec), s.tenv) + " " +
-                 term(cell->array(), s) + " " + term(cell->index(), s) + ") " + quote(member->field()) + " " + term(as->right(), s) + ")";
+                 term(cell->array(), s) + " " + term(cell->index(), s) + ") " + quote(member->field()) + " " + right() + ")";
         }
       }
       if (!isRecord(typeOf(member->record()))) {
         throw Outside("a member of something that is not a record");
       }
-      return "(rset " + term(member->record(), s) + " " + quote(member->field()) + " " + term(as->right(), s) + ")";
+      return "(rset " + term(member->record(), s) + " " + quote(member->field()) + " " + right() + ")";
     }
     if (const App* elem = is<App>(left)) {
       const Var* f = is<Var>(stripAssumptions(elem->fn()));
       std::string ignored;
       if (f != nullptr && f->value() == "saelem" && elem->args().size() == 2 && !local(s.env, f->value(), &ignored)) {
-        return std::string(indexIsChecked() ? "(fset " : "(fsetU ") + term(elem->args()[0], s) + " " + term(elem->args()[1], s) + " " + term(as->right(), s) + ")";
+        return std::string(indexIsChecked() ? "(fset " : "(fsetU ") + term(elem->args()[0], s) + " " + term(elem->args()[1], s) + " " + right() + ")";
       }
     }
     const AIndex* cell = is<AIndex>(left);
     if (cell == nullptr) {
       throw Outside("assignment to something other than an array element or a record member");
     }
-    return std::string(indexIsChecked() ? "(aset " : "(asetU ") + term(cell->array(), s) + " " + term(cell->index(), s) + " " + term(as->right(), s) + ")";
+    return std::string(indexIsChecked() ? "(aset " : "(asetU ") + term(cell->array(), s) + " " + term(cell->index(), s) + " " + right() + ")";
   }
   if (const Switch* sw = is<Switch>(e)) {
     return switchChain(sw, s);

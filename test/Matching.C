@@ -8,6 +8,7 @@
 #include <future>
 #include <initializer_list>
 #include <hobbes/hobbes.H>
+#include <hobbes/lang/pat/regex.H>
 #include <hobbes/util/perf.H>
 #include <hobbes/util/rmap.H>
 #include <limits>
@@ -4338,4 +4339,21 @@ TEST(Matching, RowsThatTestDifferentValuesAreDifferentRows) {
       }
     }
   }
+}
+
+TEST(Matching, epsClosureOfACycleIsSharedByItsStates) {
+  // 0 -> 1 -> 2 -> 1, 2 -> 3, and 4 by itself: the states of the cycle reach
+  // each other and what the cycle leads to, whichever of them was reached first
+  std::vector<std::set<uint32_t>> eps(5);
+  eps[0].insert(1);
+  eps[1].insert(2);
+  eps[2].insert(1);
+  eps[2].insert(3);
+  const std::vector<std::set<uint32_t>> c = epsClosureOf(eps);
+  EXPECT_EQ(c.size(), size_t(5));
+  EXPECT_TRUE(c[0] == std::set<uint32_t>({0, 1, 2, 3}));
+  EXPECT_TRUE(c[1] == std::set<uint32_t>({1, 2, 3}));
+  EXPECT_TRUE(c[2] == std::set<uint32_t>({1, 2, 3}));
+  EXPECT_TRUE(c[3] == std::set<uint32_t>({3}));
+  EXPECT_TRUE(c[4] == std::set<uint32_t>({4}));
 }

@@ -2509,11 +2509,11 @@ template <size_t N>
 // run a process to read transaction data
 struct statement {
   std::string name;
-  uint64_t    flags;
+  uint64_t    flags = 0;
   std::string fmtstr;
   std::string file;
-  uint32_t    line;
-  uint32_t    id;
+  uint32_t    line = 0;
+  uint32_t    id = 0;
   bytes       type;
 
   inline bool isLog() const { return (this->flags & 1) == 1; }
@@ -2530,20 +2530,6 @@ struct statement {
 };
 using statements = std::vector<statement>;
 
-inline size_t rs(const reader::MetaData& md, size_t o, size_t n, uint8_t* b) {
-  if (o + n <= md.second) {
-    memcpy(b, md.first + o, n);
-    return o + n;
-  } else {
-    return md.second;
-  }
-}
-
-template <typename T>
-  size_t r(const reader::MetaData& md, size_t o, T* t) {
-    return rs(md, o, sizeof(T), reinterpret_cast<uint8_t*>(t));
-  }
-
 // the length of a string or byte block in the meta-data section comes out of
 // the segment, and it sized the target before anything was read: a length
 // near 2^64 was asked of resize() (a bad_alloc, or a very large allocation
@@ -2555,6 +2541,22 @@ inline bool metaHas(const reader::MetaData& md, size_t o, size_t n) {
   return o <= md.second && n <= md.second - o;
 }
 
+inline size_t rs(const reader::MetaData& md, size_t o, size_t n, uint8_t* b) {
+  if (metaHas(md, o, n)) {
+    if (n > 0) {
+      memcpy(b, md.first + o, n);
+    }
+    return o + n;
+  } else {
+    return md.second;
+  }
+}
+
+template <typename T>
+  size_t r(const reader::MetaData& md, size_t o, T* t) {
+    return rs(md, o, sizeof(T), reinterpret_cast<uint8_t*>(t));
+  }
+
 inline size_t rs(const reader::MetaData& md, size_t o, std::string* s) {
   size_t n = 0;
   o = r(md, o, &n);
@@ -2562,7 +2564,7 @@ inline size_t rs(const reader::MetaData& md, size_t o, std::string* s) {
     return md.second;
   }
   s->resize(n);
-  return rs(md, o, n, reinterpret_cast<uint8_t*>(&(*s)[0]));
+  return rs(md, o, n, reinterpret_cast<uint8_t*>(s->data()));
 }
 
 inline size_t rs(const reader::MetaData& md, size_t o, bytes* s) {
@@ -2572,7 +2574,81 @@ inline size_t rs(const reader::MetaData& md, size_t o, bytes* s) {
     return md.second;
   }
   s->resize(n);
-  return rs(md, o, n, &(*s)[0]);
+  return rs(md, o, n, s->data());
+}
+
+// Read what a producer says of its session: how it is to be stored, and the
+// statements that it logs.
+//
+// The description comes out of the producer's segment, so it is read as far
+// as its bytes go and no further. One that ends before a field of a statement,
+// or that counts more statements than its bytes can hold, is not a description
+// of a session and is refused: a statement is never made out of bytes that
+// are not there, and nothing is reserved for a count before it is known that
+// the description can hold that many.
+namespace descr {
+[[noreturn]] inline void cutShort(const char* what) {
+  throw std::runtime_error(std::string("The description of a storage session ends before ") + what);
+}
+template <typename T>
+  size_t field(const reader::MetaData& md, size_t o, T* t, const char* what) {
+    if (!metaHas(md, o, sizeof(T))) {
+      cutShort(what);
+    }
+    memcpy(t, md.first + o, sizeof(T));
+    return o + sizeof(T);
+  }
+template <typename S>
+  size_t sized(const reader::MetaData& md, size_t o, S* s, const char* what) {
+    size_t n = 0;
+    o = field(md, o, &n, what);
+    if (!metaHas(md, o, n)) {
+      cutShort(what);
+    }
+    s->resize(n);
+    if (n > 0) {
+      memcpy(s->data(), md.first + o, n);
+    }
+    return o + n;
+  }
+}
+
+inline void readSessionDescription(const reader::MetaData& md, int* qos, int* cm, statements* ss) {
+  uint32_t hstoreVersion = 0;
+  size_t o = r(md, 0, &hstoreVersion);
+  if (hstoreVersion != HSTORE_VERSION) {
+    throw std::runtime_error("Can't read storage data from incompatible process");
+  }
+
+  // read group flags/settings
+  *qos = 0;
+  *cm  = 0;
+  o = descr::field(md, o, qos, "its settings");
+  o = descr::field(md, o, cm,  "its settings");
+
+  // read all storage statements
+  // (each is at least the lengths of its four texts and its three numbers)
+  uint32_t n = 0;
+  o = descr::field(md, o, &n, "its count of statements");
+
+  const size_t least = 4 * sizeof(size_t) + sizeof(uint64_t) + 2 * sizeof(uint32_t);
+  if (n > (md.second - o) / least) {
+    descr::cutShort("the statements that it counts");
+  }
+
+  ss->clear();
+  ss->reserve(n);
+  for (size_t i = 0; i < n; ++i) {
+    statement s;
+    o = descr::sized(md, o, &s.name,   "a statement's name");
+    o = descr::field(md, o, &s.flags,  "a statement's flags");
+    o = descr::sized(md, o, &s.fmtstr, "a statement's format");
+    o = descr::sized(md, o, &s.file,   "a statement's file");
+    o = descr::field(md, o, &s.line,   "a statement's line");
+    o = descr::field(md, o, &s.id,     "a statement's number");
+    o = descr::sized(md, o, &s.type,   "a statement's type");
+    ss->push_back(s);
+  }
 }
 
 class Transaction {
@@ -2768,33 +2844,9 @@ private:
   // initialize
   reader::MetaData md = rd.meta();
 
-  uint32_t hstoreVersion = 0;
-  size_t o = r(md, 0, &hstoreVersion);
-  if (hstoreVersion != HSTORE_VERSION) {
-    throw std::runtime_error("Can't read storage data from incompatible process");
-  }
-
-  // read group flags/settings
   int qos=0, cm=0;
-  o = r(md, o, &qos);
-  o = r(md, o, &cm);
-
-  // read all storage statements
-  uint32_t n = 0;
-  o = r(md, o, &n);
   statements ss;
-  ss.reserve(n);
-  for (size_t i = 0; i < n; ++i) {
-    statement s;
-    o = rs(md, o, &s.name);
-    o = r (md, o, &s.flags);
-    o = rs(md, o, &s.fmtstr);
-    o = rs(md, o, &s.file);
-    o = r (md, o, &s.line);
-    o = r (md, o, &s.id);
-    o = rs(md, o, &s.type);
-    ss.push_back(s);
-  }
+  readSessionDescription(md, &qos, &cm, &ss);
 
   auto txnF = initF(static_cast<PipeQOS>(qos), static_cast<CommitMethod>(cm), ss);
 

@@ -147,7 +147,7 @@ theorem fixedRange_never_fails {S : Ctx} {T : Ty} {μ μ' : Store} {n : Nat} {e 
 /-!
 ## `fmap` over a fixed-length array
 
-    fixedArrMap f i xs rs = if (i == salength(xs)) then rs else
+    fixedArrMap f i xs rs = if (i == salength(rs)) then rs else
       do { saelem(rs,i) <- apply(f, saelem(xs,i)); return fixedArrMap(f, i+1L, xs, rs) }
     fmap f xs = fixedArrMap(f, 0L, xs, newPrim()::[:r|n:])
 
@@ -206,7 +206,7 @@ theorem fwrite_blank {μv : Store} {Sv : Ctx} {A : Ty} {w rest : Term} {ys : Nat
 
 /-- `fixedArrMap`, with `ap` for `apply`. -/
 def fixedArrMapG (ap : Term) : Term :=
-  .fixfn (.ite (.op2 (.cmp .eq .long) (.proj (.var 0) ".f1") (.flen (.proj (.var 0) ".f2")))
+  .fixfn (.ite (.op2 (.cmp .eq .long) (.proj (.var 0) ".f1") (.flen (.proj (.var 0) ".f3")))
     (.proj (.var 0) ".f3")
     (.let_ (.fset .checked (.proj (.var 0) ".f3") (.proj (.var 0) ".f1") (.app ap
           (.argCons ".f0" (.proj (.var 0) ".f0")
@@ -225,7 +225,7 @@ instance (ap : Term) [Code ap] : Code (fixedArrMapG ap) :=
 
 theorem fixedArrMapG_call {ap : Term} [Code ap] {μ : Store} {a : Nat} :
     Step μ (.app (fixedArrMapG ap) (.loc a)) μ
-  (.ite (.op2 (.cmp .eq .long) (.proj (.loc a) ".f1") (.flen (.proj (.loc a) ".f2")))
+  (.ite (.op2 (.cmp .eq .long) (.proj (.loc a) ".f1") (.flen (.proj (.loc a) ".f3")))
     (.proj (.loc a) ".f3")
     (.let_ (.fset .checked (.proj (.loc a) ".f3") (.proj (.loc a) ".f1") (.app ap
           (.argCons ".f0" (.proj (.loc a) ".f0")
@@ -276,9 +276,9 @@ theorem fixedArrMapG_stops {ap : Term} [Code ap] {xs ys n : Nat} (hn : n < 2 ^ 6
   | 0, i, T, μ, a, S, A, f, scs, dcs, ha, hxs, hsl, hsw, hsc, hys, hdl, hik, hfill, hfr, hTys,
       hTxs, hTa, hfc, hfv, hok, ht => by
     intro μ' e' h' hstuck
-    have hi : Int64.ofNat i = Int64.ofNat scs.length := by
+    have hi : Int64.ofNat i = Int64.ofNat dcs.length := by
       have : i = n := by omega
-      rw [hsl, this]
+      rw [hdl, this]
     have hseg : Steps μ (.app (fixedArrMapG ap) (.loc a)) μ (.loc ys) := by
       apply Steps.step fixedArrMapG_call
       stps
@@ -294,11 +294,11 @@ theorem fixedArrMapG_stops {ap : Term} [Code ap] {xs ys n : Nat} (hn : n < 2 ^ 6
     have hap : Value ap := Code.value
     have hi63 : i < 2 ^ 63 := by omega
     obtain ⟨hi0, hin⟩ := int64_ofNat_toInt hi63
-    have hne : ¬ Int64.ofNat i = Int64.ofNat scs.length := by
+    have hne : ¬ Int64.ofNat i = Int64.ofNat dcs.length := by
       intro h
       have := int64_ofNat_inj hi63 (by omega) h
       omega
-    have hne' : ¬ Int64.ofNat i = Int64.ofNat n := hsl ▸ hne
+    have hne' : ¬ Int64.ofNat i = Int64.ofNat n := hdl ▸ hne
     obtain ⟨x, hcell⟩ := hsw i (by omega)
     have hblank : nth? dcs i = some none := hfill.2 i (Nat.le_refl _) (by omega)
     rw [← hin] at hcell hblank

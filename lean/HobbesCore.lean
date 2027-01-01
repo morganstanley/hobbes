@@ -54,6 +54,8 @@ import HobbesCore.MatchShare
 import HobbesCore.TextMatch
 import HobbesCore.Regex
 import HobbesCore.RegexNfa
+import HobbesCore.EpsWalk
+import HobbesCore.DfaFn
 import HobbesCore.RangeCut
 import HobbesCore.DfaMerge
 import HobbesCore.PreludeEq
@@ -95,5 +97,12 @@ import HobbesCore.RegistryWhere
 import HobbesCore.Unreached
 import HobbesCore.RegistryInto
 import HobbesCore.PastEnd
+import HobbesCore.RegistryFixedMap
+import HobbesCore.RegistryNested
+import HobbesCore.SafeCheck
+import HobbesCore.PreludeTypes
+import HobbesCore.Capture
+import HobbesCore.CaptureWf
+import HobbesCore.CaptureWalk
 import HobbesCore.Filling
 import HobbesCore.ArithRange
