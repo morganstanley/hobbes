@@ -139,6 +139,45 @@ TEST(Safe, safeModeDeniesStructuredFileOpen) {
   }
 }
 
+// What compressed series are read and written with takes a file as a number that
+// is used as the address of a C++ object, so 'ucSeqLength(4096L, 0L)' read
+// memory at 4096.
+TEST(Safe, safeModeDeniesWhatCompressedSeriesAreMadeOf) {
+  expectSafeRejects("ucSeqLength",  "ucSeqLength(4096L, 0L)");
+  expectSafeRejects("ucReaderMake", "ucReaderMake(4096L, 0L, 1L)");
+  expectSafeRejects("ucWriterMake", "ucWriterMake(4096L, 0L, 1L, 1L)");
+  expectSafeRejects("ddmMake",      "ddmMake(4096L, true, 0X01)");
+  // (and what takes the values they return, by a class's method too)
+  for (const std::string& n : {"ddmInit", "ddmDestroy", "ucReaderDestroy", "ucWriterDestroy", "ucWriterModelData", "ucAllocModel", "ucDeallocModel", "ucRead", "ucWrite"}) {
+    expectSafeRejects(n, n);
+  }
+  // (nor by a name that a module gives it)
+  hobbes::cc lc;
+  hobbes::compile(&lc, lc.readModule("module seqLengthAlias where\nseqLengthAlias x = ucSeqLength(x, 0L)\n"));
+  EXPECT_EXCEPTION_MSG(hobbes::translateExprWithOpts({"Safe"}, lc.readExpr("seqLengthAlias(4096L)")), std::exception, "seqLengthAlias");
+}
+
+// A descriptor is named by its number, so a program can name any the process has open.
+TEST(Safe, safeModeDeniesDescriptorsByNumber) {
+  expectSafeRejects("fdWriteChars", "fdWriteChars(5, \"x\")");
+  expectSafeRejects("fdWriteBytes", "fdWriteBytes(5, 0xff)");
+  expectSafeRejects("fdReadLong",   "fdReadLong(5)");
+  expectSafeRejects("fdReadByte",   "fdReadByte(5)");
+  // the class that they are the instances of reads and writes a descriptor too
+  expectSafeRejects("writeTo",      "writeTo(5, \"x\")");
+  expectSafeRejects("readFrom",     "readFrom(5)::[char]");
+  expectSafeRejects("readFromInto", "readFromInto(5, {x=1})");
+}
+
+TEST(Safe, safeModeDeniesMemoryRegions) {
+  expectSafeRejects("unsafeClearMemoryPool", "unsafeClearMemoryPool()");
+  expectSafeRejects("unsafeSetRegion",       "unsafeSetRegion(0L)");
+  expectSafeRejects("unsafeMakeMemRegion",   "unsafeMakeMemRegion(\"r\")");
+  expectSafeRejects("unsafeAbortAtMemUsage", "unsafeAbortAtMemUsage(1L)");
+  expectSafeRejects("malloc",                "malloc(8L, 8L)");
+  expectSafeRejects("mallocz",               "mallocz(8L, 8L)");
+}
+
 TEST(Safe, safeModeStillAllowsOrdinaryExpressions) {
   // negative control: Safe mode's deny-list is name-specific, not a general
   // lockdown -- an unrelated expression must still translate and compile
