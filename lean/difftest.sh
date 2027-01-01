@@ -357,6 +357,31 @@ echo "== stored values"
   { tail -5 "$out/fregionvalues.log"; exit 1; }
 lake exe difftest --fregionvalues "$out/fregionvalues.txt" --min-agree 7400
 
+echo "== compressed bytes"
+# what uncompressBytes gives for what compressBytes made of some arrays:
+# whole, under limits at and either side of the length, with the length
+# changed, and with the compressed bytes cut short, changed and followed by
+# others. The model, with zlib's answer for each as its inflate, has to give
+# the same bytes
+(cd "$out" && HOBBES_LEAN_UNCOMPRESS="$out/uncompress.txt" \
+  "$build/hobbes-lean-export" --tests LeanUncompress > "$out/uncompress.log" 2>&1) ||
+  { tail -5 "$out/uncompress.log"; exit 1; }
+lake exe difftest --uncompress "$out/uncompress.txt" --min-agree 14000
+
+echo "== replies read by a client"
+# replies written by io<T>::write, their beginnings, and copies with a
+# length, a count or a tag changed, read by a client that waits (read) and by
+# one that reads what has arrived (accum), and replies to a definition: the
+# model has to read the same value from each, leave the same bytes unread,
+# give a string or an array the same size, and take the same number of calls
+(cd "$out" && HOBBES_LEAN_NETREPLY="$out/netreply.txt" \
+  "$build/hobbes-lean-export" --tests LeanNetReply > "$out/netreply.log" 2>&1) ||
+  { tail -5 "$out/netreply.log"; exit 1; }
+# (the model holds an array as a list, and reads one of a whole step of
+# values that are sent as no bytes: that takes more stack than the default)
+(ulimit -s 1048576 2>/dev/null || true
+ lake exe difftest --netreply "$out/netreply.txt" --min-agree 10500)
+
 echo "== prelude equality"
 # pairs of values of types made at random, compared with ===: the model has
 # to call the same pairs equal

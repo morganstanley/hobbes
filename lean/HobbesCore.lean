@@ -112,5 +112,7 @@ import HobbesCore.PreludeValues
 import HobbesCore.FillCaptureChars
 import HobbesCore.ExprCodec
 import HobbesCore.FRegionValues
+import HobbesCore.Uncompress
+import HobbesCore.NetReply
 import HobbesCore.Filling
 import HobbesCore.ArithRange

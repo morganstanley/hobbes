@@ -127,11 +127,10 @@ template <typename F>
     }
   }
 
-const size_t maxValues = 40;
 
 // the values of a series whose first node the word at 'pos' names
 template <typename T>
-  std::string readSeries(const std::string& path, const std::string& name, uint64_t pos) {
+  std::string readSeries(const std::string& path, const std::string& name, uint64_t pos, size_t bsize) {
     fregion::imagefile* f = fregion::openFile(path, true);
     std::string r   = "vals";
     uint64_t    cur = 0, run = 0;
@@ -144,7 +143,10 @@ template <typename T>
 
       fregion::rseries<T> s(f, name, fregion::store<T>::storeType(), b);
       const char* ending = "more";
-      for (size_t i = 0; i < maxValues; ++i) {
+      // (more values than a reader can come to: it goes on to a node for
+      // each that the file has room for and one, and a node has a batch)
+      const size_t most = (static_cast<size_t>(f->file_size) / 24 + 2) * (bsize + 1);
+      for (size_t i = 0; i < most; ++i) {
         T x;
         if (!s.next(&x)) { ending = "end"; break; }
         // the batch is the one range the reader keeps mapped (a first batch
@@ -222,14 +224,16 @@ struct Out {
 
   template <typename T>
     void series(const std::string& name, uint64_t pos, size_t bsize) {
-      line("series", pos, fregion::store<T>::size()) << " " << bsize << " = " << readSeries<T>(this->scratch, name, pos) << "\n";
+      line("series", pos, fregion::store<T>::size()) << " " << bsize << " = " << readSeries<T>(this->scratch, name, pos, bsize) << "\n";
     }
 
   // a series read from where it is, with each word it follows changed in
   // turn, and from other places
   template <typename T>
-    // ('back' has a node's link set to that node and to the nodes before it too)
-    void seriesChanges(const std::string& name, size_t bsize, bool back) {
+    // (a node's link is set to that node and to the nodes before it too:
+    // the reader goes round them for as many nodes as the file has room
+    // for, and is then refused)
+    void seriesChanges(const std::string& name, size_t bsize) {
       const bytes&   bs  = *this->base;
       const uint64_t F   = bs.size();
       const uint64_t bsz = fregion::batchByteCount<T>(bsize);
@@ -258,9 +262,7 @@ struct Out {
         for (uint64_t v : nums{ 0, 1, 2, top }) { change(nodes[i], v); series<T>(name, root, bsize); }
         for (uint64_t v : links) {
           change(nodes[i] + 8, v);  series<T>(name, root, bsize);
-          if (back || std::find(nodes.begin(), nodes.begin() + static_cast<std::ptrdiff_t>(i) + 1, v) == nodes.begin() + static_cast<std::ptrdiff_t>(i) + 1) {
-            change(nodes[i] + 16, v); series<T>(name, root, bsize);
-          }
+          change(nodes[i] + 16, v); series<T>(name, root, bsize);
         }
         for (uint64_t v : nums{ 0, 1, bsize - 1, bsize, bsize + 1, b32, b63, top }) { change(batches[i], v); series<T>(name, root, bsize); }
       }
@@ -362,11 +364,10 @@ TEST(LeanFRegionValues, Written) {
   for (const bytes* img : std::vector<const bytes*>{ &fs, &fz }) {
     w.image(*img);
     w.unchanged();
-    const bool back = img == &fz;
-    w.seriesChanges<long>("longs", 4, back);
-    w.seriesChanges<char>("chars", 5, back);
-    w.seriesChanges<Wide>("wide", 3, back);
-    w.seriesChanges<long>("none", 4, back);
+    w.seriesChanges<long>("longs", 4);
+    w.seriesChanges<char>("chars", 5);
+    w.seriesChanges<Wide>("wide", 3);
+    w.seriesChanges<long>("none", 4);
   }
 
   unsigned int rnd = 24680;
