@@ -733,6 +733,10 @@ void dbglog(const std::string&);
   throw std::runtime_error(ss.str());
 }
 
+[[noreturn]] void failglobalref(const array<char>* vname) {
+  throw std::runtime_error("Variable has no value (its definition failed): " + makeStdString(vname));
+}
+
 void dumpBytes(char* d, long len) {
   for (long i = 0; i < len; ++i) {
     std::cout << str::hex(static_cast<unsigned char>(d[i])) << " ";
@@ -1415,6 +1419,9 @@ void initStdFuncDefs(cc& ctx) {
   ctx.bind(".failDivideByZero", &failDivideByZero);
   ctx.bind(".failDivideOverflow", &failDivideOverflow);
   ctx.bind(".failShiftDistance", &failShiftDistance);
+
+  // called where code refers to a global variable whose definition failed after that code was compiled
+  ctx.bind(".failglobalref", &failglobalref);
 
   // bounds the length newArray was handed before it becomes an allocation
   ctx.bind(".checkedArrayByteSize", &checkedArrayByteSize);

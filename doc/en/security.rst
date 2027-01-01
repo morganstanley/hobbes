@@ -578,8 +578,9 @@ middle of them):
   generated had opened (a later expression that used the name of an argument
   of one of them was otherwise compiled to read that argument), switches
   local scopes back on if an expression was being compiled at global scope,
-  and points the instruction builder away from the function that was being
-  generated.
+  points the instruction builder away from the function that was being
+  generated, and leaves a global whose initializer was interrupted undefined
+  (its name is taken back, as it is when an initializer throws).
 * It puts the thread back in the memory region it was in: a global's
   initializer runs in the region that globals are kept in, and interrupted
   there, the thread stayed in it, and the reset that follows every line freed
@@ -595,12 +596,10 @@ leaves:
   module of whatever is compiled next. Its name is still bound to it, in the
   outermost scope if it was a definition and among the global declarations:
   the name counts as defined, cannot be defined again, and an expression that
-  uses it is compiled to call a function that was never finished. A global
-  whose initializer was interrupted has storage, a symbol and a type as far
-  as the code generator knows, and no value. Expressions recorded for inlining
-  stay recorded under those names. The compiler is only known to be good
-  afterwards if the interrupt landed outside code generation, and nothing
-  tells ``hi`` whether it did.
+  uses it is compiled to call a function that was never finished.
+  Expressions recorded for inlining stay recorded under those names. The
+  compiler is only known to be good afterwards if the interrupt landed outside
+  code generation, and nothing tells ``hi`` whether it did.
 * What the abandoned frames held is not released: memory, and locks. The
   locks on the compiler, the parser and the LLVM context are recursive, so
   the interrupted thread can take them again and another thread never can. A
