@@ -7093,6 +7093,60 @@ TEST(Storage, QueueWriterRejectsOverflowingLayouts) {
   const std::string name = "/hobbes-unittest-overflow." + str::from(getpid());
   EXPECT_EXCEPTION(storage::writer(storage::bytes(), name, std::numeric_limits<size_t>::max(), 2, storage::WaitPolicy::Spin));
   EXPECT_EXCEPTION(storage::writer(storage::bytes(), name, 1, size_t(std::numeric_limits<uint32_t>::max()) + 1, storage::WaitPolicy::Spin));
+  // (a queue of one value is always both full and empty)
+  EXPECT_EXCEPTION(storage::writer(storage::bytes(), name, 64, 1, storage::WaitPolicy::Spin));
+}
+
+TEST(Storage, ReliablePipeMadeOnAFullQueueWaitsForAPage) {
+  const std::string name = "/hobbes-unittest-full." + str::from(getpid());
+
+  // a queue of two values is full with one in it
+  for (bool commitFirst : {true, false}) {
+    storage::writer w(storage::bytes(), name, 64, 2, storage::WaitPolicy::Spin);
+    storage::reader rd(storage::consumeQueue(name), storage::WaitPolicy::Spin);
+    w.next();
+    w.push();
+    EXPECT_TRUE(w.pollNext() == nullptr);
+
+    // an unreliable pipe has nowhere to put a value, and drops it
+    const uint32_t x = 42;
+    storage::wpipe u(&w, storage::Unreliable);
+    EXPECT_TRUE(!u.write(reinterpret_cast<const uint8_t*>(&x), sizeof(x)));
+
+    // the reader makes room once the reliable pipe is waiting for it
+    size_t waits = 0;
+    storage::wpipe p(&w, storage::Reliable, 1000, [&]() {
+      if (waits++ == 0) {
+        rd.pop();
+      }
+    });
+    EXPECT_EQ(waits, size_t(0));
+
+    // nothing was written, so a commit publishes nothing (this wrote through a null page)
+    if (commitFirst) {
+      p.commit();
+      EXPECT_TRUE(waits > 0);
+      EXPECT_TRUE(rd.pollNext() == nullptr);
+    }
+
+    // and a value is kept until there is a page for it (this was dropped)
+    EXPECT_TRUE(p.write(reinterpret_cast<const uint8_t*>(&x), sizeof(x)));
+    EXPECT_TRUE(waits > 0);
+    EXPECT_TRUE(rd.pollNext() == nullptr);
+
+    // (the queue is full again when this is committed, so the pipe waits for it to be read)
+    uint32_t y = 0, end = 0;
+    std::thread reading([&]() {
+      const uint8_t* d = rd.next(0, []() {});
+      memcpy(&y, d, sizeof(y));
+      memcpy(&end, d + 64 - sizeof(end), sizeof(end));
+      rd.pop();
+    });
+    p.commit();
+    reading.join();
+    EXPECT_EQ(y, x);
+    EXPECT_EQ(end, (static_cast<uint32_t>(PRIV_HSTORE_PAGE_STATE_COMMIT) << 24) | static_cast<uint32_t>(sizeof(x)));
+  }
 }
 
 TEST(Storage, WriterRejectsOutOfRangeSharedReadIndex) {

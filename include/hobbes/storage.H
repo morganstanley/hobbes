@@ -791,7 +791,10 @@ private:
 public:
   writer(const bytes& meta, const std::string& shmname, size_t qvalsz, size_t count, const WaitPolicy wp, const SharedMemAccess access = sharedMemAccess()) : waitFn(hobbes::storage::waitFn(wp)), wakeFn(hobbes::storage::wakeFn(wp)) {
     // the shared indexes are 32-bit, so a larger count cannot be addressed
-    if (qvalsz == 0 || count == 0 || count > std::numeric_limits<uint32_t>::max()) {
+    //
+    // a queue that is full has one value that isn't in use (equal indexes mean
+    // that it's empty), so a queue of one value would never have room for it
+    if (qvalsz == 0 || count < 2 || count > std::numeric_limits<uint32_t>::max()) {
       throw std::runtime_error("Shared memory queue values and count are invalid for '" + shmname + "'");
     }
 
@@ -979,8 +982,13 @@ public:
 
   void commit() {
     if (reliable()) {
-      markPage(PRIV_HSTORE_PAGE_STATE_COMMIT);
-      this->wq->push();
+      // a reliable pipe has no page only where the queue was full (or its read
+      // index, which the reader can set, said so) when the pipe was made.
+      // Nothing has been written then, so there is nothing to commit
+      if (PRIV_HSTORE_LIKELY(this->page != nullptr)) {
+        markPage(PRIV_HSTORE_PAGE_STATE_COMMIT);
+        this->wq->push();
+      }
       this->page = this->wq->next(this->timeoutNS, this->timeoutF);
     } else {
       if (PRIV_HSTORE_LIKELY(this->page != nullptr)) {
@@ -1017,9 +1025,16 @@ public:
 
   // write a block of bytes within a frame
   bool write(const uint8_t* src, size_t sz) {
-    // just for unreliable pipes, we might enter here without a page
+    // we might enter here without a page: an unreliable pipe drops the data,
+    // and a reliable one (see 'commit') waits for a page to put it in
+    //
+    // (the constructor can't wait for that page: a storage group makes its
+    //  pipe with a lock held that the timeout function takes)
     if (PRIV_HSTORE_UNLIKELY(!this->page)) {
-      return false;
+      if (!reliable()) {
+        return false;
+      }
+      this->page = this->wq->next(this->timeoutNS, this->timeoutF);
     }
 
     size_t remsz = this->pagesz - this->offset;
