@@ -278,4 +278,25 @@ theorem splitBody_escapeBody (s r : Bytes) :
   | cons b bs ih =>
       simp [escapeBody, List.append_assoc, splitBodyFrom_escapeByte, ih]
 
+/-! ## What is read is no longer than what was given -/
+
+/-- **`str::unescape` writes no more bytes than it was given.** Each byte
+of the string is read once and at most one byte is written for it; the two
+digits of a hex escape that are not there are taken as zero, not read from
+past the end. -/
+theorem unescapeFrom_length (esc : Bool) (s : Bytes) :
+    (unescapeFrom esc s).length ≤ s.length := by
+  fun_induction unescapeFrom esc s <;> simp_all <;> omega
+
+theorem unescape_length (s : Bytes) : (unescape s).length ≤ s.length :=
+  unescapeFrom_length false s
+
+/-- A string that ends in a backslash loses it, and one that ends part of
+the way through a hex escape is read as if zeros followed. -/
+theorem unescape_cut_short (b1 : UInt8) :
+    unescape [0x5c] = [] ∧ unescape [0x5c, 0x78] = [0] ∧
+      unescape [0x5c, 0x78, b1] = [hexByte b1 0] := by
+  refine ⟨by decide, by decide, ?_⟩
+  simp [unescape, unescapeFrom]
+
 end HobbesCore.StringLiteral

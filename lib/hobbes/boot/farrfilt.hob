@@ -24,12 +24,17 @@ newBitvec n = do {
 }
 {-# SAFE newBitvec #-}
 
+// (only newBitvec is sure to make the first byte agree with the bytes after it: a vector read out of a log
+//  or an RPC reply is the bytes its sender chose, so they are compared here, where whatever walks a vector
+//  takes its end from)
 bvLength :: bitvec -> long
 bvLength bv =
   let
-    bs = convert(bv) :: [byte]
+    bs = convert(bv) :: [byte];
+    t  = if (length(bs) > 0L) then b2l(bs[0L]) else 0L;
+    n  = (8L * (length(bs) - 1L)) - (if (t == 0L) then 0L else (8L - t))
   in
-    (8 * (length(bs) - 1)) - (if (bs[0] == 0X00) then 0 else (8 - bs[0]))
+    if (n < 0L) then invalidBitvec(length(bs), t) else if (t > 7L) then invalidBitvec(length(bs), t) else n
 
 bvIsSet :: (bitvec, long) -> bool
 bvIsSet bv i =
@@ -254,15 +259,16 @@ instance Map f c a b "array" [a] "array" [b] where
 class (Function pf pc a bool, Function f c a r, SeqDesc i d a, SeqDesc o p r) => FilterMap pf pc f c a r d i p o | pf -> pc a, pc a -> pf, f -> c a r, c a r -> f, i -> d a, d a -> i, o -> p r, p r -> o, f i -> o, d -> p where
   ffilterMap :: (pf, f, i) -> o
 
-ffilterArrStep :: (Function p c a bool, Array as a) => (p, as, long, bitvec) -> bitvec
-ffilterArrStep p xs i bv =
-  if (i == bvLength(bv)) then
+// (the end is the length its caller made the vector with, so that bvLength's check isn't run for every element)
+ffilterArrStep :: (Function p c a bool, Array as a) => (p, as, long, long, bitvec) -> bitvec
+ffilterArrStep p xs i e bv =
+  if (i == e) then
     bv
   else
-    (let _ = bvSet(bv, i, apply(p, element(xs,i))) in ffilterArrStep(p, xs, i+1, bv))
+    (let _ = bvSet(bv, i, apply(p, element(xs,i))) in ffilterArrStep(p, xs, i+1, e, bv))
 
 instance FilterMap p pc f c a r "array" [a] "array" [r] where
-  ffilterMap p f xs = fmap(f, selectB(xs, ffilterArrStep(p, xs, 0L, newBitvec(length(xs)))))
+  ffilterMap p f xs = let n = length(xs) in fmap(f, selectB(xs, ffilterArrStep(p, xs, 0L, n, newBitvec(n))))
 
 class (Function f c a (()+r), SeqDesc i d a, SeqDesc o p r) => FilterMMap f c a r d i p o | f -> c a r, c a r -> f, i -> d a, d a -> i, o -> p r, p r -> o, f i -> o, d -> p where
   ffilterMMap :: (f, i) -> o

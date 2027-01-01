@@ -3,8 +3,9 @@
 `newArray(n)` and `newPrim()` hand back memory with nothing written to it,
 and a region hands out memory it has handed out before. `newArrayZ(n)` and
 `newPrimZ()` fill it with zeros first. Every allocation in the boot scripts
-(`lib/hobbes/boot`, `bin/hog/boot`) and the two the compiler writes for a
-regex (`lang/pat/regex.C`) uses the zeroing form.
+(`lib/hobbes/boot`, `bin/hog/boot`) and the ones the compiler writes for a
+match (`lang/pat/regex.C`, `lang/pat/dfa.C`) uses the zeroing form, but for
+the ones in the first table below.
 
 The model has the zeroing forms at primitive element types (`anewz`,
 `fnewz`: see "Zeroed allocations" in [README.md](README.md)), where what
@@ -59,8 +60,9 @@ what is proved is in the next section.
 | `foldGroupsC` (`sscan.hob`), which `countByC`, `groupByC` and `partitionC` go through | `foldGroupsC_FillsOwnRec`, `foldGroupsC_KeepsRec` (`HobbesCore/RegistryGroupsC.lean`) | The same, where the function that gives the key is a closure. |
 | `showFA(cs, i, e)` at `char` (`show.hob`), through `fixedCAStr` | `fixedCAStr_reaches`, `fixedCAStr_FillsOwn`, `fixedCAStr_Keeps` (`HobbesCore/RegistryShow.lean`) | Nothing: the ends are any two numbers. An `e` before `i` and an `i` that `cs` does not have stop with an error. The array is `e - i` long and is cut at the first `'\0'` to the cells written. |
 | `showFA(xs, i, e)` at `byte` and at any type with a `show` (`show.hob`), through `showSAElems` | `showSAElems_FillsOwnRec` (`HobbesCore/RegistryShow.lean`) | That a run ends: the function that shows an element may not. The ends are any two numbers, as at `char`. The pinned terms are the instance at `byte` and the one at `int`; at another element type the instance is the same code with that type's `show`, which the proof takes as any function it is handed. |
-| `whereB` (`farrfilt.hob`) | `whereBFn_FillsOwn`, `whereBFn_Keeps`, `whereBFn_InBounds`, from `whereB_reaches` (`HobbesCore/RegistryWhere.lean`) | A bit vector of 2^63 bytes or more. The array is sized by the bits set in every byte of the bit vector (`counts` of `bvCount8`, which reads the table `nybBCounts`), and the loop writes cell `j` for each bit set below the bit vector's length and cuts the array to `j` at the end. The proof does not use what the count comes to: each write is a checked one at the next cell, the loop stops where a bit is set and the array is full, and what is answered is the cells written. A bit vector can be made from any bytes, and one whose first byte claims more bits than it has bytes for, or whose spare bits are set, has a count that is not the bits the loop finds: the run then stops with an error at the checked read, or answers the cells it wrote, which are no more than the array has. |
+| `whereB` (`farrfilt.hob`) | `whereBFn_FillsOwn`, `whereBFn_Keeps`, `whereBFn_InBounds`, from `whereB_reaches` (`HobbesCore/RegistryWhere.lean`) | A bit vector of 2^63 bytes or more. The array is sized by the bits set in every byte of the bit vector (`counts` of `bvCount8`, which reads the table `nybBCounts`), and the loop writes cell `j` for each bit set below the bit vector's length and cuts the array to `j` at the end. The proof does not use what the count comes to: each write is a checked one at the next cell, the loop stops where a bit is set and the array is full, and what is answered is the cells written. A bit vector can be made from any bytes. `bvLength` stops with an error at one whose first byte does not fit the bytes it has, which the model has as a division by zero (see `HobbesCore/FillWhere.lean`), and one whose spare bits are set has a count that is more than the bits the loop finds: the answer is the cells it wrote. |
 | `selectB` (`farrfilt.hob`), which `filter` and `ffilterMap` end with | `selectBFn_FillsOwn`, `selectBFn_Keeps`, `selectBFn_InBounds`, from `selectB_reaches` (`HobbesCore/RegistryWhere.lean`) | The same, and `selectB` of anything but an array: the proof is of the term where `element` is a checked read of an array. An index set past the end of `xs` stops the run at that read. |
+| the compiler's call of `regexCaptureChars` (`patterns.hob`), written for a regex whose capture groups are found without a DFA (`unpackCaptureVars` in `lang/pat/regex.C`) | `regexCaptureChars_fills`, `regexCaptureChars_never_fails` (`HobbesCore/FillCaptureChars.lean`) | A string that is not `[char]` (a `std::string`, a `<char>`, a file's array): the loop reads through the class's `element`, and the proof is of the one for `[char]`. Whatever `element` is, it is handed `cs` and a place and not the new array. The loop stops at the `e` it is handed and not at the length of the new array, so the proof is of the call the compiler writes, `regexCaptureChars(cs, 0L, size(cs), newArray(size(cs)))`, where both are the length of `cs`, and that call is the term that is pinned. The new array ends as a copy of `cs`, cell for cell. |
 
 Each is of a call that has a type, in a store that is what a typing says. An
 element that is a record, a variant or a fixed-length array is copied into
@@ -132,7 +134,8 @@ to be added to it.
 | `ucFTakeN` (`zstorage.hob`) | Elements past the count that was stored, when that is less than the length in the type. |
 | `ucAllocModel` at `pdmodel n` (`zstorage.hob`) | It maps over a new `[:int|n:]` for its length, reading each element and using none. |
 | the variant with no constructors left (`storage.hob`, `storeVariantAs`) | The whole value; the branch is not reached for a value of the type. |
-| the regex compiler's two buffers (`lang/pat/regex.C`) | Not examined yet. |
+| the states of `regexCaptureTrace` (`unpackCaptureVars` in `lang/pat/regex.C`) | Nothing: the loop writes `tr[i]` for each `i` from `size(cs)` down to 0, and the array has `size(cs) + 1` cells. It is of the "filled" class and stays zeroed because its term is outside the model, which has no `unsafeCast` (the loop reads each `char` as a `byte` with one). |
+| the count for each row of a match (`makeColAggrDFAState` in `lang/pat/dfa.C`) | Every cell before it is read: each column's test adds one to the count of a row it matches (`makeColRowsetCalcExpr`), and the last column compares the count with the number of earlier columns that test the row, so the counts have to start at zero. This one is zeroed because it is read, and stays so. |
 
 Already zeroed before this list was made, and left so: `storeAs`
 (`storage.hob`), the readers and writers of compressed variants

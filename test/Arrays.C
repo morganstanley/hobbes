@@ -506,6 +506,47 @@ TEST(Arrays, concatCopiesTheLengthsItCounted) {
   EXPECT_EQ(c().compileFn<long()>("length(concat([]::[[long]]))")(), 0L);
 }
 
+// the bytes of a bitvec read back from a log (hog -z) or out of an RPC reply
+// are its sender's, and nothing held its first byte to them: [0x01] came to a
+// length of -7, which no walk ever reaches, and one above 7 gave more bits
+// than the bytes have. The comparison of each index with the array's length
+// was then all that stopped print, whereB and selectB, so they are run with
+// that comparison left out as well
+TEST(Arrays, bitvecWalksStayWithinTheirBytes) {
+  cc unchecked;
+  unchecked.checkArrayBounds(false);
+
+  for (cc* cx : {&c(), &unchecked}) {
+    EXPECT_EQ(cx->compileFn<long()>("bvLength(convert(0x00) :: bitvec)")(), 0L);
+    EXPECT_EQ(cx->compileFn<long()>("bvLength(convert(0x0305) :: bitvec)")(), 3L);
+    EXPECT_EQ(cx->compileFn<long()>("bvLength(convert(0x0705) :: bitvec)")(), 7L);
+    EXPECT_EQ(cx->compileFn<long()>("bvLength(convert(0x0005) :: bitvec)")(), 8L);
+    EXPECT_TRUE(cx->compileFn<bool()>("whereB(convert(0x0305) :: bitvec) == [0L, 2L]")());
+    EXPECT_TRUE(cx->compileFn<bool()>("selectB([1, 2, 3], convert(0x0305) :: bitvec) == [1, 3]")());
+
+    // bits set in the unused part of the last byte add no elements to the result
+    EXPECT_TRUE(cx->compileFn<bool()>("whereB(convert(0x01ff) :: bitvec) == [0L]")());
+    EXPECT_TRUE(cx->compileFn<bool()>("selectB([1..8], convert(0x01ff) :: bitvec) == [1]")());
+
+#if !defined(__APPLE__)
+    // (not on macOS, see newArrayRefusesALengthItCannotAllocate)
+    // (each is compiled first, so that only running it can be what throws)
+    for (const char* bytes : {"0x01", "0x07", "0x08", "0xff", "0x0805", "0xff05", "newArray(0L) :: [byte]"}) {
+      const std::string bv = std::string("(convert(") + bytes + ") :: bitvec)";
+      auto len    = cx->compileFn<long()>("bvLength(" + bv + ")");
+      auto shown  = cx->compileFn<void()>("print(" + bv + ")");
+      auto where  = cx->compileFn<long()>("length(whereB(" + bv + "))");
+      auto select = cx->compileFn<long()>("length(selectB([1..8], " + bv + "))");
+
+      EXPECT_EXCEPTION_MSG(len(), std::exception, "Not a valid bitvec");
+      EXPECT_EXCEPTION_MSG(shown(), std::exception, "Not a valid bitvec");
+      EXPECT_EXCEPTION_MSG(where(), std::exception, "Not a valid bitvec");
+      EXPECT_EXCEPTION_MSG(select(), std::exception, "Not a valid bitvec");
+    }
+#endif
+  }
+}
+
 // append concatenates two arrays, taking each length from its operand's own
 // header. Those headers come from arrays that may have been loaded from a
 // crafted db file (or forged with unsafeSetLength), so the sum c0 + c1 can

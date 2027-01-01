@@ -159,3 +159,65 @@ TEST(Existentials, ClosuresCaptureCompiledFnArguments) {
   EXPECT_EXCEPTION(c().compileFn<int(short,short)>("x", "y", "(\\f.f(x))(\\z.3)"));
   EXPECT_EXCEPTION(c().compileFn<int()>("(\\x.(\\f.f(x))(\\z.3))(1S)"));
 }
+
+// Code that calls a closure doesn't know what it captured, and looks for that directly after the
+// closure's function. An int128 is aligned to 16 bytes, so capturing one used to leave a hole there,
+// and each captured variable was read from 8 bytes before it: one of them out of the hole, and
+// a captured function out of the end of the value that was captured ahead of it.
+TEST(Existentials, ClosuresOverInt128) {
+  // called by 'unpack', by 'variantSplit' and from C++
+  EXPECT_EQ(c().compileFn<long()>("let x={n=1H,id=2L,ref=3L} in [x.ref+y | y <- [0L]][0]")(), 3L);
+  EXPECT_TRUE(c().compileFn<bool()>("(|a=1H|::|a:int128,b:int|) == (|a=1H|::|a:int128,b:int|)")());
+  EXPECT_EQ((*c().compileFn<const closure<long(long)>*(long)>("r", "let x={n=1H,id=2L,ref=r} in (\\y.x.ref+y)")(3L))(4L), 7L);
+
+  // an int128 by itself, in a fixed-length array, and in a closure that another one captures
+  EXPECT_TRUE(c().compileFn<bool()>("let n=18446744073709551618H in [n | _ <- [0L]] == [n]")());
+  EXPECT_TRUE(c().compileFn<bool()>("do { px = newPrim()::[:int128|2:]; saelem(px, 0L) <- 1H; saelem(px, 1L) <- 2H; return zip(px, [3L, 4L]) == [(1H, 3L), (2H, 4L)] }")());
+  EXPECT_EQ(c().compileFn<long()>("(\\x.apply(\\q.apply(\\r.q+r+x.ref, 1L), 2L))({n=1H,ref=300L})")(), 303L);
+
+  // a function captured after one, which is what these do with the rows of a log
+  EXPECT_TRUE(c().compileFn<bool()>("[(o.a, f.q) | (o, f) <- joinBy(.id, [{n=1H,id=2L,a=3L}], .id, [{id=2L,q=5L}])] == [(3L, 5L)]")());
+  EXPECT_TRUE(c().compileFn<bool()>("[(o.a, f.q) | (_, o, f) <- outerJoinBy(.id, [{n=1H,id=2L,a=3L}], {n=0H,id=0L,a=0L}, .id, [{id=2L,q=5L}], {id=0L,q=0L})] == [(3L, 5L)]")());
+
+  // a record made somewhere else and packed by hand is still what it was
+  c().define("exr", "((\\e y.e.ref+y)::({n:int128,ref:long},long)->long, {n=1H,ref=3L})");
+  EXPECT_EQ(c().compileFn<long()>("unpack z = ((pack exr)::exists E.(((E,long)->long)*E)) in (z.0(z.1,4L))")(), 7L);
+  EXPECT_EQ(c().compileFn<long()>("exr.0(exr.1,4L)")(), 7L);
+}
+
+static long applyTo7(const closure<long(long)>& f) { return f(7); }
+
+// A function has no parameter for a unit value, but whatever calls a closure passes it what it captured
+// even if that is unit. The function used to take that for its first argument, and so read whatever
+// was after the closure as a value of the argument's type.
+TEST(Existentials, ClosuresOverUnit) {
+  EXPECT_EQ(c().compileFn<long()>("unpack z = ((\\k.\\y.(k,y).1)(())) in (z.0(z.1,5L))")(), 5L);
+  EXPECT_EQ(c().compileFn<long()>("unpack z = ((\\k.\\x y.(k,x,y).2)(())) in (z.0(z.1,1L,2L))")(), 2L);
+  EXPECT_EQ(c().compileFn<long()>("[[(x,y) | y <- [42L]] | x <- [()]][0][0].1")(), 42L);
+  EXPECT_EQ(c().compileFn<long()>("(\\k.lfoldlC(\\s x.(k,s+x).1, 0L, cons(1L,cons(2L,nil()))))(())")(), 3L);
+  EXPECT_EQ(c().compileFn<long()>("(\\k.variantApp(|a=4L|::|a:long,b:int|, {a=\\x.(k,x).1, b=\\x.(k,0L).1}))(())")(), 4L);
+  EXPECT_TRUE(c().compileFn<bool()>("[(o.a, f.b) | (_, o, f) <- outerJoinBy(.id, [{id=(),a=10L}], {id=(),a=0L}, .id, [{id=(),b=20L}], {id=(),b=0L})] == [(10L, 20L)]")());
+
+  // other things that take up no space, also where they have an alignment (as an int128 does)
+  EXPECT_EQ(c().compileFn<long()>("unpack z = ((\\j k.\\y.(j,k,y).2)({x=()},newPrim()::[:long|0:])) in (z.0(z.1,5L))")(), 5L);
+  EXPECT_EQ(c().compileFn<long()>("unpack z = ((\\k.\\y.(k,y).1)(newPrim()::[:int128|0:])) in (z.0(z.1,5L))")(), 5L);
+
+  c().bind("applyTo7", &applyTo7);
+  EXPECT_EQ(c().compileFn<long()>("(\\k.applyTo7(\\y.(k,y).1))(())")(), 7L);
+
+  // kept in a record, and captured by another closure
+  EXPECT_EQ(c().compileFn<long()>("let k = (); r = {f=(\\y.(k,y).1), n=8L} in apply(r.f, r.n)")(), 8L);
+  EXPECT_EQ(c().compileFn<long()>("let k = (); f = (\\y.(k,y).1) in sum([apply(f,x) | x <- [1L,2L]])")(), 3L);
+}
+
+TEST(Existentials, PackagesOverUnit) {
+  // written out where it's packed, a function gets the hidden value wherever its parameter for it is
+  EXPECT_EQ(c().compileFn<long()>("unpack z = ((pack ((\\e y.y)::({k:()},long)->long,{k=()}))::exists E.(((E,long)->long)*E)) in (z.0(z.1,5L))")(), 5L);
+  EXPECT_EQ(c().compileFn<long()>("unpack z = ((pack ((\\x e y.x-y)::(long,(),long)->long,()))::exists E.(((long,E,long)->long)*E)) in (z.0(9L,z.1,5L))")(), 4L);
+
+  // one that was compiled already can't be given that parameter, which matters if there are others after it
+  c().define("exlast", "(\\x e.x)::(long,())->long");
+  c().define("exmid",  "(\\x e y.x-y)::(long,(),long)->long");
+  EXPECT_EQ(c().compileFn<long()>("unpack z = ((pack (exlast,()))::exists E.(((long,E)->long)*E)) in (z.0(9L,z.1))")(), 9L);
+  EXPECT_EXCEPTION_MSG(c().compileFn<long()>("unpack z = ((pack (exmid,()))::exists E.(((long,E,long)->long)*E)) in (z.0(9L,z.1,5L))"), std::exception, "Can't pack a value of no size");
+}

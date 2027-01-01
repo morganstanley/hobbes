@@ -1262,6 +1262,23 @@ TEST(Matching, captureGroupsOfARegexWhoseReverseIsLarge) {
   EXPECT_EQ(makeStdString(g("")), "<none>");
 }
 
+// The characters such a regex's groups are found in are copied to an array
+// made with newArray, which does not fill it with zeros first: the loop that
+// copies them (regexCaptureChars) writes every element before the array is
+// returned (lean/HobbesCore/FillCaptureChars.lean). The first expression is
+// the one the proof's term is pinned to (lean/DiffTest.lean).
+TEST(Matching, captureCharsWriteEveryElement) {
+  EXPECT_EQ(c().compileFn<long()>("let cs = \"abc\" in size(regexCaptureChars(cs, 0L, size(cs), newArray(size(cs))))")(), 3L);
+  EXPECT_TRUE(c().compileFn<bool()>("let cs = \"abc\" in regexCaptureChars(cs, 0L, size(cs), newArray(size(cs))) == \"abc\"")());
+  EXPECT_EQ(c().compileFn<long()>("let cs = \"\" in size(regexCaptureChars(cs, 0L, size(cs), newArray(size(cs))))")(), 0L);
+
+  // and as the compiler writes the call, for a string that is an array
+  auto f = c().compileFn<const array<char>*(const array<char>*)>(
+      "x", "match x with | '(?<a>" + repeated(".", 13) + "),(?<b>.*)' -> a ++ \"|\" ++ b | _ -> \"<none>\"");
+  EXPECT_EQ(makeStdString(f(makeString("0123456789abc,rest,of,it"))), "0123456789abc|rest,of,it");
+  EXPECT_EQ(makeStdString(f(makeString("0123456789ab,rest"))), "<none>");
+}
+
 // Each row's regex binds its own groups, whichever rows of the column a
 // string matches, and for any kind of string.
 TEST(Matching, captureGroupsOfEachRowOfAColumn) {

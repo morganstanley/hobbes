@@ -711,6 +711,13 @@ static std::string atSource(const array<char>* file, long line) {
   throw std::runtime_error(ss.str());
 }
 
+// the label for a number of a penum: numbers is in order, and labels has one more at the end, for any other number
+const array<char>* penumLabel(long n, const array<long>* numbers, const array<const array<char>*>* labels) {
+  const long* e = numbers->data + numbers->size;
+  const long* i = std::lower_bound(numbers->data, e, n);
+  return labels->data[(i != e && *i == n) ? static_cast<size_t>(i - numbers->data) : numbers->size];
+}
+
 // saacopy(dst, src, n) compares n with the lengths of dst and of src in the
 // code compiled for it (jitcc::checkCount), and comes here when either has
 // fewer than n elements, so that the copy does not happen
@@ -722,6 +729,11 @@ static std::string atSource(const array<char>* file, long line) {
     ss << " at " << f << ":" << line;
   }
   throw std::runtime_error(ss.str());
+}
+
+// refuse a bitvec whose first byte (how many bits of its last byte are in use) doesn't fit the bytes it has
+[[noreturn]] static long invalidBitvec(long bytes, long header) {
+  throw std::runtime_error("Not a valid bitvec: header (" + str::from(header) + ") does not describe its " + str::from(bytes) + " byte(s)");
 }
 
 void dbglog(const std::string&);
@@ -1415,6 +1427,9 @@ void initStdFuncDefs(cc& ctx) {
   ctx.bind(".failArrayIndex", &failArrayIndex);
   ctx.bind(".failArrayCount", &failArrayCount);
 
+  // how a penum is shown
+  ctx.bind(".penumLabel", &penumLabel);
+
   // where a division or a shift that has no result goes
   ctx.bind(".failDivideByZero", &failDivideByZero);
   ctx.bind(".failDivideOverflow", &failDivideOverflow);
@@ -1427,6 +1442,9 @@ void initStdFuncDefs(cc& ctx) {
   ctx.bind(".checkedArrayByteSize", &checkedArrayByteSize);
   // ... and the summed length two arrays being concatenated would have
   ctx.bind(".checkedArrayConcatByteSize", &checkedArrayConcatByteSize);
+
+  // what bvLength calls for a bit vector whose first byte is out of step with the bytes after it
+  ctx.bind("invalidBitvec", &invalidBitvec);
 
   // string comparisons
   ctx.bind("cstrlen", &cstrlen);

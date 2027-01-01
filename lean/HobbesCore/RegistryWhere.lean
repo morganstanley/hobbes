@@ -34,28 +34,24 @@ theorem bvLength_arg {S Γ : Ctx} {A G : Ty}
     cases hb with
     | let_ h1 h2 =>
       cases h2 with
-      | app _ ha =>
-        cases ha with
-        | argCons _ hr =>
-          cases hr with
-          | argCons hite _ =>
-            cases hite with
-            | ite hc _ _ =>
-              cases hc with
-              | op2 hsig hl _ =>
-                cases hsig
-                cases hl with
-                | aidx harr _ =>
-                  cases harr with
-                  | var hl0 =>
-                    cases hl0
-                    cases h1 with
-                    | proj hv hf =>
-                      cases hv with
-                      | var hl1 =>
-                        cases hl1
-                        simp [Ty.field?] at hf
-                        exact hf
+      | let_ ht _ =>
+        cases ht with
+        | ite _ hb0 _ =>
+          cases hb0 with
+          | op1 hsig hx =>
+            cases hsig
+            cases hx with
+            | aidx harr _ =>
+              cases harr with
+              | var hl0 =>
+                cases hl0
+                cases h1 with
+                | proj hv hf =>
+                  cases hv with
+                  | var hl1 =>
+                    cases hl1
+                    simp [Ty.field?] at hf
+                    exact hf
 
 /-- `selectBStep` is of an array to take the elements from. -/
 theorem selectBStep_arg {S Γ : Ctx} {A B C D E F G : Ty}
@@ -521,12 +517,10 @@ theorem byteLit_idxOk : ∀ bs, (byteLit bs).idxOk = true
   | _ :: bs => by simp [byteLit, Term.idxOk, byteLit_idxOk bs]
 
 theorem whereBFn_idxOk : whereBFn.idxOk = true := by
-  simp [whereBFn, whereBG, bvCount8G, whereBsFn, bvIsSetFn, bvLengthFn, countsFn, subLIFn, mulILFn,
-    subIBFn, eqLIFn, addLI, addILFn, divLIFn, remLIFn, Term.idxOk, byteLit_idxOk]
+  simp [whereBFn, whereBG, bvCount8G, whereBsFn, bvIsSetFn, bvLengthFn, countsFn, eqLIFn, addLI, addILFn, divLIFn, remLIFn, Term.idxOk, byteLit_idxOk]
 
 theorem selectBFn_idxOk : selectBFn.idxOk = true := by
-  simp [selectBFn, selectBG, bvCount8G, selectBStepFn, bvIsSetFn, bvLengthFn, countsFn, subLIFn,
-    mulILFn, subIBFn, eqLIFn, addLI, addILFn, divLIFn, remLIFn, elementFn, Term.idxOk,
+  simp [selectBFn, selectBG, bvCount8G, selectBStepFn, bvIsSetFn, bvLengthFn, countsFn, eqLIFn, addLI, addILFn, divLIFn, remLIFn, elementFn, Term.idxOk,
     byteLit_idxOk]
 
 end HobbesCore

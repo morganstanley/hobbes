@@ -104,5 +104,13 @@ import HobbesCore.PreludeTypes
 import HobbesCore.Capture
 import HobbesCore.CaptureWf
 import HobbesCore.CaptureWalk
+import HobbesCore.TypeCodecCost
+import HobbesCore.UncompressLen
+import HobbesCore.PreludeValues
+import HobbesCore.FillCaptureChars
+import HobbesCore.ExprCodec
+import HobbesCore.FRegionValues
+import HobbesCore.Uncompress
+import HobbesCore.NetReply
 import HobbesCore.Filling
 import HobbesCore.ArithRange

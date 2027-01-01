@@ -398,6 +398,13 @@ struct.pack_into('H', d, 8, 0)
 struct.pack_into('Q', d, PS - 8, 1000)  # -> offset 64000 in a 64 byte file
 expect_rejected('out-of-range page link', bytes(d))
 
+# a block with every entry in use has to link to a later page, never to page 0
+d = bytearray(hdr() + bytes(PS - 8))
+for k in range(8, PS - 8, 2):
+    struct.pack_into('H', d, k, 1)
+struct.pack_into('Q', d, PS - 8, 0)
+expect_rejected('full block linking to page 0', bytes(d))
+
 # a page size that does not even fit in the file
 d = bytearray(hdr() + bytes(32))        # 40 bytes, but the header claims 64
 expect_rejected('truncated page block', bytes(d))
