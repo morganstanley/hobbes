@@ -9,8 +9,9 @@ First come the places where a bug is memory that is read or written and
 should not be, or wrong data taken from bytes that came from outside; then
 the places where it is a wrong answer.
 
-Issue #900 follows the goals. What to check of the C++ runtime beneath the
-language is a road map of its own, #1042: see [Lean or ESBMC](#lean-or-esbmc).
+Issue #900 follows the goals. The C++ runtime beneath the language (pointers,
+lifetimes, and memory that another thread or process can change) is not
+modelled here. Fuzzing and tests check that: see #1042.
 
 | | Goal | What could then be said | Size |
 |---|---|---|---|
@@ -25,19 +26,6 @@ language is a road map of its own, #1042: see [Lean or ESBMC](#lean-or-esbmc).
 Goals 2 and 3 are done for what they list, and goals 5 and 6 for most of it.
 The effort goes next to the language itself: what is left of goal 1, then
 goals 4 and 7.
-
-## Lean or ESBMC
-
-A proof here is of a model, for inputs of any size. That the C++ is the model
-is by reading and by comparing the two on many inputs. ESBMC checks the C++
-itself, for inputs up to a bound.
-
-- What a program, a type or a format means, or a claim for any size, is
-  proved here.
-- Pointers, lifetimes, error paths, and memory that another thread or process
-  can change are checked with ESBMC (#1042).
-- The decoders of goal 2 stay here. ESBMC does not check a function that is
-  modelled here again, except for something the model leaves out.
 
 ## 1. Memory safety of safe Hobbes
 
