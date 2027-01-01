@@ -6,7 +6,7 @@ flMap f n = match unroll(load(n)) with | |1=(h,t)| -> cons(f(h), flMap(f,t)) | _
 
 fixedArrMap :: (Function f c a r) => (f, long, [:a|n:], [:r|n:]) -> [:r|n:]
 fixedArrMap f i xs rs =
-  if (i == salength(xs)) then
+  if (i == salength(rs)) then
     rs
   else do {
     saelem(rs,i) <- apply(f, saelem(xs,i));

@@ -34,7 +34,7 @@ import HobbesCore.FillMerge
 
 namespace HobbesCore
 
-def mergeGroupsStep : Term :=
+def mergeGroupsStep (K : Prim) : Term :=
   .fixfn (.let_ (.op2 (.cmp .eq .long) (.proj (.var 0) ".f1") (.alen (.proj (.var 0) ".f0")))
     (.let_ (.op2 (.cmp .eq .long) (.proj (.var 1) ".f3") (.alen (.proj (.var 1) ".f2")))
       (.ite (.ite (.var 1)
@@ -62,7 +62,7 @@ def mergeGroupsStep : Term :=
                         (.argCons ".f4" (.proj (.var 3) ".f4")
                           (.argCons ".f5" (.op2 (.arith .add .long) (.proj (.var 3) ".f5") (.lit (.long 1)))
                           .recNil))))))))
-            (.ite (.op2 (.cmp .lt .long) (.proj (.aidx .checked (.proj (.var 2) ".f0") (.proj (.var 2) ".f1")) ".f0") (.proj (.aidx .checked (.proj (.var 2) ".f2") (.proj (.var 2) ".f3")) ".f0"))
+            (.ite (.op2 (.cmp .lt K) (.proj (.aidx .checked (.proj (.var 2) ".f0") (.proj (.var 2) ".f1")) ".f0") (.proj (.aidx .checked (.proj (.var 2) ".f2") (.proj (.var 2) ".f3")) ".f0"))
               (.let_ (.aset .checked (.proj (.var 2) ".f4") (.proj (.var 2) ".f5") (.recCons ".f0" (.proj (.aidx .checked (.proj (.var 2) ".f0") (.proj (.var 2) ".f1")) ".f0") (.recCons ".f1" (.proj (.aidx .checked (.proj (.var 2) ".f0") (.proj (.var 2) ".f1")) ".f1") (.recCons ".f2" .arrNil .recNil))))
                 (.app (.var 4)
                   (.argCons ".f0" (.proj (.var 3) ".f0")
@@ -72,7 +72,7 @@ def mergeGroupsStep : Term :=
                           (.argCons ".f4" (.proj (.var 3) ".f4")
                           (.argCons ".f5" (.op2 (.arith .add .long) (.proj (.var 3) ".f5") (.lit (.long 1)))
                           .recNil))))))))
-              (.ite (.op2 (.cmp .lt .long) (.proj (.aidx .checked (.proj (.var 2) ".f2") (.proj (.var 2) ".f3")) ".f0") (.proj (.aidx .checked (.proj (.var 2) ".f0") (.proj (.var 2) ".f1")) ".f0"))
+              (.ite (.op2 (.cmp .lt K) (.proj (.aidx .checked (.proj (.var 2) ".f2") (.proj (.var 2) ".f3")) ".f0") (.proj (.aidx .checked (.proj (.var 2) ".f0") (.proj (.var 2) ".f1")) ".f0"))
                 (.let_ (.aset .checked (.proj (.var 2) ".f4") (.proj (.var 2) ".f5") (.recCons ".f0" (.proj (.aidx .checked (.proj (.var 2) ".f2") (.proj (.var 2) ".f3")) ".f0") (.recCons ".f1" .arrNil (.recCons ".f2" (.proj (.aidx .checked (.proj (.var 2) ".f2") (.proj (.var 2) ".f3")) ".f1") .recNil))))
                   (.app (.var 4)
                     (.argCons ".f0" (.proj (.var 3) ".f0")
@@ -92,11 +92,14 @@ def mergeGroupsStep : Term :=
                           (.argCons ".f5" (.op2 (.arith .add .long) (.proj (.var 3) ".f5") (.lit (.long 1)))
                           .recNil)))))))))))))))
 
-@[unfolds] theorem mergeGroupsStep_subst (σ : Nat → Term) : mergeGroupsStep.subst σ = mergeGroupsStep := rfl
+@[unfolds] theorem mergeGroupsStep_subst (K : Prim) (σ : Nat → Term) :
+    (mergeGroupsStep K).subst σ = mergeGroupsStep K := rfl
 
-@[unfolds] theorem mergeGroupsStep_rename (ξ : Nat → Nat) : mergeGroupsStep.rename ξ = mergeGroupsStep := rfl
+@[unfolds] theorem mergeGroupsStep_rename (K : Prim) (ξ : Nat → Nat) :
+    (mergeGroupsStep K).rename ξ = mergeGroupsStep K := rfl
 
-theorem mergeGroupsStep_call {μ : Store} {a : Nat} : Step μ (.app mergeGroupsStep (.loc a)) μ
+theorem mergeGroupsStep_call {K : Prim} {μ : Store} {a : Nat} :
+    Step μ (.app (mergeGroupsStep K) (.loc a)) μ
   (.let_ (.op2 (.cmp .eq .long) (.proj (.loc a) ".f1") (.alen (.proj (.loc a) ".f0")))
     (.let_ (.op2 (.cmp .eq .long) (.proj (.loc a) ".f3") (.alen (.proj (.loc a) ".f2")))
       (.ite (.ite (.var 1)
@@ -106,7 +109,7 @@ theorem mergeGroupsStep_call {μ : Store} {a : Nat} : Step μ (.app mergeGroupsS
           (.proj (.loc a) ".f4"))
         (.ite (.var 1)
           (.let_ (.aset .checked (.proj (.loc a) ".f4") (.proj (.loc a) ".f5") (.recCons ".f0" (.proj (.aidx .checked (.proj (.loc a) ".f2") (.proj (.loc a) ".f3")) ".f0") (.recCons ".f1" .arrNil (.recCons ".f2" (.proj (.aidx .checked (.proj (.loc a) ".f2") (.proj (.loc a) ".f3")) ".f1") .recNil))))
-            (.app mergeGroupsStep
+            (.app (mergeGroupsStep K)
               (.argCons ".f0" (.proj (.loc a) ".f0")
                 (.argCons ".f1" (.proj (.loc a) ".f1")
                   (.argCons ".f2" (.proj (.loc a) ".f2")
@@ -116,7 +119,7 @@ theorem mergeGroupsStep_call {μ : Store} {a : Nat} : Step μ (.app mergeGroupsS
                           .recNil))))))))
           (.ite (.var 0)
             (.let_ (.aset .checked (.proj (.loc a) ".f4") (.proj (.loc a) ".f5") (.recCons ".f0" (.proj (.aidx .checked (.proj (.loc a) ".f0") (.proj (.loc a) ".f1")) ".f0") (.recCons ".f1" (.proj (.aidx .checked (.proj (.loc a) ".f0") (.proj (.loc a) ".f1")) ".f1") (.recCons ".f2" .arrNil .recNil))))
-              (.app mergeGroupsStep
+              (.app (mergeGroupsStep K)
                 (.argCons ".f0" (.proj (.loc a) ".f0")
                   (.argCons ".f1" (.op2 (.arith .add .long) (.proj (.loc a) ".f1") (.lit (.long 1)))
                     (.argCons ".f2" (.proj (.loc a) ".f2")
@@ -124,9 +127,9 @@ theorem mergeGroupsStep_call {μ : Store} {a : Nat} : Step μ (.app mergeGroupsS
                         (.argCons ".f4" (.proj (.loc a) ".f4")
                           (.argCons ".f5" (.op2 (.arith .add .long) (.proj (.loc a) ".f5") (.lit (.long 1)))
                           .recNil))))))))
-            (.ite (.op2 (.cmp .lt .long) (.proj (.aidx .checked (.proj (.loc a) ".f0") (.proj (.loc a) ".f1")) ".f0") (.proj (.aidx .checked (.proj (.loc a) ".f2") (.proj (.loc a) ".f3")) ".f0"))
+            (.ite (.op2 (.cmp .lt K) (.proj (.aidx .checked (.proj (.loc a) ".f0") (.proj (.loc a) ".f1")) ".f0") (.proj (.aidx .checked (.proj (.loc a) ".f2") (.proj (.loc a) ".f3")) ".f0"))
               (.let_ (.aset .checked (.proj (.loc a) ".f4") (.proj (.loc a) ".f5") (.recCons ".f0" (.proj (.aidx .checked (.proj (.loc a) ".f0") (.proj (.loc a) ".f1")) ".f0") (.recCons ".f1" (.proj (.aidx .checked (.proj (.loc a) ".f0") (.proj (.loc a) ".f1")) ".f1") (.recCons ".f2" .arrNil .recNil))))
-                (.app mergeGroupsStep
+                (.app (mergeGroupsStep K)
                   (.argCons ".f0" (.proj (.loc a) ".f0")
                     (.argCons ".f1" (.op2 (.arith .add .long) (.proj (.loc a) ".f1") (.lit (.long 1)))
                       (.argCons ".f2" (.proj (.loc a) ".f2")
@@ -134,9 +137,9 @@ theorem mergeGroupsStep_call {μ : Store} {a : Nat} : Step μ (.app mergeGroupsS
                           (.argCons ".f4" (.proj (.loc a) ".f4")
                           (.argCons ".f5" (.op2 (.arith .add .long) (.proj (.loc a) ".f5") (.lit (.long 1)))
                           .recNil))))))))
-              (.ite (.op2 (.cmp .lt .long) (.proj (.aidx .checked (.proj (.loc a) ".f2") (.proj (.loc a) ".f3")) ".f0") (.proj (.aidx .checked (.proj (.loc a) ".f0") (.proj (.loc a) ".f1")) ".f0"))
+              (.ite (.op2 (.cmp .lt K) (.proj (.aidx .checked (.proj (.loc a) ".f2") (.proj (.loc a) ".f3")) ".f0") (.proj (.aidx .checked (.proj (.loc a) ".f0") (.proj (.loc a) ".f1")) ".f0"))
                 (.let_ (.aset .checked (.proj (.loc a) ".f4") (.proj (.loc a) ".f5") (.recCons ".f0" (.proj (.aidx .checked (.proj (.loc a) ".f2") (.proj (.loc a) ".f3")) ".f0") (.recCons ".f1" .arrNil (.recCons ".f2" (.proj (.aidx .checked (.proj (.loc a) ".f2") (.proj (.loc a) ".f3")) ".f1") .recNil))))
-                  (.app mergeGroupsStep
+                  (.app (mergeGroupsStep K)
                     (.argCons ".f0" (.proj (.loc a) ".f0")
                       (.argCons ".f1" (.proj (.loc a) ".f1")
                         (.argCons ".f2" (.proj (.loc a) ".f2")
@@ -145,7 +148,7 @@ theorem mergeGroupsStep_call {μ : Store} {a : Nat} : Step μ (.app mergeGroupsS
                           (.argCons ".f5" (.op2 (.arith .add .long) (.proj (.loc a) ".f5") (.lit (.long 1)))
                           .recNil))))))))
                 (.let_ (.aset .checked (.proj (.loc a) ".f4") (.proj (.loc a) ".f5") (.recCons ".f0" (.proj (.aidx .checked (.proj (.loc a) ".f0") (.proj (.loc a) ".f1")) ".f0") (.recCons ".f1" (.proj (.aidx .checked (.proj (.loc a) ".f0") (.proj (.loc a) ".f1")) ".f1") (.recCons ".f2" (.proj (.aidx .checked (.proj (.loc a) ".f2") (.proj (.loc a) ".f3")) ".f1") .recNil))))
-                  (.app mergeGroupsStep
+                  (.app (mergeGroupsStep K)
                     (.argCons ".f0" (.proj (.loc a) ".f0")
                       (.argCons ".f1" (.op2 (.arith .add .long) (.proj (.loc a) ".f1") (.lit (.long 1)))
                         (.argCons ".f2" (.proj (.loc a) ".f2")
@@ -155,8 +158,9 @@ theorem mergeGroupsStep_call {μ : Store} {a : Nat} : Step μ (.app mergeGroupsS
                           .recNil))))))))))))))) :=
   Step.betaFix .loc
 
-def mergeGroupsFn : Term :=
-  .fixfn (.app mergeGroupsStep
+/-- `mergeGroups` at keys of the primitive type `K`. -/
+def mergeGroupsG (K : Prim) : Term :=
+  .fixfn (.app (mergeGroupsStep K)
     (.argCons ".f0" (.proj (.var 0) ".f0")
       (.argCons ".f1" (.lit (.long 0))
         (.argCons ".f2" (.proj (.var 0) ".f1")
@@ -165,12 +169,18 @@ def mergeGroupsFn : Term :=
               (.argCons ".f5" (.lit (.long 0))
                 .recNil)))))))
 
-@[unfolds] theorem mergeGroupsFn_subst (σ : Nat → Term) : mergeGroupsFn.subst σ = mergeGroupsFn := rfl
+/-- `mergeGroups` at keys that are `long`. -/
+def mergeGroupsFn : Term := mergeGroupsG .long
 
-@[unfolds] theorem mergeGroupsFn_rename (ξ : Nat → Nat) : mergeGroupsFn.rename ξ = mergeGroupsFn := rfl
+@[unfolds] theorem mergeGroupsG_subst (K : Prim) (σ : Nat → Term) :
+    (mergeGroupsG K).subst σ = mergeGroupsG K := rfl
 
-theorem mergeGroupsFn_call {μ : Store} {a : Nat} : Step μ (.app mergeGroupsFn (.loc a)) μ
-  (.app mergeGroupsStep
+@[unfolds] theorem mergeGroupsG_rename (K : Prim) (ξ : Nat → Nat) :
+    (mergeGroupsG K).rename ξ = mergeGroupsG K := rfl
+
+theorem mergeGroupsFn_call {K : Prim} {μ : Store} {a : Nat} :
+    Step μ (.app (mergeGroupsG K) (.loc a)) μ
+  (.app (mergeGroupsStep K)
     (.argCons ".f0" (.proj (.loc a) ".f0")
       (.argCons ".f1" (.lit (.long 0))
         (.argCons ".f2" (.proj (.loc a) ".f1")
@@ -180,9 +190,9 @@ theorem mergeGroupsFn_call {μ : Store} {a : Nat} : Step μ (.app mergeGroupsFn 
                 .recNil))))))) :=
   Step.betaFix .loc
 
-theorem mergeGroupsFn_callv {μ : Store} {v : Term} (hv : Value v) [Closed v] :
-    Step μ (.app mergeGroupsFn v) μ
-  (.app mergeGroupsStep
+theorem mergeGroupsFn_callv {K : Prim} {μ : Store} {v : Term} (hv : Value v) [Closed v] :
+    Step μ (.app (mergeGroupsG K) v) μ
+  (.app (mergeGroupsStep K)
     (.argCons ".f0" (.proj v ".f0")
       (.argCons ".f1" (.lit (.long 0))
         (.argCons ".f2" (.proj v ".f1")
@@ -190,11 +200,11 @@ theorem mergeGroupsFn_callv {μ : Store} {v : Term} (hv : Value v) [Closed v] :
             (.argCons ".f4" (.anew (.op2 (.arith .add .long) (.alen (.proj v ".f0")) (.alen (.proj v ".f1"))))
               (.argCons ".f5" (.lit (.long 0))
                 .recNil))))))) := by
-  have h : Step μ (.app mergeGroupsFn v) μ _ := Step.betaFix hv
+  have h : Step μ (.app (mergeGroupsG K) v) μ _ := Step.betaFix hv
   simp only [unfolds] at h
   exact h
 
-variable {R : Term → Prop} {r : Nat}
+variable {R : Term → Prop} {r : Nat} {K : Prim}
 
 /-- The record of the loop's arguments. -/
 abbrev mgRec (xs xi ys yi r ri : Nat) : Obj :=
@@ -223,12 +233,12 @@ Each written cell is a group that was in the store below `r`: its key is a
 `long` or was not written, and its members are an array that was in the
 store below `r` or were not written.
 -/
-def GroupCells (μ0 : Store) (r : Nat) (scs : Cells) : Prop :=
+def GroupCells (K : Prim) (μ0 : Store) (r : Nat) (scs : Cells) : Prop :=
   ∀ m x, nth? scs m = some (some x) →
     ∃ (b jb : Nat) (ls : List String) (cs : Cells) (k0 k1 : Nat),
       RecRef x b jb ∧ b < r ∧ nth? μ0 b = some (.record ls cs) ∧
       idx? (viewLabels ls jb) ".f0" = some k0 ∧
-      (nth? cs (k0 + jb) = some none ∨ ∃ n, nth? cs (k0 + jb) = some (some (.lit (.long n)))) ∧
+      (nth? cs (k0 + jb) = some none ∨ ∃ c, nth? cs (k0 + jb) = some (some (.lit c)) ∧ c.prim = K) ∧
       idx? (viewLabels ls jb) ".f1" = some k1 ∧
       (nth? cs (k1 + jb) = some none ∨
         ∃ g gcs, nth? cs (k1 + jb) = some (some (.loc g)) ∧ g < r ∧
@@ -251,7 +261,8 @@ a key or a group that was not written. Nothing below `r` in the store is
 changed.
 -/
 theorem mergeGroupsStep_runs {xs ys : Nat} {scs ycs : Cells} {μ0 : Store}
-    (hxr : xs < r) (hyr : ys < r) (hgxs : GroupCells μ0 r scs) (hgys : GroupCells μ0 r ycs) :
+    (hK : K.isArith = true)
+    (hxr : xs < r) (hyr : ys < r) (hgxs : GroupCells K μ0 r scs) (hgys : GroupCells K μ0 r ycs) :
     ∀ (k xi yi ri : Nat) (μ : Store) (a : Nat) (dcs : Cells),
       nth? μ a = some (mgRec xs xi ys yi r ri) →
       nth? μ xs = some (.array scs) → nth? μ ys = some (.array ycs) →
@@ -260,7 +271,7 @@ theorem mergeGroupsStep_runs {xs ys : Nat} {scs ycs : Cells} {μ0 : Store}
       xi ≤ scs.length → yi ≤ ycs.length → ri ≤ xi + yi →
       dcs.length = scs.length + ycs.length → FilledTo ri dcs →
       (scs.length - xi) + (ycs.length - yi) ≤ k →
-      Reaches μ (.app mergeGroupsStep (.loc a)) (fun μ' e' =>
+      Reaches μ (.app (mergeGroupsStep K) (.loc a)) (fun μ' e' =>
         (e' = .loc r ∧ (∃ dcs', nth? μ' r = some (.array dcs') ∧ Written dcs') ∧ Tr R r μ μ') ∨
         Fault .error μ' e' ∨
         (Fault .unwritten μ' e' ∧ ¬ (GroupsWritten μ0 scs ∧ GroupsWritten μ0 ycs))) := by
@@ -310,7 +321,7 @@ theorem mergeGroupsStep_runs {xs ys : Nat} {scs ycs : Cells} {μ0 : Store}
         obtain ⟨py, jy, lsy, csy, ky0, ky1, hry, hpyr, hpy0, hiy0, hky, hiy1, hgy⟩ :=
           hgys _ y hcy0
         have hpy : nth? μ py = some (.record lsy csy) := (hsame py hpyr).trans hpy0
-        rcases hky with hky | ⟨ny, hky⟩
+        rcases hky with hky | ⟨ny, hky, hnyp⟩
         · adv
           exact Reaches.done (.inr (.inr ⟨by flt (Fault.projUnwritten hry hpy hiy0 hky),
             fun hW => hW.2.2 _ _ _ _ _ _ _ _ hcy0 hry hpy0 hiy0 hky⟩))
@@ -364,7 +375,7 @@ theorem mergeGroupsStep_runs {xs ys : Nat} {scs ycs : Cells} {μ0 : Store}
         obtain ⟨px, jx, lsx, csx, kx0, kx1, hrx, hpxr, hpx0, hix0, hkx, hix1, hgx⟩ :=
           hgxs _ x hcx0
         have hpx : nth? μ px = some (.record lsx csx) := (hsame px hpxr).trans hpx0
-        rcases hkx with hkx | ⟨nx, hkx⟩
+        rcases hkx with hkx | ⟨nx, hkx, hnxp⟩
         · adv
           exact Reaches.done (.inr (.inr ⟨by flt (Fault.projUnwritten hrx hpx hix0 hkx),
             fun hW => hW.1.2 _ _ _ _ _ _ _ _ hcx0 hrx hpx0 hix0 hkx⟩))
@@ -415,7 +426,7 @@ theorem mergeGroupsStep_runs {xs ys : Nat} {scs ycs : Cells} {μ0 : Store}
         obtain ⟨px, jx, lsx, csx, kx0, kx1, hrx, hpxr, hpx0, hix0, hkx, hix1, hgx⟩ :=
           hgxs _ x hcx0
         have hpx : nth? μ px = some (.record lsx csx) := (hsame px hpxr).trans hpx0
-        rcases hkx with hkx | ⟨nx, hkx⟩
+        rcases hkx with hkx | ⟨nx, hkx, hnxp⟩
         · adv
           exact Reaches.done (.inr (.inr ⟨by flt (Fault.projUnwritten hrx hpx hix0 hkx),
             fun hW => hW.1.2 _ _ _ _ _ _ _ _ hcx0 hrx hpx0 hix0 hkx⟩))
@@ -435,12 +446,15 @@ theorem mergeGroupsStep_runs {xs ys : Nat} {scs ycs : Cells} {μ0 : Store}
         obtain ⟨py, jy, lsy, csy, ky0, ky1, hry, hpyr, hpy0, hiy0, hky, hiy1, hgy⟩ :=
           hgys _ y hcy0
         have hpy : nth? μ py = some (.record lsy csy) := (hsame py hpyr).trans hpy0
-        rcases hky with hky | ⟨ny, hky⟩
+        rcases hky with hky | ⟨ny, hky, hnyp⟩
         · adv
           exact Reaches.done (.inr (.inr ⟨by flt (Fault.projUnwritten hry hpy hiy0 hky),
             fun hW => hW.2.2 _ _ _ _ _ _ _ _ hcy0 hry hpy0 hiy0 hky⟩))
-        by_cases hlt1 : nx < ny
+        obtain ⟨b1, hb1⟩ := cmp_defined .lt hK hnxp hnyp
+        obtain ⟨b2, hb2⟩ := cmp_defined .lt hK hnyp hnxp
+        by_cases hlt1 : b1 = true
         · -- the key of the first is less
+          subst hlt1
           rcases hgx with hgx | ⟨gx, gcsx, hgx, hgxr, hgxa0⟩
           · adv
             exact Reaches.done (.inr (.inr ⟨by flt (Fault.projUnwritten hrx hpx hix1 hgx),
@@ -469,8 +483,11 @@ theorem mergeGroupsStep_runs {xs ys : Nat} {scs ycs : Cells} {μ0 : Store}
             · exact .inl ⟨h1, h2, (by trw : Tr R r μ _).trans h3⟩
             · exact .inr (.inl hq)
             · exact .inr (.inr hq)
-        · by_cases hlt2 : ny < nx
+        · rw [Bool.not_eq_true] at hlt1
+          subst hlt1
+          by_cases hlt2 : b2 = true
           · -- the key of the second is less
+            subst hlt2
             rcases hgy with hgy | ⟨gy, gcsy, hgy, hgyr, hgya0⟩
             · have hpy' : nth? (μ ++ [Obj.array []]) py = some (.record lsy csy) := by sto
               adv
@@ -501,6 +518,8 @@ theorem mergeGroupsStep_runs {xs ys : Nat} {scs ycs : Cells} {μ0 : Store}
               · exact .inr (.inl hq)
               · exact .inr (.inr hq)
           · -- the same key: the two groups together
+            rw [Bool.not_eq_true] at hlt2
+            subst hlt2
             rcases hgx with hgx | ⟨gx, gcsx, hgx, hgxr, hgxa0⟩
             · adv
               exact Reaches.done (.inr (.inr ⟨by flt (Fault.projUnwritten hrx hpx hix1 hgx),

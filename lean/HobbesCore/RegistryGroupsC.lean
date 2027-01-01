@@ -21,33 +21,37 @@ import HobbesCore.RegistryGroups
 
 namespace HobbesCore
 
-variable {R : Term → Prop} {r : Nat}
+variable {R : Term → Prop} {r : Nat} {K : Prim}
 
-def foldGroupsCInt : Term :=
-  (.fixfn (.ite (.op2 (.cmp .eq .long) (.proj (.var 0) ".f3") (.alen (.proj (.var 0) ".f2"))) (.let_ (.acut (.proj (.var 0) ".f5") (.proj (.var 0) ".f6")) (.proj (.var 1) ".f5")) (.let_ (.aidx .checked (.proj (.var 0) ".f2") (.proj (.var 0) ".f3")) (.let_ (.app applyCFn (.argCons ".f0" (.proj (.var 1) ".f0") (.argCons ".f1" (.var 0) .recNil))) (.let_ (.app lowerBoundFi (.argCons ".f0" (.proj (.var 2) ".f5") (.argCons ".f1" keyLam (.argCons ".f2" (.var 0) (.argCons ".f3" (.lit (.long 0)) (.argCons ".f4" (.proj (.var 2) ".f6") .recNil)))))) (.ite (.op2 (.cmp .eq .long) (.var 0) (.proj (.var 3) ".f6")) (.let_ (.app (.proj (.var 3) ".f1") (.argCons ".f0" (.var 2) (.argCons ".f1" (.proj (.var 3) ".f4") .recNil))) (.let_ (.rset (.acell .checked [".f0", ".f1"] (.proj (.var 4) ".f5") (.var 1)) ".f0" (.var 2)) (.let_ (.rset (.acell .checked [".f0", ".f1"] (.proj (.var 5) ".f5") (.var 2)) ".f1" (.var 1)) (.app (.var 7) (.argCons ".f0" (.proj (.var 6) ".f0") (.argCons ".f1" (.proj (.var 6) ".f1") (.argCons ".f2" (.proj (.var 6) ".f2") (.argCons ".f3" (.op2 (.arith .add .long) (.proj (.var 6) ".f3") (.lit (.long 1))) (.argCons ".f4" (.proj (.var 6) ".f4") (.argCons ".f5" (.proj (.var 6) ".f5") (.argCons ".f6" (.op2 (.arith .add .long) (.proj (.var 6) ".f6") (.lit (.long 1))) .recNil))))))))))) (.ite (.op2 (.cmp .eq .long) (.proj (.aidx .checked (.proj (.var 3) ".f5") (.var 0)) ".f0") (.var 1)) (.let_ (.rset (.acell .checked [".f0", ".f1"] (.proj (.var 3) ".f5") (.var 0)) ".f1" (.app (.proj (.var 3) ".f1") (.argCons ".f0" (.var 2) (.argCons ".f1" (.proj (.aidx .checked (.proj (.var 3) ".f5") (.var 0)) ".f1") .recNil)))) (.app (.var 5) (.argCons ".f0" (.proj (.var 4) ".f0") (.argCons ".f1" (.proj (.var 4) ".f1") (.argCons ".f2" (.proj (.var 4) ".f2") (.argCons ".f3" (.op2 (.arith .add .long) (.proj (.var 4) ".f3") (.lit (.long 1))) (.argCons ".f4" (.proj (.var 4) ".f4") (.argCons ".f5" (.proj (.var 4) ".f5") (.argCons ".f6" (.proj (.var 4) ".f6") .recNil))))))))) (.let_ (.app (.proj (.var 3) ".f1") (.argCons ".f0" (.var 2) (.argCons ".f1" (.proj (.var 3) ".f4") .recNil))) (.let_ (.app pushDownFromTo (.argCons ".f0" (.proj (.var 4) ".f5") (.argCons ".f1" (.var 1) (.argCons ".f2" (.proj (.var 4) ".f6") .recNil)))) (.let_ (.rset (.acell .checked [".f0", ".f1"] (.proj (.var 5) ".f5") (.var 2)) ".f0" (.var 3)) (.let_ (.rset (.acell .checked [".f0", ".f1"] (.proj (.var 6) ".f5") (.var 3)) ".f1" (.var 2)) (.app (.var 8) (.argCons ".f0" (.proj (.var 7) ".f0") (.argCons ".f1" (.proj (.var 7) ".f1") (.argCons ".f2" (.proj (.var 7) ".f2") (.argCons ".f3" (.op2 (.arith .add .long) (.proj (.var 7) ".f3") (.lit (.long 1))) (.argCons ".f4" (.proj (.var 7) ".f4") (.argCons ".f5" (.proj (.var 7) ".f5") (.argCons ".f6" (.op2 (.arith .add .long) (.proj (.var 7) ".f6") (.lit (.long 1))) .recNil)))))))))))))))))))
+def foldGroupsCInt (K : Prim) : Term :=
+  (.fixfn (.ite (.op2 (.cmp .eq .long) (.proj (.var 0) ".f3") (.alen (.proj (.var 0) ".f2"))) (.let_ (.acut (.proj (.var 0) ".f5") (.proj (.var 0) ".f6")) (.proj (.var 1) ".f5")) (.let_ (.aidx .checked (.proj (.var 0) ".f2") (.proj (.var 0) ".f3")) (.let_ (.app applyCFn (.argCons ".f0" (.proj (.var 1) ".f0") (.argCons ".f1" (.var 0) .recNil))) (.let_ (.app (lowerBoundFi K) (.argCons ".f0" (.proj (.var 2) ".f5") (.argCons ".f1" keyLam (.argCons ".f2" (.var 0) (.argCons ".f3" (.lit (.long 0)) (.argCons ".f4" (.proj (.var 2) ".f6") .recNil)))))) (.ite (.op2 (.cmp .eq .long) (.var 0) (.proj (.var 3) ".f6")) (.let_ (.app (.proj (.var 3) ".f1") (.argCons ".f0" (.var 2) (.argCons ".f1" (.proj (.var 3) ".f4") .recNil))) (.let_ (.rset (.acell .checked [".f0", ".f1"] (.proj (.var 4) ".f5") (.var 1)) ".f0" (.var 2)) (.let_ (.rset (.acell .checked [".f0", ".f1"] (.proj (.var 5) ".f5") (.var 2)) ".f1" (.var 1)) (.app (.var 7) (.argCons ".f0" (.proj (.var 6) ".f0") (.argCons ".f1" (.proj (.var 6) ".f1") (.argCons ".f2" (.proj (.var 6) ".f2") (.argCons ".f3" (.op2 (.arith .add .long) (.proj (.var 6) ".f3") (.lit (.long 1))) (.argCons ".f4" (.proj (.var 6) ".f4") (.argCons ".f5" (.proj (.var 6) ".f5") (.argCons ".f6" (.op2 (.arith .add .long) (.proj (.var 6) ".f6") (.lit (.long 1))) .recNil))))))))))) (.ite (.op2 (.cmp .eq K) (.proj (.aidx .checked (.proj (.var 3) ".f5") (.var 0)) ".f0") (.var 1)) (.let_ (.rset (.acell .checked [".f0", ".f1"] (.proj (.var 3) ".f5") (.var 0)) ".f1" (.app (.proj (.var 3) ".f1") (.argCons ".f0" (.var 2) (.argCons ".f1" (.proj (.aidx .checked (.proj (.var 3) ".f5") (.var 0)) ".f1") .recNil)))) (.app (.var 5) (.argCons ".f0" (.proj (.var 4) ".f0") (.argCons ".f1" (.proj (.var 4) ".f1") (.argCons ".f2" (.proj (.var 4) ".f2") (.argCons ".f3" (.op2 (.arith .add .long) (.proj (.var 4) ".f3") (.lit (.long 1))) (.argCons ".f4" (.proj (.var 4) ".f4") (.argCons ".f5" (.proj (.var 4) ".f5") (.argCons ".f6" (.proj (.var 4) ".f6") .recNil))))))))) (.let_ (.app (.proj (.var 3) ".f1") (.argCons ".f0" (.var 2) (.argCons ".f1" (.proj (.var 3) ".f4") .recNil))) (.let_ (.app pushDownFromTo (.argCons ".f0" (.proj (.var 4) ".f5") (.argCons ".f1" (.var 1) (.argCons ".f2" (.proj (.var 4) ".f6") .recNil)))) (.let_ (.rset (.acell .checked [".f0", ".f1"] (.proj (.var 5) ".f5") (.var 2)) ".f0" (.var 3)) (.let_ (.rset (.acell .checked [".f0", ".f1"] (.proj (.var 6) ".f5") (.var 3)) ".f1" (.var 2)) (.app (.var 8) (.argCons ".f0" (.proj (.var 7) ".f0") (.argCons ".f1" (.proj (.var 7) ".f1") (.argCons ".f2" (.proj (.var 7) ".f2") (.argCons ".f3" (.op2 (.arith .add .long) (.proj (.var 7) ".f3") (.lit (.long 1))) (.argCons ".f4" (.proj (.var 7) ".f4") (.argCons ".f5" (.proj (.var 7) ".f5") (.argCons ".f6" (.op2 (.arith .add .long) (.proj (.var 7) ".f6") (.lit (.long 1))) .recNil)))))))))))))))))))
 
 @[unfolds] theorem foldGroupsCInt_subst (σ : Nat → Term) :
-    foldGroupsCInt.subst σ = foldGroupsCInt := rfl
+    (foldGroupsCInt K).subst σ = foldGroupsCInt K := rfl
 
 @[unfolds] theorem foldGroupsCInt_rename (ξ : Nat → Nat) :
-    foldGroupsCInt.rename ξ = foldGroupsCInt := rfl
+    (foldGroupsCInt K).rename ξ = foldGroupsCInt K := rfl
 
-instance : Closed foldGroupsCInt := ⟨fun _ => rfl, fun _ => rfl⟩
+instance (K : Prim) : Closed (foldGroupsCInt K) := ⟨fun _ => rfl, fun _ => rfl⟩
 
-theorem foldGroupsCInt_call {μ : Store} {a : Nat} : Step μ (.app foldGroupsCInt (.loc a)) μ
-    (.ite (.op2 (.cmp .eq .long) (.proj (.loc a) ".f3") (.alen (.proj (.loc a) ".f2"))) (.let_ (.acut (.proj (.loc a) ".f5") (.proj (.loc a) ".f6")) (.proj (.loc a) ".f5")) (.let_ (.aidx .checked (.proj (.loc a) ".f2") (.proj (.loc a) ".f3")) (.let_ (.app applyCFn (.argCons ".f0" (.proj (.loc a) ".f0") (.argCons ".f1" (.var 0) .recNil))) (.let_ (.app lowerBoundFi (.argCons ".f0" (.proj (.loc a) ".f5") (.argCons ".f1" keyLam (.argCons ".f2" (.var 0) (.argCons ".f3" (.lit (.long 0)) (.argCons ".f4" (.proj (.loc a) ".f6") .recNil)))))) (.ite (.op2 (.cmp .eq .long) (.var 0) (.proj (.loc a) ".f6")) (.let_ (.app (.proj (.loc a) ".f1") (.argCons ".f0" (.var 2) (.argCons ".f1" (.proj (.loc a) ".f4") .recNil))) (.let_ (.rset (.acell .checked [".f0", ".f1"] (.proj (.loc a) ".f5") (.var 1)) ".f0" (.var 2)) (.let_ (.rset (.acell .checked [".f0", ".f1"] (.proj (.loc a) ".f5") (.var 2)) ".f1" (.var 1)) (.app foldGroupsCInt (.argCons ".f0" (.proj (.loc a) ".f0") (.argCons ".f1" (.proj (.loc a) ".f1") (.argCons ".f2" (.proj (.loc a) ".f2") (.argCons ".f3" (.op2 (.arith .add .long) (.proj (.loc a) ".f3") (.lit (.long 1))) (.argCons ".f4" (.proj (.loc a) ".f4") (.argCons ".f5" (.proj (.loc a) ".f5") (.argCons ".f6" (.op2 (.arith .add .long) (.proj (.loc a) ".f6") (.lit (.long 1))) .recNil))))))))))) (.ite (.op2 (.cmp .eq .long) (.proj (.aidx .checked (.proj (.loc a) ".f5") (.var 0)) ".f0") (.var 1)) (.let_ (.rset (.acell .checked [".f0", ".f1"] (.proj (.loc a) ".f5") (.var 0)) ".f1" (.app (.proj (.loc a) ".f1") (.argCons ".f0" (.var 2) (.argCons ".f1" (.proj (.aidx .checked (.proj (.loc a) ".f5") (.var 0)) ".f1") .recNil)))) (.app foldGroupsCInt (.argCons ".f0" (.proj (.loc a) ".f0") (.argCons ".f1" (.proj (.loc a) ".f1") (.argCons ".f2" (.proj (.loc a) ".f2") (.argCons ".f3" (.op2 (.arith .add .long) (.proj (.loc a) ".f3") (.lit (.long 1))) (.argCons ".f4" (.proj (.loc a) ".f4") (.argCons ".f5" (.proj (.loc a) ".f5") (.argCons ".f6" (.proj (.loc a) ".f6") .recNil))))))))) (.let_ (.app (.proj (.loc a) ".f1") (.argCons ".f0" (.var 2) (.argCons ".f1" (.proj (.loc a) ".f4") .recNil))) (.let_ (.app pushDownFromTo (.argCons ".f0" (.proj (.loc a) ".f5") (.argCons ".f1" (.var 1) (.argCons ".f2" (.proj (.loc a) ".f6") .recNil)))) (.let_ (.rset (.acell .checked [".f0", ".f1"] (.proj (.loc a) ".f5") (.var 2)) ".f0" (.var 3)) (.let_ (.rset (.acell .checked [".f0", ".f1"] (.proj (.loc a) ".f5") (.var 3)) ".f1" (.var 2)) (.app foldGroupsCInt (.argCons ".f0" (.proj (.loc a) ".f0") (.argCons ".f1" (.proj (.loc a) ".f1") (.argCons ".f2" (.proj (.loc a) ".f2") (.argCons ".f3" (.op2 (.arith .add .long) (.proj (.loc a) ".f3") (.lit (.long 1))) (.argCons ".f4" (.proj (.loc a) ".f4") (.argCons ".f5" (.proj (.loc a) ".f5") (.argCons ".f6" (.op2 (.arith .add .long) (.proj (.loc a) ".f6") (.lit (.long 1))) .recNil)))))))))))))))))) :=
+theorem foldGroupsCInt_call {μ : Store} {a : Nat} : Step μ (.app (foldGroupsCInt K) (.loc a)) μ
+    (.ite (.op2 (.cmp .eq .long) (.proj (.loc a) ".f3") (.alen (.proj (.loc a) ".f2"))) (.let_ (.acut (.proj (.loc a) ".f5") (.proj (.loc a) ".f6")) (.proj (.loc a) ".f5")) (.let_ (.aidx .checked (.proj (.loc a) ".f2") (.proj (.loc a) ".f3")) (.let_ (.app applyCFn (.argCons ".f0" (.proj (.loc a) ".f0") (.argCons ".f1" (.var 0) .recNil))) (.let_ (.app (lowerBoundFi K) (.argCons ".f0" (.proj (.loc a) ".f5") (.argCons ".f1" keyLam (.argCons ".f2" (.var 0) (.argCons ".f3" (.lit (.long 0)) (.argCons ".f4" (.proj (.loc a) ".f6") .recNil)))))) (.ite (.op2 (.cmp .eq .long) (.var 0) (.proj (.loc a) ".f6")) (.let_ (.app (.proj (.loc a) ".f1") (.argCons ".f0" (.var 2) (.argCons ".f1" (.proj (.loc a) ".f4") .recNil))) (.let_ (.rset (.acell .checked [".f0", ".f1"] (.proj (.loc a) ".f5") (.var 1)) ".f0" (.var 2)) (.let_ (.rset (.acell .checked [".f0", ".f1"] (.proj (.loc a) ".f5") (.var 2)) ".f1" (.var 1)) (.app (foldGroupsCInt K) (.argCons ".f0" (.proj (.loc a) ".f0") (.argCons ".f1" (.proj (.loc a) ".f1") (.argCons ".f2" (.proj (.loc a) ".f2") (.argCons ".f3" (.op2 (.arith .add .long) (.proj (.loc a) ".f3") (.lit (.long 1))) (.argCons ".f4" (.proj (.loc a) ".f4") (.argCons ".f5" (.proj (.loc a) ".f5") (.argCons ".f6" (.op2 (.arith .add .long) (.proj (.loc a) ".f6") (.lit (.long 1))) .recNil))))))))))) (.ite (.op2 (.cmp .eq K) (.proj (.aidx .checked (.proj (.loc a) ".f5") (.var 0)) ".f0") (.var 1)) (.let_ (.rset (.acell .checked [".f0", ".f1"] (.proj (.loc a) ".f5") (.var 0)) ".f1" (.app (.proj (.loc a) ".f1") (.argCons ".f0" (.var 2) (.argCons ".f1" (.proj (.aidx .checked (.proj (.loc a) ".f5") (.var 0)) ".f1") .recNil)))) (.app (foldGroupsCInt K) (.argCons ".f0" (.proj (.loc a) ".f0") (.argCons ".f1" (.proj (.loc a) ".f1") (.argCons ".f2" (.proj (.loc a) ".f2") (.argCons ".f3" (.op2 (.arith .add .long) (.proj (.loc a) ".f3") (.lit (.long 1))) (.argCons ".f4" (.proj (.loc a) ".f4") (.argCons ".f5" (.proj (.loc a) ".f5") (.argCons ".f6" (.proj (.loc a) ".f6") .recNil))))))))) (.let_ (.app (.proj (.loc a) ".f1") (.argCons ".f0" (.var 2) (.argCons ".f1" (.proj (.loc a) ".f4") .recNil))) (.let_ (.app pushDownFromTo (.argCons ".f0" (.proj (.loc a) ".f5") (.argCons ".f1" (.var 1) (.argCons ".f2" (.proj (.loc a) ".f6") .recNil)))) (.let_ (.rset (.acell .checked [".f0", ".f1"] (.proj (.loc a) ".f5") (.var 2)) ".f0" (.var 3)) (.let_ (.rset (.acell .checked [".f0", ".f1"] (.proj (.loc a) ".f5") (.var 3)) ".f1" (.var 2)) (.app (foldGroupsCInt K) (.argCons ".f0" (.proj (.loc a) ".f0") (.argCons ".f1" (.proj (.loc a) ".f1") (.argCons ".f2" (.proj (.loc a) ".f2") (.argCons ".f3" (.op2 (.arith .add .long) (.proj (.loc a) ".f3") (.lit (.long 1))) (.argCons ".f4" (.proj (.loc a) ".f4") (.argCons ".f5" (.proj (.loc a) ".f5") (.argCons ".f6" (.op2 (.arith .add .long) (.proj (.loc a) ".f6") (.lit (.long 1))) .recNil)))))))))))))))))) :=
   Step.betaFix .loc
 
-def foldGroupsCFn : Term :=
-  (.fixfn (.app foldGroupsCInt (.argCons ".f0" (.proj (.var 0) ".f0") (.argCons ".f1" (.proj (.var 0) ".f1") (.argCons ".f2" (.proj (.var 0) ".f2") (.argCons ".f3" (.lit (.long 0)) (.argCons ".f4" (.proj (.var 0) ".f3") (.argCons ".f5" (.anew (.alen (.proj (.var 0) ".f2"))) (.argCons ".f6" (.lit (.long 0)) .recNil)))))))))
+/-- `foldGroupsC` at keys of the primitive type `K`. -/
+def foldGroupsCG (K : Prim) : Term :=
+  (.fixfn (.app (foldGroupsCInt K) (.argCons ".f0" (.proj (.var 0) ".f0") (.argCons ".f1" (.proj (.var 0) ".f1") (.argCons ".f2" (.proj (.var 0) ".f2") (.argCons ".f3" (.lit (.long 0)) (.argCons ".f4" (.proj (.var 0) ".f3") (.argCons ".f5" (.anew (.alen (.proj (.var 0) ".f2"))) (.argCons ".f6" (.lit (.long 0)) .recNil)))))))))
+
+/-- `foldGroupsC` at keys that are `long`. -/
+def foldGroupsCFn : Term := foldGroupsCG .long
 
 /-- `foldGroupsC`'s own code, called on `v`. -/
-abbrev fgcStart (v : Term) : Term :=
-  (.app foldGroupsCInt (.argCons ".f0" (.proj v ".f0") (.argCons ".f1" (.proj v ".f1") (.argCons ".f2" (.proj v ".f2") (.argCons ".f3" (.lit (.long 0)) (.argCons ".f4" (.proj v ".f3") (.argCons ".f5" (.anew (.alen (.proj v ".f2"))) (.argCons ".f6" (.lit (.long 0)) .recNil))))))))
+abbrev fgcStart (K : Prim) (v : Term) : Term :=
+  (.app (foldGroupsCInt K) (.argCons ".f0" (.proj v ".f0") (.argCons ".f1" (.proj v ".f1") (.argCons ".f2" (.proj v ".f2") (.argCons ".f3" (.lit (.long 0)) (.argCons ".f4" (.proj v ".f3") (.argCons ".f5" (.anew (.alen (.proj v ".f2"))) (.argCons ".f6" (.lit (.long 0)) .recNil))))))))
 
 theorem foldGroupsCFn_callv {μ : Store} {v : Term} (hv : Value v) [Closed v] :
-    Step μ (.app foldGroupsCFn v) μ (fgcStart v) := by
-  have h : Step μ (.app foldGroupsCFn v) μ _ := Step.betaFix hv
+    Step μ (.app (foldGroupsCG K) v) μ (fgcStart K v) := by
+  have h : Step μ (.app (foldGroupsCG K) v) μ _ := Step.betaFix hv
   simp only [unfolds] at h
   exact h
 
@@ -60,8 +64,8 @@ theorem fgc_end {gk : Term} (spec : FgSpec R r gk f NN Base μ0 V P Q) {z : Term
     (ha : nth? μ a = some (fgRec gby f xs i z r ge)) (hxs : nth? μ xs = some (.array scs))
     (hr : nth? μ r = some (.array dcs)) (hend : i = scs.length) (hge : ge ≤ dcs.length)
     (hf : FilledTo ge dcs) (hP : P μ) (hK : KeptBelow r μ0 μ) (hok : StoreOk S μ)
-    (ht : HasType S [] (.app foldGroupsCInt (.loc a)) A) :
-    Good Q m μ (.app foldGroupsCInt (.loc a)) := by
+    (ht : HasType S [] (.app (foldGroupsCInt K) (.loc a)) A) :
+    Good Q m μ (.app (foldGroupsCInt K) (.loc a)) := by
   have hd63 := hok.arr_lt hr
   have har : a ≠ r := ne_of_obj ha hr (fun e => by cases e)
   obtain ⟨hg0, hgn⟩ := int64_ofNat_toInt (by omega : ge < 2 ^ 63)
@@ -97,8 +101,8 @@ theorem fgc_turn (spec : FgSpec R r applyCFn f NN Base μ0 V P Q) (hgv : Value g
       nth? μ r = some (.array dcs) → scs.length - i ≤ k → i ≤ scs.length → ge ≤ i →
       scs.length ≤ dcs.length → FilledTo ge dcs → Framed T μ → T r → T a → ¬ T xs →
       gby.Clean T → f.Clean T → z.Clean T → CellsClean T dcs → (∀ l, Base l → T l) → P μ →
-      KeptBelow r μ0 μ → StoreOk S μ → HasType S [] (.app foldGroupsCInt (.loc a)) A →
-      Good Q m μ (.app foldGroupsCInt (.loc a)))
+      KeptBelow r μ0 μ → StoreOk S μ → HasType S [] (.app (foldGroupsCInt K) (.loc a)) A →
+      Good Q m μ (.app (foldGroupsCInt K) (.loc a)))
     {i ge : Nat} {T : Nat → Prop} {μ : Store} {a : Nat} {S : Ctx} {A : Ty} {scs dcs : Cells}
     (ha : nth? μ a = some (fgRec gby f xs i z r ge)) (hxs : nth? μ xs = some (.array scs))
     (hr : nth? μ r = some (.array dcs)) (hk : scs.length - i ≤ k + 1) (hx : i < scs.length)
@@ -106,8 +110,8 @@ theorem fgc_turn (spec : FgSpec R r applyCFn f NN Base μ0 V P Q) (hgv : Value g
     (hTr : T r) (hTa : T a) (hTxs : ¬ T xs) (hgc : gby.Clean T) (hfc : f.Clean T)
     (hzc : z.Clean T) (hcc : CellsClean T dcs) (hbase : ∀ l, Base l → T l) (hP : P μ)
     (hK : KeptBelow r μ0 μ) (hok : StoreOk S μ)
-    (ht : HasType S [] (.app foldGroupsCInt (.loc a)) A) :
-    Good Q m μ (.app foldGroupsCInt (.loc a)) := by
+    (ht : HasType S [] (.app (foldGroupsCInt K) (.loc a)) A) :
+    Good Q m μ (.app (foldGroupsCInt K) (.loc a)) := by
   have hx63 := hok.arr_lt hxs
   have hd63 := hok.arr_lt hr
   have har : a ≠ r := ne_of_obj ha hr (fun e => by cases e)
@@ -155,7 +159,7 @@ theorem fgc_turn (spec : FgSpec R r applyCFn f NN Base μ0 V P Q) (hgv : Value g
     refine spec.good_call (.inl rfl) (C := fun t => .let_ t _) hm (EvalCtx.let_ _) hfrc
       ⟨by simp [applyCFn, Term.Clean], hnarg⟩ hbase hP1 hok1 ht1 ?_
     intro μv w Sv hw hPv hfrv heq hkept hlenv hokv htv hwc hVw
-    exact fg_keyed (L := foldGroupsCInt) spec .fixfn hgv hfv hzv hVg hVf hVz hxr hm ih ha hxs hr
+    exact fg_keyed (L := foldGroupsCInt K) spec .fixfn hgv hfv hzv hVg hVf hVz hxr hm ih ha hxs hr
       hk hx hge hlen hf hTr hTa hTxs hgc hfc hzc hcc hbase hK hok hxv hxt hVx hxc (by grows) hw
       hPv hfrv heq hkept hlenv hokv htv hwc hVw
 
@@ -174,8 +178,8 @@ theorem fgc_loop (spec : FgSpec R r applyCFn f NN Base μ0 V P Q) (hgv : Value g
       nth? μ r = some (.array dcs) → scs.length - i ≤ k → i ≤ scs.length → ge ≤ i →
       scs.length ≤ dcs.length → FilledTo ge dcs → Framed T μ → T r → T a → ¬ T xs →
       gby.Clean T → f.Clean T → z.Clean T → CellsClean T dcs → (∀ l, Base l → T l) → P μ →
-      KeptBelow r μ0 μ → StoreOk S μ → HasType S [] (.app foldGroupsCInt (.loc a)) A →
-      Good Q m μ (.app foldGroupsCInt (.loc a)) := by
+      KeptBelow r μ0 μ → StoreOk S μ → HasType S [] (.app (foldGroupsCInt K) (.loc a)) A →
+      Good Q m μ (.app (foldGroupsCInt K) (.loc a)) := by
   intro k
   induction k with
   | zero =>
@@ -200,15 +204,15 @@ array is made, as long as the sequence, and nothing that was in the store is
 changed; or a member of its argument was not written.
 -/
 theorem foldGroupsC_enter {S : Ctx} {μ : Store} {v : Term} {A : Ty} (hok : StoreOk S μ)
-    (hv : Value v) (ht : HasType S [] (.app foldGroupsCFn v) A) :
-    ∃ μf ef, Steps μ (fgcStart v) μf ef ∧
+    (hv : Value v) (ht : HasType S [] (.app (foldGroupsCG K) v) A) :
+    ∃ μf ef, Steps μ (fgcStart K v) μf ef ∧
       ((∃ (b j : Nat) (ls : List String) (cs0 : Cells) (gby f z : Term) (xs a i0 i1 i2 i3 : Nat)
           (scs : Cells),
           RecRef v b j ∧ nth? μ b = some (.record ls cs0) ∧ nth? cs0 i0 = some (some gby) ∧
           nth? cs0 i1 = some (some f) ∧ nth? cs0 i2 = some (some (.loc xs)) ∧
           nth? cs0 i3 = some (some z) ∧ Value gby ∧ Value f ∧ Value z ∧
           nth? μ xs = some (.array scs) ∧
-          ef = .app foldGroupsCInt (.loc a) ∧
+          ef = .app (foldGroupsCInt K) (.loc a) ∧
           nth? μf a = some (fgRec gby f xs 0 z μ.length 0) ∧
           nth? μf μ.length = some (.array (List.replicate scs.length none)) ∧
           (∀ l, l < μ.length → nth? μf l = nth? μ l) ∧ μ.length < a ∧ a < μf.length ∧
@@ -224,7 +228,7 @@ theorem foldGroupsC_enter {S : Ctx} {μ : Store} {v : Term} {A : Ty} (hok : Stor
         HasType S [] (.proj v ".f0") A0 ∧ HasType S [] (.proj v ".f1") A1 ∧
         HasType S [] (.proj v ".f2") (.arr X2) ∧ HasType S [] (.proj v ".f3") A3 := by
       have hf' := hf
-      unfold foldGroupsCFn at hf'
+      unfold foldGroupsCG at hf'
       cases hf' with
       | fixfn hbody =>
         cases hbody with
@@ -281,7 +285,7 @@ theorem foldGroupsC_enter {S : Ctx} {μ : Store} {v : Term} {A : Ty} (hok : Stor
     rw [hb] at hb3
     cases hb3
     obtain ⟨X, hokX, htX⟩ := preservation (foldGroupsCFn_callv hv) hok ht0
-    refine (?_ : Reaches μ (fgcStart v) _) (S ++ X) A hokX htX
+    refine (?_ : Reaches μ (fgcStart K v) _) (S ++ X) A hokX htX
     rcases hc0 with hc0 | ⟨gby, hc0, hgv, _⟩
     · exact Reaches.done (.inr (.inr ⟨by flt (Fault.projUnwritten hr hb hi0 hc0),
         fun M hM => cellsOk_no_blank _ _ (hM.ok_rec hb (fun _ h => by cases h)) hc0⟩))
@@ -335,7 +339,7 @@ set_option maxHeartbeats 8000000 in
 function of the registry does on shorter runs, which is what is known of the
 runs of the two functions it calls.
 -/
-theorem foldGroupsC_FillsOwnRec (hR : ClosedFns R) : FillsOwnRec R foldGroupsCFn := by
+theorem foldGroupsC_FillsOwnRec (hR : ClosedFns R) : FillsOwnRec R (foldGroupsCG K) := by
   intro NN hrec T μ v S A hμ hfr _ hcl hv hok ht m μ' e' hm h'
   haveI : Closed v := by
     cases ht with
@@ -387,7 +391,7 @@ set_option maxHeartbeats 8000000 in
 the array whose length it sets is the one it made, and the functions it calls
 keep them, given that every function of the registry does on shorter runs.
 -/
-theorem foldGroupsC_KeepsRec (hT : ClosedTerms R) : KeepsRec R foldGroupsCFn := by
+theorem foldGroupsC_KeepsRec (hT : ClosedTerms R) : KeepsRec R (foldGroupsCG K) := by
   intro n ih μ v S A hμ _ hv hok ht k μ' w hk hs hw
   haveI : Closed v := by
     cases ht with
@@ -449,7 +453,7 @@ made holds, and the functions it calls stay inside their arrays, given that ever
 runs.
 -/
 theorem foldGroupsC_InBoundsRec (hT : ClosedTerms R) (hK : ∀ F, R F → Keeps R F) :
-    InBoundsRec R foldGroupsCFn := by
+    InBoundsRec R (foldGroupsCG K) := by
   intro n ih μ v S A hμ _ hv hok ht k μ' w hk hs hw hq'
   haveI : Closed v := by
     cases ht with

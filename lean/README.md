@@ -127,9 +127,9 @@ in the subset ([below](#zeroed-allocations)).
 | `copyRange_reaches`, `mw_turn` (`HobbesCore/FillMerge.lean`), `mw_loop` (`HobbesCore/RegistryMerge.lean`) | `mergeWith(p, xs, ys)`, at keys that are `long`, a turn at a time. Its loop calls `p` on a cell of each array, writes one of the two cells to a new array as long as both together, and at the end of either copies what is left of the other (`copyRange`) and cuts the new array to the number written. `mw_turn` is what a turn does up to each call of `p` and from what the call came back with, in whatever store it left, as long as the loop's arguments, the two arrays and the new one are still there; nothing is assumed of `p`. `mw_loop` puts the turns together for any account of what a call of `p` does (`MwSpec`), so the loop is gone through once. |
 | `mergeWith_FillsOwnRec`, `mergeWith_KeepsRec` (`HobbesCore/RegistryMerge.lean`) | The two accounts: a call of `p` is a program's run from a store with an array being filled (`ok_call`), so `mergeWith` fills what it allocates; and it is a run that leaves every array that was there as long as it was, with what was written still written (`keeps_run`), so `mergeWith` keeps them too. Both are for runs of `n` steps, given every function of the set on shorter runs, as for `map`. `mergeWith` is the twenty-fifth, and the first that both calls a function it was handed and cuts its array. |
 | `cm_pair`, `cm_turn` (`HobbesCore/FillCMerge.lean`), `cmergeWith_FillsOwnRec`, `cmergeWith_KeepsRec` (`HobbesCore/RegistryCMerge.lean`) | And `cmergeWith(ak, as, bk, bs)`, the twenty-sixth, at keys that are `long`: the merge that pairs each element of one array with the last of the other. It is handed two functions and calls each once a turn. Each cell it writes is a record of two variants: a turn makes `just` of a cell, a record of the two members, and a copy of that in the next cell of the new array (`cm_pair`), and none of those can fail. A turn where one array is at its end calls neither function and still goes round, so the loop is counted by the cells left in both arrays. The two accounts of a call are the ones `mergeWith` uses (`mwSpec_fills`, `mwSpec_keeps`), once for each function. |
-| `mergeGroupsStep_runs` (`HobbesCore/FillMergeGroups.lean`), `mergeGroups_reaches`, `mergeGroups_FillsOwn`, `mergeGroups_Keeps` (`HobbesCore/RegistryMergeGroups.lean`) | And `mergeGroups(gxs, gys)`, the twenty-seventh, at keys that are `long`: the merge of two sequences of groups that `preJoinBy` ends with. Each turn writes one cell of a new array as long as both sequences together, a record of a key and two arrays (the group of each side, or a new empty array where a side has no group with that key), and the last turn cuts the array to the cells written. A cell is written whole, so no cell and no member of one is read before it is written. That each group has a `long` for a key and an array for its members is got from the type of the loop (`mergeGroupsStep_arg`). The run has the three ends `selectKeys` has: the new array with every cell written and nothing else changed, an error (the sum of the lengths is not a length an array can have), or a read of what was not written, only where a cell, a key or a group of `gxs` or `gys` was not. |
+| `mergeGroupsStep_runs` (`HobbesCore/FillMergeGroups.lean`), `mergeGroups_reaches`, `mergeGroups_FillsOwn`, `mergeGroups_Keeps` (`HobbesCore/RegistryMergeGroups.lean`) | And `mergeGroups(gxs, gys)`, the twenty-seventh, at keys of any primitive type that has an order (`mergeGroupsG K`, the term with the comparison of `K` in it; `mergeGroupsFn` is the one at `long`): the merge of two sequences of groups that `preJoinBy` ends with. Each turn writes one cell of a new array as long as both sequences together, a record of a key and two arrays (the group of each side, or a new empty array where a side has no group with that key), and the last turn cuts the array to the cells written. A cell is written whole, so no cell and no member of one is read before it is written. That each group has a `long` for a key and an array for its members is got from the type of the loop (`mergeGroupsStep_arg`). The run has the three ends `selectKeys` has: the new array with every cell written and nothing else changed, an error (the sum of the lengths is not a length an array can have), or a read of what was not written, only where a cell, a key or a group of `gxs` or `gys` was not. |
 | `RecFill`, `RecFill.sound`, `CopyAll.okOut` (`HobbesCore/FillMembers.lean`), `zipLoop_runs`, `zip_reaches`, `zip_FillsOwn` (`HobbesCore/RegistryMembers.lean`) | And `zip(xs, ys)` of two arrays, the twenty-eighth, and the first whose loop does not write a cell whole: its array is one of pairs, and each turn writes `r[i].0` and then `r[i].1`. The first of the two writes is to a cell that nothing was written to, and gives it a record with neither member written (`acell`, [below](#a-member-of-a-cell-that-was-not-written)); so between the two writes a record of the store has a member that is not written, which `SoundM` does not allow of any object. The proof does not change `SoundM`; it says what the store is while the loop runs with a statement of its own, `RecFill`: the store the call began with is as it was, the cells below `i` are written, and whatever else was allocated since is written, but for the record of the cell being written. `CopyAll.okOut` is `CopyAll.ok` for a store that is written everywhere but at a set of addresses that nothing outside it refers to. Nothing in the loop is code `zip` was handed (`element` at an array is a checked read), so there is one run, it is followed to its end, and there every cell is written and `RecFill.sound` gives `SoundM` back. `zip` does not cut its array, so `Keeps` is by `keepsRec_of_body`. |
-| `lowerBound_runs`, `pushDown_runs` (`HobbesCore/FillGroups.lean`), `FgSpec`, `fg_keyed`, `fg_loop`, `foldGroups_FillsOwnRec`, `foldGroups_KeepsRec` (`HobbesCore/RegistryGroups.lean`) | And `foldGroups(gby, f, xs, z)`, the thirtieth, at keys that are `long`: the loop `countBy`, `groupBy`, `unique` and `partition` fold a sequence into groups with. It keeps the groups in a new array as long as the sequence, sorted by key, and cuts the array to the groups it found. A turn calls `gby` on an element, looks for the key among the groups written (`lowerBoundFi`, a search that reads only cells below the count of groups: `lowerBound_runs`), and then writes a new group at the end, or calls `f` and writes the new value of the group that is there, or moves the groups from that place down a cell (`pushDownFromTo`, `pushDown_runs`) and writes the new group in the room made. It is the first loop that both writes its cells a member at a time and calls code it was handed. A new group's cell is given a record by the first of its two writes (`acell`), so between the two the store is not written everywhere; the value is worked out before either, and no call is made in between (`pair_sound`). So every call of `gby` and `f` is made with each cell of the array written whole or not at all, and that is the store that what is known of a call is about. That the keys there are `long` is not kept as a statement about the store, which the calls could not be shown to keep: each turn has it again from the type of the array (`gkeys_of_typed`). The loop is gone through once, for any account of what a call does (`FgSpec`, as `MwSpec` for `mergeWith`), and the two accounts give `FillsOwnRec` and `KeepsRec`. |
+| `lowerBound_runs`, `pushDown_runs` (`HobbesCore/FillGroups.lean`), `FgSpec`, `fg_keyed`, `fg_loop`, `foldGroups_FillsOwnRec`, `foldGroups_KeepsRec` (`HobbesCore/RegistryGroups.lean`) | And `foldGroups(gby, f, xs, z)`, the thirtieth, at keys of any primitive type that has an order (`foldGroupsG K`; `foldGroupsFn` is the one at `long`, and `foldGroupsCG K` and `foldGroupsCFn` are the same of `foldGroupsC` below). The key's type is in the term twice, where the search compares a key with the one it looks for and where the loop asks whether the group it found has that key, and the proof needs of either comparison only that it has an answer (`cmp_defined`), not which. The loop is the one `countBy`, `groupBy`, `unique` and `partition` fold a sequence into groups with. It keeps the groups in a new array as long as the sequence, sorted by key, and cuts the array to the groups it found. A turn calls `gby` on an element, looks for the key among the groups written (`lowerBoundFi`, a search that reads only cells below the count of groups: `lowerBound_runs`), and then writes a new group at the end, or calls `f` and writes the new value of the group that is there, or moves the groups from that place down a cell (`pushDownFromTo`, `pushDown_runs`) and writes the new group in the room made. It is the first loop that both writes its cells a member at a time and calls code it was handed. A new group's cell is given a record by the first of its two writes (`acell`), so between the two the store is not written everywhere; the value is worked out before either, and no call is made in between (`pair_sound`). So every call of `gby` and `f` is made with each cell of the array written whole or not at all, and that is the store that what is known of a call is about. That the keys there are `long` is not kept as a statement about the store, which the calls could not be shown to keep: each turn has it again from the type of the array (`gkeys_of_typed`). The loop is gone through once, for any account of what a call does (`FgSpec`, as `MwSpec` for `mergeWith`), and the two accounts give `FillsOwnRec` and `KeepsRec`. |
 | `fgc_loop`, `foldGroupsC_FillsOwnRec`, `foldGroupsC_KeepsRec` (`HobbesCore/RegistryGroupsC.lean`) | And `foldGroupsC`, the thirty-first: `foldGroups` where the function that gives the key is a closure, as `countByC`, `groupByC` and `partitionC` call it. A turn differs only in how the key is come by, a call of `apply` with the closure and the element, and what is known of that call is what is known of a call of a function the loop was handed. The rest of a turn is one proof for both loops (`fg_keyed`, from where the key is known). |
 | `showSARange_fillsOwn`, `showSAElems_FillsOwnRec` (`HobbesCore/RegistryShow.lean`) | And `showSAElems(showf, xs, i, e)`, the thirty-second: the array of what `showf` answers for each element of the fixed-length array `xs` from `i` up to `e`, which is what `showFA(xs, i, e)` is made of at `byte` (with the function that shows a byte as two digits) and at any other type that has a `show` (with `show` at the element type). It is `mapRange` over a fixed-length array, with its own place `j` in the array it fills: the array is `e - i` long, a turn writes cell `j` with `showf(saelem(xs, i))` and goes on to `i + 1` and `j + 1`. The ends are the caller's and are any two numbers. An `e` before `i` is an array of negative length, which `newArray` refuses; an `i` that `xs` does not have is refused by the checked read. `showf` is handed code: what is known of its call is what is known of a call of a function of the set on a shorter run, and `xs`, which it could write to, is read again from the typing each turn. The function has no `unsafeSetLength`. |
 | `fixedCAToStr_runs`, `fixedCAStr_reaches`, `fixedCAStr_FillsOwn`, `fixedCAStr_Keeps` (`HobbesCore/RegistryShow.lean`) | And `fixedCAStr(cs, i, e)`, the thirty-third: `showFA` at `char`, the characters of `cs` from `i` up to `e` or up to the first `'\0'`. It calls nothing it was handed, so it has a run from any store in which it is typed to one of three ends, as `selectKeysFrom` has: a new array with every cell written and every other array as it was; an error (an `e` before `i`, or an `i` that `cs` does not have); or a read of a cell of `cs` that was not written, and that only from a store where not everything the argument reaches is written. At a `'\0'` the array is cut to the cells written (`unsafeSetLength(r, j)`, where `j` is the count of them), so the function is one of those that keep the arrays that were there (`Keeps`) and not one with no `unsafeSetLength`. That the cells of `cs` are `char`s comes from the type the loop has (`fixedCAToStr_arg`, `farr_chars`). |
@@ -139,6 +139,8 @@ in the subset ([below](#zeroed-allocations)).
 | `initFixedRange_sound`, `fixedRange_sound`, `fixedRange_RunsOwn` (`HobbesCore/RegistryFixed.lean`) | And `fixedRange` at a type `[:long\|n:]`, which is not a function that allocates in its own code: the compiler writes it out as `initFixedRange(newPrim(), 0L)`, the allocation in the argument. So what is in the registry is that call, the closed term `fixedRangeTm n`, and what is shown of it is `RunsOwn`: it comes to a new fixed-length array with every cell written and leaves the rest of the store written. `SoundM` has marks for arrays that are being filled and none for a fixed-length array, so the loop's invariant is said of the store but for the one object (`SoundBut`). As a function the call has no type (`fixedRangeTm_not_fn`), so `FillsOwn`, `Keeps` and `InBounds` say nothing of it. |
 | `Step.sameOut`, `Fault.sameOut`, `ok_runN_out`, `ok_call_out` (`HobbesCore/Unreached.lean`) | What a term cannot reach does not matter to how it runs. A term that names no marked address, in a store where nothing outside the marked addresses names one, takes the same steps and fails the same way in any store that is the same outside them. So `ok_runN` and `ok_call` hold asking of the store only that what is outside the marked addresses is written (`OkOut`), whatever is at them, a record or a fixed-length array that is part written included: put a record with no members at each marked address, and the store is one the theorem of `HobbesCore/Programs.lean` is about, with a run of the same steps. `SoundM` and its marks are as they were. |
 | `intoFn_fillsOwn`, `newInto_FillsOwnRec`, `IntoFam.fillsOwnRec` (`HobbesCore/RegistryInto.lean`) | And a family: `newInto`, which is `convert` and `flip` at a record or a tuple with no record inside it, where the code for each member's value is given by what it puts around the source (`Wrap`: a member of it, an operator, a closed function called with it, or one called with another function and it) and each function in it is `Ok` with the functions above and has only checked indexes (`FnOk Filling0`). The record is made with `newPrim` and written a member at a time, and the code for a member's value runs with it part written; that code cannot reach the record, so its run is one `ok_call_out` is about, and the invariant is said of the store but for the record (`SoundBut`). The family has no `unsafeSetLength` (`IntoFam.body`), no free variable (`IntoFam.closed`) and only checked indexes (`IntoFam.idxOk`). |
+| `fixedArrMapG_fillsOwn`, `fixedFmap_FillsOwnRec` (`HobbesCore/RegistryFixedMap.lean`) | And `fmap(f, xs)` for `xs` a fixed-length array, the thirty-sixth, at each length below 2^63 and at both instances of `apply` (a function, a closure). The loop runs to the length of the array it writes (`salength(rs)`), and that array is the one the term makes, with its length in the term: so every cell of it is written, whatever array the loop reads, and a read past the end of that one is a checked read, which stops with an error. The boot script's loop used to run to the length of the array it reads, which is the same number at every type the function has (`[:a\|n:]` and `[:r\|n:]`), but not in the term, where nothing says so; the script now has `salength(rs)`, no compiled call does anything else for it, and the term proved of is the one the exporter writes for the script as it is. `f` runs while the new array is part filled and cannot reach it (`SoundBut`, `ok_call_out`). |
+| `intoN_runs`, `newIntoN_runs`, `newIntoN_tree_runs`, `Tree.path_reads`, `nested_never_unwritten` (`HobbesCore/RegistryNested.lean`) | And `convert` at a record with records inside it (`newIntoN`), which is not a function of the registry and cannot be one as the registry is. A record inside the new one is made by `r.l <- newPrim()`, and storing a record in a member copies it: the record `newPrim` made stays in the store, with nothing written to it and nothing that can reach it, and `FillsOwn` asks for a store with every object written. So what is proved is of a call and of what its caller reads. The program is `convert(s).p`: the source `s` is a term whose allocations are the registry's, the code for each member's value is such a term at such a source, and `p` names members that are in the record, each but the last a record inside. However long it runs from an empty store, it is never about to read a cell or a member that was not written. The chain's own steps are followed in a store that is written but for the marked addresses (`OkOut`), the records nothing can reach among them; the code for a member's value is a program's run from such a store (`ok_call_out`); and what is read at the end is of records that `newIntoN_stops` says are filled. A program that does anything else with the record `convert` returns is not one this is of: that needs the theorem for a program's own code (`ok_runN`) said of a store with objects that are not written and cannot be reached, for every function of the registry. |
 
 This is the theorem for a program's own code. The functions of the boot
 scripts that a safe program calls and that allocate (`map`, `concat`, a
@@ -294,13 +296,113 @@ only `newArray`, `newPrim` and `unsafeSetLength` are inside the functions of
 | `inBoundsRec_of_body`, `inBounds_of_reaches` | Two ways to show it. A function with no `unsafeSetLength` in its own code is `InBounds` given that the functions of `R` are. And a function whose run from a call always comes to a value, an error or a read of what was not written is `InBounds`, since that run is the only one there is. |
 | `selectKeys_InBounds`, `selectKeysFrom_InBounds` (`HobbesCore/RegistrySelectKeys.lean`), `mergeGroups_InBounds` (`HobbesCore/RegistryMergeGroups.lean`), `fixedCAStr_InBounds` (`HobbesCore/RegistryShow.lean`), `whereBFn_InBounds`, `selectBFn_InBounds` (`HobbesCore/RegistryWhere.lean`) | The six functions that set a length and call nothing they were handed, by the second way, from the theorems that follow their runs (`selectKeys_reaches` and the others). |
 | `mergeWith_InBoundsRec` (`HobbesCore/RegistryMerge.lean`), `cmergeWith_InBoundsRec` (`HobbesCore/RegistryCMerge.lean`), `foldGroups_InBoundsRec` (`HobbesCore/RegistryGroups.lean`), `foldGroupsC_InBoundsRec` (`HobbesCore/RegistryGroupsC.lean`) | The four that set a length and call a function they were handed. Each loop's proof is one proof for what is asked of the run (`MwSpec`, `FgSpec`), and this is a third thing asked of it, after filling the array and keeping the others: the loop's own steps are followed to the end, where the length set is the count of cells written, and a call of the handed function is a run of code with no `unsafeSetLength` outside the registry (`mwSpec_inBounds`, `fgSpec_inBounds`). |
-| `filling_inBounds` (`HobbesCore/Filling.lean`) | Every function of `Filling` is `InBounds`: those ten (`selectKeys` and `selectKeysFrom` at each type of key), and the other 25 and `range` at `int` by the first way, having no `unsafeSetLength`. Every index in all of them is a checked one (`filling_idxOk`). `Filling` is the 35 functions, with `selectKeys` and `selectKeysFrom` at every primitive key type (`∃ P, F = selectKeysG P`, `∃ P, F = selectKeysFromG P`; a key type with no order has no typed call) and `range` at `int` as well as at `long`, and one call, `fixedRange`'s (`Filling0`), and the family of `newInto` (`IntoFam (FnOk Filling0)`), which has no `unsafeSetLength` either (`filling_runsOwn`; `filling_closedFns` is the registry as `ClosedFns` asks). |
+| `filling_inBounds` (`HobbesCore/Filling.lean`) | Every function of `Filling` is `InBounds`: those ten (`selectKeys` and `selectKeysFrom` at each type of key), and the other 26 and `range` at `int` by the first way, having no `unsafeSetLength`. Every index in all of them is a checked one (`filling_idxOk`). `Filling` is the 36 functions, with `selectKeys`, `selectKeysFrom`, `foldGroups`, `foldGroupsC` and `mergeGroups` at every primitive key type (`∃ P, F = selectKeysG P`, `∃ P, F = selectKeysFromG P`, `∃ K, F = foldGroupsG K`, `∃ K, F = foldGroupsCG K`, `∃ K, F = mergeGroupsG K`; a key type with no order has no typed call) and `range` at `int` as well as at `long`, `fmap` over a fixed-length array at each length and both instances of `apply` (`∃ n, n < 2 ^ 63 ∧ F = fixedFmapG applyFn n`, and the same with `applyCFn`), and one call, `fixedRange`'s (`Filling0`), and the family of `newInto` (`IntoFam (FnOk Filling0)`), which has no `unsafeSetLength` either (`filling_runsOwn`; `filling_closedFns` is the registry as `ClosedFns` asks). |
 | `filling_programs_never_outOfBounds` | A closed, well-typed program whose indexes are all checked and whose `unsafeSetLength` are all inside the functions of `Filling` is never about to read or write outside an array, nor to set an array's length past what the array holds, however long it runs. |
 | `filling_safe_type_safety` | **A closed, well-typed program of `Term.SafeWith Filling` is a value, or takes another step, or Hobbes stops it with an error. It never reads or writes outside an array and never reads what was not written.** This is `safe_type_safety` for programs that allocate through the functions proved to fill what they allocate, with `filling_programs_never_unwritten` for the other half. |
+| `Term.eqB_sound`, `Term.okB_sound`, `fillingB_sound`, `Term.safeB_sound`, `checked_safe_program_memory_safe`, `Term.cutB_sound`, `WTree.allOkB_sound`, `checked_program_memory_safe` (`HobbesCore/SafeCheck.lean`) | **The same theorem, with nothing assumed but what a program computes.** `Term.SafeWith Filling` is a proposition, and the differential test used to count the terms it holds of with a function of its own that nothing was proved about. `Term.safeB` is that function in the model: it goes through the term, wants every index checked, and at each `newArray`, `newPrim` and `unsafeSetLength` wants a function around it (or, for `fixedRange`, a call) that is the same term as one of the registry's. `Term.safeB_sound` says that a term it accepts is `Term.SafeWith Filling`. Two terms are the same where neither has a `float` or a `double` constant and they have the same shape, a tree with a decided equality (`Term.eqB_sound`; a term has none, a constant being able to be a `Float`). For the family of `newInto` the caller says what the function is made of (`IntoParts`), and what it says is checked, so the theorem holds whatever it says. `checked_safe_program_memory_safe` is then of a term `a` with two hypotheses, `infer [] a = some T` and `a.erase.safeB parts = true`, both of which the differential test computes for each exported term: however long `a.erase` runs from an empty store, it is a value, or takes another step, or Hobbes stops it with an error, and it is never about to read or write outside an array or to read what was not written. `checked_program_memory_safe` is the same of a term `Term.safeNB` accepts: one `Term.safeB` accepts, or `convert(s).p` at a record with records inside it (`Term.nestedB`, for `nested_never_unwritten`), where the caller says what the program is made of (`NestedParts`: the record's members as a tree, the members read, the source) and what it says is checked: the term is compared with the one those parts make, the members read are looked up in the tree, and the source and the code for each member's value are put through `Term.okB`. That such a term never goes outside an array is `filling_programs_never_outOfBounds` as it was, which asks nothing of `newPrim` (`Term.cutB` is its hypothesis, computed). |
 | `zeroedEx_safe`, `zeroedEx_runs`, `zeroedEx_value` (`HobbesCore/SafeExamples.lean`) | A program that allocates in its own code: `do { xs = newArrayZ(3L)::[int]; xs[1] <- 7; return xs[0] + xs[1] + xs[2] }` is in the safe subset as it stands (`Term.safe`, with no function of the registry, and `Term.SafeWith Filling` too), and runs to 7: the two cells it did not write read as zero. |
 | `repeatEx_runs`, `selectKeysEx_runs`, `mergeWithEx_runs` (`HobbesCore/SafeExamples.lean`) | Three programs the theorem is about, so that it is not about nothing: `size(repeat(7L, 5L))`, whose function has no `unsafeSetLength`; `size(selectKeys([(1L, 10L), (3L, 30L), (5L, 50L)], [3L, 4L, 5L]))`, whose function sets a length; and `size(mergeWith(\x.x+1, [1L, 3L, 5L], [2L, 3L, 6L, 7L]))`, whose function sets a length and calls the function it was handed. Each is the whole term the compiler compiles the test expression to (the differential test holds the exported term to it, `pinnedSafe`), typed by the model's checker (`infer_sound`) and shown to be in the subset. |
 | `elementMFn_typed`, `elementMFn_safe`, `elementM_none`, `elementM_to_read`, `elementM_reaches` (`HobbesCore/SafeIndex.lean`) | **The index of `option Safe`.** Under the option the compiler writes `elementM(xs, i)` for `xs[i]`, and at an array that is `getElementByIndex(x, \x i.x[i], i, size(x))`: the place is compared with the length first, and the answer is an optional value. Both are code of the boot scripts made of terms the calculus has, so `elementMFn` is the term the exporter writes for them and nothing is added to the calculus. It has the type `([a], long) -> (() + a)` at every `a`; it is in the safe subset with any registry; and a call of it on an array and a place, from a store that is what a typing says, runs to the variant with nothing in it where the place is not one the array has, and to the variant with a copy of the element where it is. The only other end is a read of a cell nothing was written to, and only where the cell at that place is one. There is no end at an error: the read inside is a checked one whose check never fails. |
 | `safeIndexEx_typed`, `safeIndexEx_runs`, `safeIndexEx_value`, `indexEx_stops` (`HobbesCore/SafeExamples.lean`) | A program as the option accepts it: `[1, 2, 3][3]` under `option Safe` is a call of `atm`, which is `elementM`, has the type `(() + int)`, is a program of `Term.SafeWith Filling`, and runs to the variant with nothing in it. The same expression without the option is the checked read, and stops with an error. |
+
+**What `checked_program_memory_safe` covers.** A closed term that
+`infer` types, in which every index of an array or a fixed-length array and
+every count `saacopy` is given is a checked one, and whose own code allocates
+only by a literal, by `newArrayZ` or `newPrimZ` at a primitive element type
+(or one of the [zeroed forms](#zeroed-allocations) the exporter writes out),
+or by calling a function of the registry: the 36 functions above, five of
+them at keys of any primitive type, `range` at `int`, `fmap` over a
+fixed-length array at each length, the call `fixedRange` is, and `convert`
+and `flip` at a record with no record inside it
+(`checked_safe_program_memory_safe` is of these). And a term that is
+`convert` at a record with records inside it, called with a source that is
+such a term, with members read of the result. Of such a
+term it says that every run from an empty store, however long, is at a value,
+or can take a step, or has been stopped by Hobbes with an error: an index or
+a count outside an array, a negative length, an array of 2^63 elements, a
+division by zero or of the least number by -1, a shift by a distance its type
+does not have. No run is about to read or write a cell an array does not
+have, to set an array's length past its cells, or to read a cell or a member
+that nothing was written to. The differential test computes both hypotheses
+for every test expression it exports (`difftest --safe-subset`): 1345 of
+the 1395 closed expressions the model types as the compiler does are
+such terms, and of the 1236 of those that `option Safe` accepts as they
+are, all 1236; so are all 12 of the closed, typed expressions the option
+accepts at another type, as the option translates them. The differential
+test fails if one is not.
+
+**What it does not cover.**
+
+- *The compiled code.* The theorem is of the model's steps. That the code the
+  compiler emits does what the model's steps say is what the differential
+  test checks, on the test expressions and on the runs it makes; that each
+  function of the registry is the term the exporter writes for the boot
+  script's function is checked by `--pinned`; that the comparisons are
+  emitted is tested in `test/Arrays.C`, `test/Safe.C` and the tests of the
+  operators. None of the three is proved. A compiler told to leave the
+  comparisons out (`cc::checkArrayBounds(false)`, `cc::checkArithmetic(false)`)
+  is not what the model describes.
+- *What the model does not have.* Of the 3665 test expressions,
+  2270 are outside the model or use names their test binds (those are
+  typed, and nothing is run). Files and stored values, descriptors,
+  processes and sockets, and matching against a regular expression are
+  outside.
+- *A `<std.string>` and a C string.* An element of either is read by a C++
+  function that compares the index first (`stdstrelem`, `cstrelem`, which
+  `elementM` calls and the option refuses by name), which is tested
+  (`test/Arrays.C`, `test/Safe.C`) and not modelled. Two things are missing
+  for it to be. The model has no object for a string the host made: a block
+  of cells with a length that is not an array of Hobbes, with a read of it
+  that stops with an error outside that length, which is a new term with its
+  rule for a step, for a type and in the checker, and a case in each proof
+  by cases on a term. And there is nothing to compare such a read with: no
+  expression of the language makes a `<std.string>` or a `<char>` pointer, so
+  every test expression that has one takes it from a name its test binds in
+  C++, and the exporter writes such a name with its type and no value. None
+  of the 3665 exported expressions names `stdstrelem` or `cstrelem` in its
+  term.
+- *That `option Safe` accepts only terms the theorem is of.* The option is a
+  list of names the compiler refuses. What would have to be proved is that
+  for every expression it accepts, the term the exporter writes is one
+  `Term.safeNB` accepts, and that has four parts. (1) Each of the model's
+  terms that `Term.safeB` refuses outright is written only from a name on
+  the list: `anew` from `newArray`, `fnew` and `rnew` from `newPrim`, `acut`
+  from `unsafeSetLength`, the unchecked `fidx`, `fset` and `fcopy` from
+  `saelem` and `saacopy`, and the unchecked `aidx`, `aset` and `acell` from
+  `element`, which the option writes as `elementM`. This part is checked:
+  the exporter asks the compiler what the option makes of each of those
+  names, and of two it has no reason to refuse, and the differential test
+  fails unless the answers are those (`deniedNames` in `DiffTest.lean`;
+  that each term is written from that name and no other is read off
+  `difftest/termwriter.C`, and is not checked by anything). (2) The option
+  refuses the name of a definition whose body reaches a refused name, unless
+  the definition is marked `SAFE`: that is the compiler's own walk over a
+  module's definitions, tested in `test/Safe.C`. The walk does not go into
+  the members of a class's instances, so a method is never refused, whatever
+  the instances of the boot scripts call: `fmap` over a fixed-length array
+  is accepted, and `fixedArrMap`, which its instance calls, is refused by
+  name. (3) So each definition of the boot scripts that is marked `SAFE`,
+  and each member of each of their instances, would have to be, as the
+  exporter writes it, a function of the registry, or `newIntoN`, or code
+  with no refused term in it. This is the part with no proof and no list to
+  compare: it is checked on the test expressions, where every closed
+  expression the option accepts and the model types is a term the theorem is
+  of (1236 as they are and 12 as translated, and the differential test fails
+  on one that is not), and a function of the boot scripts that no test calls
+  is not looked at.
+  (4) The exporter writes the term the compiler compiled, which is what the
+  rest of the differential test is for. And the option is about memory, not
+  about what a program may reach: nothing here is about files or
+  descriptors.
+- *What else is done with the record `convert` returns* where it has records
+  inside it: the theorem is of reading members of it. An expression that
+  hands that record on (to a function, into an array) is counted as not
+  covered; no test expression the option accepts does.
+- *A function with a `float` or `double` constant in it* is never taken to
+  be one of the registry's, since no equality of such constants is decided.
+  None of the registry's has one, so this refuses nothing that is there.
+- *That a run ends*, how much memory or stack it takes, and more than one
+  thread.
 
 To state `InBounds` of a run that is inside a call, what is around the call
 has to keep the property of having only checked indexes, so an `EvalCtx` now
@@ -372,6 +474,7 @@ many as it needs.
 | `HobbesCore/Checked.lean` | The two together |
 | `HobbesCore/Classes.lean` | Type classes: what resolving a constraint is (`Resolves`), a search that does it (`resolve?`), and that the result types |
 | `HobbesCore/ClassesComplete.lean` | Where the search finds an instance whenever there is one, four worlds where it does not, and a check that a constraint has no resolution |
+| `HobbesCore/SafeCheck.lean` | The safe subset with the registry as a function that answers (`Term.safeB`), proved to accept only terms of it, and the theorem for a term it accepts; the same for `convert` at a record with records inside it (`Term.nestedB`, `checked_program_memory_safe`) |
 | `HobbesCore/Examples.lean` | A few closed terms |
 | `HobbesCore/StringLiteral.lean` | Writing a string as a literal and reading it back; apart from the calculus (see [String literals](#string-literals)) |
 | `HobbesCore/TypeCodec.lean` | The bytes a type is written as, and the reading of them; apart from the calculus (see [Type descriptions](#type-descriptions)) |
@@ -491,13 +594,13 @@ xss)`) is written as the function of its arguments that applies it.
 This checks the core rules on real compiler output. It does not check
 constraint resolution itself.
 
-Today the tests compile 3,647 distinct expressions:
+Today the tests compile 3,665 distinct expressions:
 
 | | Expressions |
 |---|---|
-| Agree on type and value | 711 |
+| Agree on type and value | 722 |
 | Agree on type; the result is not a primitive value to compare | 663 |
-| Agree on type; uses names its test binds, so there is nothing to run | 2,201 |
+| Agree on type; uses names its test binds, so there is nothing to run | 2,208 |
 | Differ | 0 |
 | Outside the model | 72 |
 
@@ -817,65 +920,64 @@ check afterwards, for a build where they do not.
 ### How many test expressions are in the safe subset
 
 `lake exe difftest <file> --safe-subset` counts the closed test expressions
-that the model types as the compiler does and that are programs of
-`Term.SafeWith Filling`, the ones `filling_safe_type_safety` is about, and
-says what keeps the others out, by kind. `difftest.sh` prints the counts, and
-nothing fails on them; the last part, where what `option Safe` makes of an
-expression is run, fails if the model and the compiled code differ:
+that the model types as the compiler does and that `Term.safeNB` accepts,
+the ones `checked_program_memory_safe` is about, and says what keeps the
+others out, by kind. `difftest.sh` prints the counts. It fails if a closed
+expression `option Safe` accepts, which the model types, is not one of them;
+if the option does not refuse a name the model's terms outside the subset
+are written from; and, in the last part, where what `option Safe` makes of
+an expression is run, if the model and the compiled code differ:
 
 ```
-3628 expressions
-  1239 are in the safe subset with the registry
-  91 are not, for having (an expression can have several):
-    40  a newArray outside the functions proved to fill theirs
-    33  a new record (newPrim) outside the functions proved to fill theirs
-    23  an unsafeSetLength outside the functions proved to set theirs
-    13  a new fixed-length array (newPrim) outside the functions proved to fill theirs
+3665 expressions
+  1345 are in the safe subset with the registry, as checked_program_memory_safe has it
+  50 are not, for having (an expression can have several):
+    21  an unsafeSetLength outside the functions proved to set theirs
+    12  a new fixed-length array (newPrim) outside the functions proved to fill theirs
+    9  a new record (newPrim) outside the functions proved to fill theirs
+    6  a newArray outside the functions proved to fill theirs
     2  an unchecked write to a fixed-length array
+    1  an unchecked copy to a fixed-length array
     1  an unchecked read of a fixed-length array
     1  an unchecked read of an array
     1  an unchecked write to an array
-  2298 are outside the model, or use names their test binds
-2651 of them are accepted under option Safe at the type they were compiled at
-  1149 are in the safe subset with the registry
-  35 are not, for having (an expression can have several):
-    19  a new record (newPrim) outside the functions proved to fill theirs
-    15  a newArray outside the functions proved to fill theirs
-    2  a new fixed-length array (newPrim) outside the functions proved to fill theirs
-    2  an unsafeSetLength outside the functions proved to set theirs
-  1467 are outside the model, or use names their test binds
-527 are accepted under option Safe at another type (an array index gives an optional value)
-  11 are in the safe subset with the registry
-  6 are not, for having (an expression can have several):
-    5  a new record (newPrim) outside the functions proved to fill theirs
+  2270 are outside the model, or use names their test binds
+2687 of them are accepted under option Safe at the type they were compiled at
+  1236 are in the safe subset with the registry, as checked_program_memory_safe has it
+  0 are not
+  1451 are outside the model, or use names their test binds
+527 are accepted under option Safe as another expression than the one compiled (an array index gives an optional value, and an element is assigned with its index compared whatever the compiler was told)
+  16 are in the safe subset with the registry, as checked_program_memory_safe has it
+  1 are not, for having (an expression can have several):
     1  an unchecked read of an array
   510 are outside the model, or use names their test binds
-450 are refused under option Safe
-  79 are in the safe subset with the registry
-  50 are not, for having (an expression can have several):
-    25  a newArray outside the functions proved to fill theirs
+451 are refused under option Safe
+  93 are in the safe subset with the registry, as checked_program_memory_safe has it
+  49 are not, for having (an expression can have several):
     21  an unsafeSetLength outside the functions proved to set theirs
-    11  a new fixed-length array (newPrim) outside the functions proved to fill theirs
+    12  a new fixed-length array (newPrim) outside the functions proved to fill theirs
     9  a new record (newPrim) outside the functions proved to fill theirs
+    6  a newArray outside the functions proved to fill theirs
     2  an unchecked write to a fixed-length array
+    1  an unchecked copy to a fixed-length array
     1  an unchecked read of a fixed-length array
     1  an unchecked write to an array
-  321 are outside the model, or use names their test binds
+  309 are outside the model, or use names their test binds
   the refusals:
     96  calls regexCaptureTrace, which reaches a name the option refuses
     56  names unsafeCast
     47  names saelem
     41  calls fgWas, which reaches a name the option refuses
     41  names newPrimZ, saelem
-    39  does not type (an array index gives an optional value, and the expression uses or assigns the element)
+    37  does not type (an array index gives an optional value, and the expression uses or assigns the element)
     18  names newArrayZ
     12  names newPrim
     12  names newPrim, saelem
     11  calls newBitvec, which reaches a name the option refuses
     10  calls newpen, which reaches a name the option refuses
+    10  calls selectKeysFrom, which reaches a name the option refuses
     9  names unsafeSetLength
     7  calls initCSeq, which reaches a name the option refuses
-    7  calls selectKeysFrom, which reaches a name the option refuses
     7  names newArray
     6  calls mapRange, which reaches a name the option refuses
     6  calls takeS, which reaches a name the option refuses
@@ -891,17 +993,19 @@ expression is run, fails if the model and the compiled code differ:
     1  names newArray, saelem
     1  names newArray, unsafeSetLength
     1  names newPrimZ, unsafeCast
+option Safe refuses each name the model's unwritten memory, set lengths and unchecked indexes of fixed-length arrays are written from (newArray, newPrim, newPrimZ, unsafeSetLength, saelem, saacopy), has elementM in place of element, and leaves salength and length
 517 translations by option Safe of the expressions it accepts at another type, compiled and run:
   8 agree on type and value
   4 agree on type (the result is not a constant to compare)
   504 agree on type (uses names its test binds, so nothing to run)
   0 differ
   1 are outside the model
-  of the closed ones the model types, 8 are in the safe subset with the registry
-  4 are not, for having (an expression can have several):
-    4  a new record (newPrim) outside the functions proved to fill theirs
+  of the closed ones the model types, 12 are in the safe subset with the registry, as checked_program_memory_safe has it
+  0 are not
   12 of the closed ones the model types index an array through elementM as the model has it (elementMFn)
   ([1, 2, 3])[arrayIndexFrom(3)] is translated to the term safeIndexEx
+every term counted in the safe subset is one Term.safeNB accepts (checked_program_memory_safe), and no other is
+every closed expression option Safe accepts that the model types, as it is or as the option translates it, is one checked_program_memory_safe is of
 ```
 
 The second half is what the compiler makes of each expression under
@@ -909,8 +1013,13 @@ The second half is what the compiler makes of each expression under
 (`HOBBES_LEAN_SAFE`): the expression is put through the option's translation
 and typed a second time, by the compiler that compiled it, with the
 instances the option withholds withheld. An expression the option accepts
-at another type is not the expression its test compiled, so what the option
-makes of it is compiled as well, and run where it is closed and inside the
+at another type is not the expression its test compiled, and neither is one
+that assigns to an element of an array where its test's compiler was told
+not to compare indexes (`cc::checkArrayBounds(false)`): under the option the
+indexes of the place assigned are compared whatever the compiler was told,
+and the term written for the option's translation has them checked (`aset`,
+`acell`, `aidx`). What the option
+makes of such an expression is compiled as well, and run where it is closed and inside the
 model; the last lines of the count are those, typed and run by the model as
 a test's expression is (`safecase`, `safeopen` and `safeskip` in the file).
 An optional value of a primitive type is compared as a value. With that the
@@ -945,25 +1054,34 @@ doing other work. Three things come of it:
   assigned (`r.x <- 3`). So code compiled under the option cannot write to
   an array it was given, only make arrays through the functions the option
   accepts, and the model's `aset` is not something a Safe program has.
-- Of the expressions the option accepts as they are, the ones not in the
-  subset are there for a function of the boot scripts that is not in the
-  registry: `convert` at a record with a record inside it, `fmap` over a
-  fixed-length array, and `foldGroups` at keys that are not `long`.
-  (`range` at `int` and `fixedRange` were two more, and are in the registry
-  now, `fixedRange` as a call.) `convert` and `flip` at a record are a
-  function made for that record from a chain of code for its members
-  (`newInto`, `newIntoN`), which runs while the new record has some members
-  written and not others; `fmap` over a fixed-length array calls the
-  function it was handed while its new array is part filled. `SoundM` marks
-  arrays that are being filled and has no mark for a record or a
-  fixed-length array, and does not need one: code that cannot reach an
-  object runs the same way whatever the object holds
+- Every closed expression the option accepts as it is, and the model types,
+  is a term `checked_program_memory_safe` is of, and the count fails if one
+  is not. Seven were not, each for a function of the boot scripts that was
+  not in the registry: `convert` at a record with a record inside it (six),
+  and `fmap` over a fixed-length array. (`range` at `int`, `fixedRange`, and
+  `foldGroups` and `mergeGroups` at keys that are not `long` were more before
+  that.) `convert` and `flip` at a record are a function made for that record
+  from a chain of code for its members (`newInto`, `newIntoN`), which runs
+  while the new record has some members written and not others; `fmap` over
+  a fixed-length array calls the function it was handed while its new array
+  is part filled. `SoundM` marks arrays that are being filled and has no mark
+  for a record or a fixed-length array, and does not need one: code that
+  cannot reach an object runs the same way whatever the object holds
   (`HobbesCore/Unreached.lean`), so the theorem for a call holds with the
   record marked and part written. With that `newInto` is in the registry as
   a family (`HobbesCore/RegistryInto.lean`), which is `convert` at a record
-  or a tuple with no record inside it, and `flip`. The chain for a record
-  with records inside it (`newIntoN`) and `fmap` over a fixed-length array
-  are not in it yet; the same theorem is what they would go by.
+  or a tuple with no record inside it, and `flip`; `fmap` over a fixed-length
+  array is in it (`HobbesCore/RegistryFixedMap.lean`), its loop now bounded
+  by the array it writes; and the chain for a record with records inside it
+  (`newIntoN`), which leaves a record that was never written where nothing
+  can reach it, has a theorem of its own for the expressions that read
+  members of what it returns (`HobbesCore/RegistryNested.lean`).
+- The option's list has the names the model's terms outside the subset are
+  written from. The exporter asks the compiler what the option makes of
+  `newArray`, `newPrim`, `newPrimZ`, `unsafeSetLength`, `saelem`, `saacopy`
+  and `element` (and of `salength` and `length`, which it leaves alone), and
+  writes the answers to the same file (`deny` lines); the count fails unless
+  the first six are refused and `element` is written `elementM`.
 
 ### Terms the model makes
 
@@ -1181,7 +1299,12 @@ For `refute` to see that a type is not a record or a variant, an instance
 that takes one apart says what `recordOk` and `variantOk` ask of the first
 member twice: once as the check of all four types, and once as what the
 type's first label and first type are, which are functions of the type
-alone.
+alone. That second saying is assumed and not proved. It is added where the
+harness reads the instances (`readWorld` in `DiffTest.lean`), for the
+instances over every record and every variant, on the reading that a first
+label and a first type that pass `recordOk` or `variantOk` can only be the
+ones the type has; no theorem says that the two sayings agree, and what
+`refute` rules out with them is ruled out on that reading.
 
 The lines of the file are checked at the same time, one task each, and the
 check takes about half a minute on eight cores. With `HOBBES_LEAN_PROFILE`

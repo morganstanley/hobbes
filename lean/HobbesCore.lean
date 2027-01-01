@@ -97,5 +97,8 @@ import HobbesCore.RegistryWhere
 import HobbesCore.Unreached
 import HobbesCore.RegistryInto
 import HobbesCore.PastEnd
+import HobbesCore.RegistryFixedMap
+import HobbesCore.RegistryNested
+import HobbesCore.SafeCheck
 import HobbesCore.Filling
 import HobbesCore.ArithRange
