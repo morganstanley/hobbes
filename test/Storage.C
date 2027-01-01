@@ -2446,6 +2446,94 @@ TEST(Storage, FRegionCompatibility) {
   }
 }
 
+// variants whose payloads all have an alignment below the tag's
+using FRCusip = std::array<char, 9>;
+using FRSedol = std::array<char, 7>;
+
+DEFINE_VARIANT(
+  FRSecurityId,
+  (cusip, FRCusip),
+  (sedol, FRSedol)
+);
+
+DEFINE_STRUCT(
+  FROrder,
+  (FRSecurityId, id),
+  (char,         side)
+);
+
+template <typename T>
+static void expectStoreSizeIsMemorySize() {
+  EXPECT_EQ(fregion::store<T>::size(), sizeof(T));
+  EXPECT_EQ(fregion::store<T>::size(), ty::sizeOf(fregion::store<T>::storeType()));
+}
+
+TEST(Storage, FRegionVariantSizeCountsPaddingForItsTag) {
+  // values of these types are copied whole, so what is reserved for one in a file has to be all of it
+  expectStoreSizeIsMemorySize<FRSecurityId>();
+  expectStoreSizeIsMemorySize<FROrder>();
+  expectStoreSizeIsMemorySize<std::array<FRSecurityId, 8>>();
+  expectStoreSizeIsMemorySize<std::pair<FRSecurityId, char>>();
+  expectStoreSizeIsMemorySize<variant<char, short>>();
+  expectStoreSizeIsMemorySize<tuple<char, variant<short, char>, char>>();
+  // (and these had the right size already)
+  expectStoreSizeIsMemorySize<variant<int, char>>();
+  expectStoreSizeIsMemorySize<variant<double, FRSecurityId>>();
+}
+
+TEST(Storage, FRegionVariantsWithSmallAlignmentRoundTrip) {
+  std::string fname = mkFName();
+  try {
+    const size_t n = 3000; // (enough for several batches)
+    auto orderAt = [](size_t i) {
+      FROrder o;
+      if (i % 2 == 0) {
+        FRCusip x;
+        x.fill(static_cast<char>('a' + i % 26));
+        o.id = FRSecurityId::cusip(x);
+      } else {
+        FRSedol x;
+        x.fill(static_cast<char>('A' + i % 26));
+        o.id = FRSecurityId::sedol(x);
+      }
+      o.side = i % 3 == 0 ? 'B' : 'S';
+      return o;
+    };
+
+    {
+      fregion::writer f(fname);
+      auto& s = f.series<FROrder>("orders");
+      for (size_t i = 0; i < n; ++i) {
+        s(orderAt(i));
+      }
+      f.define("last", orderAt(n - 1));
+    }
+
+    fregion::reader rf(fname);
+    auto rs = rf.series<FROrder>("orders");
+    FROrder o;
+    size_t i = 0, wrong = 0;
+    while (rs.next(&o)) {
+      const FROrder x = orderAt(i++);
+      wrong += (o.side == x.side && o.id == x.id) ? 0 : 1;
+    }
+    EXPECT_EQ(i, n);
+    EXPECT_EQ(wrong, size_t(0));
+
+    // hobbes lays the type out for itself, and has to find the same values
+    cc rc;
+    rc.define("f", "inputFile :: (LoadFile \"" + fname + "\" w) => w");
+    EXPECT_EQ(rc.compileFn<size_t()>("size([() | x <- f.orders, x.side == 'B'])")(), size_t(1000));
+    EXPECT_EQ(rc.compileFn<size_t()>("size([() | x <- f.orders, x.id matches |cusip=_|])")(), size_t(1500));
+    EXPECT_EQ(rc.compileFn<char()>("f.last.side")(), orderAt(n - 1).side);
+
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
+}
+
 TEST(Storage, FRegion_FSeq_Write_Resume_After_Restart) {
   std::string fname = mkFName();
   try {

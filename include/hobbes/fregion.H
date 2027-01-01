@@ -2102,8 +2102,10 @@ template <size_t i, size_t n, typename ... Ts>
     static size_t maxAlignment() { return std::max<size_t>(store<H>::alignment(), Recurse::maxAlignment()); }
     static size_t tagOffset()    { return align<size_t>(sizeof(uint32_t), maxAlignment()); }
 
-    static size_t size()      { return align<size_t>(align<size_t>(sizeof(uint32_t), maxAlignment()) + maxSize(), maxAlignment()); }
+    // (padded for the tag's alignment as well as the payloads', as the variant is in memory and as readers of
+    //  the stored type expect: every check of an offset out of a file is made with this size)
     static size_t alignment() { return std::max<size_t>(sizeof(uint32_t), maxAlignment()); }
+    static size_t size()      { return align<size_t>(tagOffset() + maxSize(), alignment()); }
   };
 template <size_t n, typename ... Ts>
   struct storeVariantDef<n, n, Ts...> {
