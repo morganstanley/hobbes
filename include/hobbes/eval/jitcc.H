@@ -14,6 +14,7 @@
 #include <llvm/IR/ValueHandle.h>
 #endif
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -118,6 +119,10 @@ public:
   // array's length before it uses it (see cc::checkArrayBounds)
   void checkArrayBounds(bool f) { this->arrayBoundsChecked = f; }
   bool checkArrayBounds() const { return this->arrayBoundsChecked; }
+
+  // whether the named definition was compiled while indexes were not
+  // compared (false for a name that is not a definition)
+  bool definedWithoutIndexChecks(const std::string& vn) const { return this->uncomparedDefs.count(vn) != 0; }
 
   // write the comparison of the index 'i' with the length 'len' of what it
   // indexes, and the call that raises an error where it is outside (nothing is
@@ -250,6 +255,10 @@ private:
 #endif
   bool ignoreLocalScope;
   bool arrayBoundsChecked = true;
+  std::set<std::string> uncomparedDefs; // see definedWithoutIndexChecks
+  void noteIndexChecks(const std::string& vn) {
+    if (this->arrayBoundsChecked) { this->uncomparedDefs.erase(vn); } else { this->uncomparedDefs.insert(vn); }
+  }
   bool arithmeticChecked = true;
 
   // compile sets of mutually-recursive functions (as a special case, single-function compilation)

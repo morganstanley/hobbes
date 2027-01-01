@@ -341,6 +341,23 @@ std::string term(const ExprPtr& e, Scope& s);
 bool zeroable(const MonoTypePtr& t);
 bool indexIsChecked();
 
+// While a definition is written (generatedTerm), whether it was compiled with
+// its indexes compared: a definition is compiled once, as the compiler was set
+// then, which need not be as it is set when an expression that uses it is
+// written. The functions the compiler generates and those of the boot scripts
+// always were (cc::checkArrayBounds). -1 outside a definition.
+int& definitionCompares() {
+  static int d = -1;
+  return d;
+}
+struct InDefinition {
+  int was;
+  explicit InDefinition(bool compared) : was(definitionCompares()) { definitionCompares() = compared ? 1 : 0; }
+  ~InDefinition() { definitionCompares() = this->was; }
+  InDefinition(const InDefinition&) = delete;
+  InDefinition& operator=(const InDefinition&) = delete;
+};
+
 // an int128 as the model writes one, in decimal with its sign
 std::string decimal(int128_t x) {
   std::ostringstream ss;
@@ -439,6 +456,7 @@ bool generatedTerm(const std::string& name, std::string* out) {
   if (g.state == Generated::Untranslated) {
     g.state = Generated::InProgress;
     try {
+      const InDefinition def(exporting() == nullptr || !exporting()->definedWithoutIndexChecks(name));
       Scope   s;
       s.marksGlobals = true;
       ExprPtr e = stripAssumptions(g.tree);
@@ -765,7 +783,8 @@ std::string letrecChain(const LetRec* l, const std::vector<size_t>& order, size_
 
 // whether the compiler that made the expression compares an index with the
 // length of its array (cc::checkArrayBounds): the model has both kinds of
-// index, aidx and aset that do and aidxU and asetU that do not
+// index, aidx and aset that do and aidxU and asetU that do not. An index in a
+// definition is as the definition was compiled (definitionCompares)
 //
 // An assignment written under option Safe carries the option's marker
 // (safeAssignMarker), and every index on the way to the place it assigns is
@@ -792,7 +811,10 @@ struct OutsideCheckedPlace {
 };
 
 bool indexIsChecked() {
-  return checkedPlaces() != 0 || exporting() == nullptr || exporting()->checkArrayBounds();
+  if (checkedPlaces() != 0 || exporting() == nullptr) {
+    return true;
+  }
+  return definitionCompares() >= 0 ? definitionCompares() == 1 : exporting()->checkArrayBounds();
 }
 
 // what an assignment assigns: under option Safe it is given through the
