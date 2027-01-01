@@ -110,27 +110,27 @@ instance (StoreInto w p q) => StoreAs w p q where
   storeAs f p = do { q = (newPrimZ()::q); storeInto(f, p, q); return q }
 
 // store into variable-length arrays
-storeIntoA :: (StoreInto w p q) => ((file 1 w), [p], long, [q]) -> ()
-storeIntoA f p i q =
-  if (i === length(p)) then
+storeIntoA :: (StoreInto w p q) => ((file 1 w), [p], long, long, [q]) -> ()
+storeIntoA f p i n q =
+  if (i === n) then
     ()
   else do {
     storeInto(f, p[i], q[i]);
-    storeIntoA(f, p, i+1L, q);
+    storeIntoA(f, p, i+1L, n, q);
   }
-storeIntoAsA :: (StoreAs w p q) => ((file 1 w), [p], long, [q]) -> ()
-storeIntoAsA f p i q =
-  if (i === length(p)) then
+storeIntoAsA :: (StoreAs w p q) => ((file 1 w), [p], long, long, [q]) -> ()
+storeIntoAsA f p i n q =
+  if (i === n) then
     ()
   else do {
     q[i] <- storeAs(f, p[i]);
-    storeIntoAsA(f, p, i+1L, q);
+    storeIntoAsA(f, p, i+1L, n, q);
   }
 
 instance (StoreInto w p q) => StoreAs w [p] [q]@? where
-  storeAs f p = do { qh = pallocateArray(f, length(p)); q = pload(f, qh); storeIntoA(f, p, 0L, q); unsafeSetLength(q, length(p)); unload(f, q); return qh }
+  storeAs f p = do { n = length(p); qh = pallocateArray(f, n); q = pload(f, qh); storeIntoA(f, p, 0L, n, q); unsafeSetLength(q, n); unload(f, q); return qh }
 instance (StoreAs w p q) => StoreAs w [p] [q]@? where
-  storeAs f p = do { qh = pallocateArray(f, length(p)); q = pload(f, qh); storeIntoAsA(f, p, 0L, q); unsafeSetLength(q, length(p)); unload(f, q); return qh }
+  storeAs f p = do { n = length(p); qh = pallocateArray(f, n); q = pload(f, qh); storeIntoAsA(f, p, 0L, n, q); unsafeSetLength(q, n); unload(f, q); return qh }
 
 // store variants
 class (StorageType p q) => StoreVariantAs w p q where
@@ -269,25 +269,35 @@ flfindS s ss p xs =
   | |1=(h, t)|               -> flfindS(ss(s,h), ss, p, load(t))
   | _                        -> |0=()|
 
+// locate element 'i' in a stored rope, as (its index within the batch, the batch's size as counted, the batch)
+// (each batch's size is taken exactly once, here and in flfindSliceSpan: a writer can raise it at any moment,
+//  and subtracting a newer size than the one the index was compared with gives a negative index further on)
+flfindIdx :: (Array as a) => (long, ^x.(()+(as@f*x@f))) -> (()+(long*long*as@f))
+flfindIdx i xs =
+  match unroll(xs) with
+  | |1=(h, t)| -> let n = size(load(h)) in (if (i < n) then |1=(i,n,h)| else flfindIdx(i-n, load(t)))
+  | _          -> |0=()|
+
 flfindSliceSpan :: (Array as a) => (^x.(()+(as@f*x@f)), long, long, long) -> ^x.(()+([a]*x))
 flfindSliceSpan n k i e =
   match unroll(n) with
   | |1=(h,t)| where k < e ->
     let
       xs = load(h);
-      nk = k+size(xs);
+      sz = size(xs);
+      nk = k+sz;
     in
       if (nk < i) then
         flfindSliceSpan(load(t), nk, i, e)
       else
-        cons(xs[max(0L,i-k):min(size(xs),e-k)], flfindSliceSpan(load(t), nk, i, e))
+        cons(xs[max(0L,i-k):min(sz,e-k)], flfindSliceSpan(load(t), nk, i, e))
   | _ -> nil()
 {-# UNSAFE flfindSliceSpan #-}
 
 instance (Array as a) => Array (^x.(()+(as@f*x@f))) a where
   size     xs     = flfoldl(\s vs.s + size(load(vs)), 0L, xs)
-  element  xs i   = match flfindS(i, \j vs.j-size(load(vs)), \j vs.j < size(load(vs)), xs) with | |1=(j, vs)| -> let lvs = load(vs) in element(lvs,size(lvs) - (j+1)) | _ -> newPrimZ()
-  elementM  xs i = match flfindS(i, \j vs.j-size(load(vs)), \j vs.j < size(load(vs)), xs) with | |1=(j, vs)| -> let lvs = load(vs) in elementM(lvs,size(lvs) - (j+1)) | _ -> nothing
+  element  xs i   = match flfindIdx(i, xs) with | |1=(j, n, vs)| -> element(load(vs), n - (j+1)) | _ -> newPrimZ()
+  elementM  xs i = match flfindIdx(i, xs) with | |1=(j, n, vs)| -> elementM(load(vs), n - (j+1)) | _ -> nothing
   elements xs i e = concat(toArray(flfindSliceSpan(xs, 0L, i, e)))
 
 instance (Array as a) => Array (^x.(()+(as@f*x@f)))@f a where
@@ -298,7 +308,7 @@ instance (Array as a) => Array (^x.(()+(as@f*x@f)))@f a where
 
 instance Array (fseq a _) a where
   size     xs     = flfoldl(\s vs.s + size(load(vs)), 0L, load(xs.t))
-  element  xs i   = match flfindS(i, \j vs.j-size(load(vs)), \j vs.j < size(load(vs)), load(xs.t)) with | |1=(j, vs)| -> let lvs = load(vs) in element(lvs,j) | _ -> newPrimZ()
-  elementM xs i  = match flfindS(i, \j vs.j-size(load(vs)), \j vs.j < size(load(vs)), load(xs.t)) with | |1=(j, vs)| -> let lvs = load(vs) in elementM(lvs,j) | _ -> nothing
+  element  xs i   = match flfindIdx(i, load(xs.t)) with | |1=(j, _, vs)| -> element(load(vs), j) | _ -> newPrimZ()
+  elementM xs i  = match flfindIdx(i, load(xs.t)) with | |1=(j, _, vs)| -> elementM(load(vs), j) | _ -> nothing
   elements xs i e = concat(toArray(flfindSliceSpan(load(xs.t), 0L, i, e)))
 

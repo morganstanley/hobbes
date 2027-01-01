@@ -66,13 +66,13 @@ theorem Framed.mark_written {T : Nat → Prop} {S : Ctx} {μv μ1 μ2 : Store} {
 /-!
 ## `map`
 
-    amap f i ys xs = if (i == length(xs)) then ys else
+    amap f i ys xs = if (i == length(ys)) then ys else
       do { ys[i] <- f(xs[i]); return amap(f, i+1L, ys, xs) }
     map f xs = amap(f, 0L, newArray(length(xs)), xs)
 -/
 
 def amapFn : Term :=
-  .fixfn (.ite (.op2 (.cmp .eq .long) (.proj (.var 0) ".f1") (.alen (.proj (.var 0) ".f3")))
+  .fixfn (.ite (.op2 (.cmp .eq .long) (.proj (.var 0) ".f1") (.alen (.proj (.var 0) ".f2")))
     (.proj (.var 0) ".f2")
     (.let_ (.aset .checked (.proj (.var 0) ".f2") (.proj (.var 0) ".f1") (.app (.proj (.var 0) ".f0")
           (.argCons ".f0" (.aidx .checked (.proj (.var 0) ".f3") (.proj (.var 0) ".f1"))
@@ -89,7 +89,7 @@ def amapFn : Term :=
 @[unfolds] theorem amapFn_rename (ξ : Nat → Nat) : amapFn.rename ξ = amapFn := rfl
 
 theorem amapFn_call {μ : Store} {a : Nat} : Step μ (.app amapFn (.loc a)) μ
-  (.ite (.op2 (.cmp .eq .long) (.proj (.loc a) ".f1") (.alen (.proj (.loc a) ".f3")))
+  (.ite (.op2 (.cmp .eq .long) (.proj (.loc a) ".f1") (.alen (.proj (.loc a) ".f2")))
     (.proj (.loc a) ".f2")
     (.let_ (.aset .checked (.proj (.loc a) ".f2") (.proj (.loc a) ".f1") (.app (.proj (.loc a) ".f0")
           (.argCons ".f0" (.aidx .checked (.proj (.loc a) ".f3") (.proj (.loc a) ".f1"))
@@ -158,9 +158,9 @@ theorem amap_stops {f : Term} {xs ys n : Nat} (hfv : Value f) (hn : n < 2 ^ 63) 
   | 0, i, T, μ, a, S, A, scs, dcs, ha, hxs, hsl, hsw, hys, hdl, hik, hfill, hfr, hTys, hTa, hTxs,
       hfc, hok, ht => by
     intro hnc μ' e' h' hstuck
-    have hi : Int64.ofNat i = Int64.ofNat scs.length := by
+    have hi : Int64.ofNat i = Int64.ofNat dcs.length := by
       have : i = n := by omega
-      rw [hsl, this]
+      rw [hdl, this]
     have hseg : Steps μ (.app amapFn (.loc a)) μ (.loc ys) := by
       apply Steps.step amapFn_call
       stps
@@ -175,11 +175,11 @@ theorem amap_stops {f : Term} {xs ys n : Nat} (hfv : Value f) (hn : n < 2 ^ 63) 
     intro hnc μ' e' h' hstuck
     have hi63 : i < 2 ^ 63 := by omega
     obtain ⟨hi0, hin⟩ := int64_ofNat_toInt hi63
-    have hne : ¬ Int64.ofNat i = Int64.ofNat scs.length := by
+    have hne : ¬ Int64.ofNat i = Int64.ofNat dcs.length := by
       intro h
       have := int64_ofNat_inj hi63 (by omega) h
       omega
-    have hne' : ¬ Int64.ofNat i = Int64.ofNat n := hsl ▸ hne
+    have hne' : ¬ Int64.ofNat i = Int64.ofNat n := hdl ▸ hne
     obtain ⟨x, hcell⟩ := hsw i (by omega)
     have hblank : nth? dcs i = some none := hfill.2 i (Nat.le_refl _) (by omega)
     rw [← hin] at hcell hblank

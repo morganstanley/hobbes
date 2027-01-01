@@ -17,7 +17,7 @@ class Lookup k v b | k v -> b where
 // lookup in an association list
 lookupAssoci :: (Equiv a b) => (b, [a*c], long) -> (()+c)
 lookupAssoci x vs i =
-  if (i == length(vs)) then
+  if (i >= length(vs)) then
     |0=()|
   else if (vs[i].0 == x) then
     |1=vs[i].1|
@@ -31,7 +31,7 @@ instance (Equiv a b) => Lookup a [b*c] (()+c) where
 // find a value in an array to determine its index
 lookupElemi :: (Eq a) => (a, [a], long) -> long
 lookupElemi k xs i =
-  if (i == length(xs)) then
+  if (i >= length(xs)) then
     i
   else if (k === xs[i]) then
     i

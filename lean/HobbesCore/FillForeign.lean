@@ -342,7 +342,7 @@ theorem fmapG_stops {ap el : Term} [Code ap] [Code el] {f : Term} {μ : Store} {
 /-!
 ## `mapC`
 
-    mapiC f i ys xs = if (i == length(xs)) then ys else
+    mapiC f i ys xs = if (i == length(ys)) then ys else
       do { ys[i] <- apply(f, xs[i]); return mapiC(f, i+1L, ys, xs) }
     mapC f xs = mapiC(f, 0L, newArray(length(xs)), xs)
 
@@ -371,7 +371,7 @@ theorem applyCFn_call {μ : Store} {a : Nat} : Step μ (.app applyCFn (.loc a)) 
   Step.betaFix .loc
 
 def mapiCFn : Term :=
-  .fixfn (.ite (.op2 (.cmp .eq .long) (.proj (.var 0) ".f1") (.alen (.proj (.var 0) ".f3")))
+  .fixfn (.ite (.op2 (.cmp .eq .long) (.proj (.var 0) ".f1") (.alen (.proj (.var 0) ".f2")))
     (.proj (.var 0) ".f2")
     (.let_ (.aset .checked (.proj (.var 0) ".f2") (.proj (.var 0) ".f1") (.app applyCFn
           (.argCons ".f0" (.proj (.var 0) ".f0")
@@ -389,7 +389,7 @@ def mapiCFn : Term :=
 @[unfolds] theorem mapiCFn_rename (ξ : Nat → Nat) : mapiCFn.rename ξ = mapiCFn := rfl
 
 theorem mapiCFn_call {μ : Store} {a : Nat} : Step μ (.app mapiCFn (.loc a)) μ
-  (.ite (.op2 (.cmp .eq .long) (.proj (.loc a) ".f1") (.alen (.proj (.loc a) ".f3")))
+  (.ite (.op2 (.cmp .eq .long) (.proj (.loc a) ".f1") (.alen (.proj (.loc a) ".f2")))
     (.proj (.loc a) ".f2")
     (.let_ (.aset .checked (.proj (.loc a) ".f2") (.proj (.loc a) ".f1") (.app applyCFn
           (.argCons ".f0" (.proj (.loc a) ".f0")
@@ -461,9 +461,9 @@ theorem mapiCFn_stops {xs ys n : Nat} (hn : n < 2 ^ 63) (hxy : xs ≠ ys) :
   | 0, i, T, μ, a, S, A, f, scs, dcs, ha, hxs, hsl, hsw, hys, hdl, hik, hfill, hfr, hTys, hTa,
       hTxs, hfc, hfv, hok, ht => by
     intro hcut μ' e' h' hstuck
-    have hi : Int64.ofNat i = Int64.ofNat scs.length := by
+    have hi : Int64.ofNat i = Int64.ofNat dcs.length := by
       have : i = n := by omega
-      rw [hsl, this]
+      rw [hdl, this]
     have hseg : Steps μ (.app mapiCFn (.loc a)) μ (.loc ys) := by
       apply Steps.step mapiCFn_call
       stps
@@ -478,11 +478,11 @@ theorem mapiCFn_stops {xs ys n : Nat} (hn : n < 2 ^ 63) (hxy : xs ≠ ys) :
     intro hcut μ' e' h' hstuck
     have hi63 : i < 2 ^ 63 := by omega
     obtain ⟨hi0, hin⟩ := int64_ofNat_toInt hi63
-    have hne : ¬ Int64.ofNat i = Int64.ofNat scs.length := by
+    have hne : ¬ Int64.ofNat i = Int64.ofNat dcs.length := by
       intro h
       have := int64_ofNat_inj hi63 (by omega) h
       omega
-    have hne' : ¬ Int64.ofNat i = Int64.ofNat n := hsl ▸ hne
+    have hne' : ¬ Int64.ofNat i = Int64.ofNat n := hdl ▸ hne
     have hblank : nth? dcs i = some none := hfill.2 i (Nat.le_refl _) (by omega)
     obtain ⟨x, hcell⟩ := hsw i (by omega)
     rw [← hin] at hcell hblank
@@ -616,7 +616,7 @@ theorem mapCFn_stops {f : Term} {μ : Store} {a xs : Nat} {scs : Cells} {S : Ctx
 /-!
 ## `mapIdx`
 
-    mapIdxStep f xs i ys = if (i == length(xs)) then ys else
+    mapIdxStep f xs i ys = if (i == length(ys)) then ys else
       do { ys[i] <- f(xs, i); return mapIdxStep(f, xs, i+1, ys) }
     mapIdx f xs = mapIdxStep(f, xs, 0L, newArray(length(xs)))
 
@@ -625,7 +625,7 @@ that is all this loop needs of `xs`.
 -/
 
 def mapIdxStepFn : Term :=
-  .fixfn (.ite (.op2 (.cmp .eq .long) (.proj (.var 0) ".f2") (.alen (.proj (.var 0) ".f1")))
+  .fixfn (.ite (.op2 (.cmp .eq .long) (.proj (.var 0) ".f2") (.alen (.proj (.var 0) ".f3")))
     (.proj (.var 0) ".f3")
     (.let_ (.aset .checked (.proj (.var 0) ".f3") (.proj (.var 0) ".f2") (.app (.proj (.var 0) ".f0")
           (.argCons ".f0" (.proj (.var 0) ".f1")
@@ -646,7 +646,7 @@ def mapIdxStepFn : Term :=
 @[unfolds] theorem mapIdxStepFn_rename (ξ : Nat → Nat) : mapIdxStepFn.rename ξ = mapIdxStepFn := rfl
 
 theorem mapIdxStepFn_call {μ : Store} {a : Nat} : Step μ (.app mapIdxStepFn (.loc a)) μ
-  (.ite (.op2 (.cmp .eq .long) (.proj (.loc a) ".f2") (.alen (.proj (.loc a) ".f1")))
+  (.ite (.op2 (.cmp .eq .long) (.proj (.loc a) ".f2") (.alen (.proj (.loc a) ".f3")))
     (.proj (.loc a) ".f3")
     (.let_ (.aset .checked (.proj (.loc a) ".f3") (.proj (.loc a) ".f2") (.app (.proj (.loc a) ".f0")
           (.argCons ".f0" (.proj (.loc a) ".f1")
@@ -719,9 +719,9 @@ theorem mapIdxStepFn_stops {xs ys n : Nat} (hn : n < 2 ^ 63) (hxy : xs ≠ ys) :
   | 0, i, T, μ, a, S, A, f, scs, dcs, ha, hxs, hsl, hys, hdl, hik, hfill, hfr, hTys, hTa,
       hTxs, hfc, hfv, hok, ht => by
     intro hcut μ' e' h' hstuck
-    have hi : Int64.ofNat i = Int64.ofNat scs.length := by
+    have hi : Int64.ofNat i = Int64.ofNat dcs.length := by
       have : i = n := by omega
-      rw [hsl, this]
+      rw [hdl, this]
     have hseg : Steps μ (.app mapIdxStepFn (.loc a)) μ (.loc ys) := by
       apply Steps.step mapIdxStepFn_call
       stps
@@ -736,11 +736,11 @@ theorem mapIdxStepFn_stops {xs ys n : Nat} (hn : n < 2 ^ 63) (hxy : xs ≠ ys) :
     intro hcut μ' e' h' hstuck
     have hi63 : i < 2 ^ 63 := by omega
     obtain ⟨hi0, hin⟩ := int64_ofNat_toInt hi63
-    have hne : ¬ Int64.ofNat i = Int64.ofNat scs.length := by
+    have hne : ¬ Int64.ofNat i = Int64.ofNat dcs.length := by
       intro h
       have := int64_ofNat_inj hi63 (by omega) h
       omega
-    have hne' : ¬ Int64.ofNat i = Int64.ofNat n := hsl ▸ hne
+    have hne' : ¬ Int64.ofNat i = Int64.ofNat n := hdl ▸ hne
     have hblank : nth? dcs i = some none := hfill.2 i (Nat.le_refl _) (by omega)
     rw [← hin] at hblank
     have hlit : (Term.lit (.long (Int64.ofNat i))).Clean T := trivial
@@ -876,7 +876,7 @@ theorem mapIdxFn_stops {f : Term} {μ : Store} {a xs : Nat} {scs : Cells} {S : C
 ## `scanl`
 
     scanlStep f s xs i rs = let _ = (rs[i] <- s) in
-      if (i == length(xs)) then rs else scanlStep(f, f(s, xs[i]), xs, i+1L, rs)
+      if (i+1L == length(rs)) then rs else scanlStep(f, f(s, xs[i]), xs, i+1L, rs)
     scanl f s xs = scanlStep(f, s, xs, 0L, newArray(length(xs)+1L))
 
 Each step writes first and then calls `f` among the arguments of the next
@@ -886,7 +886,8 @@ the copy: so the copy is marked along with `rs`.
 
 def scanlStepFn : Term :=
   .fixfn (.let_ (.aset .checked (.proj (.var 0) ".f4") (.proj (.var 0) ".f3") (.proj (.var 0) ".f1"))
-    (.ite (.op2 (.cmp .eq .long) (.proj (.var 1) ".f3") (.alen (.proj (.var 1) ".f2")))
+    (.ite (.op2 (.cmp .eq .long) (.op2 (.arith .add .long) (.proj (.var 1) ".f3") (.lit (.long 1)))
+        (.alen (.proj (.var 1) ".f4")))
       (.proj (.var 1) ".f4")
       (.app (.var 2)
         (.argCons ".f0" (.proj (.var 1) ".f0")
@@ -905,7 +906,8 @@ def scanlStepFn : Term :=
 
 theorem scanlStepFn_call {μ : Store} {a : Nat} : Step μ (.app scanlStepFn (.loc a)) μ
   (.let_ (.aset .checked (.proj (.loc a) ".f4") (.proj (.loc a) ".f3") (.proj (.loc a) ".f1"))
-    (.ite (.op2 (.cmp .eq .long) (.proj (.loc a) ".f3") (.alen (.proj (.loc a) ".f2")))
+    (.ite (.op2 (.cmp .eq .long) (.op2 (.arith .add .long) (.proj (.loc a) ".f3") (.lit (.long 1)))
+        (.alen (.proj (.loc a) ".f4")))
       (.proj (.loc a) ".f4")
       (.app scanlStepFn
         (.argCons ".f0" (.proj (.loc a) ".f0")
@@ -945,7 +947,8 @@ theorem scanlFn_call {μ : Store} {a : Nat} : Step μ (.app scanlFn (.loc a)) μ
 
 /-- `scanlStep` after its write: the test and the next step. -/
 def scanlBody (a : Nat) : Term :=
-  .ite (.op2 (.cmp .eq .long) (.proj (.loc a) ".f3") (.alen (.proj (.loc a) ".f2")))
+  .ite (.op2 (.cmp .eq .long) (.op2 (.arith .add .long) (.proj (.loc a) ".f3") (.lit (.long 1)))
+      (.alen (.proj (.loc a) ".f4")))
     (.proj (.loc a) ".f4")
     (.app scanlStepFn
       (.argCons ".f0" (.proj (.loc a) ".f0")
@@ -1008,9 +1011,10 @@ theorem scanlStepFn_stops {xs ys n : Nat} (hn : n + 1 < 2 ^ 63) (hxy : xs ≠ ys
     rw [hin]; exact hfill.set (by omega) s'
   by_cases hk : k = 0
   · -- the last cell
-    have hi : Int64.ofNat i = Int64.ofNat scs.length := by
+    have hi : Int64.ofNat i + 1 = Int64.ofNat
+        (setNth dcs (Int64.ofNat i).toInt.toNat (some s')).length := by
       have : i = n := by omega
-      rw [hsl, this]
+      rw [length_setNth, hdl, ← int64_ofNat_succ', this]
     have hseg : Steps μ (.app scanlStepFn (.loc a))
         (setCell μ1 ys (Int64.ofNat i).toInt.toNat (some s')) (.loc ys) := by
       refine hsegA.trans (.step hwr ?_)
@@ -1026,11 +1030,16 @@ theorem scanlStepFn_stops {xs ys n : Nat} (hn : n + 1 < 2 ^ 63) (hxy : xs ≠ ys
       rw [← this]; exact hfillw
     | step hs _ => exact (Value.loc.no_step hs).elim
   obtain ⟨k', rfl⟩ : ∃ k', k = k' + 1 := ⟨k - 1, by omega⟩
-  have hne : ¬ Int64.ofNat i = Int64.ofNat scs.length := by
+  have hne : ¬ Int64.ofNat i + 1 = Int64.ofNat
+      (setNth dcs (Int64.ofNat i).toInt.toNat (some s')).length := by
     intro h
-    have := int64_ofNat_inj hi63 (by omega) h
+    rw [length_setNth, ← int64_ofNat_succ'] at h
+    have := int64_ofNat_inj (by omega) (by omega) h
     omega
-  have hne' : ¬ Int64.ofNat i = Int64.ofNat n := hsl ▸ hne
+  have hls : ∀ k c, (setNth dcs k c).length = n + 1 := fun k c => by rw [length_setNth, hdl]
+  have hne1 : ¬ Int64.ofNat i + 1 = Int64.ofNat (n + 1) := by rw [← hdl, ← length_setNth]; exact hne
+  have hne2 : ¬ Int64.ofNat i + 1 = Int64.ofNat n + 1 := by rw [← int64_ofNat_succ' n]; exact hne1
+  have hne3 : ¬ Int64.ofNat i = Int64.ofNat n := fun h => hne2 (by rw [h])
   obtain ⟨x, hcell⟩ := hsw i (by omega)
   rw [← hin] at hcell
   obtain ⟨hxv, _, _⟩ := hok.arrCell hxs hcell

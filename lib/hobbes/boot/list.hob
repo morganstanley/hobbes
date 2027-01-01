@@ -55,13 +55,7 @@ unfold stop val step x =
     cons(val(x), unfold(stop, val, step, step(x)))
 
 alflatten :: (^x.(()+([a]*x))) -> [a]
-alflatten xss =
-  let
-    n  = lfoldl(\s xs.s+length(xs), 0L, xss);
-    xs = newArray(n);
-    _  = lfoldlC(\i nxs.let _ = copy(xs, i, nxs) in (i+length(nxs)), 0L, xss)
-  in
-    xs
+alflatten xss = concat(toArray(xss))
 {-# SAFE alflatten #-}
 
 lreverse xs = lfoldl(\r x.cons(x,r), nil(), xs)

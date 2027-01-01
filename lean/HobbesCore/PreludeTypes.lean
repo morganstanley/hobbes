@@ -232,16 +232,6 @@ theorem addILFn_typed (S Γ : Ctx) :
   unfold addILFn
   repeat' constructor
 
-theorem mulILFn_typed (S Γ : Ctx) :
-    HasType S Γ mulILFn (fnTy [.prim .int, .prim .long] (.prim .long)) := by
-  unfold mulILFn
-  repeat' constructor
-
-theorem subLIFn_typed (S Γ : Ctx) :
-    HasType S Γ subLIFn (fnTy [.prim .long, .prim .int] (.prim .long)) := by
-  unfold subLIFn
-  repeat' constructor
-
 theorem divLIFn_typed (S Γ : Ctx) :
     HasType S Γ divLIFn (fnTy [.prim .long, .prim .int] (.prim .long)) := by
   unfold divLIFn
@@ -255,11 +245,6 @@ theorem remLIFn_typed (S Γ : Ctx) :
 theorem eqLIFn_typed (S Γ : Ctx) :
     HasType S Γ eqLIFn (fnTy [.prim .long, .prim .int] (.prim .bool)) := by
   unfold eqLIFn
-  repeat' constructor
-
-theorem subIBFn_typed (S Γ : Ctx) :
-    HasType S Γ subIBFn (fnTy [.prim .int, .prim .byte] (.prim .int)) := by
-  unfold subIBFn
   repeat' constructor
 
 theorem minL_typed (S Γ : Ctx) :
@@ -415,7 +400,7 @@ theorem copyRangeFn_typed (S Γ : Ctx) (a : Ty) :
 
 theorem concatIntoFn_typed (S Γ : Ctx) (a : Ty) :
     HasType S Γ concatIntoFn
-      (fnTy [.arr (.arr a), .prim .long, .arr a, .prim .long] (.arr a)) := by
+      (fnTy [.arr (.arr a), .arr (.prim .long), .prim .long, .arr a, .prim .long] (.arr a)) := by
   unfold concatIntoFn
   repeat' (first | exact copyRangeFn_typed _ _ a | constructor)
 
@@ -430,19 +415,21 @@ theorem foldlFn_typed (S Γ : Ctx) (a b : Ty) :
   unfold foldlFn
   repeat' (first | exact foldlStepFn_typed _ _ a b | constructor)
 
-/-- `sum`, at `long`. -/
-theorem sumFn_typed (S Γ : Ctx) :
-    HasType S Γ sumFn (fnTy [.arr (.prim .long)] (.prim .long)) := by
-  unfold sumFn
-  repeat' (first | exact foldlFn_typed _ _ (.prim .long) (.prim .long) | constructor)
+/-- `addArrayLengths :: (long, long) -> long` -/
+theorem addLensFn_typed (S Γ : Ctx) :
+    HasType S Γ addLensFn (fnTy [.prim .long, .prim .long] (.prim .long)) := by
+  unfold addLensFn
+  repeat' constructor
 
 /-- `concat :: [[a]] -> [a]` -/
 theorem concatFn_typed (S Γ : Ctx) (a : Ty) :
     HasType S Γ concatFn (fnTy [.arr (.arr a)] (.arr a)) := by
   unfold concatFn
-  repeat' first
+  refine .fixfn (.let_ (A := .arr (.prim .long)) ?_ ?_)
+  all_goals repeat' first
     | exact concatIntoFn_typed _ _ a
-    | exact sumFn_typed _ _
+    | exact addLensFn_typed _ _
+    | exact foldlFn_typed _ _ (.prim .long) (.prim .long)
     | exact mapFn_typed _ _ (.arr a) (.prim .long)
     | constructor
 
@@ -644,37 +631,6 @@ theorem toArrayFn_typed (S Γ : Ctx) (a : Ty) :
     | exact llengthFn_typed _ _ a
     | constructor
 
-/-! ### `alflatten` -/
-
-/-- `lfoldlC :: (exists E.(((E,a,b) -> a) * E), a, ^x.(()+(b*x))) -> a` -/
-theorem lfoldlCFn_typed (S Γ : Ctx) (s a : Ty) :
-    HasType S Γ lfoldlCFn (fnTy [cloTy [s, a] s, s, listTy a] s) := by
-  unfold lfoldlCFn
-  refine .fixfn (.vcase (unroll_typed (listTy_unroll a) ?_) ?_ ?_)
-  all_goals repeat' constructor
-
-theorem copyFromFn_typed (S Γ : Ctx) (a : Ty) :
-    HasType S Γ copyFromFn (fnTy [.arr a, .prim .long, .arr a, .prim .long] (.prim .unit)) := by
-  unfold copyFromFn
-  repeat' (first | exact copyRangeFn_typed _ _ a | constructor)
-
-theorem copyFn_typed (S Γ : Ctx) (a : Ty) :
-    HasType S Γ copyFn (fnTy [.arr a, .prim .long, .arr a] (.prim .unit)) := by
-  unfold copyFn
-  repeat' (first | exact copyFromFn_typed _ _ a | constructor)
-
-/-- `alflatten :: (^x.(()+([a]*x))) -> [a]` -/
-theorem alflattenFn_typed (S Γ : Ctx) (a : Ty) :
-    HasType S Γ alflattenFn (fnTy [listTy (.arr a)] (.arr a)) := by
-  unfold alflattenFn
-  refine .fixfn (.let_ (A := .prim .long) ?_ (.let_ (A := .arr a) ?_
-    (.let_ (A := .prim .long) (.app (lfoldlCFn_typed _ _ (.prim .long) (.arr a))
-      (.argCons (pack_typed (cloBody_subst0 _ _ (tupTy [.arr a])) ?_) ?_)) ?_)))
-  all_goals repeat' first
-    | exact lfoldlFn_typed _ _ (.prim .long) (.arr a)
-    | exact copyFn_typed _ _ a
-    | constructor
-
 /-! ### `selectKeys`, `selectKeysFrom` -/
 
 theorem selectKeyStep_typed (S Γ : Ctx) (v : Ty) :
@@ -709,8 +665,8 @@ theorem selectKeysFromFn_typed (S Γ : Ctx) (v : Ty) :
 
 theorem mergeWithStep_typed (S Γ : Ctx) (a : Ty) :
     HasType S Γ mergeWithStep
-      (fnTy [fnTy [a] (.prim .long), .arr a, .prim .long, .arr a, .prim .long, .arr a,
-        .prim .long] (.arr a)) := by
+      (fnTy [fnTy [a] (.prim .long), .arr a, .prim .long, .prim .long, .arr a, .prim .long,
+        .prim .long, .arr a, .prim .long] (.arr a)) := by
   unfold mergeWithStep
   repeat' (first | exact copyRangeFn_typed _ _ a | constructor)
 
@@ -718,7 +674,7 @@ theorem mergeWithStep_typed (S Γ : Ctx) (a : Ty) :
 theorem mergeWithFn_typed (S Γ : Ctx) (a : Ty) :
     HasType S Γ mergeWithFn (fnTy [fnTy [a] (.prim .long), .arr a, .arr a] (.arr a)) := by
   unfold mergeWithFn
-  repeat' (first | exact mergeWithStep_typed _ _ a | constructor)
+  repeat' (first | exact mergeWithStep_typed _ _ a | exact addLensFn_typed _ _ | constructor)
 
 /-! ### `cmergeWith` -/
 
@@ -734,8 +690,8 @@ theorem justFn_app {S Γ : Ctx} {x : Term} {a : Ty} (h : HasType S Γ x (tupTy [
 
 theorem cmergeWithStep_typed (S Γ : Ctx) (a b : Ty) :
     HasType S Γ cmergeWithStep
-      (fnTy [fnTy [a] (.prim .long), .arr a, .prim .long, maybeTy a,
-        fnTy [b] (.prim .long), .arr b, .prim .long, maybeTy b,
+      (fnTy [fnTy [a] (.prim .long), .arr a, .prim .long, .prim .long, maybeTy a,
+        fnTy [b] (.prim .long), .arr b, .prim .long, .prim .long, maybeTy b,
         .arr (tupTy [maybeTy a, maybeTy b]), .prim .long]
         (.arr (tupTy [maybeTy a, maybeTy b]))) := by
   unfold cmergeWithStep
@@ -748,7 +704,7 @@ theorem cmergeWithFn_typed (S Γ : Ctx) (a b : Ty) :
       (fnTy [fnTy [a] (.prim .long), .arr a, fnTy [b] (.prim .long), .arr b]
         (.arr (tupTy [maybeTy a, maybeTy b]))) := by
   unfold cmergeWithFn
-  repeat' (first | exact cmergeWithStep_typed _ _ a b | constructor)
+  repeat' (first | exact cmergeWithStep_typed _ _ a b | exact addLensFn_typed _ _ | constructor)
 
 /-! ### `mergeGroups` -/
 
@@ -906,11 +862,7 @@ theorem byteLit_typed (S Γ : Ctx) : ∀ bs, HasType S Γ (byteLit bs) (.arr (.p
 theorem bvLengthFn_typed (S Γ : Ctx) :
     HasType S Γ bvLengthFn (fnTy [.arr (.prim .byte)] (.prim .long)) := by
   unfold bvLengthFn
-  repeat' first
-    | exact subLIFn_typed _ _
-    | exact mulILFn_typed _ _
-    | exact subIBFn_typed _ _
-    | constructor
+  repeat' constructor
 
 /-- `bvIsSet :: (bitvec, long) -> bool` -/
 theorem bvIsSetFn_typed (S Γ : Ctx) :
@@ -1046,7 +998,6 @@ def preludeSigs : List PreludeSig :=
     ⟨"elements :: ([int], long, long) -> [int]", _, _, sliceFn_typed [] [] I⟩,
     ⟨"takeS :: (int, (stream long)) -> [long]", _, _, takeSFn_typed [] [] L⟩,
     ⟨"toArray :: (^x.(() + (int * x))) -> [int]", _, _, toArrayFn_typed [] [] I⟩,
-    ⟨"alflatten :: (^x.(() + ([int] * x))) -> [int]", _, _, alflattenFn_typed [] [] I⟩,
     ⟨"selectKeys :: ([long * int], [long]) -> [long * int]", _, _, selectKeysFn_typed [] [] I⟩,
     ⟨"selectKeysFrom :: ([long * int], [long], long) -> (long * [long * int])", _, _,
       selectKeysFromFn_typed [] [] I⟩,

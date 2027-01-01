@@ -4,13 +4,15 @@ elements of an array at those places.
 
     whereBs bv i e ns j =
       if (i == e) then do { unsafeSetLength(ns, j); return ns }
-      else if (bvIsSet(bv, i)) then do{ns[j] <- i; return whereBs(bv, i+1, e, ns, j+1)}
+      else if (bvIsSet(bv, i)) then
+        if (j == length(ns)) then ns else do{ns[j] <- i; return whereBs(bv, i+1, e, ns, j+1)}
       else whereBs(bv, i+1, e, ns, j)
     whereB bv = whereBs(bv, 0L, bvLength(bv), newArray(counts(bvCount8, 0L, convert(bv) :: [byte], 1L)), 0L)
 
     selectBStep xs idxs i e r j =
       if (i == e) then do { unsafeSetLength(r, j); return r }
-      else if (bvIsSet(idxs, i)) then do{r[j] <- element(xs,i); return selectBStep(xs, idxs, i+1, e, r, j+1)}
+      else if (bvIsSet(idxs, i)) then
+        if (j == length(r)) then r else do{r[j] <- element(xs,i); return selectBStep(xs, idxs, i+1, e, r, j+1)}
       else selectBStep(xs, idxs, i+1, e, r, j)
     selectB xs idxs = selectBStep(xs, idxs, 0L, bvLength(idxs), newArray(counts(bvCount8, 0L, convert(idxs) :: [byte], 1L)), 0L)
 
@@ -18,10 +20,10 @@ The array is made with a cell for every bit set in the vector's bytes after
 the first, by a table of the bits set in a byte (`nybBCounts`), and the loop
 writes a cell for each bit set below the vector's length. Nothing here needs
 the two counts to agree, or the table to be right. Every write is to the cell
-after the last one written and is compared with the array's length, so it
-stops with an error where the array is full; and the array is cut to the
-cells that were written. So what comes back has every cell written, whatever
-the bytes of the vector and whatever the table.
+after the last one written, the loop stops where a bit is set and the array is
+full, and where it goes on to the end the array is cut to the cells that were
+written. So what comes back has every cell written, whatever the bytes of the
+vector and whatever the table.
 
 `bvLength` refuses a vector whose first byte (how many bits of its last byte
 are in use) does not fit the bytes it has, by a call that stops with an error
@@ -74,7 +76,7 @@ def bvLengthFn : Term :=
 @[unfolds] theorem bvLengthFn_rename (ξ : Nat → Nat) : bvLengthFn.rename ξ = bvLengthFn := rfl
 
 def countsFn : Term :=
-  (.fixfn (.ite (.op2 (.cmp .eq .long) (.proj (.var 0) ".f3") (.alen (.proj (.var 0) ".f2")))
+  (.fixfn (.ite (.op2 (.cmp .gte .long) (.proj (.var 0) ".f3") (.alen (.proj (.var 0) ".f2")))
     (.proj (.var 0) ".f1") (.app (.var 1) (.argCons ".f0" (.proj (.var 0) ".f0") (.argCons ".f1"
     (.op2 (.arith .add .long) (.proj (.var 0) ".f1") (.app (.proj (.var 0) ".f0") (.argCons ".f0"
     (.aidx .checked (.proj (.var 0) ".f2") (.proj (.var 0) ".f3")) .recNil))) (.argCons ".f2"
@@ -89,15 +91,16 @@ def whereBsFn : Term :=
   (.fixfn (.ite (.op2 (.cmp .eq .long) (.proj (.var 0) ".f1") (.proj (.var 0) ".f2")) (.let_
     (.acut (.proj (.var 0) ".f3") (.proj (.var 0) ".f4")) (.proj (.var 1) ".f3")) (.ite (.app
     bvIsSetFn (.argCons ".f0" (.proj (.var 0) ".f0") (.argCons ".f1" (.proj (.var 0) ".f1")
-    .recNil))) (.let_ (.aset .checked (.proj (.var 0) ".f3") (.proj (.var 0) ".f4") (.proj (.var
-    0) ".f1")) (.app (.var 2) (.argCons ".f0" (.proj (.var 1) ".f0") (.argCons ".f1" (.app addLI
-    (.argCons ".f0" (.proj (.var 1) ".f1") (.argCons ".f1" (.lit (.int 1)) .recNil))) (.argCons
-    ".f2" (.proj (.var 1) ".f2") (.argCons ".f3" (.proj (.var 1) ".f3") (.argCons ".f4" (.app
-    addLI (.argCons ".f0" (.proj (.var 1) ".f4") (.argCons ".f1" (.lit (.int 1)) .recNil)))
-    .recNil))))))) (.app (.var 1) (.argCons ".f0" (.proj (.var 0) ".f0") (.argCons ".f1" (.app
-    addLI (.argCons ".f0" (.proj (.var 0) ".f1") (.argCons ".f1" (.lit (.int 1)) .recNil)))
-    (.argCons ".f2" (.proj (.var 0) ".f2") (.argCons ".f3" (.proj (.var 0) ".f3") (.argCons ".f4"
-    (.proj (.var 0) ".f4") .recNil)))))))))
+    .recNil))) (.ite (.op2 (.cmp .eq .long) (.proj (.var 0) ".f4") (.alen (.proj (.var 0)
+    ".f3"))) (.proj (.var 0) ".f3") (.let_ (.aset .checked (.proj (.var 0) ".f3") (.proj (.var
+    0) ".f4") (.proj (.var 0) ".f1")) (.app (.var 2) (.argCons ".f0" (.proj (.var 1) ".f0")
+    (.argCons ".f1" (.app addLI (.argCons ".f0" (.proj (.var 1) ".f1") (.argCons ".f1" (.lit
+    (.int 1)) .recNil))) (.argCons ".f2" (.proj (.var 1) ".f2") (.argCons ".f3" (.proj (.var 1)
+    ".f3") (.argCons ".f4" (.app addLI (.argCons ".f0" (.proj (.var 1) ".f4") (.argCons ".f1"
+    (.lit (.int 1)) .recNil))) .recNil)))))))) (.app (.var 1) (.argCons ".f0" (.proj (.var 0)
+    ".f0") (.argCons ".f1" (.app addLI (.argCons ".f0" (.proj (.var 0) ".f1") (.argCons ".f1"
+    (.lit (.int 1)) .recNil))) (.argCons ".f2" (.proj (.var 0) ".f2") (.argCons ".f3" (.proj
+    (.var 0) ".f3") (.argCons ".f4" (.proj (.var 0) ".f4") .recNil)))))))))
 
 @[unfolds] theorem whereBsFn_subst (σ : Nat → Term) : whereBsFn.subst σ = whereBsFn := rfl
 
@@ -107,17 +110,18 @@ def selectBStepFn : Term :=
   (.fixfn (.ite (.op2 (.cmp .eq .long) (.proj (.var 0) ".f2") (.proj (.var 0) ".f3")) (.let_
     (.acut (.proj (.var 0) ".f4") (.proj (.var 0) ".f5")) (.proj (.var 1) ".f4")) (.ite (.app
     bvIsSetFn (.argCons ".f0" (.proj (.var 0) ".f1") (.argCons ".f1" (.proj (.var 0) ".f2")
-    .recNil))) (.let_ (.aset .checked (.proj (.var 0) ".f4") (.proj (.var 0) ".f5") (.app
-    elementFn (.argCons ".f0" (.proj (.var 0) ".f0") (.argCons ".f1" (.proj (.var 0) ".f2")
-    .recNil)))) (.app (.var 2) (.argCons ".f0" (.proj (.var 1) ".f0") (.argCons ".f1" (.proj
-    (.var 1) ".f1") (.argCons ".f2" (.app addLI (.argCons ".f0" (.proj (.var 1) ".f2") (.argCons
-    ".f1" (.lit (.int 1)) .recNil))) (.argCons ".f3" (.proj (.var 1) ".f3") (.argCons ".f4"
-    (.proj (.var 1) ".f4") (.argCons ".f5" (.app addLI (.argCons ".f0" (.proj (.var 1) ".f5")
-    (.argCons ".f1" (.lit (.int 1)) .recNil))) .recNil)))))))) (.app (.var 1) (.argCons ".f0"
-    (.proj (.var 0) ".f0") (.argCons ".f1" (.proj (.var 0) ".f1") (.argCons ".f2" (.app addLI
-    (.argCons ".f0" (.proj (.var 0) ".f2") (.argCons ".f1" (.lit (.int 1)) .recNil))) (.argCons
-    ".f3" (.proj (.var 0) ".f3") (.argCons ".f4" (.proj (.var 0) ".f4") (.argCons ".f5" (.proj
-    (.var 0) ".f5") .recNil))))))))))
+    .recNil))) (.ite (.op2 (.cmp .eq .long) (.proj (.var 0) ".f5") (.alen (.proj (.var 0)
+    ".f4"))) (.proj (.var 0) ".f4") (.let_ (.aset .checked (.proj (.var 0) ".f4") (.proj (.var
+    0) ".f5") (.app elementFn (.argCons ".f0" (.proj (.var 0) ".f0") (.argCons ".f1" (.proj
+    (.var 0) ".f2") .recNil)))) (.app (.var 2) (.argCons ".f0" (.proj (.var 1) ".f0") (.argCons
+    ".f1" (.proj (.var 1) ".f1") (.argCons ".f2" (.app addLI (.argCons ".f0" (.proj (.var 1)
+    ".f2") (.argCons ".f1" (.lit (.int 1)) .recNil))) (.argCons ".f3" (.proj (.var 1) ".f3")
+    (.argCons ".f4" (.proj (.var 1) ".f4") (.argCons ".f5" (.app addLI (.argCons ".f0" (.proj
+    (.var 1) ".f5") (.argCons ".f1" (.lit (.int 1)) .recNil))) .recNil))))))))) (.app (.var 1)
+    (.argCons ".f0" (.proj (.var 0) ".f0") (.argCons ".f1" (.proj (.var 0) ".f1") (.argCons
+    ".f2" (.app addLI (.argCons ".f0" (.proj (.var 0) ".f2") (.argCons ".f1" (.lit (.int 1))
+    .recNil))) (.argCons ".f3" (.proj (.var 0) ".f3") (.argCons ".f4" (.proj (.var 0) ".f4")
+    (.argCons ".f5" (.proj (.var 0) ".f5") .recNil))))))))))
 
 @[unfolds] theorem selectBStepFn_subst (σ : Nat → Term) : selectBStepFn.subst σ = selectBStepFn := rfl
 

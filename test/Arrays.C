@@ -1,4 +1,5 @@
 #include <cmath>
+#include <algorithm>
 #include <limits>
 #include <cstddef>
 #include <cstdint>
@@ -344,6 +345,165 @@ TEST(Arrays, newBitvecRefusesANegativeLength) {
     EXPECT_EXCEPTION(c().compileFn<long()>(std::string("bvLength(newBitvec(") + n + "))")());
   }
 #endif
+}
+
+// An array loaded from a file is used inside the file's mapping, length word
+// included, so the process writing the file can change that length between any
+// two reads of it. Functions that sized a result by one read and stopped
+// filling it by another ran past the result's end when the length had gone up
+// (which a bounds check stops, where there is one), and left its tail
+// unwritten when it had gone down. Here the function being applied changes the
+// length in the middle of the walk, so nothing depends on timing: a walk has
+// to visit exactly the elements that were there when it started.
+static array<long>* changingArray       = nullptr;
+static size_t       changingArrayLength = 0;
+static long         lastElementVisited  = 0;
+
+static long changeLength(long x) {
+  changingArray->size = changingArrayLength;
+  lastElementVisited  = std::max(lastElementVisited, x);
+  return x;
+}
+
+TEST(Arrays, walksReadTheLengthOnce) {
+  c().bind("changeLength", &changeLength);
+
+  // a compiler that leaves the bounds checks out, as an embedder can ask for,
+  // shows what a walk does without a check to stop it
+  cc u;
+  u.checkArrayBounds(false);
+  u.bind("changeLength", &changeLength);
+
+  const std::pair<const char*, const char*> walks[] = {
+    {"map(changeLength, xs)",                                    "[0, 1, 2]"},
+    {"let k = 1L in mapC(\\x.changeLength(x)+k, xs)",            "[1, 2, 3]"},
+    {"mapIdx(\\ys i.changeLength(ys[i]), xs)",                   "[0, 1, 2]"},
+    {"scanl(\\s x.s+changeLength(x), 0L, xs)",                   "[0, 0, 1, 3]"},
+    {"filter(\\x.changeLength(x) >= 0L, xs)",                    "[0, 1, 2]"},
+    {"filterMap(\\x.just(changeLength(x)), xs)",                 "[0, 1, 2]"},
+    {"map(.0, countBy(changeLength, xs))",                       "[0, 1, 2]"},
+    {"let k = 1L in map(.0, countByC(\\x.changeLength(x)+k, xs))", "[1, 2, 3]"},
+    {"mergeWith(changeLength, xs, [1L])",                        "[0, 1, 2]"},
+    {"mergeWith(changeLength, [1L], xs)",                        "[0, 1, 2]"},
+    {"[fromMaybe(-1L, x) | (x, _) <- cmergeWith(changeLength, xs, id, [1L])]", "[0, 1, 2]"},
+    {"[fromMaybe(-1L, y) | (_, y) <- cmergeWith(id, [1L], changeLength, xs)]", "[0, 1, 2]"}
+  };
+  // (filter reads its elements with a function that was compiled along with the
+  //  prelude, before the checks were left out)
+  std::string wrong;
+  for (const auto& walk : walks) {
+    const std::string e = std::string("show(") + walk.first + ")";
+    const bool isFilter = std::string(walk.first).compare(0, 7, "filter(") == 0;
+    auto f = c().compileFn<const array<char>*(const array<long>*)>("xs", e);
+    auto g = u.compileFn<const array<char>*(const array<long>*)>("xs", e);
+    for (size_t n : {size_t(1), size_t(6)}) {
+      for (bool checked : {true, false}) {
+        changingArray = makeArray<long>(6);
+        for (size_t i = 0; i < changingArray->size; ++i) {
+          changingArray->data[i] = i;
+        }
+        changingArray->size = 3;
+        changingArrayLength = n;
+        lastElementVisited  = 0;
+
+        // elements that are gone are refused, not left out of the result
+        const bool refused = n < 3 && (checked || isFilter);
+#if defined(__APPLE__)
+        if (refused) { continue; }
+#endif
+        std::string r;
+        try {
+          r = makeStdString((checked ? f : g)(changingArray));
+        } catch (const std::exception&) {
+          r = "refused";
+        }
+        if (r != (refused ? "refused" : walk.second) || lastElementVisited > 2) {
+          wrong += "\n" + e + " = " + r + (checked ? "" : " (unchecked)") + " for a length made " + str::from(n);
+        }
+      }
+    }
+  }
+  EXPECT_EQ(wrong, "");
+
+  // a walk that allocates nothing and only reads has to stop once the length
+  // has dropped under its index
+  changingArrayLength = 0;
+  for (const char* e : {
+    "foldl(\\s x.s+changeLength(x)+1L, 0L, xs) == 1L", "count(\\x.changeLength(x)+1L, xs) == 1L", "countTrue(\\x.changeLength(x) == 0L, xs) == 1L",
+    "all(\\x.changeLength(x) == 0L, xs)", "not(any(\\x.changeLength(x) > 0L, xs))", "isNothing(find(\\x.changeLength(x) > 0L, xs))"
+  }) {
+    changingArray->size = 3;
+    EXPECT_TRUE(c().compileFn<bool(const array<long>*)>("xs", e)(changingArray));
+  }
+  changingArray = nullptr;
+
+#if !defined(__APPLE__)
+  // (not on macOS, see newArrayRefusesALengthItCannotAllocate)
+  // a result sized by adding lengths comes out too short for the rest when one
+  // of them is negative or the total wraps, so such a total is refused
+  for (const char* e : {
+    "concat([ys, xs])", "concat([xs, xs, xs, xs, ys])", "alflatten(cons(ys, cons(xs, nil())))", "scanl((+), 0L, xs)",
+    "mergeWith(id, ys, xs)", "cmergeWith(id, ys, id, xs)"
+  }) {
+    auto f = c().compileFn<long(const array<long>*)>("xs", std::string("let ys = [1L, 2L, 3L] in length(") + e + ")");
+    for (long n : {-1L, 1L << 62, std::numeric_limits<long>::max()}) {
+      auto* xs = makeArray<long>(1);
+      xs->size = static_cast<size_t>(n);
+      EXPECT_EXCEPTION(f(xs));
+    }
+  }
+#endif
+}
+
+// Any bytes at all can be converted to a bit vector, stored ones too, so the
+// bits counted to size a selection need not be the bits that are there when
+// the selection is filled. It keeps as much of what it finds as it has room
+// for, and nothing beyond that.
+static array<uint8_t>* changingMask     = nullptr;
+static uint8_t         changingMaskBits = 0;
+static size_t          maskedReads      = 0;
+
+static long changeMask(long i) {
+  changingMask->data[2] = changingMaskBits;
+  ++maskedReads;
+  return i;
+}
+
+TEST(Arrays, selectionsStayWithinTheBitsCounted) {
+  c().bind("changeMask", &changeMask);
+  compile(&c(), c().readModule(
+    "data maskChanger = long\n"
+    "instance Array maskChanger long where\n"
+    "  size     _     = 16L\n"
+    "  element  _ i   = changeMask(i)\n"
+    "  elementM _ i   = just(changeMask(i))\n"
+    "  elements _ _ _ = []\n"
+  ));
+  auto sel = c().compileFn<const array<char>*(const array<uint8_t>*)>("bs", "show(selectB(convert(0L)::maskChanger, convert(bs)::bitvec))");
+
+  changingMask = makeArray<uint8_t>(3);
+  for (const auto& bits : {std::make_pair(uint8_t(0x0f), "[0, 8, 9]"), std::make_pair(uint8_t(0x01), "[0, 8]")}) {
+    changingMask->data[0] = 0;
+    changingMask->data[1] = 0x01;
+    changingMask->data[2] = 0x03;
+    changingMaskBits = bits.first;
+    maskedReads      = 0;
+    EXPECT_EQ(makeStdString(sel(changingMask)), bits.second);
+    EXPECT_TRUE(maskedReads <= 3);
+  }
+  changingMask = nullptr;
+
+  // bits set beyond the vector's length are not selected
+  EXPECT_TRUE(c().compileFn<bool()>("selectB([1..16], convert(0x03ffff)::bitvec) == [1..11]")());
+  EXPECT_TRUE(c().compileFn<bool()>("whereB(convert(0x03ffff)::bitvec) == [0L..10L]")());
+}
+
+// concat reads the length of each of its arrays before it makes the result, and
+// copies as many elements as it read then
+TEST(Arrays, concatCopiesTheLengthsItCounted) {
+  EXPECT_TRUE(c().compileFn<bool()>("concatInto([[1L, 2L, 3L], [4L, 5L]], [2L, 1L], 0L, newArray(3L), 0L) == [1L, 2L, 4L]")());
+  EXPECT_TRUE(c().compileFn<bool()>("concat([[1L, 2L, 3L], [], [4L, 5L]]) == [1L..5L]")());
+  EXPECT_EQ(c().compileFn<long()>("length(concat([]::[[long]]))")(), 0L);
 }
 
 // the bytes of a bitvec read back from a log (hog -z) or out of an RPC reply

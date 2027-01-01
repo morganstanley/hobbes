@@ -2530,6 +2530,113 @@ TEST(Storage, ComprehensionsOverGrowingSeries) {
   }
 }
 
+// The count of a batch in a stored series goes up as its writer adds to it, so
+// a lookup has to take it once: with one read to decide that the index is past
+// the batch and another to subtract from the index, a count that went up in
+// between gave a negative index into the next batch, and the element read was
+// from outside of it. Here the batches are ones whose size is what this test
+// says next, so the count goes up at exactly that point.
+static std::vector<long> batchSizes;
+static size_t            batchSizesRead = 0;
+static std::vector<long> batchIndexes;
+
+static long nextBatchSize() {
+  return batchSizes[std::min(batchSizesRead++, batchSizes.size() - 1)];
+}
+
+static long noteBatchIndex(long i) {
+  batchIndexes.push_back(i);
+  return i;
+}
+
+TEST(Storage, SeriesLookupsReadEachCountOnce) {
+  std::string fname = mkFName();
+  try {
+    writer w(fname);
+    cc rc;
+    RawStoredSeries xs(&rc, &w, "xs", lift<size_t, true>::type(rc), 4);
+    for (size_t i = 100; i < 106; ++i) {
+      xs.record(&i);
+    }
+
+    rc.define("f", "inputFile :: (LoadFile \"" + fname + "\" w) => w");
+    EXPECT_EQ(rc.compileFn<size_t()>("element(f.xs, 1L)")(), size_t(105));
+    EXPECT_EQ(rc.compileFn<size_t()>("element(load(f.xs.t), 1L)")(), size_t(104));
+    EXPECT_EQ(rc.compileFn<size_t()>("size(elements(f.xs, 0L, 3L))")(), size_t(3));
+
+    rc.bind("nextBatchSize", &nextBatchSize);
+    rc.bind("noteBatchIndex", &noteBatchIndex);
+    compile(&rc, rc.readModule(
+      "data growingBatch = long\n"
+      "instance Array growingBatch long where\n"
+      "  size     _     = nextBatchSize()\n"
+      "  element  _ i   = noteBatchIndex(i)\n"
+      "  elementM _ i   = just(noteBatchIndex(i))\n"
+      "  elements _ i e = repeat(0L, e-i)\n"
+      "growing :: (^x.(()+((carray a n)@f*x@f))) -> (^x.(()+(growingBatch@f*x@f)))\n"
+      "growing = unsafeCast\n"
+    ));
+
+    // the first batch has one element when it is passed over, and another by the time it would be counted again:
+    // element 1 is then the newest of the four in the second batch
+    for (const char* e : { "element(growing(load(f.xs.t)), 1L)", "fromMaybe(-1L, elementM(growing(load(f.xs.t)), 1L))" }) {
+      batchSizes     = {1, 2, 4};
+      batchSizesRead = 0;
+      batchIndexes.clear();
+      EXPECT_EQ(rc.compileFn<long()>(e)(), 1L);
+      EXPECT_EQ(batchSizesRead, size_t(2));
+      EXPECT_TRUE(batchIndexes == std::vector<long>{1});
+    }
+
+    // a slice takes what it counted from the first batch, and the rest from the second
+    batchSizes     = {2, 3};
+    batchSizesRead = 0;
+    EXPECT_EQ(rc.compileFn<long()>("size(elements(growing(load(f.xs.t)), 0L, 3L))")(), 3L);
+
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
+}
+
+// The same for an array that is copied into a file: the space taken for it, the
+// elements copied and the length it is given are all by one read of its length.
+static array<long>* arrayBeingStored = nullptr;
+
+static long growArrayBeingStored() {
+  arrayBeingStored->size = 4;
+  return 7;
+}
+
+TEST(Storage, StoredArraysReadTheirLengthOnce) {
+  std::string fname = mkFName();
+  try {
+    cc wc;
+    wc.bind("growArrayBeingStored", &growArrayBeingStored);
+    compile(&wc, wc.readModule(
+      "data growing = [long]\n"
+      "instance StorageType growing long\n"
+      "instance StoreAs w growing long where\n"
+      "  storeAs _ _ = growArrayBeingStored()\n"
+    ));
+    wc.define("f", "writeFile(\"" + fname + "\") :: ((file _ {n:long}))");
+
+    arrayBeingStored = makeArray<long>(4);
+    for (size_t i = 0; i < 4; ++i) {
+      arrayBeingStored->data[i] = 0;
+    }
+    arrayBeingStored->size = 2;
+    EXPECT_TRUE(wc.compileFn<bool(array<long>*)>("xs", "pload(f, storeAs(f, unsafeCast(xs) :: [growing]) :: ([long]@?)) == [7L, 7L]")(arrayBeingStored));
+    EXPECT_EQ(arrayBeingStored->size, size_t(4));
+    arrayBeingStored = nullptr;
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
+}
+
 TEST(Storage, Lift) {
   std::string fname = mkFName();
   try {

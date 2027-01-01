@@ -7,7 +7,7 @@ class Set a s where
 // an array of values that can be compared for equality constitute a set
 isInArr :: (Equiv a b, Array u b) => (long, a, u) -> bool
 isInArr i x xs =
-  if (i == size(xs)) then
+  if (i >= size(xs)) then
     false
   else if (x == element(xs, i)) then
     true
@@ -21,9 +21,9 @@ instance (Equiv a b, Array u b) => Set a u where
 // a sub-array can be sought in a larger array
 equivAt :: (Equiv a b, Array v a, Array u b) => (u, long, v, long) -> bool
 equivAt u i v j =
-  if (i == size(u)) then
+  if (i >= size(u)) then
     true
-  else if (j == size(v)) then
+  else if (j >= size(v)) then
     false
   else if (element(v, j) == element(u, i)) then
     equivAt(u, i+1, v, j+1)

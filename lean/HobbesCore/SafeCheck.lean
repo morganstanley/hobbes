@@ -267,7 +267,7 @@ def filling0Fns : List Term :=
   [repeatFn, rangeFn, newBitvecFn, reverseFn, selectRangeFn, mapFn, mapIdxFn, scanlFn, selectFn,
    unzipFn, mapRangeFn, mapCFn, filterMapFn, concatFn, zipWithG elementFn elementFn,
    fmapG applyFn elementFn, fmapG applyCFn elementFn, ffilterMMapG applyFn elementFn,
-   ffilterMMapG applyCFn elementFn, sliceFn, takeSFn, toArrayFn, alflattenFn, selectKeysFn,
+   ffilterMMapG applyCFn elementFn, sliceFn, takeSFn, toArrayFn, selectKeysFn,
    mergeWithFn, cmergeWithFn, mergeGroupsFn, zipFn, selectKeysFromFn, foldGroupsFn,
    foldGroupsCFn, showSAElemsFn, fixedCAStrFn, whereBFn, selectBFn, rangeIFn]
 
@@ -276,7 +276,7 @@ theorem filling0Fns_sound {F : Term} (h : F ∈ filling0Fns) : Filling0 F := by
   unfold Filling0
   rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-    rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> simp
+    rfl | rfl | rfl | rfl | rfl | rfl <;> simp
 
 /-- The primitive types. -/
 def allPrims : List Prim :=
@@ -325,19 +325,19 @@ theorem keyedFns_sound {F : Term} (h : F ∈ keyedFns) : Filling0 F := by
   simp only [keyedFns, List.mem_flatMap, List.mem_cons, List.not_mem_nil, or_false] at h
   obtain ⟨P, _, rfl | rfl | rfl | rfl | rfl⟩ := h
   · unfold Filling0
+    iterate 34 apply Or.inr
+    exact .inl ⟨P, rfl⟩
+  · unfold Filling0
     iterate 35 apply Or.inr
     exact .inl ⟨P, rfl⟩
   · unfold Filling0
-    iterate 36 apply Or.inr
+    iterate 38 apply Or.inr
     exact .inl ⟨P, rfl⟩
   · unfold Filling0
     iterate 39 apply Or.inr
     exact .inl ⟨P, rfl⟩
   · unfold Filling0
     iterate 40 apply Or.inr
-    exact .inl ⟨P, rfl⟩
-  · unfold Filling0
-    iterate 41 apply Or.inr
     exact .inl ⟨P, rfl⟩
 
 /-- The shapes of the functions of `Filling0`, made once. -/
@@ -355,14 +355,14 @@ theorem filling0B_sound {F : Term} (h : filling0B F = true) : Filling0 F := by
     exact hG.elim filling0Fns_sound keyedFns_sound
   · obtain ⟨n, hn, rfl⟩ := fixedRangeB_sound h
     unfold Filling0
-    iterate 38 apply Or.inr
+    iterate 37 apply Or.inr
     exact .inl ⟨n, hn, rfl⟩
   · obtain ⟨n, hn, rfl | rfl⟩ := fixedFmapB_sound h
     · unfold Filling0
-      iterate 42 apply Or.inr
+      iterate 41 apply Or.inr
       exact .inl ⟨n, hn, rfl⟩
     · unfold Filling0
-      iterate 43 apply Or.inr
+      iterate 42 apply Or.inr
       exact ⟨n, hn, rfl⟩
 
 /-- Whether a function may be in the code for a member's value (`FnOk Filling0`). -/

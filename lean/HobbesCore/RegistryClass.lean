@@ -419,13 +419,16 @@ theorem ffStepG_fillsOwn (hR : ClosedFns R) {ap el : Term} [Code ap] [Code el]
   have hmv : nth? μv mys = some (.array dcs) := by rw [heq mys hTm]; exact keep0 mys _ hmys
   have hpm : p ≠ mys := ne_of_obj hpv hmv (fun e => by cases e)
   have hseg2 : Steps μv (.let_ (.loc p) (ffBody ap el a)) μv
-      (.let_ (.aset .checked (.loc mys) (.lit (.long (Int64.ofNat i))) (.loc p)) (ffRest ap el a p)) := by
+      (.let_ (.aset .checked (.loc mys) (.lit (.long (Int64.ofNat i))) (.loc p)) (ffRest ap el a)) := by
     unfold ffBody
     stps
     exact .refl
   obtain ⟨S2, hok2, ht2⟩ := hseg2.preserves hokv htv
   obtain ⟨μ1, c, v1, hext, hc1, hcle, hwr⟩ := write_blank_var hok2 ht2 hmv hi0 hblank hpv
   have hcm : c ≠ mys := ne_of_obj hc1 (hext.nth hmv) (fun e => by cases e)
+  have hnew : nth? (setNth dcs (Int64.ofNat i).toInt.toNat (some (.loc c)))
+      (Int64.ofNat i).toInt.toNat = some (some (.loc c)) :=
+    nth?_setNth_eq dcs _ _ (by omega)
   have hfcl : f.Clean (fun l => μv.length ≤ l) :=
     (hokv.closed hav : CellsClean _ _) f List.mem_cons_self
   have hxcl : xv.Clean (fun l => μv.length ≤ l) :=
@@ -464,9 +467,9 @@ theorem ffStepG_fillsOwn (hR : ClosedFns R) {ap el : Term} [Code ap] [Code el]
     · exact h.2
   cases b with
   | false =>
-    have hp1 : nth? μ1 p = some (.variant ".f0" pv) := hext.nth hpv
+    have hp1 : nth? μ1 c = some (.variant ".f0" v1) := hc1
     have hseg3 : ∃ μ2 a2, Steps μv
-          (.let_ (.aset .checked (.loc mys) (.lit (.long (Int64.ofNat i))) (.loc p)) (ffRest ap el a p))
+          (.let_ (.aset .checked (.loc mys) (.lit (.long (Int64.ofNat i))) (.loc p)) (ffRest ap el a))
           μ2 (.app (ffStepG ap el) (.loc a2)) ∧
         nth? μ2 a2 = some (.record [".f0", ".f1", ".f2", ".f3", ".f4"]
           [some f, some xv, some (.lit (.long (Int64.ofNat i + Int32.toInt64 1))), some (.loc mys),
@@ -511,9 +514,9 @@ theorem ffStepG_fillsOwn (hR : ClosedFns R) {ap el : Term} [Code ap] [Code el]
       (fun l h => .inl (hbase l h)) (hbd' μ2 (by omega)) hs2
       hok3 ht3 m3 μ' e' (by omega) h3
   | true =>
-    have hp1 : nth? μ1 p = some (.variant ".f1" pv) := hext.nth hpv
+    have hp1 : nth? μ1 c = some (.variant ".f1" v1) := hc1
     have hseg3 : ∃ μ2 a2, Steps μv
-          (.let_ (.aset .checked (.loc mys) (.lit (.long (Int64.ofNat i))) (.loc p)) (ffRest ap el a p))
+          (.let_ (.aset .checked (.loc mys) (.lit (.long (Int64.ofNat i))) (.loc p)) (ffRest ap el a))
           μ2 (.app (ffStepG ap el) (.loc a2)) ∧
         nth? μ2 a2 = some (.record [".f0", ".f1", ".f2", ".f3", ".f4"]
           [some f, some xv, some (.lit (.long (Int64.ofNat i + Int32.toInt64 1))), some (.loc mys),

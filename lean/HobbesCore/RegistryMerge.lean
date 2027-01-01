@@ -91,7 +91,7 @@ theorem MwSpec.at_unwritten (spec : MwSpec R r f NN Base μ0 P Q) {μ μf μ' : 
 theorem mw_loop_end (spec : MwSpec R r f NN Base μ0 P Q) {xs ys : Nat}
     (hxr : xs ≠ r) (hyr : ys ≠ r) (hBx : ¬ Base xs) (hBy : ¬ Base ys)
     {xi yi ri : Nat} {μ : Store} {a : Nat} {S : Ctx} {A : Ty} {scs ycs dcs : Cells}
-    (ha : nth? μ a = some (mwRec f xs xi ys yi r ri))
+    (ha : nth? μ a = some (mwRec f xs xi scs.length ys yi ycs.length r ri))
     (hxs : nth? μ xs = some (.array scs)) (hys : nth? μ ys = some (.array ycs))
     (hr : nth? μ r = some (.array dcs)) (hxi : xi ≤ scs.length) (hyi : yi ≤ ycs.length)
     (hri : ri ≤ dcs.length) (hf : FilledTo ri dcs) (hP : P μ) (hK : KeptBelow r μ0 μ)
@@ -122,7 +122,7 @@ theorem mw_loop (spec : MwSpec R r f NN Base μ0 P Q) (hfv : Value f) {xs ys : N
     (hxr : xs ≠ r) (hyr : ys ≠ r) (hBx : ¬ Base xs) (hBy : ¬ Base ys) :
     ∀ (k xi yi ri : Nat) (T : Nat → Prop) (μ : Store) (a : Nat) (S : Ctx) (A : Ty)
       (scs ycs dcs : Cells),
-      nth? μ a = some (mwRec f xs xi ys yi r ri) →
+      nth? μ a = some (mwRec f xs xi scs.length ys yi ycs.length r ri) →
       nth? μ xs = some (.array scs) → nth? μ ys = some (.array ycs) →
       nth? μ r = some (.array dcs) → (scs.length - xi) + (ycs.length - yi) ≤ k →
       xi ≤ scs.length → yi ≤ ycs.length → ri ≤ dcs.length → FilledTo ri dcs →
@@ -174,7 +174,7 @@ theorem mw_loop (spec : MwSpec R r f NN Base μ0 P Q) (hfv : Value f) {xs ys : N
         hQ | ⟨j, μv, w, Sv, hj, hw, hrest, hPv, hfrv, heq, hkept, hokv, htv⟩
       · exact hQ
       obtain ⟨n1, rfl⟩ := hlong1 Sv A w htv hw
-      have hav : nth? μv a = some (mwRec f xs xi ys yi r ri) := by rw [heq a hTa]; sto
+      have hav : nth? μv a = some (mwRec f xs xi scs.length ys yi ycs.length r ri) := by rw [heq a hTa]; sto
       have hrv : nth? μv r = some (.array dcs) := by rw [heq r hTr]; sto
       obtain ⟨scs1, hxsv, hle1⟩ := hkept xs scs (by sto)
       obtain ⟨ycs1, hysv, hley1⟩ := hkept ys ycs (by sto)
@@ -211,7 +211,7 @@ theorem mw_loop (spec : MwSpec R r f NN Base μ0 P Q) (hfv : Value f) {xs ys : N
           hQ | ⟨j2, μw, w2, Sw, hj2, hw2, hrest2, hPw, hfrw, heq2, hkept2, hokw, htw⟩
         · exact hQ
         obtain ⟨n2, rfl⟩ := hlong2 Sw A w2 htw hw2
-        have haw : nth? μw a = some (mwRec f xs xi ys yi r ri) := by rw [heq2 a hTa]; sto
+        have haw : nth? μw a = some (mwRec f xs xi scs.length ys yi ycs.length r ri) := by rw [heq2 a hTa]; sto
         have hrw : nth? μw r = some (.array dcs) := by rw [heq2 r hTr]; sto
         obtain ⟨scs2, hxsw, hle2⟩ := hkept2 xs scs1 (by sto)
         obtain ⟨ycs2, hysw, hley2⟩ := hkept2 ys ycs1 (by sto)
@@ -233,7 +233,8 @@ theorem mw_loop (spec : MwSpec R r f NN Base μ0 P Q) (hfv : Value f) {xs ys : N
           have hmeas : (scs2.length - xi') + (ycs2.length - yi') ≤ k ∧ xi' ≤ scs2.length ∧
               yi' ≤ ycs2.length := by
             rcases hcase with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> omega
-          exact ih xi' yi' (ri + 1) _ μ3 a' S3 A scs2 ycs2 (setNth dcs ri (some v')) ha'
+          exact ih xi' yi' (ri + 1) _ μ3 a' S3 A scs2 ycs2 (setNth dcs ri (some v'))
+            (by rw [hxl, hyl]; exact ha')
             (hsame xs _ hxr hxsw) (hsame ys _ hyr hysw) hr' hmeas.1 hmeas.2.1 hmeas.2.2
             (by rw [length_setNth]; omega) (hf.set hrlt v') hfr3 (.inl hTr) (.inr ⟨hlo, hhi⟩)
             (fun h => h.elim hTxs (fun h => Nat.not_le.mpr (nth?_lt _ _ _ hxsw) h.1))
@@ -309,16 +310,25 @@ theorem mwSpec_keeps (hT : ClosedTerms R) {n NN : Nat}
 
 /-- `mergeWith`'s own code, called on `v`. -/
 abbrev mwStart (v : Term) : Term :=
-  .app mergeWithStep
-    (.argCons ".f0" (.proj v ".f0")
-      (.argCons ".f1" (.proj v ".f1")
-        (.argCons ".f2" (.lit (.long 0))
-          (.argCons ".f3" (.proj v ".f2")
-            (.argCons ".f4" (.lit (.long 0))
-              (.argCons ".f5" (.anew (.op2 (.arith .add .long) (.alen (.proj v ".f1"))
-                  (.alen (.proj v ".f2"))))
-                (.argCons ".f6" (.lit (.long 0))
-                  .recNil)))))))
+  .let_ (.alen (.proj v ".f1"))
+    (.let_ (.alen (.proj v ".f2"))
+      (.app mergeWithStep
+        (.argCons ".f0" (.proj v ".f0")
+          (.argCons ".f1" (.proj v ".f1")
+            (.argCons ".f2" (.lit (.long 0))
+              (.argCons ".f3" (.var 1)
+                (.argCons ".f4" (.proj v ".f2")
+                  (.argCons ".f5" (.lit (.long 0))
+                    (.argCons ".f6" (.var 0)
+                      (.argCons ".f7" (.anew (.app addLensFn
+                          (.argCons ".f0" (.var 1) (.argCons ".f1" (.var 0) .recNil))))
+                        (.argCons ".f8" (.lit (.long 0))
+                          .recNil)))))))))))
+
+/-- The length of an array is not a negative number. -/
+theorem ofNat_not_neg {n : Nat} (hn : n < 2 ^ 63) : ¬ Int64.ofNat n < 0 := by
+  rw [Int64.lt_iff_toInt_lt, Int64.toInt_ofNat_of_lt hn, Int64.toInt_zero]
+  omega
 
 theorem mergeWithFn_callv {μ : Store} {v : Term} (hv : Value v) [Closed v] :
     Step μ (.app mergeWithFn v) μ (mwStart v) := by
@@ -336,16 +346,16 @@ long as, which is an error; or a member of its argument was not written.
 theorem mergeWith_enter {S : Ctx} {μ : Store} {v : Term} {A : Ty} (hok : StoreOk S μ)
     (hv : Value v) (ht : HasType S [] (.app mergeWithFn v) A) :
     ∃ μf ef, Steps μ (mwStart v) μf ef ∧
-      ((∃ (b j : Nat) (ls : List String) (cs0 : Cells) (f : Term) (xs ys a n i0 i1 i2 : Nat)
+      ((∃ (b j : Nat) (ls : List String) (cs0 : Cells) (f : Term) (xs ys a r n i0 i1 i2 : Nat)
           (scs ycs : Cells),
           RecRef v b j ∧ nth? μ b = some (.record ls cs0) ∧ nth? cs0 i0 = some (some f) ∧
           nth? cs0 i1 = some (some (.loc xs)) ∧ nth? cs0 i2 = some (some (.loc ys)) ∧ Value f ∧
           nth? μ xs = some (.array scs) ∧ nth? μ ys = some (.array ycs) ∧
           ef = .app mergeWithStep (.loc a) ∧
-          nth? μf a = some (mwRec f xs 0 ys 0 μ.length 0) ∧
-          nth? μf μ.length = some (.array (List.replicate n none)) ∧
-          (∀ l, l < μ.length → nth? μf l = nth? μ l) ∧ μ.length < a ∧ a < μf.length ∧
-          (∀ M, SoundM R M μ → SoundM R (Marked M μ.length) μf) ∧
+          nth? μf a = some (mwRec f xs 0 scs.length ys 0 ycs.length r 0) ∧
+          nth? μf r = some (.array (List.replicate n none)) ∧
+          (∀ l, l < μ.length → nth? μf l = nth? μ l) ∧ μ.length ≤ r ∧ r < a ∧ a < μf.length ∧
+          (∀ M, SoundM R M μ → SoundM R (Marked M r) μf) ∧
           (StoreCutOk R μ → StoreCutOk R μf)) ∨
         (∃ q, Fault q μf ef ∧ q = .error) ∨
         (Fault .unwritten μf ef ∧ ∀ M, ¬ SoundM R M μ)) := by
@@ -360,44 +370,33 @@ theorem mergeWith_enter {S : Ctx} {μ : Store} {v : Term} {A : Ty} (hok : StoreO
       cases hf' with
       | fixfn hbody =>
         cases hbody with
-        | app _ harg =>
-          cases harg with
-          | argCons h0 hr1 =>
-            cases hr1 with
-            | argCons _ hr2 =>
-              cases hr2 with
-              | argCons _ hr3 =>
-                cases hr3 with
-                | argCons _ hr4 =>
-                  cases hr4 with
-                  | argCons _ hr5 =>
-                    cases hr5 with
-                    | argCons hnew _ =>
-                      cases hnew with
-                      | anew hsum =>
-                        cases hsum with
-                        | op2 hsig hl1 hl2 =>
-                          cases hl1 with
-                          | alen hq1 =>
-                            cases hl2 with
-                            | alen hq2 =>
-                              cases h0 with
-                              | proj hv0 hf0 =>
-                                cases hv0 with
-                                | var hl0 =>
-                                  cases hl0
-                                  cases hq1 with
-                                  | proj hv1 hf1 =>
-                                    cases hv1 with
-                                    | var hl1' =>
-                                      cases hl1'
-                                      cases hq2 with
-                                      | proj hv2 hf2 =>
-                                        cases hv2 with
-                                        | var hl2' =>
-                                          cases hl2'
-                                          exact ⟨_, _, _, .proj ha hf0, .proj ha hf1,
-                                            .proj ha hf2⟩
+        | let_ hx1 hrest =>
+          cases hrest with
+          | let_ hx2 hrest =>
+            cases hrest with
+            | app _ harg =>
+              cases harg with
+              | argCons h0 _ =>
+                cases h0 with
+                | proj hv0 hf0 =>
+                  cases hv0 with
+                  | var hl0 =>
+                    cases hl0
+                    cases hx1 with
+                    | alen hq1 =>
+                      cases hq1 with
+                      | proj hv1 hf1 =>
+                        cases hv1 with
+                        | var hl1 =>
+                          cases hl1
+                          cases hx2 with
+                          | alen hq2 =>
+                            cases hq2 with
+                            | proj hv2 hf2 =>
+                              cases hv2 with
+                              | var hl2 =>
+                                cases hl2
+                                exact ⟨_, _, _, .proj ha hf0, .proj ha hf1, .proj ha hf2⟩
     obtain ⟨b, j, ls, cs0, k0, hr, hb, hi0, hc0⟩ := proj_shape hok hv hp0
     obtain ⟨b1, j1, ls1, cs1, k1, hr1, hb1, hi1, hc1⟩ := proj_shape hok hv hp1
     obtain ⟨b2, j2, ls2, cs2, k2, hr2, hb2, hi2, hc2⟩ := proj_shape hok hv hp2
@@ -409,12 +408,8 @@ theorem mergeWith_enter {S : Ctx} {μ : Store} {v : Term} {A : Ty} (hok : StoreO
     cases hb2
     obtain ⟨X, hokX, htX⟩ := preservation (mergeWithFn_callv hv) hok ht0
     refine (?_ : Reaches μ (mwStart v) _) (S ++ X) A hokX htX
-    rcases hc0 with hc0 | ⟨f, hc0, hfv, _⟩
-    · exact Reaches.done (.inr (.inr ⟨by flt (Fault.projUnwritten hr hb hi0 hc0),
-        fun M hM => cellsOk_no_blank _ _ (hM.ok_rec hb (fun _ h => by cases h)) hc0⟩))
     rcases hc1 with hc1 | ⟨x1, hc1, hx1, S1, hok1, hx1t⟩
-    · adv
-      exact Reaches.done (.inr (.inr ⟨by flt (Fault.projUnwritten hr hb hi1 hc1),
+    · exact Reaches.done (.inr (.inr ⟨by flt (Fault.projUnwritten hr hb hi1 hc1),
         fun M hM => cellsOk_no_blank _ _ (hM.ok_rec hb (fun _ h => by cases h)) hc1⟩))
     obtain ⟨xs, scs, rfl, hxs, _⟩ := arr_shape hok1 hx1 hx1t
     rcases hc2 with hc2 | ⟨x2, hc2, hx2, S2, hok2, hx2t⟩
@@ -422,19 +417,28 @@ theorem mergeWith_enter {S : Ctx} {μ : Store} {v : Term} {A : Ty} (hok : StoreO
       exact Reaches.done (.inr (.inr ⟨by flt (Fault.projUnwritten hr hb hi2 hc2),
         fun M hM => cellsOk_no_blank _ _ (hM.ok_rec hb (fun _ h => by cases h)) hc2⟩))
     obtain ⟨ys, ycs, rfl, hys, _⟩ := arr_shape hok2 hx2 hx2t
+    rcases hc0 with hc0 | ⟨f, hc0, hfv, _⟩
+    · adv
+      exact Reaches.done (.inr (.inr ⟨by flt (Fault.projUnwritten hr hb hi0 hc0),
+        fun M hM => cellsOk_no_blank _ _ (hM.ok_rec hb (fun _ h => by cases h)) hc0⟩))
+    have hx0 := ofNat_not_neg (hok.arr_lt hxs)
+    have hy0 := ofNat_not_neg (hok.arr_lt hys)
+    adv
+    advcall
     by_cases hn : 0 ≤ (Int64.ofNat scs.length + Int64.ofNat ycs.length).toInt
     case neg =>
       adv
       exact Reaches.done (.inr (.inl ⟨_, by flt (Fault.newNegative (by omega)),
         rfl⟩))
     adv
-    refine Reaches.done (.inl ⟨b, j, ls, cs0, f, xs, ys, _,
+    refine Reaches.done (.inl ⟨b, j, ls, cs0, f, xs, ys, _, ?ar,
       (Int64.ofNat scs.length + Int64.ofNat ycs.length).toInt.toNat, _, _, _, scs, ycs, hr, hb, hc0, hc1,
-      hc2, hfv, hxs, hys, rfl, ?ha, ?hr, ?same, ?lo, ?hi, ?snd, ?cut⟩)
+      hc2, hfv, hxs, hys, rfl, ?ha, ?hr, ?same, ?rlo, ?ra, ?hi, ?snd, ?cut⟩)
     case ha => sto
     case hr => sto
     case same => exact fun l hl => Ext.nth_eq (by grows) hl
-    case lo => simp only [List.length_append, List.length_cons, List.length_nil]; omega
+    case rlo => simp only [List.length_append, List.length_cons, List.length_nil]; omega
+    case ra => simp only [List.length_append, List.length_cons, List.length_nil]; omega
     case hi => simp only [List.length_append, List.length_cons, List.length_nil]; omega
     case snd =>
       intro M hM
@@ -443,7 +447,7 @@ theorem mergeWith_enter {S : Ctx} {μ : Store} {v : Term} {A : Ty} (hok : StoreO
     case cut =>
       intro hC
       have hfc : f.cutOk R = true := cellsCutOk_nth cs0 _ f (hC b _ hb) hc0
-      iterate 9 apply StoreCutOk.alloc
+      iterate 14 apply StoreCutOk.alloc
       exact hC
       all_goals first
         | exact cellsCutOk_replicate _
@@ -468,8 +472,8 @@ theorem mergeWith_FillsOwnRec (hR : ClosedFns R) : FillsOwnRec R mergeWithFn := 
     obtain ⟨rfl, rfl⟩ := (mergeWithFn_callv hv).det hs0
     obtain ⟨X, hokX, htX⟩ := preservation (mergeWithFn_callv hv) hok ht
     obtain ⟨μf, ef, hrun, hq⟩ := mergeWith_enter (R := R) hok hv ht
-    rcases hq with ⟨b, j, ls, cs0, f, xs, ys, a, n, i0, i1, i2, scs, ycs, hr, hb, hc0, hc1, hc2,
-      hfv, hxs, hys, rfl, ha, hnew, hsame, hlo, hhi, hsnd, _⟩ | ⟨q, hq, rfl⟩ | ⟨_, hno⟩
+    rcases hq with ⟨b, j, ls, cs0, f, xs, ys, a, r, n, i0, i1, i2, scs, ycs, hr, hb, hc0, hc1, hc2,
+      hfv, hxs, hys, rfl, ha, hnew, hsame, hrlo, hra, hhi, hsnd, _⟩ | ⟨q, hq, rfl⟩ | ⟨_, hno⟩
     · have hcc : CellsClean T cs0 := hfr.clean b _ (hr.clean hcl) hb
       have hfok : f.Ok R := cellsOk_nth _ _ _ (hμ.ok_rec hb (fun _ h => by cases h)) hc0
       have hfc : f.Clean T := hcc f (nth?_mem _ _ _ hc0)
@@ -483,18 +487,18 @@ theorem mergeWith_FillsOwnRec (hR : ClosedFns R) : FillsOwnRec R mergeWithFn := 
       · exact ⟨fun hq => hq.no_step hst, fun hv' => (hv'.no_step hst).elim⟩
       obtain ⟨S2, hok2, ht2⟩ := hrun.preserves hokX htX
       have hfr2 := Framed.mark (μ2 := μf) hfr hok (by omega) (fun l hl _ => hsame l hl)
-      have spec := mwSpec_fills (r := μ.length) hR hrec (T := T) hfok μ
-      exact mw_loop spec hfv (Nat.ne_of_lt hxlt) (Nat.ne_of_lt hylt)
-        (fun h => h.elim hTxs (Nat.ne_of_lt hxlt)) (fun h => h.elim hTys (Nat.ne_of_lt hylt))
+      have spec := mwSpec_fills (r := r) hR hrec (T := T) hfok μ
+      exact mw_loop spec hfv (by omega) (by omega)
+        (fun h => h.elim hTxs (by omega)) (fun h => h.elim hTys (by omega))
         (scs.length + ycs.length) 0 0 0 _ μf a S2 A scs ycs (List.replicate n none) ha
         (by rw [hsame xs hxlt]; exact hxs) (by rw [hsame ys hylt]; exact hys) hnew (by omega)
         (Nat.zero_le _) (Nat.zero_le _) (Nat.zero_le _) (FilledTo.new _) hfr2
-        (.inr ⟨Nat.le_refl _, by omega⟩) (.inr ⟨by omega, hhi⟩)
+        (.inr ⟨hrlo, by omega⟩) (.inr ⟨by omega, hhi⟩)
         (fun h => h.elim hTxs (fun h => Nat.not_le.mpr hxlt h.1))
         (fun h => h.elim hTys (fun h => Nat.not_le.mpr hylt h.1))
         (Term.Clean.or f hfc (Term.Clean.mono (fun _ h => h.1) f hfcl))
-        (fun l h => h.elim .inl (fun e => e ▸ .inr ⟨Nat.le_refl _, by omega⟩))
-        (hsnd T hμ) (fun l cs hl h0 => ⟨cs, by rw [hsame l hl]; exact h0, .refl cs⟩)
+        (fun l h => h.elim .inl (fun e => e ▸ .inr ⟨hrlo, by omega⟩))
+        (hsnd T hμ) (fun l cs hl h0 => ⟨cs, by rw [hsame l (nth?_lt _ _ _ h0)]; exact h0, .refl cs⟩)
         hok2 ht2 m2 μ' e' (by omega) h2
     · exact fills_of_run hrun (.inr ⟨_, hq, fun e => by cases e⟩) μ' e' rest.steps
     · exact (hno T hμ).elim
@@ -516,8 +520,8 @@ theorem mergeWith_KeepsRec (hT : ClosedTerms R) : KeepsRec R mergeWithFn := by
     obtain ⟨rfl, rfl⟩ := (mergeWithFn_callv hv).det hs0
     obtain ⟨X, hokX, htX⟩ := preservation (mergeWithFn_callv hv) hok ht
     obtain ⟨μf, ef, hrun, hq⟩ := mergeWith_enter (R := R) hok hv ht
-    rcases hq with ⟨b, j, ls, cs0, f, xs, ys, a, n', i0, i1, i2, scs, ycs, hr, hb, hc0, hc1, hc2,
-      hfv, hxs, hys, rfl, ha, hnew, hsame, hlo, hhi, _, hcut⟩ | ⟨q, hq, rfl⟩ | ⟨hq, _⟩
+    rcases hq with ⟨b, j, ls, cs0, f, xs, ys, a, r, n', i0, i1, i2, scs, ycs, hr, hb, hc0, hc1, hc2,
+      hfv, hxs, hys, rfl, ha, hnew, hsame, hrlo, hra, hhi, _, hcut⟩ | ⟨q, hq, rfl⟩ | ⟨hq, _⟩
     · have hfcut : f.cutOk R = true := cellsCutOk_nth cs0 _ f (hμ b _ hb) hc0
       have hfcl : f.Clean (fun l => μ.length ≤ l) :=
         (hok.closed hb : CellsClean _ _) f (nth?_mem _ _ _ hc0)
@@ -529,18 +533,18 @@ theorem mergeWith_KeepsRec (hT : ClosedTerms R) : KeepsRec R mergeWithFn := by
       have hfr0 : Framed (fun _ => False) μ :=
         ⟨fun l o _ h => Obj.Clean.mono (fun _ h => h.elim) (hok.closed h), fun _ h => h.elim⟩
       have hfr2 := Framed.mark (μ2 := μf) hfr0 hok (by omega) (fun l hl _ => hsame l hl)
-      have spec := mwSpec_keeps (r := μ.length) hT (NN := k0 + 1) ih hk hfcut (Nat.le_refl _)
-      exact mw_loop spec hfv (Nat.ne_of_lt hxlt) (Nat.ne_of_lt hylt) (Nat.ne_of_lt hxlt)
-        (Nat.ne_of_lt hylt) (scs.length + ycs.length) 0 0 0 _ μf a S2 A scs ycs
+      have spec := mwSpec_keeps (r := r) hT (NN := k0 + 1) ih hk hfcut hrlo
+      exact mw_loop spec hfv (by omega) (by omega) (by omega)
+        (by omega) (scs.length + ycs.length) 0 0 0 _ μf a S2 A scs ycs
         (List.replicate n' none) ha (by rw [hsame xs hxlt]; exact hxs)
         (by rw [hsame ys hylt]; exact hys) hnew (by omega) (Nat.zero_le _) (Nat.zero_le _)
-        (Nat.zero_le _) (FilledTo.new _) hfr2 (.inr ⟨Nat.le_refl _, by omega⟩)
+        (Nat.zero_le _) (FilledTo.new _) hfr2 (.inr ⟨hrlo, by omega⟩)
         (.inr ⟨by omega, hhi⟩) (fun h => h.elim id (fun h => Nat.not_le.mpr hxlt h.1))
         (fun h => h.elim id (fun h => Nat.not_le.mpr hylt h.1))
         (Term.Clean.or f (Term.Clean.mono (fun _ h => h.elim) f hfcl)
           (Term.Clean.mono (fun _ h => h.1) f hfcl))
-        (fun l e => e ▸ .inr ⟨Nat.le_refl _, by omega⟩) (hcut hμ)
-        (fun l cs hl h0 => ⟨cs, by rw [hsame l hl]; exact h0, .refl cs⟩)
+        (fun l e => e ▸ .inr ⟨hrlo, by omega⟩) (hcut hμ)
+        (fun l cs hl h0 => ⟨cs, by rw [hsame l (nth?_lt _ _ _ h0)]; exact h0, .refl cs⟩)
         hok2 ht2 m2 μ' w (by omega) h2 hw
     · rcases StepsN.past hrun rest with ⟨μ2, e2, hst⟩ | ⟨m2, _, h2⟩
       · exact (hw.no_step hst).elim
@@ -609,8 +613,8 @@ theorem mergeWith_InBoundsRec (hT : ClosedTerms R) (hK : ∀ F, R F → Keeps R 
     obtain ⟨rfl, rfl⟩ := (mergeWithFn_callv hv).det hs0
     obtain ⟨X, hokX, htX⟩ := preservation (mergeWithFn_callv hv) hok ht
     obtain ⟨μf, ef, hrun, hq⟩ := mergeWith_enter (R := R) hok hv ht
-    rcases hq with ⟨b, j, ls, cs0, f, xs, ys, a, n', i0, i1, i2, scs, ycs, hr, hb, hc0, hc1, hc2,
-      hfv, hxs, hys, rfl, ha, hnew, hsame, hlo, hhi, _, hcut⟩ | ⟨q, hq, rfl⟩ | ⟨hq, _⟩
+    rcases hq with ⟨b, j, ls, cs0, f, xs, ys, a, r, n', i0, i1, i2, scs, ycs, hr, hb, hc0, hc1, hc2,
+      hfv, hxs, hys, rfl, ha, hnew, hsame, hrlo, hra, hhi, _, hcut⟩ | ⟨q, hq, rfl⟩ | ⟨hq, _⟩
     · have hfcut : f.cutOk R = true := cellsCutOk_nth cs0 _ f (hμ b _ hb) hc0
       have hfcl : f.Clean (fun l => μ.length ≤ l) :=
         (hok.closed hb : CellsClean _ _) f (nth?_mem _ _ _ hc0)
@@ -622,18 +626,18 @@ theorem mergeWith_InBoundsRec (hT : ClosedTerms R) (hK : ∀ F, R F → Keeps R 
       have hfr0 : Framed (fun _ => False) μ :=
         ⟨fun l o _ h => Obj.Clean.mono (fun _ h => h.elim) (hok.closed h), fun _ h => h.elim⟩
       have hfr2 := Framed.mark (μ2 := μf) hfr0 hok (by omega) (fun l hl _ => hsame l hl)
-      have spec := mwSpec_inBounds (r := μ.length) (μ := μ) hT hK (NN := k0 + 1) ih hk hfcut
-      exact mw_loop spec hfv (Nat.ne_of_lt hxlt) (Nat.ne_of_lt hylt) (Nat.ne_of_lt hxlt)
-        (Nat.ne_of_lt hylt) (scs.length + ycs.length) 0 0 0 _ μf a S2 A scs ycs
+      have spec := mwSpec_inBounds (r := r) (μ := μ) hT hK (NN := k0 + 1) ih hk hfcut
+      exact mw_loop spec hfv (by omega) (by omega) (by omega)
+        (by omega) (scs.length + ycs.length) 0 0 0 _ μf a S2 A scs ycs
         (List.replicate n' none) ha (by rw [hsame xs hxlt]; exact hxs)
         (by rw [hsame ys hylt]; exact hys) hnew (by omega) (Nat.zero_le _) (Nat.zero_le _)
-        (Nat.zero_le _) (FilledTo.new _) hfr2 (.inr ⟨Nat.le_refl _, by omega⟩)
+        (Nat.zero_le _) (FilledTo.new _) hfr2 (.inr ⟨hrlo, by omega⟩)
         (.inr ⟨by omega, hhi⟩) (fun h => h.elim id (fun h => Nat.not_le.mpr hxlt h.1))
         (fun h => h.elim id (fun h => Nat.not_le.mpr hylt h.1))
         (Term.Clean.or f (Term.Clean.mono (fun _ h => h.elim) f hfcl)
           (Term.Clean.mono (fun _ h => h.1) f hfcl))
-        (fun l e => e ▸ .inr ⟨Nat.le_refl _, by omega⟩) (hcut hμ)
-        (fun l cs hl h0 => ⟨cs, by rw [hsame l hl]; exact h0, .refl cs⟩)
+        (fun l e => e ▸ .inr ⟨hrlo, by omega⟩) (hcut hμ)
+        (fun l cs hl h0 => ⟨cs, by rw [hsame l (nth?_lt _ _ _ h0)]; exact h0, .refl cs⟩)
         hok2 ht2 m2 μ' w (by omega) h2 hw hq'
     · rcases StepsN.past hrun rest with ⟨μ2, e2, hst⟩ | ⟨m2, _, h2⟩
       · exact (hq'.no_step hst).elim

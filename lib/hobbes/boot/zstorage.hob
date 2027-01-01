@@ -275,7 +275,7 @@ ucPutN w m xs i e =
 {-# UNSAFE ucPutN #-}
 
 instance (UCModel t tsm tdm) => UCWrite [t] ((pcsmodel 8) * tsm) ((pdmodel 8) * tdm) where
-  ucWrite w dm x = do { (ucWrite::(UCWrite long _ _)=>(_,_,_)->_)(w, dm.0, length(x)); ucPutN(w, dm.1, x, 0L, length(x)); }
+  ucWrite w dm x = do { n = length(x); (ucWrite::(UCWrite long _ _)=>(_,_,_)->_)(w, dm.0, n); ucPutN(w, dm.1, x, 0L, n); }
 
 ucFPutN :: (UCWrite t sm dm) => (<hobbes.UCWriter>, dm, [:t|n:], long, long) -> ()
 ucFPutN w m xs i e =
@@ -462,7 +462,7 @@ instance (UCRead t sm dm) => Array (cseq t sm n) t where
 // put a sequence of values
 ucRootPutN :: (UCWrite t sm dm) => (<hobbes.UCWriter>, dm, [t], long) -> ()
 ucRootPutN w dm xs i =
-  if (i == size(xs)) then
+  if (i >= size(xs)) then
     ()
   else do {
     ucWrite(w, dm, xs[i]);

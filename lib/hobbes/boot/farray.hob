@@ -1,8 +1,11 @@
 
 // some common array functions
+//  (an array loaded from a file stays in the file's mapping, where its writer can change the length between two reads:
+//   a loop filling a new array stops on that array's own length, or on the single read that sized it,
+//   and a loop that just reads stops once its index is at or beyond the length, which may have dropped under it)
 alli :: (a->bool,long,[a]) -> bool
 alli f i xs =
-  if (i == length(xs)) then
+  if (i >= length(xs)) then
     true
   else if (not(f(xs[i]))) then
     false
@@ -17,7 +20,7 @@ all f xs = alli(f,0L,xs)
 
 anyi :: (a->bool,long,[a]) -> bool
 anyi f i xs =
-  if (i == length(xs)) then
+  if (i >= length(xs)) then
     false
   else if (f(xs[i])) then
     true
@@ -32,7 +35,7 @@ any f xs = anyi(f,0L,xs)
 
 anyiC :: (exists E.(((E,a)->bool)*E), long, [a]) -> bool
 anyiC f i xs =
-  if (i == length(xs)) then
+  if (i >= length(xs)) then
     false
   else if (apply(f,xs[i])) then
     true
@@ -46,7 +49,7 @@ anyC f xs = anyiC(f,0L,xs)
 
 somei :: (a -> bool, [a], long) -> (()+a)
 somei p xs i =
-  if (i == length(xs)) then
+  if (i >= length(xs)) then
     |0=()|
   else if (p(xs[i])) then
     |1=xs[i]|
@@ -60,7 +63,7 @@ some p xs = somei(p, xs, 0L)
 
 someiC :: (exists E.(((E,a) -> bool)*E), [a], long) -> (()+a)
 someiC p xs i =
-  if (i == length(xs)) then
+  if (i >= length(xs)) then
     |0=()|
   else if (apply(p,xs[i])) then
     |1=xs[i]|
@@ -74,7 +77,7 @@ someC p xs = someiC(p, xs, 0L)
 
 amap :: (a->b, long, [b], [a]) -> [b]
 amap f i ys xs =
-  if (i == length(xs)) then
+  if (i == length(ys)) then
     ys
   else
     do {
@@ -91,7 +94,7 @@ map f xs = amap(f, 0L, newArray(length(xs)), xs)
 
 mapiC :: (exists E.(((E,a)->b)*E), long, [b], [a]) -> [b]
 mapiC f i ys xs =
-  if (i == length(xs)) then
+  if (i == length(ys)) then
     ys
   else
     do {
@@ -106,7 +109,7 @@ mapC f xs = mapiC(f, 0L, newArray(length(xs)), xs)
 
 mapIdxStep :: (([a],long)->b, [a], long, [b]) -> [b]
 mapIdxStep f xs i ys =
-  if (i == length(xs)) then
+  if (i == length(ys)) then
     ys
   else
     do {
@@ -142,7 +145,7 @@ eachRange f i e =
 
 eachiC :: (exists E.(((E, a) -> b) * E), [a], long) -> ()
 eachiC f xs i =
-  if (i == length(xs)) then
+  if (i >= length(xs)) then
     ()
   else
     (let _ = (apply(f :: exists E.(((E, a) -> b) * E), xs[i] :: a) :: b) in eachiC(f, xs, i+1))
@@ -162,7 +165,7 @@ eachRangeC f i e =
 
 foldli :: ((b,a)->b,b,long,[a])->b
 foldli f s i xs =
-  if (i == length(xs)) then
+  if (i >= length(xs)) then
     s
   else
     (foldli(f,f(s,xs[i]),i+1L,xs))
@@ -186,10 +189,23 @@ foldr :: ((a,b)->b,b,[a]) -> b
 foldr f s xs = foldri(f,s,length(xs),xs)
 {-# SAFE foldr #-}
 
+// the length of a result that holds as many elements as two arrays do
+//  (a stored length can be negative, or so large that the sum wraps, and the sum could then be a length with no room for
+//   one of the two: what is returned for either is negative, and newArray refuses it)
+addArrayLengths :: (long, long) -> long
+addArrayLengths m n =
+  if (m < 0L) then
+    m
+  else if (n < 0L) then
+    n
+  else
+    m + n
+{-# SAFE addArrayLengths #-}
+
 scanlStep :: ((b,a)->b, b, [a], long, [b]) -> [b]
 scanlStep f s xs i rs =
   let _ = (rs[i] <- s) in
-  if (i == length(xs)) then rs
+  if (i+1L == length(rs)) then rs
   else scanlStep(f, f(s,xs[i]), xs, i+1L, rs)
 {-# UNSAFE scanlStep  #-}
 
@@ -201,7 +217,7 @@ scanl f s xs = scanlStep(f, s, xs, 0L, newArray(length(xs)+1L))
 // folds over tuples, with closures ...
 foldlT2Step :: ((s,a,b) -> s, s, [a*b], long) -> s
 foldlT2Step f s ps i =
-  if (i == length(ps)) then
+  if (i >= length(ps)) then
     s
   else
     (let p = ps[i] in foldlT2Step(f, f(s, p.0, p.1), ps, i+1))
@@ -214,7 +230,7 @@ foldlT2 f s ps = foldlT2Step(f, s, ps, 0L)
 
 foldlCT2Step :: (exists E.(((E, (s*k*v)) -> s)*E), s, [a*b], long) -> s
 foldlCT2Step f s ps i =
-  if (i == length(ps)) then
+  if (i >= length(ps)) then
     s
   else
     (let p = ps[i] in foldlCT2Step(f, apply(f, (s, p.0, p.1)), ps, i+1))
@@ -228,7 +244,7 @@ foldlCT2 f s ps = foldlCT2Step(f, s, ps, 0L)
 // find something in an array
 findIter :: (a -> bool, [a], long) -> (()+a)
 findIter p xs i =
-  if (i == length(xs)) then
+  if (i >= length(xs)) then
     |0=()|
   else if (p(xs[i])) then
     |1=xs[i]|
@@ -244,7 +260,7 @@ find p xs = findIter(p,xs,0L)
 // count how many values in an array satisfy a predicate
 countTrues :: (a -> bool, long, [a], long) -> long
 countTrues p c xs i =
-  if (i == length(xs)) then
+  if (i >= length(xs)) then
     c
   else if (p(xs[i])) then
     countTrues(p, c+1, xs, i+1)
@@ -259,7 +275,7 @@ countTrue p xs = countTrues(p, 0L, xs, 0L)
 
 counts :: (a -> long, long, [a], long) -> long
 counts s c xs i =
-  if (i == length(xs)) then
+  if (i >= length(xs)) then
     c
   else
     counts(s, c + s(xs[i]), xs, i+1)
@@ -389,23 +405,23 @@ copy dst i src = copyFrom(dst, i, src, 0L)
 {-# UNSAFE copy  #-}
 
 // copy out of a sequence of arrays into a new array
-concatInto :: ([[a]], long, [a], long) -> [a]
-concatInto xss i xs j =
-  if (i == length(xss)) then
+concatInto :: ([[a]], [long], long, [a], long) -> [a]
+concatInto xss ns i xs j =
+  if (i == length(ns)) then
     xs
   else do {
     xsi = xss[i];
-    n   = length(xsi);
+    n   = ns[i];
 
     copyRange(xs, j, xsi, 0L, n);
-    return concatInto(xss, i+1L, xs, j+n)
+    return concatInto(xss, ns, i+1L, xs, j+n)
   }
 {-# UNSAFE concatInto  #-}
 
 // [doc] the concatenation of all the elements of an array of arrays
 //  [eg] concat([[1,2], [3,4], [5,6]]) == [1,2,3,4,5,6]
 concat :: [[a]] -> [a]
-concat xs = concatInto(xs, 0L, newArray(sum(map(length, xs))), 0L)
+concat xs = let ns = map(length, xs) in concatInto(xs, ns, 0L, newArray(foldl(addArrayLengths, 0L, ns)), 0L)
 {-# SAFE concat #-}
 
 // convert arrays of convertible values

@@ -74,7 +74,7 @@ justFirst xs = if (length(xs) == 0) then nothing else just(xs[0])
 
 // [doc] just the last element of an array or nothing
 justLast :: [a] -> (()+a)
-justLast xs = if (length(xs) == 0) then nothing else just(xs[length(xs)-1])
+justLast xs = let n = length(xs) in if (n == 0) then nothing else just(xs[n-1])
 
 // [doc] map a function over a maybe
 mapm :: (a -> b, (()+a)) -> (()+b)

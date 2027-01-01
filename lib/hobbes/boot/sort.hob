@@ -40,7 +40,7 @@ sortiByRange lt xs idxs b e =
 sortiBy :: ((a,a) -> bool, [a]) -> [long]
 sortiBy lt xs = do {
   idxs = range(0L, length(xs) - 1);
-  sortiByRange(lt, xs, idxs, 0L, length(xs));
+  sortiByRange(lt, xs, idxs, 0L, length(idxs));
   return idxs
 }
 {-# SAFE sortiBy #-}
@@ -75,7 +75,7 @@ sortiWithRange p xs idxs b e =
 sortiWith :: (Ord b b) => (a -> b, [a]) -> [long]
 sortiWith p xs = do {
   idxs = range(0L, length(xs) - 1);
-  sortiWithRange(p, xs, idxs, 0L, length(xs));
+  sortiWithRange(p, xs, idxs, 0L, length(idxs));
   return idxs
 }
 {-# SAFE sortiWith #-}
@@ -117,7 +117,7 @@ sortiRange lvl xs idxs b e =
 sorti :: (Ord a a) => [a] -> [long]
 sorti xs = do {
   idxs = range(0L, length(xs) - 1);
-  sortiRange(0, xs, idxs, 0L, length(xs));
+  sortiRange(0, xs, idxs, 0L, length(idxs));
   return idxs
 }
 {-# SAFE sorti #-}

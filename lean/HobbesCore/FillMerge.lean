@@ -2,18 +2,23 @@
 `mergeWith`: a loop that calls a function it was handed, writes the front of a
 new array, and then sets the array's length to what it wrote.
 
-    mergeWithStep p xs xi ys yi r ri =
-      let xend = (xi == length(xs)); yend = (yi == length(ys)) in
+    mergeWithStep p xs xi xe ys yi ye r ri =
+      let xend = (xi == xe); yend = (yi == ye) in
       if (xend and yend) then do { unsafeSetLength(r, ri); return r }
       else if yend then
-        do { copyRange(r, ri, xs, xi, length(xs)); unsafeSetLength(r, ri+(length(xs)-xi)); return r }
+        do { copyRange(r, ri, xs, xi, xe); unsafeSetLength(r, ri+(xe-xi)); return r }
       else if xend then
-        do { copyRange(r, ri, ys, yi, length(ys)); unsafeSetLength(r, ri+(length(ys)-yi)); return r }
+        do { copyRange(r, ri, ys, yi, ye); unsafeSetLength(r, ri+(ye-yi)); return r }
       else (let xp = p(xs[xi]); yp = p(ys[yi]) in
-        if (xp < yp) then do { r[ri] <- xs[xi]; return mergeWithStep(p, xs, xi+1L, ys, yi, r, ri+1L) }
-        else if (yp < xp) then do { r[ri] <- ys[yi]; return mergeWithStep(p, xs, xi, ys, yi+1L, r, ri+1L) }
-        else do { r[ri] <- ys[yi]; return mergeWithStep(p, xs, xi+1L, ys, yi+1L, r, ri+1L) })
-    mergeWith p xs ys = mergeWithStep(p, xs, 0L, ys, 0L, newArray(length(xs)+length(ys)), 0L)
+        if (xp < yp) then
+          do { r[ri] <- xs[xi]; return mergeWithStep(p, xs, xi+1L, xe, ys, yi, ye, r, ri+1L) }
+        else if (yp < xp) then
+          do { r[ri] <- ys[yi]; return mergeWithStep(p, xs, xi, xe, ys, yi+1L, ye, r, ri+1L) }
+        else
+          do { r[ri] <- ys[yi]; return mergeWithStep(p, xs, xi+1L, xe, ys, yi+1L, ye, r, ri+1L) })
+    mergeWith p xs ys =
+      let xe = length(xs); ye = length(ys) in
+        mergeWithStep(p, xs, 0L, xe, ys, 0L, ye, newArray(addArrayLengths(xe, ye)), 0L)
 
 The loop is taken a turn at a time, with nothing said of what `p` does: what a
 turn does up to each call of `p`, and from what the call came back with.
@@ -42,41 +47,41 @@ macro_rules | `(tactic| flt $h) => `(tactic| first
   | (apply Fault.alen; flt $h) | (apply Fault.anew; flt $h))
 
 def mergeWithStep : Term :=
-  .fixfn (.let_ (.op2 (.cmp .eq .long) (.proj (.var 0) ".f2") (.alen (.proj (.var 0) ".f1")))
-    (.let_ (.op2 (.cmp .eq .long) (.proj (.var 1) ".f4") (.alen (.proj (.var 1) ".f3")))
+  .fixfn (.let_ (.op2 (.cmp .eq .long) (.proj (.var 0) ".f2") (.proj (.var 0) ".f3"))
+    (.let_ (.op2 (.cmp .eq .long) (.proj (.var 1) ".f5") (.proj (.var 1) ".f6"))
       (.ite (.ite (.var 1)
           (.var 0)
           (.lit (.bool false)))
-        (.let_ (.acut (.proj (.var 2) ".f5") (.proj (.var 2) ".f6"))
-          (.proj (.var 3) ".f5"))
+        (.let_ (.acut (.proj (.var 2) ".f7") (.proj (.var 2) ".f8"))
+          (.proj (.var 3) ".f7"))
         (.ite (.var 0)
           (.let_ (.app copyRangeFn
-              (.argCons ".f0" (.proj (.var 2) ".f5")
-                (.argCons ".f1" (.proj (.var 2) ".f6")
+              (.argCons ".f0" (.proj (.var 2) ".f7")
+                (.argCons ".f1" (.proj (.var 2) ".f8")
                   (.argCons ".f2" (.proj (.var 2) ".f1")
                     (.argCons ".f3" (.proj (.var 2) ".f2")
-                      (.argCons ".f4" (.alen (.proj (.var 2) ".f1"))
+                      (.argCons ".f4" (.proj (.var 2) ".f3")
                         .recNil))))))
-            (.let_ (.acut (.proj (.var 3) ".f5") (.op2 (.arith .add .long) (.proj (.var 3) ".f6") (.op2 (.arith .sub .long) (.alen (.proj (.var 3) ".f1")) (.proj (.var 3) ".f2"))))
-              (.proj (.var 4) ".f5")))
+            (.let_ (.acut (.proj (.var 3) ".f7") (.op2 (.arith .add .long) (.proj (.var 3) ".f8") (.op2 (.arith .sub .long) (.proj (.var 3) ".f3") (.proj (.var 3) ".f2"))))
+              (.proj (.var 4) ".f7")))
           (.ite (.var 1)
             (.let_ (.app copyRangeFn
-                (.argCons ".f0" (.proj (.var 2) ".f5")
-                  (.argCons ".f1" (.proj (.var 2) ".f6")
-                    (.argCons ".f2" (.proj (.var 2) ".f3")
-                      (.argCons ".f3" (.proj (.var 2) ".f4")
-                        (.argCons ".f4" (.alen (.proj (.var 2) ".f3"))
+                (.argCons ".f0" (.proj (.var 2) ".f7")
+                  (.argCons ".f1" (.proj (.var 2) ".f8")
+                    (.argCons ".f2" (.proj (.var 2) ".f4")
+                      (.argCons ".f3" (.proj (.var 2) ".f5")
+                        (.argCons ".f4" (.proj (.var 2) ".f6")
                           .recNil))))))
-              (.let_ (.acut (.proj (.var 3) ".f5") (.op2 (.arith .add .long) (.proj (.var 3) ".f6") (.op2 (.arith .sub .long) (.alen (.proj (.var 3) ".f3")) (.proj (.var 3) ".f4"))))
-                (.proj (.var 4) ".f5")))
+              (.let_ (.acut (.proj (.var 3) ".f7") (.op2 (.arith .add .long) (.proj (.var 3) ".f8") (.op2 (.arith .sub .long) (.proj (.var 3) ".f6") (.proj (.var 3) ".f5"))))
+                (.proj (.var 4) ".f7")))
             (.let_ (.app (.proj (.var 2) ".f0")
                 (.argCons ".f0" (.aidx .checked (.proj (.var 2) ".f1") (.proj (.var 2) ".f2"))
                   .recNil))
               (.let_ (.app (.proj (.var 3) ".f0")
-                  (.argCons ".f0" (.aidx .checked (.proj (.var 3) ".f3") (.proj (.var 3) ".f4"))
+                  (.argCons ".f0" (.aidx .checked (.proj (.var 3) ".f4") (.proj (.var 3) ".f5"))
                     .recNil))
                 (.ite (.op2 (.cmp .lt .long) (.var 1) (.var 0))
-                  (.let_ (.aset .checked (.proj (.var 4) ".f5") (.proj (.var 4) ".f6") (.aidx .checked (.proj (.var 4) ".f1") (.proj (.var 4) ".f2")))
+                  (.let_ (.aset .checked (.proj (.var 4) ".f7") (.proj (.var 4) ".f8") (.aidx .checked (.proj (.var 4) ".f1") (.proj (.var 4) ".f2")))
                     (.app (.var 6)
                       (.argCons ".f0" (.proj (.var 5) ".f0")
                         (.argCons ".f1" (.proj (.var 5) ".f1")
@@ -84,70 +89,76 @@ def mergeWithStep : Term :=
                           (.argCons ".f3" (.proj (.var 5) ".f3")
                           (.argCons ".f4" (.proj (.var 5) ".f4")
                           (.argCons ".f5" (.proj (.var 5) ".f5")
-                          (.argCons ".f6" (.op2 (.arith .add .long) (.proj (.var 5) ".f6") (.lit (.long 1)))
-                          .recNil)))))))))
+                          (.argCons ".f6" (.proj (.var 5) ".f6")
+                          (.argCons ".f7" (.proj (.var 5) ".f7")
+                          (.argCons ".f8" (.op2 (.arith .add .long) (.proj (.var 5) ".f8") (.lit (.long 1)))
+                          .recNil)))))))))))
                   (.ite (.op2 (.cmp .lt .long) (.var 0) (.var 1))
-                    (.let_ (.aset .checked (.proj (.var 4) ".f5") (.proj (.var 4) ".f6") (.aidx .checked (.proj (.var 4) ".f3") (.proj (.var 4) ".f4")))
+                    (.let_ (.aset .checked (.proj (.var 4) ".f7") (.proj (.var 4) ".f8") (.aidx .checked (.proj (.var 4) ".f4") (.proj (.var 4) ".f5")))
                       (.app (.var 6)
                         (.argCons ".f0" (.proj (.var 5) ".f0")
                           (.argCons ".f1" (.proj (.var 5) ".f1")
                           (.argCons ".f2" (.proj (.var 5) ".f2")
                           (.argCons ".f3" (.proj (.var 5) ".f3")
-                          (.argCons ".f4" (.op2 (.arith .add .long) (.proj (.var 5) ".f4") (.lit (.long 1)))
-                          (.argCons ".f5" (.proj (.var 5) ".f5")
-                          (.argCons ".f6" (.op2 (.arith .add .long) (.proj (.var 5) ".f6") (.lit (.long 1)))
-                          .recNil)))))))))
-                    (.let_ (.aset .checked (.proj (.var 4) ".f5") (.proj (.var 4) ".f6") (.aidx .checked (.proj (.var 4) ".f3") (.proj (.var 4) ".f4")))
+                          (.argCons ".f4" (.proj (.var 5) ".f4")
+                          (.argCons ".f5" (.op2 (.arith .add .long) (.proj (.var 5) ".f5") (.lit (.long 1)))
+                          (.argCons ".f6" (.proj (.var 5) ".f6")
+                          (.argCons ".f7" (.proj (.var 5) ".f7")
+                          (.argCons ".f8" (.op2 (.arith .add .long) (.proj (.var 5) ".f8") (.lit (.long 1)))
+                          .recNil)))))))))))
+                    (.let_ (.aset .checked (.proj (.var 4) ".f7") (.proj (.var 4) ".f8") (.aidx .checked (.proj (.var 4) ".f4") (.proj (.var 4) ".f5")))
                       (.app (.var 6)
                         (.argCons ".f0" (.proj (.var 5) ".f0")
                           (.argCons ".f1" (.proj (.var 5) ".f1")
                           (.argCons ".f2" (.op2 (.arith .add .long) (.proj (.var 5) ".f2") (.lit (.long 1)))
                           (.argCons ".f3" (.proj (.var 5) ".f3")
-                          (.argCons ".f4" (.op2 (.arith .add .long) (.proj (.var 5) ".f4") (.lit (.long 1)))
-                          (.argCons ".f5" (.proj (.var 5) ".f5")
-                          (.argCons ".f6" (.op2 (.arith .add .long) (.proj (.var 5) ".f6") (.lit (.long 1)))
-                          .recNil))))))))))))))))))
+                          (.argCons ".f4" (.proj (.var 5) ".f4")
+                          (.argCons ".f5" (.op2 (.arith .add .long) (.proj (.var 5) ".f5") (.lit (.long 1)))
+                          (.argCons ".f6" (.proj (.var 5) ".f6")
+                          (.argCons ".f7" (.proj (.var 5) ".f7")
+                          (.argCons ".f8" (.op2 (.arith .add .long) (.proj (.var 5) ".f8") (.lit (.long 1)))
+                          .recNil))))))))))))))))))))
 
 @[unfolds] theorem mergeWithStep_subst (σ : Nat → Term) : mergeWithStep.subst σ = mergeWithStep := rfl
 
 @[unfolds] theorem mergeWithStep_rename (ξ : Nat → Nat) : mergeWithStep.rename ξ = mergeWithStep := rfl
 
 theorem mergeWithStep_call {μ : Store} {a : Nat} : Step μ (.app mergeWithStep (.loc a)) μ
-  (.let_ (.op2 (.cmp .eq .long) (.proj (.loc a) ".f2") (.alen (.proj (.loc a) ".f1")))
-    (.let_ (.op2 (.cmp .eq .long) (.proj (.loc a) ".f4") (.alen (.proj (.loc a) ".f3")))
+  (.let_ (.op2 (.cmp .eq .long) (.proj (.loc a) ".f2") (.proj (.loc a) ".f3"))
+    (.let_ (.op2 (.cmp .eq .long) (.proj (.loc a) ".f5") (.proj (.loc a) ".f6"))
       (.ite (.ite (.var 1)
           (.var 0)
           (.lit (.bool false)))
-        (.let_ (.acut (.proj (.loc a) ".f5") (.proj (.loc a) ".f6"))
-          (.proj (.loc a) ".f5"))
+        (.let_ (.acut (.proj (.loc a) ".f7") (.proj (.loc a) ".f8"))
+          (.proj (.loc a) ".f7"))
         (.ite (.var 0)
           (.let_ (.app copyRangeFn
-              (.argCons ".f0" (.proj (.loc a) ".f5")
-                (.argCons ".f1" (.proj (.loc a) ".f6")
+              (.argCons ".f0" (.proj (.loc a) ".f7")
+                (.argCons ".f1" (.proj (.loc a) ".f8")
                   (.argCons ".f2" (.proj (.loc a) ".f1")
                     (.argCons ".f3" (.proj (.loc a) ".f2")
-                      (.argCons ".f4" (.alen (.proj (.loc a) ".f1"))
+                      (.argCons ".f4" (.proj (.loc a) ".f3")
                         .recNil))))))
-            (.let_ (.acut (.proj (.loc a) ".f5") (.op2 (.arith .add .long) (.proj (.loc a) ".f6") (.op2 (.arith .sub .long) (.alen (.proj (.loc a) ".f1")) (.proj (.loc a) ".f2"))))
-              (.proj (.loc a) ".f5")))
+            (.let_ (.acut (.proj (.loc a) ".f7") (.op2 (.arith .add .long) (.proj (.loc a) ".f8") (.op2 (.arith .sub .long) (.proj (.loc a) ".f3") (.proj (.loc a) ".f2"))))
+              (.proj (.loc a) ".f7")))
           (.ite (.var 1)
             (.let_ (.app copyRangeFn
-                (.argCons ".f0" (.proj (.loc a) ".f5")
-                  (.argCons ".f1" (.proj (.loc a) ".f6")
-                    (.argCons ".f2" (.proj (.loc a) ".f3")
-                      (.argCons ".f3" (.proj (.loc a) ".f4")
-                        (.argCons ".f4" (.alen (.proj (.loc a) ".f3"))
+                (.argCons ".f0" (.proj (.loc a) ".f7")
+                  (.argCons ".f1" (.proj (.loc a) ".f8")
+                    (.argCons ".f2" (.proj (.loc a) ".f4")
+                      (.argCons ".f3" (.proj (.loc a) ".f5")
+                        (.argCons ".f4" (.proj (.loc a) ".f6")
                           .recNil))))))
-              (.let_ (.acut (.proj (.loc a) ".f5") (.op2 (.arith .add .long) (.proj (.loc a) ".f6") (.op2 (.arith .sub .long) (.alen (.proj (.loc a) ".f3")) (.proj (.loc a) ".f4"))))
-                (.proj (.loc a) ".f5")))
+              (.let_ (.acut (.proj (.loc a) ".f7") (.op2 (.arith .add .long) (.proj (.loc a) ".f8") (.op2 (.arith .sub .long) (.proj (.loc a) ".f6") (.proj (.loc a) ".f5"))))
+                (.proj (.loc a) ".f7")))
             (.let_ (.app (.proj (.loc a) ".f0")
                 (.argCons ".f0" (.aidx .checked (.proj (.loc a) ".f1") (.proj (.loc a) ".f2"))
                   .recNil))
               (.let_ (.app (.proj (.loc a) ".f0")
-                  (.argCons ".f0" (.aidx .checked (.proj (.loc a) ".f3") (.proj (.loc a) ".f4"))
+                  (.argCons ".f0" (.aidx .checked (.proj (.loc a) ".f4") (.proj (.loc a) ".f5"))
                     .recNil))
                 (.ite (.op2 (.cmp .lt .long) (.var 1) (.var 0))
-                  (.let_ (.aset .checked (.proj (.loc a) ".f5") (.proj (.loc a) ".f6") (.aidx .checked (.proj (.loc a) ".f1") (.proj (.loc a) ".f2")))
+                  (.let_ (.aset .checked (.proj (.loc a) ".f7") (.proj (.loc a) ".f8") (.aidx .checked (.proj (.loc a) ".f1") (.proj (.loc a) ".f2")))
                     (.app mergeWithStep
                       (.argCons ".f0" (.proj (.loc a) ".f0")
                         (.argCons ".f1" (.proj (.loc a) ".f1")
@@ -155,41 +166,52 @@ theorem mergeWithStep_call {μ : Store} {a : Nat} : Step μ (.app mergeWithStep 
                           (.argCons ".f3" (.proj (.loc a) ".f3")
                           (.argCons ".f4" (.proj (.loc a) ".f4")
                           (.argCons ".f5" (.proj (.loc a) ".f5")
-                          (.argCons ".f6" (.op2 (.arith .add .long) (.proj (.loc a) ".f6") (.lit (.long 1)))
-                          .recNil)))))))))
+                          (.argCons ".f6" (.proj (.loc a) ".f6")
+                          (.argCons ".f7" (.proj (.loc a) ".f7")
+                          (.argCons ".f8" (.op2 (.arith .add .long) (.proj (.loc a) ".f8") (.lit (.long 1)))
+                          .recNil)))))))))))
                   (.ite (.op2 (.cmp .lt .long) (.var 0) (.var 1))
-                    (.let_ (.aset .checked (.proj (.loc a) ".f5") (.proj (.loc a) ".f6") (.aidx .checked (.proj (.loc a) ".f3") (.proj (.loc a) ".f4")))
+                    (.let_ (.aset .checked (.proj (.loc a) ".f7") (.proj (.loc a) ".f8") (.aidx .checked (.proj (.loc a) ".f4") (.proj (.loc a) ".f5")))
                       (.app mergeWithStep
                         (.argCons ".f0" (.proj (.loc a) ".f0")
                           (.argCons ".f1" (.proj (.loc a) ".f1")
                           (.argCons ".f2" (.proj (.loc a) ".f2")
                           (.argCons ".f3" (.proj (.loc a) ".f3")
-                          (.argCons ".f4" (.op2 (.arith .add .long) (.proj (.loc a) ".f4") (.lit (.long 1)))
-                          (.argCons ".f5" (.proj (.loc a) ".f5")
-                          (.argCons ".f6" (.op2 (.arith .add .long) (.proj (.loc a) ".f6") (.lit (.long 1)))
-                          .recNil)))))))))
-                    (.let_ (.aset .checked (.proj (.loc a) ".f5") (.proj (.loc a) ".f6") (.aidx .checked (.proj (.loc a) ".f3") (.proj (.loc a) ".f4")))
+                          (.argCons ".f4" (.proj (.loc a) ".f4")
+                          (.argCons ".f5" (.op2 (.arith .add .long) (.proj (.loc a) ".f5") (.lit (.long 1)))
+                          (.argCons ".f6" (.proj (.loc a) ".f6")
+                          (.argCons ".f7" (.proj (.loc a) ".f7")
+                          (.argCons ".f8" (.op2 (.arith .add .long) (.proj (.loc a) ".f8") (.lit (.long 1)))
+                          .recNil)))))))))))
+                    (.let_ (.aset .checked (.proj (.loc a) ".f7") (.proj (.loc a) ".f8") (.aidx .checked (.proj (.loc a) ".f4") (.proj (.loc a) ".f5")))
                       (.app mergeWithStep
                         (.argCons ".f0" (.proj (.loc a) ".f0")
                           (.argCons ".f1" (.proj (.loc a) ".f1")
                           (.argCons ".f2" (.op2 (.arith .add .long) (.proj (.loc a) ".f2") (.lit (.long 1)))
                           (.argCons ".f3" (.proj (.loc a) ".f3")
-                          (.argCons ".f4" (.op2 (.arith .add .long) (.proj (.loc a) ".f4") (.lit (.long 1)))
-                          (.argCons ".f5" (.proj (.loc a) ".f5")
-                          (.argCons ".f6" (.op2 (.arith .add .long) (.proj (.loc a) ".f6") (.lit (.long 1)))
-                          .recNil)))))))))))))))))) :=
+                          (.argCons ".f4" (.proj (.loc a) ".f4")
+                          (.argCons ".f5" (.op2 (.arith .add .long) (.proj (.loc a) ".f5") (.lit (.long 1)))
+                          (.argCons ".f6" (.proj (.loc a) ".f6")
+                          (.argCons ".f7" (.proj (.loc a) ".f7")
+                          (.argCons ".f8" (.op2 (.arith .add .long) (.proj (.loc a) ".f8") (.lit (.long 1)))
+                          .recNil)))))))))))))))))))) :=
   Step.betaFix .loc
 
 def mergeWithFn : Term :=
-  .fixfn (.app mergeWithStep
-    (.argCons ".f0" (.proj (.var 0) ".f0")
-      (.argCons ".f1" (.proj (.var 0) ".f1")
-        (.argCons ".f2" (.lit (.long 0))
-          (.argCons ".f3" (.proj (.var 0) ".f2")
-            (.argCons ".f4" (.lit (.long 0))
-              (.argCons ".f5" (.anew (.op2 (.arith .add .long) (.alen (.proj (.var 0) ".f1")) (.alen (.proj (.var 0) ".f2"))))
-                (.argCons ".f6" (.lit (.long 0))
-                  .recNil))))))))
+  .fixfn (.let_ (.alen (.proj (.var 0) ".f1"))
+    (.let_ (.alen (.proj (.var 1) ".f2"))
+      (.app mergeWithStep
+        (.argCons ".f0" (.proj (.var 2) ".f0")
+          (.argCons ".f1" (.proj (.var 2) ".f1")
+            (.argCons ".f2" (.lit (.long 0))
+              (.argCons ".f3" (.var 1)
+                (.argCons ".f4" (.proj (.var 2) ".f2")
+                  (.argCons ".f5" (.lit (.long 0))
+                    (.argCons ".f6" (.var 0)
+                      (.argCons ".f7" (.anew (.app addLensFn
+                          (.argCons ".f0" (.var 1) (.argCons ".f1" (.var 0) .recNil))))
+                        (.argCons ".f8" (.lit (.long 0))
+                          .recNil))))))))))))
 
 @[unfolds] theorem mergeWithFn_subst (σ : Nat → Term) : mergeWithFn.subst σ = mergeWithFn := rfl
 
@@ -311,9 +333,11 @@ left of the other is copied, and the new array is made the cells that were
 written.
 -/
 theorem mw_end {f : Term} {xs ys a xi yi ri : Nat} {μ : Store} {scs ycs dcs : Cells}
-    (ha : nth? μ a = some (.record [".f0", ".f1", ".f2", ".f3", ".f4", ".f5", ".f6"]
-      [some f, some (.loc xs), some (.lit (.long (Int64.ofNat xi))), some (.loc ys),
-        some (.lit (.long (Int64.ofNat yi))), some (.loc r), some (.lit (.long (Int64.ofNat ri)))]))
+    (ha : nth? μ a = some (.record [".f0", ".f1", ".f2", ".f3", ".f4", ".f5", ".f6", ".f7", ".f8"]
+      [some f, some (.loc xs), some (.lit (.long (Int64.ofNat xi))), some (.lit (.long (Int64.ofNat scs.length))),
+      some (.loc ys),
+        some (.lit (.long (Int64.ofNat yi))), some (.lit (.long (Int64.ofNat ycs.length))),
+      some (.loc r), some (.lit (.long (Int64.ofNat ri)))]))
     (hxs : nth? μ xs = some (.array scs)) (hys : nth? μ ys = some (.array ycs))
     (hr : nth? μ r = some (.array dcs)) (hxr : xs ≠ r) (hyr : ys ≠ r)
     (hxi : xi ≤ scs.length) (hyi : yi ≤ ycs.length) (hri : ri ≤ dcs.length)
@@ -332,9 +356,11 @@ theorem mw_end {f : Term} {xs ys a xi yi ri : Nat} {μ : Store} {scs ycs dcs : C
     · subst hy
       obtain ⟨hr0, hrn⟩ := int64_ofNat_toInt (by omega : ri < 2 ^ 63)
       have har' : nth? (setNth μ r (.array (dcs.take ri))) a =
-          some (.record [".f0", ".f1", ".f2", ".f3", ".f4", ".f5", ".f6"]
-          [some f, some (.loc xs), some (.lit (.long (Int64.ofNat scs.length))), some (.loc ys),
-            some (.lit (.long (Int64.ofNat ycs.length))), some (.loc r),
+          some (.record [".f0", ".f1", ".f2", ".f3", ".f4", ".f5", ".f6", ".f7", ".f8"]
+          [some f, some (.loc xs), some (.lit (.long (Int64.ofNat scs.length))), some (.lit (.long (Int64.ofNat scs.length))),
+      some (.loc ys),
+            some (.lit (.long (Int64.ofNat ycs.length))), some (.lit (.long (Int64.ofNat ycs.length))),
+      some (.loc r),
             some (.lit (.long (Int64.ofNat ri)))]) := by
         rw [nth?_setNth_ne μ r a _ har]; exact ha
       adv
@@ -356,13 +382,14 @@ theorem mw_end {f : Term} {xs ys a xi yi ri : Nat} {μ : Store} {scs ycs dcs : C
         rcases hq with ⟨rfl, hle, ⟨cs', hr', hlen', hfill'⟩, htr, hsame⟩ | ⟨q, hq, hqn⟩ |
           ⟨hq, hnw⟩
         · have ha1 := hsame a _ har (by sto : nth? _ a = _)
-          have hs1 := hsame ys _ hyr (by sto : nth? _ ys = _)
           have hN := int64_ofNat_add_sub ri ycs.length yi hyi
           obtain ⟨hn0, hnn⟩ := int64_ofNat_toInt (by omega : ri + (ycs.length - yi) < 2 ^ 63)
           have har' : nth? (setNth μ' r (.array (cs'.take (ri + (ycs.length - yi))))) a =
-          some (.record [".f0", ".f1", ".f2", ".f3", ".f4", ".f5", ".f6"]
-          [some f, some (.loc xs), some (.lit (.long (Int64.ofNat scs.length))), some (.loc ys),
-            some (.lit (.long (Int64.ofNat yi))), some (.loc r),
+          some (.record [".f0", ".f1", ".f2", ".f3", ".f4", ".f5", ".f6", ".f7", ".f8"]
+          [some f, some (.loc xs), some (.lit (.long (Int64.ofNat scs.length))), some (.lit (.long (Int64.ofNat scs.length))),
+      some (.loc ys),
+            some (.lit (.long (Int64.ofNat yi))), some (.lit (.long (Int64.ofNat ycs.length))),
+      some (.loc r),
             some (.lit (.long (Int64.ofNat ri)))]) := by
             rw [nth?_setNth_ne μ' r a _ har]; exact ha1
           adv
@@ -390,13 +417,14 @@ theorem mw_end {f : Term} {xs ys a xi yi ri : Nat} {μ : Store} {scs ycs dcs : C
       rcases hq with ⟨rfl, hle, ⟨cs', hr', hlen', hfill'⟩, htr, hsame⟩ | ⟨q, hq, hqn⟩ |
         ⟨hq, hnw⟩
       · have ha1 := hsame a _ har (by sto : nth? _ a = _)
-        have hs1 := hsame xs _ hxr (by sto : nth? _ xs = _)
         have hN := int64_ofNat_add_sub ri scs.length xi hxi
         obtain ⟨hn0, hnn⟩ := int64_ofNat_toInt (by omega : ri + (scs.length - xi) < 2 ^ 63)
         have har' : nth? (setNth μ' r (.array (cs'.take (ri + (scs.length - xi))))) a =
-          some (.record [".f0", ".f1", ".f2", ".f3", ".f4", ".f5", ".f6"]
-          [some f, some (.loc xs), some (.lit (.long (Int64.ofNat xi))), some (.loc ys),
-            some (.lit (.long (Int64.ofNat ycs.length))), some (.loc r),
+          some (.record [".f0", ".f1", ".f2", ".f3", ".f4", ".f5", ".f6", ".f7", ".f8"]
+          [some f, some (.loc xs), some (.lit (.long (Int64.ofNat xi))), some (.lit (.long (Int64.ofNat scs.length))),
+      some (.loc ys),
+            some (.lit (.long (Int64.ofNat ycs.length))), some (.lit (.long (Int64.ofNat ycs.length))),
+      some (.loc r),
             some (.lit (.long (Int64.ofNat ri)))]) := by
           rw [nth?_setNth_ne μ' r a _ har]; exact ha1
         adv
@@ -411,10 +439,11 @@ theorem mw_end {f : Term} {xs ys a xi yi ri : Nat} {μ : Store} {scs ycs dcs : C
       · exact Reaches.done (.inr (.inr ⟨.let_ hq, .inl hnw⟩))
 
 /-- The record of the loop's arguments. -/
-abbrev mwRec (f : Term) (xs xi ys yi r ri : Nat) : Obj :=
-  .record [".f0", ".f1", ".f2", ".f3", ".f4", ".f5", ".f6"]
-    [some f, some (.loc xs), some (.lit (.long (Int64.ofNat xi))), some (.loc ys),
-      some (.lit (.long (Int64.ofNat yi))), some (.loc r), some (.lit (.long (Int64.ofNat ri)))]
+abbrev mwRec (f : Term) (xs xi xe ys yi ye r ri : Nat) : Obj :=
+  .record [".f0", ".f1", ".f2", ".f3", ".f4", ".f5", ".f6", ".f7", ".f8"]
+    [some f, some (.loc xs), some (.lit (.long (Int64.ofNat xi))),
+      some (.lit (.long (Int64.ofNat xe))), some (.loc ys), some (.lit (.long (Int64.ofNat yi))),
+      some (.lit (.long (Int64.ofNat ye))), some (.loc r), some (.lit (.long (Int64.ofNat ri)))]
 
 /-- An object added that is written wherever the store it is added to was. -/
 theorem Tr.snoc' {μ μ' : Store} {o : Obj} (h : Tr R r μ μ') (ho : ∀ M, SoundM R M μ → o.ok R)
@@ -436,8 +465,8 @@ theorem Tr.arg {μ : Store} {xs i : Nat} {scs : Cells} {x : Term}
     simp [Obj.cutOk, cellsCutOk, hx]
 
 /-- What the function a loop was handed is, where the loop's arguments are in the store. -/
-theorem mwRec_ok {μ : Store} {a : Nat} {f : Term} {xs xi ys yi ri : Nat}
-    (ha : nth? μ a = some (mwRec f xs xi ys yi r ri)) :
+theorem mwRec_ok {μ : Store} {a : Nat} {f : Term} {xs xi xe ys yi ye ri : Nat}
+    (ha : nth? μ a = some (mwRec f xs xi xe ys yi ye r ri)) :
     (∀ M, SoundM R M μ → f.Ok R) ∧ (StoreCutOk R μ → f.cutOk R = true) := by
   refine ⟨fun M h => ?_, fun h => ?_⟩
   · have := h.ok_rec ha (fun _ e => by cases e)
@@ -454,10 +483,10 @@ macro_rules | `(tactic| trside $h) => `(tactic| first
   | (intro hC; have hfc := ($h).2 hC; simp [Obj.cutOk, cellsCutOk, Term.cutOk, hfc]; done))
 
 /-- Where a turn of the loop that goes round again has got to. -/
-def MwNext (R : Term → Prop) (r : Nat) (f : Term) (xs ys xi yi ri : Nat) (dcs : Cells)
+def MwNext (R : Term → Prop) (r : Nat) (f : Term) (xs xe ys ye xi yi ri : Nat) (dcs : Cells)
     (μ2 : Store) : Store → Term → Prop := fun μ' e' =>
   (∃ a' xi' yi' μw v', e' = .app mergeWithStep (.loc a') ∧
-    nth? μ' a' = some (mwRec f xs xi' ys yi' r (ri + 1)) ∧
+    nth? μ' a' = some (mwRec f xs xi' xe ys yi' ye r (ri + 1)) ∧
     nth? μ' r = some (.array (setNth dcs ri (some v'))) ∧ Tr R r μ2 μ' ∧
     (∀ l o, l ≠ r → nth? μ2 l = some o → nth? μ' l = some o) ∧ μ2.length ≤ a' ∧
     a' < μ'.length ∧ Ext μ2 μw ∧ Ext (setCell μw r ri (some v')) μ' ∧
@@ -477,7 +506,7 @@ still there.
 -/
 theorem mw_turn {f : Term} (hfv : Value f) {xs ys a xi yi ri : Nat} {μ : Store}
     {scs ycs : Cells} {S : Ctx} (hok : StoreOk S μ)
-    (ha : nth? μ a = some (mwRec f xs xi ys yi r ri))
+    (ha : nth? μ a = some (mwRec f xs xi scs.length ys yi ycs.length r ri))
     (hxs : nth? μ xs = some (.array scs)) (hys : nth? μ ys = some (.array ycs))
     (hx : xi < scs.length) (hy : yi < ycs.length) (hd : ri < 2 ^ 63) {x : Term}
     (hcx : nth? scs xi = some (some x)) :
@@ -486,22 +515,22 @@ theorem mw_turn {f : Term} (hfv : Value f) {xs ys a xi yi ri : Nat} {μ : Store}
         (.let_ (.app f (.loc (μ ++ [Obj.record [] []]).length)) rest1) ∧
       (∀ S A w, HasType S [] (.let_ w rest1) A → Value w → ∃ n, w = .lit (.long n)) ∧
       (∀ (μ1 : Store) (n1 : Int64) (ycs1 : Cells),
-        nth? μ1 a = some (mwRec f xs xi ys yi r ri) → nth? μ1 ys = some (.array ycs1) →
+        nth? μ1 a = some (mwRec f xs xi scs.length ys yi ycs.length r ri) → nth? μ1 ys = some (.array ycs1) →
         nth? ycs1 yi = some none →
         ∃ e', Steps μ1 (.let_ (.lit (.long n1)) rest1) μ1 e' ∧ Fault .unwritten μ1 e') ∧
       ∀ (μ1 : Store) (n1 : Int64) (ycs1 : Cells) (y : Term),
-        nth? μ1 a = some (mwRec f xs xi ys yi r ri) → nth? μ1 ys = some (.array ycs1) →
+        nth? μ1 a = some (mwRec f xs xi scs.length ys yi ycs.length r ri) → nth? μ1 ys = some (.array ycs1) →
         nth? ycs1 yi = some (some y) → Value y →
         ∃ rest2, Steps μ1 (.let_ (.lit (.long n1)) rest1)
             (μ1 ++ [.record [] []] ++ [.record [".f0"] [some y]])
             (.let_ (.app f (.loc (μ1 ++ [Obj.record [] []]).length)) rest2) ∧
           (∀ S A w, HasType S [] (.let_ w rest2) A → Value w → ∃ n, w = .lit (.long n)) ∧
           ∀ (μ2 : Store) (n2 : Int64) (scs2 ycs2 dcs : Cells) (x2 y2 : Term),
-            nth? μ2 a = some (mwRec f xs xi ys yi r ri) →
+            nth? μ2 a = some (mwRec f xs xi scs.length ys yi ycs.length r ri) →
             nth? μ2 xs = some (.array scs2) → nth? scs2 xi = some (some x2) →
             nth? μ2 ys = some (.array ycs2) → nth? ycs2 yi = some (some y2) →
             nth? μ2 r = some (.array dcs) → FilledTo ri dcs →
-            Reaches μ2 (.let_ (.lit (.long n2)) rest2) (MwNext R r f xs ys xi yi ri dcs μ2) := by
+            Reaches μ2 (.let_ (.lit (.long n2)) rest2) (MwNext R r f xs scs.length ys ycs.length xi yi ri dcs μ2) := by
   have hx63 := hok.arr_lt hxs
   have hy63 := hok.arr_lt hys
   obtain ⟨hx0, hxn⟩ := int64_ofNat_toInt (by omega : xi < 2 ^ 63)
@@ -590,8 +619,8 @@ theorem mw_turn {f : Term} (hfv : Value f) {xs ys a xi yi ri : Nat} {μ : Store}
             sto
           case hr' => sto
           case tr =>
-            refine (Tr.snoc' (Tr.snoc' (Tr.snoc' (Tr.snoc' (Tr.snoc' (Tr.snoc' (Tr.snoc' (Tr.snoc' hwr
-              ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_)
+            refine (Tr.snoc' (Tr.snoc' (Tr.snoc' (Tr.snoc' (Tr.snoc' (Tr.snoc' (Tr.snoc' (Tr.snoc' (Tr.snoc' (Tr.snoc' hwr
+              ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_)
               <;> trside hfok
           case same => exact fun l o hl h => by sto
           case lo =>
@@ -626,8 +655,8 @@ theorem mw_turn {f : Term} (hfv : Value f) {xs ys a xi yi ri : Nat} {μ : Store}
               sto
             case hr' => sto
             case tr =>
-              refine (Tr.snoc' (Tr.snoc' (Tr.snoc' (Tr.snoc' (Tr.snoc' (Tr.snoc' (Tr.snoc' (Tr.snoc' hwr
-                ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_)
+              refine (Tr.snoc' (Tr.snoc' (Tr.snoc' (Tr.snoc' (Tr.snoc' (Tr.snoc' (Tr.snoc' (Tr.snoc' (Tr.snoc' (Tr.snoc' hwr
+                ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_)
                 <;> trside hfok
             case same => exact fun l o hl h => by sto
             case lo =>
@@ -661,8 +690,8 @@ theorem mw_turn {f : Term} (hfv : Value f) {xs ys a xi yi ri : Nat} {μ : Store}
               sto
             case hr' => sto
             case tr =>
-              refine (Tr.snoc' (Tr.snoc' (Tr.snoc' (Tr.snoc' (Tr.snoc' (Tr.snoc' (Tr.snoc' (Tr.snoc' hwr
-                ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_)
+              refine (Tr.snoc' (Tr.snoc' (Tr.snoc' (Tr.snoc' (Tr.snoc' (Tr.snoc' (Tr.snoc' (Tr.snoc' (Tr.snoc' (Tr.snoc' hwr
+                ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_) ?_ ?_ ?_)
                 <;> trside hfok
             case same => exact fun l o hl h => by sto
             case lo =>
@@ -678,7 +707,7 @@ theorem mw_turn {f : Term} (hfv : Value f) {xs ys a xi yi ri : Nat} {μ : Store}
 
 /-- A turn that comes to a cell of the first array that was not written. -/
 theorem mw_blank {f : Term} (hfv : Value f) {xs ys a xi yi ri : Nat} {μ : Store} {scs ycs : Cells} {S : Ctx}
-    (hok : StoreOk S μ) (ha : nth? μ a = some (mwRec f xs xi ys yi r ri))
+    (hok : StoreOk S μ) (ha : nth? μ a = some (mwRec f xs xi scs.length ys yi ycs.length r ri))
     (hxs : nth? μ xs = some (.array scs)) (hys : nth? μ ys = some (.array ycs))
     (hx : xi < scs.length) (hy : yi < ycs.length) (hcx : nth? scs xi = some none) :
     ∃ e', Steps μ (.app mergeWithStep (.loc a)) μ e' ∧ Fault .unwritten μ e' := by

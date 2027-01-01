@@ -13,7 +13,7 @@ namespace HobbesCore
 /-!
 ## `select`
 
-    selectStep xs idxs r i = if (i == length(idxs)) then () else
+    selectStep xs idxs r i = if (i == length(r)) then () else
       do { r[i] <- xs[idxs[i]]; selectStep(xs, idxs, r, i+1); }
     select xs idxs = let r = newArray(length(idxs)); _ = selectStep(xs, idxs, r, 0L) in r
 
@@ -21,7 +21,7 @@ namespace HobbesCore
 -/
 
 def selectStep : Term :=
-  .fixfn (.ite (.op2 (.cmp .eq .long) (.proj (.var 0) ".f3") (.alen (.proj (.var 0) ".f1")))
+  .fixfn (.ite (.op2 (.cmp .eq .long) (.proj (.var 0) ".f3") (.alen (.proj (.var 0) ".f2")))
     (.lit .unit)
     (.let_ (.aset .checked (.proj (.var 0) ".f2") (.proj (.var 0) ".f3") (.aidx .checked (.proj (.var 0) ".f0") (.aidx .checked (.proj (.var 0) ".f1") (.proj (.var 0) ".f3"))))
       (.let_ (.app (.var 2)
@@ -40,7 +40,7 @@ def selectStep : Term :=
 @[unfolds] theorem selectStep_rename (ξ : Nat → Nat) : selectStep.rename ξ = selectStep := rfl
 
 theorem selectStep_call {μ : Store} {a : Nat} : Step μ (.app selectStep (.loc a)) μ
-  (.ite (.op2 (.cmp .eq .long) (.proj (.loc a) ".f3") (.alen (.proj (.loc a) ".f1")))
+  (.ite (.op2 (.cmp .eq .long) (.proj (.loc a) ".f3") (.alen (.proj (.loc a) ".f2")))
     (.lit .unit)
     (.let_ (.aset .checked (.proj (.loc a) ".f2") (.proj (.loc a) ".f3") (.aidx .checked (.proj (.loc a) ".f0") (.aidx .checked (.proj (.loc a) ".f1") (.proj (.loc a) ".f3"))))
       (.let_ (.app selectStep
@@ -122,7 +122,7 @@ theorem selectStep_fills {R : Term → Prop} {xs idxs r N : Nat} {scs ics : Cell
         Fault .error μ' e')
   | 0, i, μ, a, dcs, ha, hxs, hidx, hr, hlen, hik, hf => by
     have hi : i = N := by omega
-    have hi' : Int64.ofNat i = Int64.ofNat ics.length := by rw [hlenN, hi]
+    have hi' : Int64.ofNat i = Int64.ofNat dcs.length := by rw [hlen, hi]
     have hf' : FilledTo dcs.length dcs := by rw [hlen, ← hi]; exact hf
     apply Reaches.step selectStep_call
     adv
@@ -130,12 +130,12 @@ theorem selectStep_fills {R : Term → Prop} {xs idxs r N : Nat} {scs ics : Cell
   | k + 1, i, μ, a, dcs, ha, hxs, hidx, hr, hlen, hik, hf => by
     have hi63 : i < 2 ^ 63 := by omega
     obtain ⟨hi0, hin⟩ := int64_ofNat_toInt hi63
-    have hne : ¬ Int64.ofNat i = Int64.ofNat ics.length := by
+    have hne : ¬ Int64.ofNat i = Int64.ofNat dcs.length := by
       intro h
-      rw [hlenN] at h
+      rw [hlen] at h
       have := int64_ofNat_inj hi63 hlt h
       omega
-    have hne' : ¬ Int64.ofNat i = Int64.ofNat N := hlenN ▸ hne
+    have hne' : ¬ Int64.ofNat i = Int64.ofNat N := hlen ▸ hne
     obtain ⟨n, hn⟩ := hil i (by omega)
     have hblank : nth? dcs i = some none := hf.2 i (Nat.le_refl _) (by omega)
     rw [← hin] at hn hblank

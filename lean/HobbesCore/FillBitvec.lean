@@ -15,7 +15,7 @@ byte are used, and the rest hold the bits. For an `n` that is not negative the
 array has at least the one byte, which is written first, and `bvInit` writes
 the rest. (A negative `n` is passed to `newArray` as it is, which refuses it.)
 -/
-import HobbesCore.FillFlatten
+import HobbesCore.FillConcat
 
 namespace HobbesCore
 

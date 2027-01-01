@@ -7,7 +7,7 @@ import HobbesCore.FillZip
 namespace HobbesCore
 
 def filterMapStepFn : Term :=
-  .fixfn (.ite (.op2 (.cmp .eq .long) (.proj (.var 0) ".f2") (.alen (.proj (.var 0) ".f1")))
+  .fixfn (.ite (.op2 (.cmp .eq .long) (.proj (.var 0) ".f2") (.alen (.proj (.var 0) ".f3")))
     (.proj (.var 0) ".f4")
     (.let_ (.app (.proj (.var 0) ".f0")
         (.argCons ".f0" (.aidx .checked (.proj (.var 0) ".f1") (.proj (.var 0) ".f2"))
@@ -21,7 +21,8 @@ def filterMapStepFn : Term :=
                     (.argCons ".f1" (.lit (.int 1))
                       .recNil)))
                 (.argCons ".f3" (.proj (.var 2) ".f3")
-                  (.argCons ".f4" (.vcase (.var 1) ".f0"
+                  (.argCons ".f4" (.vcase (.aidx .checked (.proj (.var 2) ".f3") (.proj (.var 2) ".f2"))
+                      ".f0"
                       (.proj (.var 3) ".f4")
                       (.vcase (.var 0) ".f1"
                         (.app addLI
@@ -36,7 +37,7 @@ def filterMapStepFn : Term :=
 @[unfolds] theorem filterMapStepFn_rename (ξ : Nat → Nat) : filterMapStepFn.rename ξ = filterMapStepFn := rfl
 
 theorem filterMapStepFn_call {μ : Store} {a : Nat} : Step μ (.app filterMapStepFn (.loc a)) μ
-  (.ite (.op2 (.cmp .eq .long) (.proj (.loc a) ".f2") (.alen (.proj (.loc a) ".f1")))
+  (.ite (.op2 (.cmp .eq .long) (.proj (.loc a) ".f2") (.alen (.proj (.loc a) ".f3")))
     (.proj (.loc a) ".f4")
     (.let_ (.app (.proj (.loc a) ".f0")
         (.argCons ".f0" (.aidx .checked (.proj (.loc a) ".f1") (.proj (.loc a) ".f2"))
@@ -50,7 +51,8 @@ theorem filterMapStepFn_call {μ : Store} {a : Nat} : Step μ (.app filterMapSte
                     (.argCons ".f1" (.lit (.int 1))
                       .recNil)))
                 (.argCons ".f3" (.proj (.loc a) ".f3")
-                  (.argCons ".f4" (.vcase (.var 1) ".f0"
+                  (.argCons ".f4" (.vcase (.aidx .checked (.proj (.loc a) ".f3") (.proj (.loc a) ".f2"))
+                      ".f0"
                       (.proj (.loc a) ".f4")
                       (.vcase (.var 0) ".f1"
                         (.app addLI
@@ -402,7 +404,8 @@ def fmsBody (a : Nat) : Term :=
                 (.argCons ".f1" (.lit (.int 1))
                   .recNil)))
             (.argCons ".f3" (.proj (.loc a) ".f3")
-              (.argCons ".f4" (.vcase (.var 1) ".f0"
+              (.argCons ".f4" (.vcase (.aidx .checked (.proj (.loc a) ".f3") (.proj (.loc a) ".f2"))
+                  ".f0"
                   (.proj (.loc a) ".f4")
                   (.vcase (.var 0) ".f1"
                     (.app addLI
@@ -417,27 +420,42 @@ theorem fmsBody_variant {S : Ctx} {a : Nat} {B A : Ty} (h : HasType S [B] (fmsBo
     ∃ A0 A1, B = .variant (.rowCons ".f0" A0 (.rowCons ".f1" A1 .rowNil)) := by
   unfold fmsBody at h
   cases h with
-  | let_ _ h => cases h with
-    | app _ h => cases h with
-      | argCons _ h => cases h with
+  | let_ hw h => cases hw with
+    | aset har _ hv => cases h with
+      | app _ h => cases h with
         | argCons _ h => cases h with
           | argCons _ h => cases h with
             | argCons _ h => cases h with
-              | argCons h _ => cases h with
-                | vcase hy _ hr => cases hr with
-                  | vcase h0 _ habs => cases habs with
-                    | absurd he =>
-                      cases hy with
-                      | var hy =>
-                        cases h0 with
-                        | var h0 =>
-                          cases he with
-                          | var he =>
-                            simp only [lookup, Option.some.injEq] at hy h0 he
-                            subst hy
-                            cases h0
-                            cases he
-                            exact ⟨_, _, rfl⟩
+              | argCons _ h => cases h with
+                | argCons h _ => cases h with
+                  | vcase hy _ hr => cases hr with
+                    | vcase h0 _ habs => cases habs with
+                      | absurd he =>
+                        cases hv with
+                        | var hv =>
+                        cases hy with
+                        | aidx hy _ =>
+                          cases har with
+                          | proj har harf =>
+                          cases hy with
+                          | proj hy hyf =>
+                          cases har with
+                          | locRec har =>
+                          cases hy with
+                          | locRec hy =>
+                          cases h0 with
+                          | var h0 =>
+                            cases he with
+                            | var he =>
+                              rw [har] at hy
+                              cases hy
+                              rw [harf] at hyf
+                              simp only [lookup, Option.some.injEq] at hv h0 he
+                              subst hv
+                              cases hyf
+                              cases h0
+                              cases he
+                              exact ⟨_, _, rfl⟩
 
 /-- A value of that type is a variant in the store with one of the two constructors. -/
 theorem answer_tag {S : Ctx} {μ : Store} {w : Term} {A0 A1 : Ty} (hok : StoreOk S μ) (hw : Value w)
@@ -454,8 +472,8 @@ theorem answer_tag {S : Ctx} {μ : Store} {w : Term} {A0 A1 : Ty} (hok : StoreOk
       · subst h1; exact ⟨p, true, _, rfl, ho⟩
       · simp [h0, h1] at hf
 
-/-- `filterMapStep` once the answer `p` is written: the step to the next element. -/
-def fmsRest (a p : Nat) : Term :=
+/-- `filterMapStep` once the answer is written: the step to the next element. -/
+def fmsRest (a : Nat) : Term :=
   .app filterMapStepFn
     (.argCons ".f0" (.proj (.loc a) ".f0")
       (.argCons ".f1" (.proj (.loc a) ".f1")
@@ -464,7 +482,8 @@ def fmsRest (a p : Nat) : Term :=
               (.argCons ".f1" (.lit (.int 1))
                 .recNil)))
           (.argCons ".f3" (.proj (.loc a) ".f3")
-            (.argCons ".f4" (.vcase (.loc p) ".f0"
+            (.argCons ".f4" (.vcase (.aidx .checked (.proj (.loc a) ".f3") (.proj (.loc a) ".f2"))
+                ".f0"
                 (.proj (.loc a) ".f4")
                 (.vcase (.var 0) ".f1"
                   (.app addLI
@@ -524,10 +543,10 @@ theorem filterMapStep_stops {f : Term} {xs mys n : Nat} (hfv : Value f) (hn : n 
   have hi63 : i < 2 ^ 63 := by omega
   obtain ⟨hi0, hin⟩ := int64_ofNat_toInt hi63
   by_cases hk : k = 0
-  · have hi : Int64.ofNat i = Int64.ofNat scs.length := by
+  · have hi : Int64.ofNat i = Int64.ofNat dcs.length := by
       have : i = n := by omega
-      rw [hsl, this]
-    have hi' : Int64.ofNat i = Int64.ofNat n := hsl ▸ hi
+      rw [hdl, this]
+    have hi' : Int64.ofNat i = Int64.ofNat n := hdl ▸ hi
     have hseg : Steps μ (.app filterMapStepFn (.loc a)) μ (.lit (.long (Int64.ofNat j))) := by
       apply Steps.step filterMapStepFn_call
       stps
@@ -542,11 +561,11 @@ theorem filterMapStep_stops {f : Term} {xs mys n : Nat} (hfv : Value f) (hn : n 
           exact ⟨c, v, h1, h2⟩⟩⟩
     | step hs _ => exact (Value.lit.no_step hs).elim
   obtain ⟨k', rfl⟩ : ∃ k', k = k' + 1 := ⟨k - 1, by omega⟩
-  have hne : ¬ Int64.ofNat i = Int64.ofNat scs.length := by
+  have hne : ¬ Int64.ofNat i = Int64.ofNat dcs.length := by
     intro h
     have := int64_ofNat_inj hi63 (by omega) h
     omega
-  have hne' : ¬ Int64.ofNat i = Int64.ofNat n := hsl ▸ hne
+  have hne' : ¬ Int64.ofNat i = Int64.ofNat n := hdl ▸ hne
   obtain ⟨x, hcell⟩ := hsw i (by omega)
   have hblank : nth? dcs i = some none := hfill.2 i (Nat.le_refl _) (by omega)
   rw [← hin] at hcell hblank
@@ -587,7 +606,7 @@ theorem filterMapStep_stops {f : Term} {xs mys n : Nat} (hfv : Value f) (hn : n 
   obtain ⟨scs', hxsv, hle⟩ := hcb.arrays (by simp [Term.noCut, hfn]) hcut1.2 xs scs (by sto)
   have hpm : p ≠ mys := ne_of_obj hpv hmv (fun e => by cases e)
   have hseg2 : Steps μv (.let_ (.loc p) (fmsBody a)) μv
-      (.let_ (.aset .checked (.loc mys) (.lit (.long (Int64.ofNat i))) (.loc p)) (fmsRest a p)) := by
+      (.let_ (.aset .checked (.loc mys) (.lit (.long (Int64.ofNat i))) (.loc p)) (fmsRest a)) := by
     unfold fmsBody
     stps
     exact .refl
@@ -596,6 +615,9 @@ theorem filterMapStep_stops {f : Term} {xs mys n : Nat} (hfv : Value f) (hn : n 
   have hcm : c ≠ mys := ne_of_obj hc1 (hext.nth hmv) (fun e => by cases e)
   have hfcl : f.Clean (fun l => μv.length ≤ l) :=
     (hokv.closed hav : CellsClean _ _) f List.mem_cons_self
+  have hnew : nth? (setNth dcs (Int64.ofNat i).toInt.toNat (some (.loc c)))
+      (Int64.ofNat i).toInt.toNat = some (some (.loc c)) :=
+    nth?_setNth_eq dcs _ _ (by omega)
   -- the answers in `mys`, with the new one
   have htag' : ∀ (b' : Bool) (μ2 : Store),
       Ext (setCell μ1 mys (Int64.ofNat i).toInt.toNat (some (.loc c))) μ2 → c < μ2.length →
@@ -616,9 +638,9 @@ theorem filterMapStep_stops {f : Term} {xs mys n : Nat} (hfv : Value f) (hn : n 
       exact hext.nth h2v
   cases b with
   | false =>
-    have hp1 : nth? μ1 p = some (.variant ".f0" pv) := hext.nth hpv
+    have hp1 : nth? μ1 c = some (.variant ".f0" v1) := hc1
     have hseg3 : ∃ μ2 a2, Steps μv
-          (.let_ (.aset .checked (.loc mys) (.lit (.long (Int64.ofNat i))) (.loc p)) (fmsRest a p))
+          (.let_ (.aset .checked (.loc mys) (.lit (.long (Int64.ofNat i))) (.loc p)) (fmsRest a))
           μ2 (.app filterMapStepFn (.loc a2)) ∧
         nth? μ2 a2 = some (.record [".f0", ".f1", ".f2", ".f3", ".f4"]
           [some f, some (.loc xs), some (.lit (.long (Int64.ofNat i + Int32.toInt64 1))), some (.loc mys),
@@ -662,9 +684,9 @@ theorem filterMapStep_stops {f : Term} {xs mys n : Nat} (hfv : Value f) (hn : n 
       hok3 ht3 ((hseg2.trans hseg3).noCut (by simp [Term.noCut] <;> rfl) hcutv.2).2 μ' e'
       ((hseg2.trans hseg3).past_stuck hrest hstuck) hstuck
   | true =>
-    have hp1 : nth? μ1 p = some (.variant ".f1" pv) := hext.nth hpv
+    have hp1 : nth? μ1 c = some (.variant ".f1" v1) := hc1
     have hseg3 : ∃ μ2 a2, Steps μv
-          (.let_ (.aset .checked (.loc mys) (.lit (.long (Int64.ofNat i))) (.loc p)) (fmsRest a p))
+          (.let_ (.aset .checked (.loc mys) (.lit (.long (Int64.ofNat i))) (.loc p)) (fmsRest a))
           μ2 (.app filterMapStepFn (.loc a2)) ∧
         nth? μ2 a2 = some (.record [".f0", ".f1", ".f2", ".f3", ".f4"]
           [some f, some (.loc xs), some (.lit (.long (Int64.ofNat i + Int32.toInt64 1))), some (.loc mys),
@@ -838,7 +860,8 @@ def ffStepG (ap el : Term) : Term :=
                 (.argCons ".f1" (.lit (.int 1))
                   .recNil)))
             (.argCons ".f3" (.proj (.var 2) ".f3")
-              (.argCons ".f4" (.vcase (.var 1) ".f0"
+              (.argCons ".f4" (.vcase (.aidx .checked (.proj (.var 2) ".f3") (.proj (.var 2) ".f2"))
+                  ".f0"
                   (.proj (.var 3) ".f4")
                   (.vcase (.var 0) ".f1"
                     (.app addLI
@@ -872,7 +895,8 @@ theorem ffStepG_call {ap el : Term} [Code ap] [Code el] {μ : Store} {a : Nat} :
                 (.argCons ".f1" (.lit (.int 1))
                   .recNil)))
             (.argCons ".f3" (.proj (.loc a) ".f3")
-              (.argCons ".f4" (.vcase (.var 1) ".f0"
+              (.argCons ".f4" (.vcase (.aidx .checked (.proj (.loc a) ".f3") (.proj (.loc a) ".f2"))
+                  ".f0"
                   (.proj (.loc a) ".f4")
                   (.vcase (.var 0) ".f1"
                     (.app addLI
@@ -896,7 +920,8 @@ def ffBody (ap el : Term) (a : Nat) : Term :=
                 (.argCons ".f1" (.lit (.int 1))
                   .recNil)))
             (.argCons ".f3" (.proj (.loc a) ".f3")
-              (.argCons ".f4" (.vcase (.var 1) ".f0"
+              (.argCons ".f4" (.vcase (.aidx .checked (.proj (.loc a) ".f3") (.proj (.loc a) ".f2"))
+                  ".f0"
                   (.proj (.loc a) ".f4")
                   (.vcase (.var 0) ".f1"
                     (.app addLI
@@ -911,30 +936,45 @@ theorem ffBody_variant {ap el : Term} {S : Ctx} {a : Nat} {B A : Ty}
     ∃ A0 A1, B = .variant (.rowCons ".f0" A0 (.rowCons ".f1" A1 .rowNil)) := by
   unfold ffBody at h
   cases h with
-  | let_ _ h => cases h with
-    | app _ h => cases h with
-      | argCons _ h => cases h with
+  | let_ hw h => cases hw with
+    | aset har _ hv => cases h with
+      | app _ h => cases h with
         | argCons _ h => cases h with
           | argCons _ h => cases h with
             | argCons _ h => cases h with
-              | argCons h _ => cases h with
-                | vcase hy _ hr => cases hr with
-                  | vcase h0 _ habs => cases habs with
-                    | absurd he =>
-                      cases hy with
-                      | var hy =>
-                        cases h0 with
-                        | var h0 =>
-                          cases he with
-                          | var he =>
-                            simp only [lookup, Option.some.injEq] at hy h0 he
-                            subst hy
-                            cases h0
-                            cases he
-                            exact ⟨_, _, rfl⟩
+              | argCons _ h => cases h with
+                | argCons h _ => cases h with
+                  | vcase hy _ hr => cases hr with
+                    | vcase h0 _ habs => cases habs with
+                      | absurd he =>
+                        cases hv with
+                        | var hv =>
+                        cases hy with
+                        | aidx hy _ =>
+                          cases har with
+                          | proj har harf =>
+                          cases hy with
+                          | proj hy hyf =>
+                          cases har with
+                          | locRec har =>
+                          cases hy with
+                          | locRec hy =>
+                          cases h0 with
+                          | var h0 =>
+                            cases he with
+                            | var he =>
+                              rw [har] at hy
+                              cases hy
+                              rw [harf] at hyf
+                              simp only [lookup, Option.some.injEq] at hv h0 he
+                              subst hv
+                              cases hyf
+                              cases h0
+                              cases he
+                              exact ⟨_, _, rfl⟩
 
-/-- `ffilterMMapStep` once the answer `p` is written. -/
-def ffRest (ap el : Term) (a p : Nat) : Term :=
+/-- `ffilterMMapStep` once the answer is written. -/
+def ffRest (ap el : Term) (a : Nat) : Term :=
   .app (ffStepG ap el)
       (.argCons ".f0" (.proj (.loc a) ".f0")
         (.argCons ".f1" (.proj (.loc a) ".f1")
@@ -943,7 +983,8 @@ def ffRest (ap el : Term) (a p : Nat) : Term :=
                 (.argCons ".f1" (.lit (.int 1))
                   .recNil)))
             (.argCons ".f3" (.proj (.loc a) ".f3")
-              (.argCons ".f4" (.vcase (.loc p) ".f0"
+              (.argCons ".f4" (.vcase (.aidx .checked (.proj (.loc a) ".f3") (.proj (.loc a) ".f2"))
+                  ".f0"
                   (.proj (.loc a) ".f4")
                   (.vcase (.var 0) ".f1"
                     (.app addLI
@@ -1074,7 +1115,7 @@ theorem ffStepG_stops {ap el : Term} [Code ap] [Code el] {mys n : Nat} (hn : n <
   have hpm : p ≠ mys := ne_of_obj hpv hmv (fun e => by cases e)
   have hseg3 : Steps μv (.let_ (.loc p) (ffBody ap el a)) μv
       (.let_ (.aset .checked (.loc mys) (.lit (.long (Int64.ofNat i))) (.loc p))
-        (ffRest ap el a p)) := by
+        (ffRest ap el a)) := by
     unfold ffBody
     stps
     exact .refl
@@ -1082,6 +1123,9 @@ theorem ffStepG_stops {ap el : Term} [Code ap] [Code el] {mys n : Nat} (hn : n <
   obtain ⟨μ1, c, v1, hext, hc1, hcle, hwr⟩ := write_blank_var hok3 ht3 hmv hi0 hblank hpv
   have hcm : c ≠ mys := ne_of_obj hc1 (hext.nth hmv) (fun e => by cases e)
   have hcl := (hokv.closed hav : CellsClean _ _)
+  have hnew : nth? (setNth dcs (Int64.ofNat i).toInt.toNat (some (.loc c)))
+      (Int64.ofNat i).toInt.toNat = some (some (.loc c)) :=
+    nth?_setNth_eq dcs _ _ (by omega)
   have htag' : ∀ (b' : Bool) (μ2 : Store),
       Ext (setCell μ1 mys (Int64.ofNat i).toInt.toNat (some (.loc c))) μ2 → c < μ2.length →
       tagName b' = tagName b →
@@ -1101,10 +1145,10 @@ theorem ffStepG_stops {ap el : Term} [Code ap] [Code el] {mys n : Nat} (hn : n <
       exact hext.nth h2v
   cases b with
   | false =>
-    have hp1 : nth? μ1 p = some (.variant ".f0" pv) := hext.nth hpv
+    have hp1 : nth? μ1 c = some (.variant ".f0" v1) := hc1
     have hseg4 : ∃ μ2 a2, Steps μv
           (.let_ (.aset .checked (.loc mys) (.lit (.long (Int64.ofNat i))) (.loc p))
-            (ffRest ap el a p))
+            (ffRest ap el a))
           μ2 (.app (ffStepG ap el) (.loc a2)) ∧
         nth? μ2 a2 = some (.record [".f0", ".f1", ".f2", ".f3", ".f4"]
           [some f, some xv, some (.lit (.long (Int64.ofNat i + Int32.toInt64 1))), some (.loc mys),
@@ -1145,10 +1189,10 @@ theorem ffStepG_stops {ap el : Term} [Code ap] [Code el] {mys n : Nat} (hn : n <
         (hcl xv (List.mem_cons_of_mem _ List.mem_cons_self)))) hfv hxv
       hok4 ht4 μ' e' ((hseg3.trans hseg4).past_stuck hrest2 hstuck) hstuck
   | true =>
-    have hp1 : nth? μ1 p = some (.variant ".f1" pv) := hext.nth hpv
+    have hp1 : nth? μ1 c = some (.variant ".f1" v1) := hc1
     have hseg4 : ∃ μ2 a2, Steps μv
           (.let_ (.aset .checked (.loc mys) (.lit (.long (Int64.ofNat i))) (.loc p))
-            (ffRest ap el a p))
+            (ffRest ap el a))
           μ2 (.app (ffStepG ap el) (.loc a2)) ∧
         nth? μ2 a2 = some (.record [".f0", ".f1", ".f2", ".f3", ".f4"]
           [some f, some xv, some (.lit (.long (Int64.ofNat i + Int32.toInt64 1))), some (.loc mys),
