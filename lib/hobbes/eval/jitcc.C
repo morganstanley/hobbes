@@ -1360,7 +1360,9 @@ void jitcc::defineGlobal(const std::string& vn, const ExprPtr& ue) {
 #endif
   } else {
     // make some space for this global data ...
-    if (isLargeType(uety)) {
+    // (compiled code finds a large value through one cell that holds the address of
+    //  its storage, and bindGlobal already adds that cell for a pointer-represented type)
+    if (isLargeType(uety) && !hasPointerRep(uety)) {
       void** pdata = reinterpret_cast<void**>(this->globalData.malloc(sizeof(void*)));
       *pdata = this->globalData.malloc(sizeOf(uety));
       bindGlobal(vname, uety, pdata);
@@ -1395,7 +1397,8 @@ void jitcc::defineGlobal(const std::string& vn, const ExprPtr& ue) {
     }
 
     // compile and run this function, it should then perform the global variable assignment
-    // (make sure that any allocation happens in the global context iff we need it)
+    // (make sure that any allocation happens in the global context iff we need it: whenever the
+    //  value is passed by address, which covers closures and more that hasPointerRep leaves out)
     auto f = reinterpret_cast<Thunk>(getMachineCode(initfn));
 
     // (an initializer that throws leaves the global bound, with no value given to it)
@@ -1407,7 +1410,7 @@ void jitcc::defineGlobal(const std::string& vn, const ExprPtr& ue) {
 #endif
     });
 
-    if (hasPointerRep(uety)) {
+    if (toLLVM(uety, /*asArg=*/true)->isPointerTy()) {
       const RestoreRegion was(pushGlobalRegion());
       f();
     } else {
