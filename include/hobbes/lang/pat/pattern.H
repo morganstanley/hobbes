@@ -269,17 +269,17 @@ template <typename T>
   T switchOf(const PatternPtr& p, const switchPattern<T>& f) {
     switch (p->case_id()) {
     case MatchLiteral::type_case_id:
-      return f.with(rcast<const MatchLiteral*>(p.get()));
+      return f.with(static_cast<const MatchLiteral*>(p.get()));
     case MatchAny::type_case_id:
-      return f.with(rcast<const MatchAny*>(p.get()));
+      return f.with(static_cast<const MatchAny*>(p.get()));
     case MatchArray::type_case_id:
-      return f.with(rcast<const MatchArray*>(p.get()));
+      return f.with(static_cast<const MatchArray*>(p.get()));
     case MatchRegex::type_case_id:
-      return f.with(rcast<const MatchRegex*>(p.get()));
+      return f.with(static_cast<const MatchRegex*>(p.get()));
     case MatchRecord::type_case_id:
-      return f.with(rcast<const MatchRecord*>(p.get()));
+      return f.with(static_cast<const MatchRecord*>(p.get()));
     case MatchVariant::type_case_id:
-      return f.with(rcast<const MatchVariant*>(p.get()));
+      return f.with(static_cast<const MatchVariant*>(p.get()));
     default:
       throw annotated_error(*p, "Internal error, cannot switch on unknown high-level pattern: " + show(p));
     }
