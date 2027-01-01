@@ -1,6 +1,6 @@
 # libFuzzer harnesses for the surfaces that consume untrusted bytes -- the
-# binary type decoder, the fregion file reader, the parser and hog's
-# transaction stream -- and for the type checker behind the parser, which is
+# binary type decoder, the fregion file reader, the parser, hog's
+# transaction stream and the shared-memory queue -- and for the type checker behind the parser, which is
 # a robustness target rather than a trust boundary (see fuzz_typecheck_expr.C).
 #
 # With a Clang that ships libFuzzer (upstream/Homebrew Clang; AppleClang does
@@ -83,6 +83,33 @@ add_fuzzer(fuzz-hog-session
 # boot.C includes a header the build generates (see embed_boot_scripts)
 add_dependencies(fuzz-hog-session bootdata)
 
+# the two ends of a shared-memory queue, with a peer that changes it in front
+# of each load (see fuzz_queue_peer.C). Clang makes a call there when asked to,
+# and only along with a level of coverage ("edge"): without one it says nothing
+# and makes no calls. Any other compiler gets a peer that moves between calls.
+add_fuzzer(fuzz-queue-peer fuzz_queue_peer.C)
+set(peer_flags -fsanitize-coverage=edge,trace-loads)
+set(saved_required_flags "${CMAKE_REQUIRED_FLAGS}")
+set(CMAKE_REQUIRED_FLAGS "${CMAKE_REQUIRED_FLAGS} ${peer_flags}")
+check_cxx_source_compiles("
+  #include <cstdint>
+  #define HOOK __attribute__((no_sanitize(\"coverage\")))
+  extern \"C\" {
+  HOOK void __sanitizer_cov_load1(uint8_t*) {}
+  HOOK void __sanitizer_cov_load2(uint16_t*) {}
+  HOOK void __sanitizer_cov_load4(uint32_t*) {}
+  HOOK void __sanitizer_cov_load8(uint64_t*) {}
+  HOOK void __sanitizer_cov_load16(__uint128_t*) {}
+  }
+  int main(int, char** argv) { return argv[0][0] == 0; }
+" HAVE_TRACE_LOADS)
+set(CMAKE_REQUIRED_FLAGS "${saved_required_flags}")
+unset(saved_required_flags)
+if(HAVE_TRACE_LOADS)
+  target_compile_options(fuzz-queue-peer PRIVATE ${peer_flags})
+  target_compile_definitions(fuzz-queue-peer PRIVATE HOBBES_PEER_MOVES_AT_LOADS)
+endif()
+
 # the compiler against the Lean model's type check (fuzz_lean_check.C). Only
 # in a build that asks for the model's check: in this process with
 # HOBBES_LEAN_CHECK, or with HOBBES_LEAN_FUZZ_LINES as a harness that has no
@@ -133,6 +160,7 @@ add_corpus_replay_test(fuzz-fregion-reader fregion-reader)
 add_corpus_replay_test(fuzz-parse-expr parse-expr)
 add_corpus_replay_test(fuzz-typecheck-expr typecheck-expr)
 add_corpus_replay_test(fuzz-hog-session hog-session)
+add_corpus_replay_test(fuzz-queue-peer queue-peer)
 # (in the build without the Lean runtime the harness only writes lines, for a
 # check that is not made here)
 if(HOBBES_LEAN_CHECK AND NOT HOBBES_LEAN_FUZZ_LINES)

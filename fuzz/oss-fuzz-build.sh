@@ -62,7 +62,7 @@ cmake -S "$SRCDIR" -B "$BUILD" \
 # the test binary, none of which the fuzzers need. fuzz-hog-session pulls in
 # three extra hog sources directly (its CMakeLists.txt add_fuzzer call), not the
 # rest of bin/hog, so it needs nothing else added here.
-HARNESSES=(fuzz-type-decode fuzz-fregion-reader fuzz-parse-expr fuzz-typecheck-expr fuzz-hog-session)
+HARNESSES=(fuzz-type-decode fuzz-fregion-reader fuzz-parse-expr fuzz-typecheck-expr fuzz-hog-session fuzz-queue-peer)
 cmake --build "$BUILD" -j"$(nproc)" --target "${HARNESSES[@]}"
 
 for h in "${HARNESSES[@]}"; do
@@ -149,4 +149,8 @@ fi
 
 if [ -d "$SRCDIR/fuzz/corpus/hog-session" ]; then
   zip -jq "$OUT/fuzz-hog-session_seed_corpus.zip" "$SRCDIR/fuzz/corpus/hog-session/"*
+fi
+
+if [ -d "$SRCDIR/fuzz/corpus/queue-peer" ]; then
+  zip -jq "$OUT/fuzz-queue-peer_seed_corpus.zip" "$SRCDIR/fuzz/corpus/queue-peer/"*
 fi

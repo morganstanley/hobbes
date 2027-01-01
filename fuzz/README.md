@@ -11,6 +11,7 @@ harness here:
 | `fuzz-parse-expr`    | source text through the lexer/LALR parser (`cc::readExpr`; parse only, nothing is evaluated) |
 | `fuzz-typecheck-expr`| source text on through type inference, constraint resolution, match compilation and lowering to LLVM IR (`cc::verifyCodeForExpr`, or `cc::verifyCodeForFn` for an input that uses one of the function arguments the harness offers; nothing is evaluated, and no machine code is made) |
 | `fuzz-hog-session`   | `hog`'s live transaction stream (`storage::Transaction`, read by the JIT-compiled `HStoreRead` instances in `bin/hog/boot/read.hob`) |
+| `fuzz-queue-peer`    | the shared-memory queue between a producer and `hog` (`storage.H`: `reader`, `rpipe`, `writer` and `wpipe`), against a process at the other end that changes it at any time |
 
 One more harness is built only where it is asked for, and looks for
 something else: `fuzz-lean-check` compiles source text and has the Lean
@@ -23,7 +24,7 @@ unsafety — out-of-bounds access, overflow-driven size math — which is why
 these should run under sanitizers.
 
 The type checker and code generator are a different kind of target from the
-other four. The security model treats type-checking source as carrying the same trust as
+others. The security model treats type-checking source as carrying the same trust as
 running it, because some type-class constraints have side effects; so a
 crash there is a robustness bug in the compiler rather than a vulnerability,
 and belongs in an ordinary issue. Evaluating an expression is not fuzzed at
@@ -47,7 +48,7 @@ for fuzzing rather than sharing one with normal development builds.
 
 ```bash
 cmake -B build-fuzz -DCMAKE_BUILD_TYPE=Debug -DBUILD_FUZZERS=ON -DUSE_ASAN_AND_UBSAN=ON
-cmake --build build-fuzz -j --target fuzz-type-decode fuzz-fregion-reader fuzz-parse-expr fuzz-typecheck-expr
+cmake --build build-fuzz -j --target fuzz-type-decode fuzz-fregion-reader fuzz-parse-expr fuzz-typecheck-expr fuzz-hog-session fuzz-queue-peer
 ```
 
 ### Sanitizers on macOS: use Clang 22
@@ -211,7 +212,7 @@ Notes per harness:
   allocation while `hstoreReadArr` kept writing past it). Setup (compiling
   five `HStoreRead` instances against a fresh `cc`) happens once per process
   on the first input, not per iteration, so this harness needs the JIT to
-  actually work in the build -- unlike the other four, which never invoke
+  actually work in the build -- unlike the others, which never invoke
   it. Each iteration is a `storage::Transaction` view over the raw input
   bytes, mirroring `bin/hog/session.C`'s own dispatch loop, with no sockets or
   files involved: the memory for a statement's value is released before the
@@ -229,6 +230,18 @@ Notes per harness:
   input can take as a `[long]`, `[byte]` or `[[byte]]`, and low enough that the
   `large-value*` seeds, of 8KB at most, get `hstoreCanMake` to each answer
   that a transaction can get from it.
+* **fuzz-queue-peer** — the input is what the process at the other end does.
+  It can store to the shared words between any two loads, so a value that is
+  checked and then loaded again may not be the value that was checked. The
+  harness has Clang call it in front of each load
+  (`-fsanitize-coverage=trace-loads`) and makes the peer's next move there, in
+  one thread, so an input does the same thing each time. It stops at startup
+  if the calls aren't made. With GCC the peer only moves between calls, which
+  does not find a value that is loaded twice. Each seed in
+  `corpus/queue-peer/` crashes a version of `storage.H` with the mistake it is
+  named after. Whether the two ends can lose a value or both go to sleep is a
+  question about the order of their steps, which
+  [`scripts/esbmc`](../scripts/esbmc/README.md) checks.
 
 Replaying a reproducer (works in both build modes):
 

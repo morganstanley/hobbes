@@ -30,7 +30,7 @@ BUILD="$(cd "${1:?usage: coverage.sh <build-dir> [corpus-root] [out-dir]}" && pw
 SRC="$(cd "$(dirname "$0")/.." && pwd)"
 CORPORA="$(cd "${2:-$SRC/fuzz/corpus}" && pwd)"
 OUT="${3:-$BUILD/coverage-compare}"
-HARNESSES=(parse-expr typecheck-expr type-decode fregion-reader hog-session)
+HARNESSES=(parse-expr typecheck-expr type-decode fregion-reader hog-session queue-peer)
 
 # the profile tools have to match the compiler that wrote the profiles
 CXX="$(sed -n 's/^CMAKE_CXX_COMPILER:[A-Z]*=//p' "$BUILD/CMakeCache.txt")"

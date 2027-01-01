@@ -15,7 +15,7 @@
 set -u
 
 FUZZ_HOME="${FUZZ_HOME:-$PWD}"
-HARNESS="${1:?usage: run-fuzzer.sh <type-decode|fregion-reader|parse-expr|typecheck-expr|hog-session> [seconds]}"
+HARNESS="${1:?usage: run-fuzzer.sh <type-decode|fregion-reader|parse-expr|typecheck-expr|hog-session|queue-peer> [seconds]}"
 DURATION="${2:-3600}"
 
 # Locate the fuzzing build: explicit override, else the name the README uses,
