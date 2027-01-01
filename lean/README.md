@@ -509,6 +509,8 @@ many as it needs.
 | `HobbesCore/PreludeEq.lean` | What the prelude's `===` computes at a record, a variant and an array; apart from the calculus (see [What `===` computes](#what--computes)) |
 | `HobbesCore/BlockCodec.lean` | What the prelude's `writeTo` writes for a value and `readFrom` reads from bytes, and that the second undoes the first; apart from the calculus (see [What is written is read back](#what-is-written-is-read-back)) |
 | `HobbesCore/ArithRange.lean` | That the arithmetic coder of compressed series never divides by 0, in its own 32-bit arithmetic; apart from the calculus (see [The divisions of the arithmetic coder](#the-divisions-of-the-arithmetic-coder)) |
+| `HobbesCore/CSeriesCoder.lean` | That the arithmetic coder of compressed series reads back the symbols it wrote, with the tables of its model of bytes; apart from the calculus (see [What the arithmetic coder reads back](#what-the-arithmetic-coder-reads-back)) |
+| `HobbesCore/CSeriesBits.lean` | That a reader of a compressed series reads its bits inside segments that are mapped inside the file, that its walks along the file's links stop, and that it takes no more bits and accepts no longer arrays than the batch could hold; apart from the calculus (see [The bits a compressed series is read from](#the-bits-a-compressed-series-is-read-from)) |
 | `docgen/Rules.lean`, `gen-doc.sh` | Generate `doc/en/language/typerules.rst` from the rules |
 | `DiffTest.lean`, `difftest/`, `difftest.sh` | Check the compiler against the model |
 | `HobbesCheck.lean`, `difftest/leancheck.C` | The type check of one exported expression as a library, and the call of it from C++ (see [The type check in the compiler's process](#the-type-check-in-the-compilers-process)) |
@@ -3402,6 +3404,123 @@ counts on:
   `high` stored with a batch while a writer has it.
 - The loop of `write` is modelled with any count of bits up to what
   `__builtin_clz` gives, not with `__builtin_clz` itself.
+
+## What the arithmetic coder reads back
+
+`HobbesCore/CSeriesCoder.lean` is about the same coder as a coder of symbols
+to bits and back: `cwbitstream::write` and `flush`, `crbitstream::reset`,
+`svalue` and `shift`, the tables of `cumFreqState` and `dmodel0`, and how
+`compressFixedSet` codes a symbol with them, through the escape when the
+table has no entry for it. The ranges are those of `ArithRange.lean`, in
+`UInt32`, and its theorems are what keeps the ranges settled here. The
+encoder is a function from the parts `(clow, chigh, cinterval)` of symbols
+to a list of bits, the decoder a function from a stream of bits to symbols,
+and a model is a state with a table and what a coded symbol makes of it.
+
+| Theorem | What it says |
+| --- | --- |
+| `svalue_finds`, `lookup_of_entry` | The step that arithmetic coding rests on, in the coder's arithmetic: if the encoder narrows a settled range to a symbol's part of an interval, then for every `value` inside the narrowed range `svalue` gives a point inside that part, and the lookup of a table finds the symbol whose part the point is in. |
+| `loop_same_range` | Whatever bits the decoder reads, the loop of `shift` leaves the range that the loop of `write` leaves from the same range, and has read one bit for each bit that the encoder put or still owes (`roll`). |
+| `loop_sync`, `part_sync`, `sym_sync` | The two side by side for a loop, a part and a symbol: if the stream goes on with the bits that the encoder puts, and after them the bit that comes next is followed by as many of its opposite as the encoder owes, then the decoder goes from the one `value` to the other, a `value` inside the range afterwards was inside it before, and `compressFixedSet::read` gives the symbol that `write` was given, escaped or not. |
+| `roundtrip`, `roundtrip_flushed`, `roundtrip_unflushed` | For a model whose every table can be used (`Valid`), and any number of symbols: a decoder that reads the bits that were put, followed by those of `flush` and then anything, or followed by a 1 and then only 0s (what a reader takes past the last bit of a batch that is not full), gives the symbols that were coded and ends with the encoder's model. `fixed_roundtrip` is this for a table that does not change. |
+| `add_inv`, `inv_check`, `initTable_valid` | The model of bytes: the counts that a table is made of are all 0 or add up to `fmax`, so `checkActiveFreqs` accepts them every time `add` makes a table, and the table is one that can be used: no entry is empty, the interval is at most 2^14, and a symbol with no entry can be escaped. |
+| `dmodel0_roundtrip_flushed`, `dmodel0_roundtrip_unflushed` | So the round trip holds for `dmodel0` from a new series, for sets of up to 256 symbols: the reader makes the tables that the writer made, from the symbols it decoded. |
+| `load_toNat` | What `reset` shifts into `value` is the first 16 bits. |
+
+The stage "compressed series coder" of `difftest.sh`
+(`lean/difftest/cseriescoder.C`) writes 313 batches into a storage file as
+`cwseries` does, with `cwbitstream` and `compressFixedSet` for sets of 256, 2
+and 5 symbols, from no symbols to 34000 (the model of bytes makes its table
+again at each 16383), flushed and not, and reads each back with
+`crbitstream`. Then it has a new reader decode each batch 16912 more times
+with one stored bit flipped or the stored position moved back. `difftest
+--cseriescoder` requires the model to put exactly the stored bits and leave
+the stored range and `roll`, and to take as many bits and decode the same
+symbols as the reader did, also from the changed bits (where what is decoded
+is not what was written). All 17225 agree.
+
+Not shown, and what the reading counts on:
+
+- The loop of `write` takes several bits in a turn (`__builtin_clz`); the
+  model takes one. That the bits and the range are the same is read, and the
+  stage compares them; `ArithRange.lean` has the turn of several bits
+  (`EncStep`).
+- `addbits`, `addzeroes` and `addones` are taken as putting bits at the end
+  of a list, and a reader as taking them in order and then a 1 and 0s.
+  How the bits are laid out in segments, and how a reader finds where they
+  end, is not in this file.
+- The sort of `dmodel0::init` is modelled as a merge sort of the symbols with
+  a frequency, by the same order. No theorem depends on the order: any order
+  gives a table that can be used. That it is the order of `std::sort` is
+  what the stage compares, from the first table that is made again.
+- The round trip is for symbols of the model's set. `compressFixedSet::write`
+  refuses any other before it reaches the coder.
+- `roundtrip` starts from the range of a new batch and any state of the
+  model that `Inv` is true of, which is how each batch of a series starts;
+  the two theorems for `dmodel0` are stated for a new series.
+- Nothing is shown of a decoder that reads bits which were not written, or
+  were changed, beyond what `ArithRange.lean` shows (its range is never
+  empty and it never divides by 0). The symbols it gives then are only
+  compared by the stage.
+- A writer that adds bits to a batch while it is read (`setBitsPut`), and
+  the limits on what a reader takes from a batch, are not in this file.
+
+## The bits a compressed series is read from
+
+`HobbesCore/CSeriesBits.lean` is about how a reader finds the bits that the
+coder of the two sections above decodes, in a file that somebody else wrote:
+`mapAlignedInFile`, `mapCBatch`, `mapCSegment`, `crbitstream` apart from its
+arithmetic (`reset`, `getbit`, `storedbit`, `look`, `setBitsPut`, `bitLimit`,
+`pastEnd`, `bitsLeft`, `checkedArrayLength`, `arrayCapacity`), the walk
+`crseries::loadReadState` makes of a series' nodes, and what
+`cwbitstream::initFromRoot` checks of a batch before a writer goes on from
+it (a writer maps a batch and each segment with `ensureInDataPages`, by the
+table of pages that `FRegion.readFile` gives for the file's bytes, see
+[Storage files](#storage-files)), all in `include/hobbes/cfregion.H`. Every offset, link, position and
+count in these comes out of the file. Each reader is a function of the
+file's bytes that gives what it read or its refusal, and the model has marks
+of its own for a bit asked for outside a segment's bits and for a walk that
+does not stop, which the theorems say are never come to.
+
+| Theorem | What it says |
+| --- | --- |
+| `mapAligned_res`, `mapIn_iff` | What `mapAlignedInFile` maps is at a multiple of 8 and wholly inside the file, and the model refuses a range exactly when `ensureDataInFile` does. |
+| `reset_res`, `getbit_res`, `Inv.inside` | From `reset` on, a reader keeps `Inv`: the segment it holds was mapped, aligned and inside the file, with the file's bytes, and its place in it is not past the segment's 4088 bytes of bits. `getbit` gives a bit and a reader that keeps `Inv`, or a refusal the code makes, and never the mark for a bit outside the segment. |
+| `tailWalk_res`, `nodeWalk_res` | The walk along a batch's segments and the walk along a series' nodes stop by themselves. On links that come back on themselves each is refused, after as many links as the file has room for segments (or nodes) and one, so a reader remembers no more batches than that. |
+| `getbit_past`, `limit_le` | A reader that has read the bits that were put takes nothing more from its segments: it reads a 1 and then 0s and stays where it is. The bits put are those of the segments the links lead through and the batch's position in the last, held to a segment; they are at most 32704 for each segment the file has room for and two, and the limit is past them by a `roll` of at most 32704 and the sixteen a decoder reads ahead. |
+| `checkedArrayLength_known`, `checkedArrayLength_bound`, `arrayCapacity_known` | A length is accepted only if it is at most a million or at most 49152 for each bit left up to the limit and one more, and room is made for no more elements than the bits left and one. |
+| `pastEnd_known` | `pastEnd` is whether more bits were read than the limit. |
+| `openWriter_res` | A writer that goes on from a stored series ends its walks, is left with a batch and a segment that are aligned and inside the file, changes no length by clearing the bits past the position, and has checked the batch as it is after the clearing: a position inside the segment or just at its end, and an encoder range the encoder leaves. |
+| `openWriter_data`, `tailWalkW_res` | A writer opens only on a root node whose first word is 1 (one that is neither 0 nor 1 is refused, as is such a node after the last batch's). Its batch, and every segment it walked from the batch's head, the one it is left with among them, are not at 0 and lie in pages that the file's table has with the type data. The file it leaves is the file with that segment's bits cleared past the stored position: every byte before the segment and from its link on is as it was. The model gives a changed file only where a writer opens. |
+
+- **What the comparison does.** `LeanCSeriesBits`
+  (`lean/difftest/cseriesbits.C`) writes series of `unit`, `bool` and bytes
+  with `fregion::cwriter` (one batch has two segments) and a series of `long`
+  with compiled code, and then runs the readers on each file whole, cut
+  short, and with one word changed: every link set to nothing, to itself, to
+  earlier nodes and segments, to places that just fit and just do not, to
+  unaligned ones and into and across each page that is not data (the table
+  of pages and the pages of bindings), positions and pending bits set to
+  nothing, to a segment's bits and past them, and single bytes of nodes and
+  batches, a node's first word set to 2 and to the largest number among
+  them. For 9593 cases
+  `difftest --cseriesbits` requires the model to give what `crseries<unit>`,
+  `crbitstream` and `cwbitstream::initFromRoot` did: the values counted, the
+  bits read (by a hash) with the limit, `pastEnd`, `bitsLeft` and the answers
+  on eleven array lengths, the node, batch and segment a writer is left with
+  and the segment's bits after the clearing, or the same refusal. The
+  harness also reads the file back after a writer has opened, and marks a
+  byte changed outside the bits of its segment; there is none.
+- **A file that does not change.** The model reads fixed bytes. The waiting
+  a reader does for a writer that is between two segments (`awaitSegment`),
+  and a batch that grows while it is read, are not modelled; `setBitsPut` is
+  transcribed whole, but the theorems are about a file in which it runs once.
+- **Not proved.** That the bits read are the bits a writer put (the section
+  above is about the coder; nothing here is about a writer's segments), and
+  anything about `crseries::next` beyond the walk of the nodes: the reader of
+  values is compared for `unit` only, whose values take no bits. A stream
+  that was told there are no more batches (`finish`) reads on along its
+  segments' links for as long as it is asked; `crseries` does not ask.
 
 ## How the model differs from Hobbes
 

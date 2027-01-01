@@ -444,6 +444,31 @@ echo "== http requests"
   { tail -5 "$out/httprequest.log"; exit 1; }
 lake exe difftest --httprequest "$out/httprequest.txt" --min-agree 4400
 
+echo "== compressed series coder"
+# sequences of symbols (none, a few, every symbol, runs, long enough for the
+# model of bytes to make its table again) written as batches of compressed
+# series and read back, and read again with a bit flipped or the bits cut
+# short: the model has to put the same bits, leave the same encoder state,
+# and decode the same symbols from the same bits
+(cd "$out" && HOBBES_LEAN_CSERIESCODER="$out/cseriescoder.txt" \
+  "$build/hobbes-lean-export" --tests LeanCSeriesCoder > "$out/cseriescoder.log" 2>&1) ||
+  { tail -5 "$out/cseriescoder.log"; exit 1; }
+lake exe difftest --cseriescoder "$out/cseriescoder.txt" --min-agree 17000
+
+echo "== compressed series bits"
+# files with compressed series (of unit, bool, bytes and long, with a batch of
+# two segments and series of several batches), whole, cut short, and with each
+# word a reader follows changed (links to nothing, to themselves, to each
+# other, past the end, unaligned and into pages that are not data; positions
+# and counts of bits to nothing, to the most and past it; single bytes of
+# nodes and batches): the model has
+# to walk the same nodes, read the same bits up to the same limit, answer the
+# same on array lengths and leave a writer the same, or refuse the same
+(cd "$out" && HOBBES_LEAN_CSERIESBITS="$out/cseriesbits.txt" \
+  "$build/hobbes-lean-export" --tests LeanCSeriesBits > "$out/cseriesbits.log" 2>&1) ||
+  { tail -5 "$out/cseriesbits.log"; exit 1; }
+lake exe difftest --cseriesbits "$out/cseriesbits.txt" --min-agree 9500
+
 echo "== prelude equality"
 # pairs of values of types made at random, compared with ===: the model has
 # to call the same pairs equal
