@@ -4153,6 +4153,131 @@ TEST(Storage, Int128ArraysAreStoredBehindTheirLength) {
   }
 }
 
+// The values of a batch in a series used to be written right behind its count,
+// while the type stored for the batch puts them at their alignment. For values
+// with an int128 in them compiled code looked 8 bytes past where each value was,
+// and took a field from the one after it -- which is how a producer logging such
+// values to 'hog -s' could have a number that it chose read as a file reference.
+DEFINE_STRUCT(
+  WideOrder,
+  (const array<char>*, name),
+  (size_t,             account),
+  (int128_t,           fee)
+);
+
+DEFINE_STRUCT(
+  WideFee,
+  (size_t,   account),
+  (int128_t, fee)
+);
+
+TEST(Storage, Int128SeriesValuesAreReadWhereTheyWereWritten) {
+  // both halves of a value are set, so that being 8 bytes off is visible
+  auto fee = [](size_t i) { return (static_cast<int128_t>(i) << 64) + static_cast<int128_t>(i); };
+  const std::string hfee = "(convert(i)::int128)*18446744073709551617H";
+
+  std::string fname = mkFName();
+  try {
+    // spread over a few batches, the last of which a second writer picks up again
+    for (size_t from : {size_t(0), size_t(4)}) {
+      writer w(fname);
+      series<WideOrder> orders(&c(), &w, "orders", 3);
+      series<WideFee>   fees(&c(), &w, "fees", 3);
+      series<int128_t>  xs(&c(), &w, "xs", 3);
+
+      for (size_t i = from; i < from + 4; ++i) {
+        WideOrder o;
+        o.name    = makeString("#" + str::from(i));
+        o.account = i;
+        o.fee     = fee(i);
+        orders(o);
+
+        WideFee f;
+        f.account = i;
+        f.fee     = fee(i);
+        fees(f);
+
+        xs(fee(i));
+      }
+    }
+    {
+      cc rc;
+      rc.define("f", "inputFile :: (LoadFile \"" + fname + "\" w) => w");
+      auto holds = [&](const std::string& e) { return rc.compileFn<bool()>(e)(); };
+
+      EXPECT_TRUE(holds("[(load(o.name), o.account, o.fee) | o <- f.orders][:0] == [(\"#\" ++ show(i), i, " + hfee + ") | i <- [0L..7L]]"));
+      EXPECT_TRUE(holds("[o.fee | o <- f.orders, o.account > 5L][:0] == [" + hfee + " | i <- [6L..7L]]"));
+      EXPECT_TRUE(holds("[i | {account=i, fee=110680464442257309702H} <- f.fees][:0] == [6L]"));
+      EXPECT_TRUE(holds("[x | x <- f.xs.t][:0] == [" + hfee + " | i <- [0L..7L]]"));
+      EXPECT_TRUE(holds("size(f.xs) == 8L and f.xs[0:2] == [" + hfee + " | i <- [6L..7L]]"));
+      EXPECT_TRUE(holds("match unroll(load(f.fees.t)) with | |1=(b, _)| -> load(b).t.avail == 2L and load(b).t.buffer[0:1] == [{account=6L, fee=110680464442257309702H}] | _ -> false"));
+    }
+    {
+      // fregion.H finds the same values there
+      fregion::reader r(fname);
+      auto& fees = r.series<WideFee>("fees");
+      size_t n = 0;
+      WideFee f;
+      while (fees.next(&f)) {
+        EXPECT_EQ(f.fee, fee(f.account));
+        ++n;
+      }
+      EXPECT_EQ(n, size_t(8));
+    }
+    unlink(fname.c_str());
+
+    // and hobbes reads what fregion.H wrote, also after a second writer went on with it
+    using WideFees = carray<WideFee, 4>;
+    using WideOr   = variant<int128_t, char>;
+    for (size_t from : {size_t(0), size_t(4)}) {
+      fregion::writer w(fname);
+      auto& fees = w.series<WideFee>("fees", 3);
+      auto& vs   = w.series<WideOr>("vs", 3);
+      if (from == 0) {
+        WideFees some;
+        some.size = 2;
+        for (size_t i = 0; i < 2; ++i) {
+          some.data[i].account = i;
+          some.data[i].fee     = fee(i);
+        }
+        w.define("some", some);
+      }
+      for (size_t i = from; i < from + 4; ++i) {
+        vs(WideOr(fee(i)));
+
+        WideFee f;
+        f.account = i;
+        f.fee     = fee(i);
+        fees(f);
+      }
+    }
+    {
+      cc rc;
+      rc.define("f", "inputFile :: (LoadFile \"" + fname + "\" w) => w");
+      // (fregion.H puts a new batch behind the ones before it, and a batch is read from its end)
+      const std::string is = "[2L, 1L, 0L, 5L, 4L, 3L, 7L, 6L]";
+      EXPECT_TRUE(rc.compileFn<bool()>("[x | x <- f.fees] == [{account=i, fee=" + hfee + "} | i <- " + is + "]")());
+      EXPECT_TRUE(rc.compileFn<bool()>("[case v of |0:x=x, 1:_=0H| | v <- f.vs] == [" + hfee + " | i <- " + is + "]")());
+      EXPECT_TRUE(rc.compileFn<bool()>("[x | x <- f.some] == [{account=i, fee=" + hfee + "} | i <- [0L..1L]]")());
+
+      fregion::reader r(fname);
+      auto& vs = r.series<WideOr>("vs");
+      WideOr v;
+      size_t n = 0;
+      while (vs.next(&v)) {
+        EXPECT_TRUE(v.get<int128_t>() != nullptr && *v.get<int128_t>() == fee(n));
+        ++n;
+      }
+      EXPECT_EQ(n, size_t(8));
+    }
+
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
+}
+
 DEFINE_STRUCT(
   Quote,
   (double, bpx),

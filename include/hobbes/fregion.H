@@ -1413,13 +1413,22 @@ inline ty::desc storedListType(const ty::desc& t, size_t tysize) {
   return ty::recursive("x", ty::sum(ty::prim("unit"), ty::tup(0, t, align<size_t>(tysize, sizeof(size_t)), ty::fileRef(ty::var("x")))));
 }
 
-inline ty::desc batchSeqType(const ty::desc& t, size_t batchSize) {
-  return ty::app(prim("carray", ty::fn("t", "c", ty::rec("avail", 0, ty::prim("long"), "buffer", sizeof(size_t), ty::array(ty::var("t"), ty::var("c"))))), t, ty::nat(batchSize));
+// where are the values of a 'carray' (such as a batch of a series), given their alignment?
+//
+// A carray is a record of a count and then the values, so they are at the first
+// multiple of their alignment behind the count: 8 for most types, 16 for one with an int128.
+// Whatever reads or writes one has to agree on that, compiled code included.
+inline size_t carrayDataOffset(size_t valueAlignment) {
+  return align<size_t>(sizeof(size_t), std::max<size_t>(1, valueAlignment));
 }
 
-inline ty::desc storedSeqType(const ty::desc& t, size_t batchSize) {
+inline ty::desc batchSeqType(const ty::desc& t, size_t batchSize, size_t dataOffset = sizeof(size_t)) {
+  return ty::app(prim("carray", ty::fn("t", "c", ty::rec("avail", 0, ty::prim("long"), "buffer", dataOffset, ty::array(ty::var("t"), ty::var("c"))))), t, ty::nat(batchSize));
+}
+
+inline ty::desc storedSeqType(const ty::desc& t, size_t batchSize, size_t dataOffset = sizeof(size_t)) {
   // data fseq t c = (^x.(()+((carray t c)@?*x@?)))@?
-  return ty::app(prim("fseq", ty::fn("t", "c", ty::fileRef(storedListType(ty::fileRef(batchSeqType(t, batchSize)), sizeof(size_t))))), t, ty::nat(batchSize));
+  return ty::app(prim("fseq", ty::fn("t", "c", ty::fileRef(storedListType(ty::fileRef(batchSeqType(t, batchSize, dataOffset)), sizeof(size_t))))), t, ty::nat(batchSize));
 }
 
 inline ty::desc maybeStoredBatchType(const bytes& bs) {
@@ -1665,7 +1674,7 @@ template <typename T, size_t N>
 template <typename T, size_t N>
   struct storeCArrayDef {
     // data carray t n = {avail:long, buffer:[:t|n:]}
-    static ty::desc storeType() { return ty::app(prim("carray", ty::fn("t", "c", ty::rec("avail", 0, ty::prim("long"), "buffer", sizeof(size_t), ty::array(ty::var("t"), ty::var("c"))))), store<T>::storeType(), ty::nat(N)); }
+    static ty::desc storeType() { return ty::app(prim("carray", ty::fn("t", "c", ty::rec("avail", 0, ty::prim("long"), "buffer", carrayDataOffset(store<T>::alignment()), ty::array(ty::var("t"), ty::var("c"))))), store<T>::storeType(), ty::nat(N)); }
 
     static size_t size()      { static const size_t sz=align(align(sizeof(size_t), alignment())+store<T>::size()*N, alignment()); return sz; }
     static size_t alignment() { static const size_t a =std::max<size_t>(sizeof(size_t), store<T>::alignment()); return a; }
@@ -2237,6 +2246,22 @@ struct seriesi {
   virtual const ty::desc& typeDef() const = 0;
 };
 
+// where are the values in a stored array batch?
+//
+// (hobbes doesn't align a variant to more than 8 bytes, even one with an int128 in it)
+template <typename T, typename P = void>
+  struct batchValues {
+    static size_t offset() { return carrayDataOffset(store<T>::alignment()); }
+  };
+template <typename ... Ts>
+  struct batchValues<variant<Ts...>> {
+    static size_t offset() { return sizeof(size_t); }
+  };
+template <typename T>
+  struct batchValues<T, typename tbool<T::is_hmeta_variant>::type> {
+    static size_t offset() { return sizeof(size_t); }
+  };
+
 // how much space does a stored array batch use?
 //
 // a reader takes the batch size out of the series type stored in the file, so
@@ -2247,12 +2272,12 @@ struct seriesi {
 template <typename T>
   inline size_t batchByteCount(size_t batchSize) {
     const size_t esz = store<T>::size();
-    if (esz != 0 && batchSize > (std::numeric_limits<size_t>::max() - 2*sizeof(size_t)) / esz) {
+    if (esz != 0 && batchSize > (std::numeric_limits<size_t>::max() - batchValues<T>::offset() - sizeof(size_t)) / esz) {
       throw std::runtime_error(
         "series batch size (" + hobbes::string::from(batchSize) + ") overflows with values of " + hobbes::string::from(esz) + " bytes"
       );
     }
-    return sizeof(size_t) + align<size_t>(esz*batchSize, sizeof(size_t));
+    return batchValues<T>::offset() + align<size_t>(esz*batchSize, sizeof(size_t));
   }
 
 // interface to incrementally write into a stored series
@@ -2264,7 +2289,7 @@ template <typename T>
       batchByteCount<T>(this->batchSize);
 
       // determine sequence types
-      this->stdef = storedSeqType(this->tdef, this->batchSize);
+      this->stdef = storedSeqType(this->tdef, this->batchSize, batchValues<T>::offset());
 
       // allocate space for this sequence and prepare to write
       auto b = this->f->bindings.find(this->seqname);
@@ -2411,7 +2436,7 @@ template <typename T>
           unmapFileData(this->f, n, sizeof(batchdef));
 
           this->batchCount   = reinterpret_cast<uint64_t*>(mapFileDataInFile(this->f, this->batchDataRef, batchByteCount<T>(this->batchSize), "series batch"));
-          this->batchHead    = reinterpret_cast<uint8_t*>(this->batchCount) + sizeof(uint64_t);
+          this->batchHead    = reinterpret_cast<uint8_t*>(this->batchCount) + batchValues<T>::offset();
 
           // just if this local state leaves us at a full batch, then we'd need to jump to the next batch
           // (the count is read once: it is in the file, where it can change between two reads)
@@ -2447,7 +2472,7 @@ template <typename T>
       auto bsz = batchByteCount<T>(this->batchSize);
 
       newbatch b;
-      b.batchRef   = findSpace(this->f, pagetype::data, bsz, alignof(uint64_t));
+      b.batchRef   = findSpace(this->f, pagetype::data, bsz, batchValues<T>::offset());
       b.nextRef    = allocNullNode();
       b.node       = reinterpret_cast<batchdef*>(mapFileData(this->f, nodeRef, sizeof(batchdef)));
       try {
@@ -2467,7 +2492,7 @@ template <typename T>
 
       this->batchDataRef = b.batchRef;
       this->batchCount   = b.batchCount;
-      this->batchHead    = reinterpret_cast<uint8_t*>(this->batchCount) + sizeof(uint64_t);
+      this->batchHead    = reinterpret_cast<uint8_t*>(this->batchCount) + batchValues<T>::offset();
       this->batchNextRef = b.nextRef;
       this->batchUsed    = 0;
 
@@ -2785,7 +2810,7 @@ template <typename T>
   public:
     rseries(imagefile* f, const std::string& seqname, const ty::desc& tdef, const binding& b) : tdef(tdef), f(f), fwatch(f->path, f->fd), batchSize(inferBatchSize(b.type)) {
       // determine value and sequence types
-      this->stdef = storedSeqType(this->tdef, this->batchSize);
+      this->stdef = storedSeqType(this->tdef, this->batchSize, batchValues<T>::offset());
 
       if (!equivModOffset(ty::decode(b.type), this->stdef)) {
         throw std::runtime_error(
@@ -2873,7 +2898,7 @@ template <typename T>
         unmapFileData(this->f, d, 3*sizeof(uint64_t));
 
         this->headLen     = reinterpret_cast<const uint64_t*>(mapFileDataInFile(this->f, batchRef, bsz, "series batch"));
-        this->head        = reinterpret_cast<const uint8_t*>(this->headLen) + sizeof(uint64_t);
+        this->head        = reinterpret_cast<const uint8_t*>(this->headLen) + batchValues<T>::offset();
         this->nextNodeRef = nextRef;
 
         // the count stored with a batch says how much of it the writer has

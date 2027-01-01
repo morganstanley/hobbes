@@ -68,6 +68,7 @@ private:
   MonoTypePtr batchType;
   size_t      batchSize;
   size_t      batchStorageSize;
+  size_t      batchDataOffset; // where the values are in a batch (the count is at 0)
 
   uint64_t  batchDataRef;
   void*     batchData;
