@@ -133,17 +133,20 @@ theorem SoundOut.of_eq {T Q : Nat → Prop} {μ μ' : Store} (h : SoundOut R T Q
   fun l o hq hl => h l o hq (he l o hq hl)
 
 /--
-A cell of the array being filled is given a new record, its key is written
-and then its value: the store is written afterwards where it was before.
-Between the first step and the last the new record is not, and nothing looks.
+A cell of the array being filled is given a new record, a copy of its key
+`gk` is written and then a copy of its value: the store is written afterwards
+where it was before. Between the first step and the last the new record is
+not, and nothing looks.
 -/
-theorem pair_sound {M T : Nat → Prop} {S : Ctx} {μ μ3 : Store} {dcs : Cells} {j : Nat}
-    {g : Const} {v : Term} {c : Option Term} (hμ : SoundM R M μ) (hfr : Framed T μ)
+theorem pair_sound2 {M T : Nat → Prop} {S : Ctx} {μ μ2 μ3 : Store} {dcs : Cells} {j : Nat}
+    {gk v : Term} {c0 c : Option Term} (hμ : SoundM R M μ) (hfr : Framed T μ)
     (hok : StoreOk S μ) (hsub : ∀ l, M l → T l) (hMr : M r)
-    (hr : nth? μ r = some (.array dcs)) (hvok : v.Ok R) (hvc : v.Clean T)
+    (hr : nth? μ r = some (.array dcs)) (hgok : gk.Ok R) (hgc : gk.Clean T)
+    (hgb : gk.Clean (fun l => μ.length ≤ l)) (hvok : v.Ok R) (hvc : v.Clean T)
     (hvb : v.Clean (fun l => μ.length ≤ l))
-    (hcopy : CopyAll (setCell (setCell (μ ++ [.record [".f0", ".f1"] [none, none]]) r j
-      (some (.loc μ.length))) μ.length 0 (some (.lit g))) [none] [some v] μ3 [c]) :
+    (hcopy0 : CopyAll (setCell (μ ++ [.record [".f0", ".f1"] [none, none]]) r j
+      (some (.loc μ.length))) [none] [some gk] μ2 [c0])
+    (hcopy : CopyAll (setCell μ2 μ.length 0 c0) [none] [some v] μ3 [c]) :
     SoundM R M (setCell μ3 μ.length 1 c) := by
   have hrl : r < μ.length := nth?_lt _ _ _ hr
   have hbr : μ.length ≠ r := by omega
@@ -151,40 +154,52 @@ theorem pair_sound {M T : Nat → Prop} {S : Ctx} {μ μ3 : Store} {dcs : Cells}
   have hTb : (fun l => T l ∨ (μ.length ≤ l ∧
       l < (μ ++ [Obj.record [".f0", ".f1"] [none, none]]).length)) μ.length :=
     .inr ⟨Nat.le_refl _, by simp⟩
-  have hfr3 := (hfr1.setCell_marked (k := j) (c := some (.loc μ.length))
-    (.inl (hsub r hMr))).setCell_marked (k := 0) (c := some (.lit g)) hTb
-  have hb1 : nth? (setCell (setCell (μ ++ [.record [".f0", ".f1"] [none, none]]) r j
-      (some (.loc μ.length))) μ.length 0 (some (.lit g))) μ.length =
-      some (.record [".f0", ".f1"] [some (.lit g), none]) :=
-    nth?_setCell_record ((nth?_setCell_ne hbr).trans (nth?_append_length _ _))
-  have hso := (hμ.out (Q := fun l => T l ∨ (μ.length ≤ l ∧
+  have hfrA := hfr1.setCell_marked (k := j) (c := some (.loc μ.length)) (.inl (hsub r hMr))
+  have hbA : nth? (setCell (μ ++ [.record [".f0", ".f1"] [none, none]]) r j
+      (some (.loc μ.length))) μ.length = some (.record [".f0", ".f1"] [none, none]) :=
+    (nth?_setCell_ne hbr).trans (nth?_append_length _ _)
+  have hsoA := (hμ.out (Q := fun l => T l ∨ (μ.length ≤ l ∧
       l < (μ ++ [Obj.record [".f0", ".f1"] [none, none]]).length))).of_eq
-    (μ' := setCell (setCell (μ ++ [.record [".f0", ".f1"] [none, none]]) r j
-      (some (.loc μ.length))) μ.length 0 (some (.lit g))) (by
+    (μ' := setCell (μ ++ [.record [".f0", ".f1"] [none, none]]) r j (some (.loc μ.length))) (by
       intro l o hq hl
       have hlb : l ≠ μ.length := fun e => hq (e ▸ hTb)
       have hlr : l ≠ r := fun e => hq (.inl (e ▸ hsub r hMr))
-      rw [nth?_setCell_ne hlb, nth?_setCell_ne hlr] at hl
+      rw [nth?_setCell_ne hlr] at hl
       rcases nth?_append_cases μ _ l o hl with h | ⟨h, _⟩
       · exact h
       · exact (hlb h).elim)
+  have hgc' : CellsClean (fun l => T l ∨ (μ.length ≤ l ∧
+      l < (μ ++ [Obj.record [".f0", ".f1"] [none, none]]).length)) [some gk] :=
+    CellsClean.cons_some (Term.Clean.or gk hgc (Term.Clean.mono (fun _ h => h.1) gk hgb)) .nil
+  obtain ⟨hso2, hc0ok⟩ := hcopy0.okOut hsoA hfrA (CellsClean.cons_none .nil) hgc' ⟨hgok, trivial⟩
+  obtain ⟨hfr2, _, hsame2⟩ := hcopy0.framed hfrA (CellsClean.cons_none .nil) hgc'
+  have hb2 := (hsame2 _ hTb).trans hbA
+  have hfrB := hfr2.setCell_marked (k := 0) (c := c0) hTb
+  have hbB : nth? (setCell μ2 μ.length 0 c0) μ.length =
+      some (.record [".f0", ".f1"] [c0, none]) := nth?_setCell_record hb2
+  have hsoB := hso2.of_eq (μ' := setCell μ2 μ.length 0 c0) (by
+      intro l o hq hl
+      have hlb : l ≠ μ.length := fun e => hq (e ▸ hTb)
+      rwa [nth?_setCell_ne hlb] at hl)
   have hvc' : CellsClean (fun l => T l ∨ (μ.length ≤ l ∧
       l < (μ ++ [Obj.record [".f0", ".f1"] [none, none]]).length)) [some v] :=
     CellsClean.cons_some (Term.Clean.or v hvc (Term.Clean.mono (fun _ h => h.1) v hvb)) .nil
-  obtain ⟨hso3, hc3⟩ := hcopy.okOut hso hfr3 (CellsClean.cons_none .nil) hvc' ⟨hvok, trivial⟩
-  obtain ⟨hfr4, _, hsame⟩ := hcopy.framed hfr3 (CellsClean.cons_none .nil) hvc'
-  have hb3 := (hsame _ hTb).trans hb1
+  obtain ⟨hso3, hc3⟩ := hcopy.okOut hsoB hfrB (CellsClean.cons_none .nil) hvc' ⟨hvok, trivial⟩
+  obtain ⟨hfr4, _, hsame⟩ := hcopy.framed hfrB (CellsClean.cons_none .nil) hvc'
+  have hb3 := (hsame _ hTb).trans hbB
   refine ⟨fun l o hl => ?_, fun l hM => ?_⟩
   · by_cases hb : l = μ.length
     · subst hb
       rw [nth?_setCell_record hb3] at hl
       cases hl
-      have : (Obj.record [".f0", ".f1"] (setNth [some (.lit g), none] 1 c)).ok R :=
-        ⟨trivial, hc3⟩
+      have : (Obj.record [".f0", ".f1"] (setNth [c0, none] 1 c)).ok R := by
+        cases c0 with
+        | none => exact hc0ok.elim
+        | some k0 => exact ⟨hc0ok.1, hc3⟩
       exact ⟨fun _ => this, fun _ => .inl this⟩
     · rw [nth?_setCell_ne hb] at hl
       by_cases hT : T l
-      · rw [hsame l (.inl hT), nth?_setCell_ne hb] at hl
+      · rw [hsame l (.inl hT), nth?_setCell_ne hb, hsame2 l (.inl hT)] at hl
         by_cases hlr : l = r
         · subst hlr
           rw [nth?_setCell_array (nth?_append_left _ _ _ _ hr)] at hl
@@ -201,18 +216,43 @@ theorem pair_sound {M T : Nat → Prop} {S : Ctx} {μ μ3 : Store} {dcs : Cells}
     have h2 := hfr4.bound _ hTb
     omega
 
+/--
+A cell of the array being filled is given a new record, its key is written
+and then its value: the store is written afterwards where it was before.
+Between the first step and the last the new record is not, and nothing looks.
+-/
+theorem pair_sound {M T : Nat → Prop} {S : Ctx} {μ μ3 : Store} {dcs : Cells} {j : Nat}
+    {g : Const} {v : Term} {c : Option Term} (hμ : SoundM R M μ) (hfr : Framed T μ)
+    (hok : StoreOk S μ) (hsub : ∀ l, M l → T l) (hMr : M r)
+    (hr : nth? μ r = some (.array dcs)) (hvok : v.Ok R) (hvc : v.Clean T)
+    (hvb : v.Clean (fun l => μ.length ≤ l))
+    (hcopy : CopyAll (setCell (setCell (μ ++ [.record [".f0", ".f1"] [none, none]]) r j
+      (some (.loc μ.length))) μ.length 0 (some (.lit g))) [none] [some v] μ3 [c]) :
+    SoundM R M (setCell μ3 μ.length 1 c) :=
+  pair_sound2 (gk := .lit g) hμ hfr hok hsub hMr hr (by simp [Term.Ok]) (by simp [Term.Clean])
+    (by simp [Term.Clean]) hvok hvc hvb (CopyAll.shared Shared.lit .nil) hcopy
+
 /-- The same of the `unsafeSetLength` a store holds. -/
+theorem pair_cut2 {μ μ2 μ3 : Store} {j : Nat} {gk v : Term} {c0 c : Option Term}
+    (hμ : StoreCutOk R μ) (hg : gk.cutOk R = true) (hv : v.cutOk R = true)
+    (hcopy0 : CopyAll (setCell (μ ++ [.record [".f0", ".f1"] [none, none]]) r j
+      (some (.loc μ.length))) [none] [some gk] μ2 [c0])
+    (hcopy : CopyAll (setCell μ2 μ.length 0 c0) [none] [some v] μ3 [c]) :
+    StoreCutOk R (setCell μ3 μ.length 1 c) := by
+  have h1 : StoreCutOk R (setCell (μ ++ [.record [".f0", ".f1"] [none, none]]) r j
+      (some (.loc μ.length))) :=
+    (hμ.alloc (by simp [Obj.cutOk, cellsCutOk])).setCell (by simp [cellsCutOk, Term.cutOk])
+  obtain ⟨h2, hc0⟩ := hcopy0.cutOk h1 (by simp [cellsCutOk, hg])
+  obtain ⟨h3, hc⟩ := hcopy.cutOk (h2.setCell hc0) (by simp [cellsCutOk, hv])
+  exact h3.setCell hc
+
+/-- The same of the `unsafeSetLength` a store holds, where the key is a constant. -/
 theorem pair_cut {μ μ3 : Store} {j : Nat} {g : Const} {v : Term} {c : Option Term}
     (hμ : StoreCutOk R μ) (hv : v.cutOk R = true)
     (hcopy : CopyAll (setCell (setCell (μ ++ [.record [".f0", ".f1"] [none, none]]) r j
       (some (.loc μ.length))) μ.length 0 (some (.lit g))) [none] [some v] μ3 [c]) :
-    StoreCutOk R (setCell μ3 μ.length 1 c) := by
-  have h1 : StoreCutOk R (setCell (setCell (μ ++ [.record [".f0", ".f1"] [none, none]]) r j
-      (some (.loc μ.length))) μ.length 0 (some (.lit g))) :=
-    ((hμ.alloc (by simp [Obj.cutOk, cellsCutOk])).setCell
-      (by simp [cellsCutOk, Term.cutOk])).setCell (by simp [cellsCutOk, Term.cutOk])
-  obtain ⟨h3, hc⟩ := hcopy.cutOk h1 (by simp [cellsCutOk, hv])
-  exact h3.setCell hc
+    StoreCutOk R (setCell μ3 μ.length 1 c) :=
+  pair_cut2 (gk := .lit g) hμ (by simp [Term.cutOk]) hv (CopyAll.shared Shared.lit .nil) hcopy
 
 /-! ## What a proof about the loop has to say -/
 
@@ -221,7 +261,7 @@ What a proof about the loop has to say of where a run of it can have got to,
 `Q`, of the store, `P`, and of the values the loop is handed and hands on,
 `V`: as `MwSpec` of `mergeWith`, and that the store stays as it should
 through a record of such values, through such a value written to a member,
-and through a new group.
+and through a new group, whose key is such a value and is stored as a copy.
 -/
 structure FgSpec (R : Term → Prop) (r : Nat) (gby f : Term) (NN : Nat) (Base : Nat → Prop)
     (μ0 : Store) (V : Term → Prop) (P : Store → Prop) (Q : Store → Term → Prop) : Prop where
@@ -247,11 +287,13 @@ structure FgSpec (R : Term → Prop) (r : Nat) (gby f : Term) (NN : Nat) (Base :
         HasType Sv [] (C w) A ∧ w.Clean T ∧ V w ∧ μc.length ≤ μv.length
   upd : ∀ (μ μ' : Store) (b k : Nat) (d c : Option Term) (v : Term), P μ → V v →
     CopyAll μ [d] [some v] μ' [c] → P (setCell μ' b k c)
-  pair : ∀ (T : Nat → Prop) (S : Ctx) (μ μ3 : Store) (dcs : Cells) (j : Nat) (g : Const)
-      (v : Term) (c : Option Term), P μ → Framed T μ → StoreOk S μ → (∀ l, Base l → T l) →
-      T r → nth? μ r = some (.array dcs) → V v → v.Clean T → v.Clean (fun l => μ.length ≤ l) →
-      CopyAll (setCell (setCell (μ ++ [.record [".f0", ".f1"] [none, none]]) r j
-        (some (.loc μ.length))) μ.length 0 (some (.lit g))) [none] [some v] μ3 [c] →
+  pair : ∀ (T : Nat → Prop) (S : Ctx) (μ μ2 μ3 : Store) (dcs : Cells) (j : Nat) (gk v : Term)
+      (c0 c : Option Term), P μ → Framed T μ → StoreOk S μ → (∀ l, Base l → T l) →
+      T r → nth? μ r = some (.array dcs) → V gk → gk.Clean T →
+      gk.Clean (fun l => μ.length ≤ l) → V v → v.Clean T → v.Clean (fun l => μ.length ≤ l) →
+      CopyAll (setCell (μ ++ [.record [".f0", ".f1"] [none, none]]) r j
+        (some (.loc μ.length))) [none] [some gk] μ2 [c0] →
+      CopyAll (setCell μ2 μ.length 0 c0) [none] [some v] μ3 [c] →
       P (setCell μ3 μ.length 1 c)
   final : ∀ μ' dcs', P μ' → nth? μ' r = some (.array dcs') → Written dcs' → KeptBelow r μ0 μ' →
     Q μ' (.loc r)
@@ -703,7 +745,9 @@ theorem fg_keyed {gk L : Term} (spec : FgSpec R r gk f NN Base μ0 V P Q) (hLv :
     have hTa2 := hsub2 a hTa
     have hP10 : P μ10 := by
       rw [← hμ10]
-      exact spec.pair T2 S4 μ4 μ9 dcs _ gc v c9 hP4 hfr4 hok4 hbase2 hTr2 hr4 hVv hvc hvb hcopy9
+      exact spec.pair T2 S4 μ4 _ μ9 dcs _ (.lit gc) v _ c9 hP4 hfr4 hok4 hbase2 hTr2 hr4
+        (spec.vlit _) (by simp [Term.Clean]) (by simp [Term.Clean]) hVv hvc hvb
+        (CopyAll.shared Shared.lit .nil) hcopy9
     obtain ⟨hfrA, hnb, hsA⟩ := Framed.append hfr4 (o := .record [".f0", ".f1"] [none, none])
       (CellsClean.cons_none (CellsClean.cons_none .nil))
     have hfrB := hfrA.setCell_marked (k := (Int64.ofNat ge).toInt.toNat)
@@ -1122,8 +1166,8 @@ theorem fgSpec_fills (hR : ClosedFns R) {NN : Nat}
     upd := fun _ _ _ _ _ _ _ hP hv hcopy => by
       obtain ⟨h1, hc1⟩ := hcopy.ok hP ⟨hv, trivial⟩
       exact h1.setCell hc1
-    pair := fun _ _ _ _ _ _ _ _ _ hP hfr hok hbase _ hr hv hvc hvb hcopy =>
-      pair_sound hP hfr hok hbase (.inr rfl) hr hv hvc hvb hcopy
+    pair := fun _ _ _ _ _ _ _ _ _ _ _ hP hfr hok hbase _ hr hg hgc hgb hv hvc hvb hcopy0 hcopy =>
+      pair_sound2 hP hfr hok hbase (.inr rfl) hr hg hgc hgb hv hvc hvb hcopy0 hcopy
     final := fun _ _ hP hr' hw' _ =>
       ⟨Value.loc.no_fault, fun _ => ⟨trivial, hP.done hr' hw'⟩⟩ }
 
@@ -1173,7 +1217,8 @@ theorem fgSpec_keeps (hT : ClosedTerms R) {n NN : Nat}
     upd := fun _ _ _ _ _ _ _ hP hv hcopy => by
       obtain ⟨h1, hc1⟩ := hcopy.cutOk hP (by simp [cellsCutOk, hv])
       exact h1.setCell hc1
-    pair := fun _ _ _ _ _ _ _ _ _ hP _ _ _ _ _ hv _ _ hcopy => pair_cut hP hv hcopy
+    pair := fun _ _ _ _ _ _ _ _ _ _ _ hP _ _ _ _ _ hg _ _ hv _ _ hcopy0 hcopy =>
+      pair_cut2 hP hg hv hcopy0 hcopy
     final := fun _ _ hP _ _ hK _ =>
       ⟨fun l cs hl => hK l cs (Nat.lt_of_lt_of_le (nth?_lt _ _ _ hl) hr) hl, rfl, hP⟩ }
 
@@ -1474,7 +1519,8 @@ theorem fgSpec_inBounds (hT : ClosedTerms R) (hK : ∀ F, R F → Keeps R F) {n 
     upd := fun _ _ _ _ _ _ _ hP hv hcopy => by
       obtain ⟨h1, hc1⟩ := hcopy.cutOk hP (by simp [cellsCutOk, hv])
       exact h1.setCell hc1
-    pair := fun _ _ _ _ _ _ _ _ _ hP _ _ _ _ _ hv _ _ hcopy => pair_cut hP hv hcopy
+    pair := fun _ _ _ _ _ _ _ _ _ _ _ hP _ _ _ _ _ hg _ _ hv _ _ hcopy0 hcopy =>
+      pair_cut2 hP hg hv hcopy0 hcopy
     final := fun _ _ _ _ _ _ _ hq' => Value.loc.no_fault hq' }
 
 set_option maxHeartbeats 8000000 in

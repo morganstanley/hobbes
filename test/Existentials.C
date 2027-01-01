@@ -196,8 +196,8 @@ TEST(Existentials, ClosuresOverUnit) {
   EXPECT_EQ(c().compileFn<long()>("[[(x,y) | y <- [42L]] | x <- [()]][0][0].1")(), 42L);
   EXPECT_EQ(c().compileFn<long()>("(\\k.lfoldlC(\\s x.(k,s+x).1, 0L, cons(1L,cons(2L,nil()))))(())")(), 3L);
   EXPECT_EQ(c().compileFn<long()>("(\\k.variantApp(|a=4L|::|a:long,b:int|, {a=\\x.(k,x).1, b=\\x.(k,0L).1}))(())")(), 4L);
-  // (20L has a name of its own because the Lean model has no proof of the grouping functions at a unit
-  //  key, and its check of what option Safe accepts is of expressions that use no such name: lean/difftest.sh)
+  // (20L has a name of its own, so the Lean model's check of what option Safe accepts, which is of
+  //  expressions that use no such name, is not asked of this one; GroupsAtUnitKeys has it with 20L)
   c().define("unitRowB", "20L");
   EXPECT_TRUE(c().compileFn<bool()>("[(o.a, f.b) | (_, o, f) <- outerJoinBy(.id, [{id=(),a=10L}], {id=(),a=0L}, .id, [{id=(),b=unitRowB}], {id=(),b=0L})] == [(10L, 20L)]")());
 
@@ -211,6 +211,14 @@ TEST(Existentials, ClosuresOverUnit) {
   // kept in a record, and captured by another closure
   EXPECT_EQ(c().compileFn<long()>("let k = (); r = {f=(\\y.(k,y).1), n=8L} in apply(r.f, r.n)")(), 8L);
   EXPECT_EQ(c().compileFn<long()>("let k = (); f = (\\y.(k,y).1) in sum([apply(f,x) | x <- [1L,2L]])")(), 3L);
+}
+
+// Rows grouped and joined by a key of type (): every row has the same key, so there is one group.
+// (These two use no name the test binds, so the Lean model's check of what option Safe accepts is
+//  asked of them, at foldGroups and mergeGroups with keys that are not looked at: lean/difftest.sh)
+TEST(Existentials, GroupsAtUnitKeys) {
+  EXPECT_TRUE(c().compileFn<bool()>("[(o.a, f.b) | (_, o, f) <- outerJoinBy(.id, [{id=(),a=10L}], {id=(),a=0L}, .id, [{id=(),b=20L}], {id=(),b=0L})] == [(10L, 20L)]")());
+  EXPECT_TRUE(c().compileFn<bool()>("[length(g) | (_, g) <- groupBy(.id, [{id=(),a=1L},{id=(),a=2L}])] == [2L]")());
 }
 
 TEST(Existentials, PackagesOverUnit) {

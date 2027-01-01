@@ -23,6 +23,8 @@ import HobbesCore.RegistryMergeGroups
 import HobbesCore.RegistryMembers
 import HobbesCore.RegistryGroups
 import HobbesCore.RegistryGroupsC
+import HobbesCore.RegistryGroupsU
+import HobbesCore.RegistryMergeGroupsU
 import HobbesCore.RegistryShow
 import HobbesCore.RegistryWhere
 import HobbesCore.RegistryRangeInt
@@ -54,7 +56,9 @@ where its argument is, and it is that call that is in the registry. `foldGroups`
 `foldGroupsC` and `mergeGroups` are in it at keys of every primitive type that has an order
 as well (`foldGroupsG K`, `foldGroupsCG K`, `mergeGroupsG K`). `fmap` over a fixed-length
 array is in it at each length, with either `apply` (`fixedFmapG applyFn n`,
-`fixedFmapG applyCFn n`).
+`fixedFmapG applyCFn n`). `foldGroups` and `mergeGroups` are in it as well where the
+keys are compared by functions that do not look at them, as keys of type `()` are
+(`foldGroupsUFn`, `mergeGroupsUFn`).
 -/
 def Filling0 (F : Term) : Prop :=
   F = repeatFn ∨ F = rangeFn ∨ F = newBitvecFn ∨ F = reverseFn ∨ F = selectRangeFn ∨
@@ -70,7 +74,8 @@ def Filling0 (F : Term) : Prop :=
     (∃ P, F = selectKeysG P) ∨ (∃ P, F = selectKeysFromG P) ∨ F = rangeIFn ∨
     (∃ n, n < 2 ^ 63 ∧ F = fixedRangeTm n) ∨
     (∃ K, F = foldGroupsG K) ∨ (∃ K, F = foldGroupsCG K) ∨ (∃ K, F = mergeGroupsG K) ∨
-    (∃ n, n < 2 ^ 63 ∧ F = fixedFmapG applyFn n) ∨ (∃ n, n < 2 ^ 63 ∧ F = fixedFmapG applyCFn n)
+    (∃ n, n < 2 ^ 63 ∧ F = fixedFmapG applyFn n) ∨ (∃ n, n < 2 ^ 63 ∧ F = fixedFmapG applyCFn n) ∨
+    F = foldGroupsUFn ∨ F = mergeGroupsUFn
 
 /--
 The registry: the functions above, and the family of
@@ -91,7 +96,7 @@ theorem filling_closedTerms : ClosedTerms Filling := fun F h => by
   rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | ⟨P, rfl⟩ | ⟨P, rfl⟩ | rfl | ⟨n, hn, rfl⟩ |
-      ⟨K, rfl⟩ | ⟨K, rfl⟩ | ⟨K, rfl⟩ | ⟨n, hn, rfl⟩ | ⟨n, hn, rfl⟩
+      ⟨K, rfl⟩ | ⟨K, rfl⟩ | ⟨K, rfl⟩ | ⟨n, hn, rfl⟩ | ⟨n, hn, rfl⟩ | rfl | rfl
   all_goals first
     | exact ⟨fun _ => rfl, fun _ => rfl⟩
     | exact ⟨selectKeysG_subst P, selectKeysG_rename P⟩
@@ -113,7 +118,7 @@ theorem filling_cuts : ∀ F, Filling F → F.cutOk Filling = true := fun F h =>
   rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | ⟨P, rfl⟩ | ⟨P, rfl⟩ | rfl | ⟨n, hn, rfl⟩ |
-      ⟨K, rfl⟩ | ⟨K, rfl⟩ | ⟨K, rfl⟩ | ⟨n, hn, rfl⟩ | ⟨n, hn, rfl⟩
+      ⟨K, rfl⟩ | ⟨K, rfl⟩ | ⟨K, rfl⟩ | ⟨n, hn, rfl⟩ | ⟨n, hn, rfl⟩ | rfl | rfl
   all_goals first
     | exact fixedRangeTm_cutOk n
     | exact cutOk_of_fix h0
@@ -137,7 +142,7 @@ theorem filling_keeps : ∀ F, Filling F → Keeps Filling F :=
     rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
       rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
       rfl | rfl | rfl | rfl | rfl | rfl | rfl | ⟨P, rfl⟩ | ⟨P, rfl⟩ | rfl | ⟨n, hn, rfl⟩ |
-      ⟨K, rfl⟩ | ⟨K, rfl⟩ | ⟨K, rfl⟩ | ⟨n, hn, rfl⟩ | ⟨n, hn, rfl⟩
+      ⟨K, rfl⟩ | ⟨K, rfl⟩ | ⟨K, rfl⟩ | ⟨n, hn, rfl⟩ | ⟨n, hn, rfl⟩ | rfl | rfl
     all_goals first
       | exact fun m _ => fixedRangeTm_Keeps.upTo m
       | exact fun n _ => (selectKeysG_Keeps P).upTo n
@@ -148,9 +153,11 @@ theorem filling_keeps : ∀ F, Filling F → Keeps Filling F :=
       | exact fun n _ => whereBFn_Keeps.upTo n
       | exact fun n _ => selectBFn_Keeps.upTo n
       | exact fun n _ => mergeGroups_Keeps.upTo n
+      | exact fun n _ => mergeGroupsU_Keeps.upTo n
       | exact mergeWith_KeepsRec hT
       | exact cmergeWith_KeepsRec hT
       | exact foldGroups_KeepsRec hT
+      | exact foldGroupsU_KeepsRec hT
       | exact foldGroupsC_KeepsRec hT
       | exact keepsRec_of_body hT (cutOk_of_noCut _
           (by first | rfl | decide | (simp [Term.noCut, zipWithG, zipClo, unfolds] <;> decide)
@@ -176,7 +183,7 @@ theorem filling_inBounds : ∀ F, Filling F → InBounds Filling F :=
     rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
       rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
       rfl | rfl | rfl | rfl | rfl | rfl | rfl | ⟨P, rfl⟩ | ⟨P, rfl⟩ | rfl | ⟨n, hn, rfl⟩ |
-      ⟨K, rfl⟩ | ⟨K, rfl⟩ | ⟨K, rfl⟩ | ⟨n, hn, rfl⟩ | ⟨n, hn, rfl⟩
+      ⟨K, rfl⟩ | ⟨K, rfl⟩ | ⟨K, rfl⟩ | ⟨n, hn, rfl⟩ | ⟨n, hn, rfl⟩ | rfl | rfl
     all_goals first
       | exact fun m _ => fixedRangeTm_InBounds.upTo m
       | exact fun n _ => (selectKeysG_InBounds P).upTo n
@@ -187,9 +194,11 @@ theorem filling_inBounds : ∀ F, Filling F → InBounds Filling F :=
       | exact fun n _ => whereBFn_InBounds.upTo n
       | exact fun n _ => selectBFn_InBounds.upTo n
       | exact fun n _ => mergeGroups_InBounds.upTo n
+      | exact fun n _ => mergeGroupsU_InBounds.upTo n
       | exact mergeWith_InBoundsRec hT hK
       | exact cmergeWith_InBoundsRec hT hK
       | exact foldGroups_InBoundsRec hT hK
+      | exact foldGroupsU_InBoundsRec hT hK
       | exact foldGroupsC_InBoundsRec hT hK
       | exact inBoundsRec_of_body hT hK (cutOk_of_noCut _
           (by first | rfl | decide | (simp [Term.noCut, zipWithG, zipClo, unfolds] <;> decide)
@@ -208,7 +217,7 @@ theorem filling_runsOwn : ∀ F, Filling F → RunsOwn Filling F := fun F h => b
   rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | ⟨P, rfl⟩ | ⟨P, rfl⟩ | rfl | ⟨n, hn, rfl⟩ |
-      ⟨K, rfl⟩ | ⟨K, rfl⟩ | ⟨K, rfl⟩ | ⟨n, hn, rfl⟩ | ⟨n, hn, rfl⟩
+      ⟨K, rfl⟩ | ⟨K, rfl⟩ | ⟨K, rfl⟩ | ⟨n, hn, rfl⟩ | ⟨n, hn, rfl⟩ | rfl | rfl
   all_goals first
     | exact fixedRange_RunsOwn hn
     | exact runsOwn_of_value .fixfn (.inl h0)
@@ -234,7 +243,7 @@ theorem filling_fillsOwn : ∀ F, Filling F → FillsOwn Filling F := by
   rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
       rfl | rfl | rfl | rfl | rfl | rfl | ⟨P, rfl⟩ | ⟨P, rfl⟩ | rfl | ⟨n, hn, rfl⟩ |
-      ⟨K, rfl⟩ | ⟨K, rfl⟩ | ⟨K, rfl⟩ | ⟨n, hn, rfl⟩ | ⟨n, hn, rfl⟩
+      ⟨K, rfl⟩ | ⟨K, rfl⟩ | ⟨K, rfl⟩ | ⟨n, hn, rfl⟩ | ⟨n, hn, rfl⟩ | rfl | rfl
   · exact repeat_FillsOwn.rec
   · exact range_FillsOwn.rec
   · exact newBitvec_FillsOwn.rec
@@ -278,6 +287,8 @@ theorem filling_fillsOwn : ∀ F, Filling F → FillsOwn Filling F := by
   · exact mergeGroups_FillsOwn.rec
   · exact fixedFmap_FillsOwnRec hR hap hn
   · exact fixedFmap_FillsOwnRec hR hapc hn
+  · exact foldGroupsU_FillsOwnRec hR
+  · exact mergeGroupsU_FillsOwn.rec
 
 /--
 **A program whose only allocations are by `repeat`, `range`, `newBitvec`,
@@ -305,7 +316,7 @@ theorem filling_idxOk : ∀ F, Filling F → F.idxOk = true := fun F h => by
   rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | ⟨P, rfl⟩ | ⟨P, rfl⟩ | rfl | ⟨n, hn, rfl⟩ |
-      ⟨K, rfl⟩ | ⟨K, rfl⟩ | ⟨K, rfl⟩ | ⟨n, hn, rfl⟩ | ⟨n, hn, rfl⟩
+      ⟨K, rfl⟩ | ⟨K, rfl⟩ | ⟨K, rfl⟩ | ⟨n, hn, rfl⟩ | ⟨n, hn, rfl⟩ | rfl | rfl
   all_goals first
     | rfl
     | exact fixedRangeTm_idxOk n

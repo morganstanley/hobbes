@@ -848,7 +848,9 @@ def fillingFns : List Term :=
   [Prim.char, .byte, .short, .int, .int128, .float, .double].flatMap
     (fun p => [foldGroupsG p, foldGroupsCG p, mergeGroupsG p]) ++
   -- (`range` at `int`)
-  [rangeIFn]
+  [rangeIFn] ++
+  -- (`foldGroups` and `mergeGroups` at keys compared by functions that do not look at them)
+  [foldGroupsUFn, mergeGroupsUFn]
 
 /--
 Whether a term is one of the calls of the registry: `fixedRange` at a type
