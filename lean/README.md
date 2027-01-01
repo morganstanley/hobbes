@@ -201,6 +201,7 @@ use it for the loops of the boot scripts that fill a new array:
 | `alflatten_fills`, `alflatten_never_fails` | The same of `alflatten(xss)`, for `xss` a list of arrays that each have every cell written, where the sum of their lengths is a `long`. One fold over the list sizes the new array and a second, which calls a closure for each array, copies them; nothing between the two changes a length or the list. |
 | `newBitvec_fills`, `newBitvec_never_fails` | The same of `newBitvec(n)`, the bytes of a vector of `n` bits, for an `n` that is not negative. There is at least one byte, which holds how many bits of the last are used: it is written first, and `bvInit` writes the rest. `whereP` and the filters of a comprehension make their bit vectors with it. |
 | `fixedRange_fills`, `fixedRange_never_fails` | The same of `fixedRange` at `[:long\|n:]`: it runs to a new fixed-length array of `n` cells with every cell written. The length is in the type, so `newPrim()` makes the array and there is nothing to size. |
+| `regexCaptureChars_fills`, `regexCaptureChars_never_fails` (`HobbesCore/FillCaptureChars.lean`) | The same of the call the compiler writes for a regex whose capture groups are found without a DFA, `regexCaptureChars(cs, 0L, size(cs), newArray(size(cs)))`, for `cs` an array of characters with every cell written: it runs to a new array that holds the cells of `cs`, cell for cell, and changes nothing else. The loop stops at the length it is handed and not at the new array's, so the theorem is of the whole call, where both are the length of `cs`; the whole call is what is pinned. |
 | `Fault.kind_unique`, `Steps.fails_only` | A term that is about to fail is about to fail in one way; and one that has a run to where it is about to fail in one way is never about to fail in another. |
 | `select_fills_or_stops` | `select(xs, idxs)` runs to a new array with every cell written, or to where it stops with an error: at an element of `idxs` that is not an index of `xs`. |
 | `select_stops_only_with_an_error` | So the only way a run of `select` is ever about to fail is with an error that Hobbes reports: never by reading a cell that has not been written. |
@@ -238,7 +239,7 @@ The rows above `newFilled_stops` are of the boot scripts' functions that this is
 `HobbesCore/FillFilter.lean`, `elements` in `HobbesCore/FillSlice.lean`, `takeS` in
 `HobbesCore/FillStream.lean`, `toArray` in `HobbesCore/FillList.lean`,
 `concat` in `HobbesCore/FillConcat.lean`, `alflatten` in
-`HobbesCore/FillFlatten.lean`, `newBitvec` in `HobbesCore/FillBitvec.lean`, `fixedRange` and `fmap` over a fixed-length array in `HobbesCore/FillFixed.lean`, `selectKeys` in `HobbesCore/FillSelectKeys.lean`, `mergeWith` in `HobbesCore/FillMerge.lean`, `cmergeWith` in `HobbesCore/FillCMerge.lean`, `mergeGroups` in `HobbesCore/FillMergeGroups.lean`, `zip` in `HobbesCore/RegistryMembers.lean`, `foldGroups` in `HobbesCore/RegistryGroups.lean`, `foldGroupsC` in `HobbesCore/RegistryGroupsC.lean`, `showSAElems` and `fixedCAStr` in `HobbesCore/RegistryShow.lean`, `whereB` and `selectB` in `HobbesCore/RegistryWhere.lean`), and so the ones that allocate with `newArray`
+`HobbesCore/FillFlatten.lean`, `newBitvec` in `HobbesCore/FillBitvec.lean`, `fixedRange` and `fmap` over a fixed-length array in `HobbesCore/FillFixed.lean`, `selectKeys` in `HobbesCore/FillSelectKeys.lean`, `mergeWith` in `HobbesCore/FillMerge.lean`, `cmergeWith` in `HobbesCore/FillCMerge.lean`, `mergeGroups` in `HobbesCore/FillMergeGroups.lean`, `zip` in `HobbesCore/RegistryMembers.lean`, `foldGroups` in `HobbesCore/RegistryGroups.lean`, `foldGroupsC` in `HobbesCore/RegistryGroupsC.lean`, `showSAElems` and `fixedCAStr` in `HobbesCore/RegistryShow.lean`, `whereB` and `selectB` in `HobbesCore/RegistryWhere.lean`, and the compiler's call of `regexCaptureChars` in `HobbesCore/FillCaptureChars.lean`), and so the ones that allocate with `newArray`
 again, which does not fill the memory
 with zeros ([ALLOCATIONS.md](ALLOCATIONS.md) has the rest). `newFilled_stops`
 (`HobbesCore/FillRecord.lean`) is of a shape and not of one function: it is
@@ -481,7 +482,9 @@ many as it needs.
 | `HobbesCore/TypeCodecCost.lean` | That reading those bytes starts no more reads than the buffer has bytes, and one, whether it gives a type or refuses (see [Type descriptions](#type-descriptions)) |
 | `HobbesCore/UncompressLen.lean` | The length `compress` writes before what it compressed, and the reading of it (see [The length before compressed bytes](#the-length-before-compressed-bytes)) |
 | `HobbesCore/ReflectCodec.lean` | The reader of those bytes that `reflect.H` has, and that the two readers agree (see [Type descriptions](#type-descriptions)) |
+| `HobbesCore/ExprCodec.lean` | The bytes an expression is written as, and the reading of them: that it stays in the buffer, stops within the bytes whatever they are, and reads back what was written (see [Expressions on the wire](#expressions-on-the-wire)) |
 | `HobbesCore/FRegion.lean` | The reading of a storage file's page table and bindings; apart from the calculus (see [Storage files](#storage-files)) |
+| `HobbesCore/FRegionValues.lean` | The readers of the values stored in a storage file: a value, an array, a series; apart from the calculus (see [Storage files](#storage-files)) |
 | `HobbesCore/NetFrame.lean` | The finding of a request in what a network client sent; apart from the calculus (see [Requests to a network server](#requests-to-a-network-server)) |
 | `HobbesCore/NetHandshake.lean` | What a listener does with a connection before it serves a request: the word, the mechanism's name and the tokens, read as they arrive; apart from the calculus (see [The handshake of a network listener](#the-handshake-of-a-network-listener)) |
 | `HobbesCore/NetRecord.lean` | The reading of the records of a protected session, and that what is sent protected is what is read; apart from the calculus (see [The records of a protected session](#the-records-of-a-protected-session)) |
@@ -1632,6 +1635,75 @@ has a representation is one byte, which `ty::decodeFrom` copied into a
 does with one is not defined. It is now read as a byte and compared with
 zero, as `decode` in `lang/type.C` does.
 
+## Expressions on the wire
+
+`HobbesCore/ExprCodec.lean` is about `encode` and `decode` of an expression
+in `lib/hobbes/lang/expr.C`. A network server reads the expression of a
+request to evaluate one that way, so `decode` reads bytes that came from
+outside.
+
+| Lean | C++ |
+|---|---|
+| `Expr`, `Node`, `Items` | An expression as its bytes have it: its kind and what that kind holds, the type it is annotated with if it is, and the elements of the vectors in it (arguments, bindings, fields, the cases of a `Case` and of a `Switch`) |
+| `encode`, `encodeNode`, `encodeItems`, `writeType` | `encode(const ExprPtr&, std::ostream&)`, `encodeExprF`, and `encode` of a vector and of a `QualTypePtr` |
+| `readFlag`, and `readNum`, `readStr` of `TypeCodec.lean` | `decode(bool*, std::istream&)`, `decode(T*, std::istream&)` and `ensureAvail` in `util/codec.H`, over the buffer `decode(const bytes&, ExprPtr*)` reads from |
+| `readVecC`, `readNamesC`, `readItemsC` | `decode(std::vector<T>*, std::istream&)`: the count, its comparison with the bytes left, and the loop |
+| `readTypeC` | `decode(QualTypePtr*, std::istream&)`: the bytes of a type, read by `TypeCodec.decodeFrom` with the levels of nesting the expression has left |
+| `decodeFromC`, with `decodeNodeC`, `caseLikeC` | `decode(ExprPtr*, std::istream&)`, `decodeExprNode` and the functions it calls; its first number is how many levels of nesting are left of `maxDecodeNesting`. It keeps a count of the reads it starts |
+| `decodeFrom`, `decode` | What `decodeFromC` gives, and `decode(const bytes&, ExprPtr*)` |
+
+As in `TypeCodec.lean`, every read is of bytes that are in the buffer by
+construction. The model has what the reader does to what it reads where
+that shows in the result: a `switch` with no cases, or with a case whose
+value is not a constant, is refused; a function of no arguments is read as
+one of an argument `_`, and an application to no arguments as one to `()`
+(`Fn::Fn`, `App::App`).
+
+| Theorem | Statement |
+|---|---|
+| `decodeFrom_advances` | Whatever the bytes are and wherever in the buffer the reading starts, if `decodeFrom` gives an expression, it ends inside the buffer and further on than where it started. |
+| `decodeFromC_reads`, `decodeReads_le` | Whatever the bytes are, however deep the reader may go, and whether it ends with an expression or a refusal, the reads it starts from a place in the buffer are at most one more than the bytes from there to the end: `decode` starts at most `inp.length + 1`. A read is a number, a flag or a name, made or refused, a read that the reader of types starts in the bytes of a type an expression carries (counted by `TypeCodec.decodeFromC`), or a call refused for its depth. Every call of the reader and every time round a loop begins with one, so a count of 2^64 - 1 is followed no further than the bytes go. |
+| `decodeFrom_encode` | For every expression `e` with `e.Within fuel`, and all bytes `pre` and `rest`, reading `pre ++ encode e ++ rest` from the end of `pre` with `fuel` levels gives `e`, and ends where `rest` starts. |
+| `decode_encode` | `decode (encode e ++ rest) = e` for every `e` with `e.Within 2000`. |
+
+`e.Within f` says that `e` and the types in it nest no deeper than `f`
+levels, that every length and count in it fits eight bytes and every
+constant the bytes of its kind, that each vector holds the elements its
+place takes, that a function has an argument and an application one, and
+that a `switch` has a case and the value of each of its cases is a constant.
+
+What is not in the model: the type a `QualTypePtr` is read to goes through
+`decode` of `lang/type.C`, and what that does besides reading bytes is left
+out here as it is in [Type descriptions](#type-descriptions), the decoding
+of an expression that a type quotes included. `Switch::Switch` refuses a
+`switch` whose cases are not all there without a default, or name one value
+twice; the model reads those. The datatype has the kinds of expression the
+reader has a case for. So `decode_encode` is about the bytes, and the bound
+on reads is on the reads in the one buffer and in the bytes of the types it
+carries.
+
+The stage `expressions on the wire` of `difftest.sh` ties this to the C++.
+The group `LeanExprCodec` (`lean/difftest/exprcodec.C`) has `encode` write
+403 expressions: source text as a compiler reads it and as it is after its
+types are inferred, and expressions made at random with every kind of
+expression among them, a quarter of their nodes with a type. After each it
+writes the same bytes cut short at up to 96 lengths, up to 48 copies with
+one byte changed, and copies with one of the lengths and counts in them
+changed (each of up to twelve set to 0, to 1, to one less and one more than
+it was, to 2^31, 2^63 and 2^64 - 1, and to what would take the read just to
+the end of the buffer and one past it), each with what `decode` made of it:
+the bytes `encode` writes for what it read, or one of three refusals while
+reading (bytes or a count the buffer has no room for; a kind, a flag or a
+count that is not allowed; nested too deep), or a refusal for what was read. Eight
+more buffers nest expressions, and the types on one, to within a level
+either side of the limit. `difftest --exprcodec` has the model read every
+buffer. Of 46,336 buffers,
+6,812 are read by both, to an expression both write as the same bytes,
+38,758 are refused by both for the same reason, and none differ. The other
+766 `decode` refused for what they describe, a type that is refused for what
+it says or a `switch` that `Switch::Switch` does not take; the model reads
+669 of them and refuses 97 for bytes further on.
+
 ## Storage files
 
 `HobbesCore/FRegion.lean` is about `readFile` in `include/hobbes/fregion.H`,
@@ -1687,7 +1759,8 @@ the file, which goes through one of three checks before it is used.
 | `linksEndInFile_bound` | A walk that is not refused has taken no more steps than the file has bytes, and one. |
 
 That each reader of a value makes the check it should before it reads is
-not proved: the model has the checks and not the readers.
+not proved here: the model has the checks. Some of the readers are modelled
+below.
 
 The stage `storage files` of `difftest.sh` ties the model to the C++. The
 group `LeanFRegion` (`lean/difftest/fregion.C`) makes nine files. Five are
@@ -1712,6 +1785,68 @@ table and bindings, refuses 2,666 for the same reason, and differs on none.
 The group also gives each of the three checks 6,000 sets of numbers, near
 nothing, near the file's size and near the largest there is, and the model
 passes and refuses the same 18,000.
+
+`HobbesCore/FRegionValues.lean` has readers that make those checks: each
+takes a place in the file, from a binding or from inside the file, and maps
+some of the file's bytes. Each is a function of the file's bytes that gives
+the refusal or the ranges it maps (offset and length), in order. The bytes
+of a range are asked of the file one at a time (`readFrom`), and a range
+with a byte the file does not have is the refusal of `ensureDataInFile`
+(`mapBytes_iff`): the model has no other way to a byte.
+
+| Lean | C++ |
+|---|---|
+| `loadValue` | `reader::unsafeLoad(pos, datasz)` in `lib/hobbes/db/file.C`, `fileref<T>::load`: `mapFileDataInFile` |
+| `loadCounted` | `mapStoredArray` and `reader::unsafeLoadArray` (the count and the values as one block), `mapStoredSeq` (the values alone) |
+| `loadDArray` | `reader::unsafeLoadDArray`: the capacity, what is behind it, and the length read out of that |
+| `batchBytes` | `batchByteCount` |
+| `seriesOpen`, `loadNode`, `isNull`, `canRead` | The constructor of `rseries`, `loadReadState`, `isNullNode`, `canRead` |
+| `walk`, `seriesNext` | The loop of `ensureReadability` that goes from node to node, with its count of steps, and `rseries::next` |
+| `dataInFile64`, `countInFile64`, `linksEnd64` | The three checks as they are computed, in `size_t` |
+
+| Theorem | Statement |
+|---|---|
+| `loadValue_within`, `loadCounted_within` | For every file and every place, each range a reader of a value, an array or a sequence maps is inside the file. So the check made of an array's block after `n * esz` is computed refuses nothing the check of the count let by. |
+| `loadDArray_ok` | Each range the reader of an array with a capacity maps is inside the file, the length is read from inside what was mapped, and the values the length counts (of a size that is not nothing) are inside it too. |
+| `batchBytes_ok` | The size of a batch that is not refused does not wrap, in the product or in the sum, and has room for its count and as many values as a batch holds. |
+| `loadNode_ok`, `seriesOpen_ok` | A node and its batch are mapped inside the file, and the batch the reader then holds counts no more values than a batch has room for. |
+| `walk_ok`, `seriesNext_ok` | Getting to the next value of a series maps nothing outside the file, and no more than three ranges (a node twice and its batch) for each of the `1 + file_size / 24` steps the code allows, and one. |
+| `walk_ends`, `seriesNext_ends` | Whatever the nodes link to, each other and themselves included, the walk never uses up the turns the model gives it: it is refused once it has taken more steps than the file has room for nodes. |
+| `dataInFile64_iff`, `countInFile64_iff`, `linksEnd64_iff` | Over `UInt64`, each check says what the model's check says of the same numbers (the last for nodes of two bytes or more, where `1 + file_size / nodeSize` does not wrap). |
+| `array64`, `darray64` | With the checks passed, `dloc + 8`, `n * esz`, `8 + n * esz`, `capacity - 8`, `capacity - 16` and `pos + 16` are the numbers of the model: none wraps. |
+
+Not proved, and not in the model: the file's size is the number of its
+bytes, taken once, so a file another process cuts short after it is opened
+is outside the model (as is one a writer is still adding to, which the
+checks ask the file system about before they refuse). The theorems about a
+series are about one call of `next`; a loop of calls is the caller's. The
+writer's walk to the last node of a series it reopens (`wseries`), the
+compressed series of `cfregion.H`, what a value's type has the reader do
+with the bytes once they are mapped, and the giving back of a mapping are
+not modelled.
+
+The stage `stored values` of `difftest.sh` compares the readers. The group
+`LeanFRegionValues` (`lean/difftest/fregionvalues.C`) has `hobbes::writer`
+write a file with four arrays, two arrays with a capacity and a value, and
+`fregion::writer` one with four series in batches of three to five values
+(and that file again with the count of every batch set to nothing, so that
+the reader walks from node to node). It reads each at places from the start
+of the file to past its end and on to 2^64 - 1, and with one word changed at
+a time: each array's count, each capacity and length, the word that names a
+series' first node, each node's three words and each batch's count, set to
+0, to 1, to one either side of what it was, to what just fits the file and
+one past it, to the places of the other nodes and batches and its own, and
+to 2^32, 2^61, 2^63 and 2^64 - 1, for values of no size up to 2^64 - 1
+bytes. For each it writes the range the reader left mapped, as the file's
+record of its mappings has it, or the refusal with the numbers in its
+message; for a series, the batch each of up to forty values was read out of
+and how the reading ended. The ranges a reader maps and gives back on the
+way (a count, a node) are seen in what follows from them and in the refusal
+that names them, not for themselves. `difftest --fregionvalues` has the
+model read the same files. Of 7,048 readings, 1,691 map the same range,
+4,195 are refused for the same reason with the same numbers, 1,162 series
+read the same, and none differ; `batchByteCount` and the model make the
+same of 600 sizes.
 
 ## The length before compressed bytes
 
