@@ -9,6 +9,9 @@
  * for the bytes encode gives each of a set of types: types made here to have
  * every kind of type among them, types made at random of the kinds a storage
  * file holds, and the type of everything the prelude binds. After each come the same bytes cut short and with one byte changed,
+ * and with one of the lengths and counts in them changed (to 0, to 1, to one
+ * less and a little more than it was, to the largest number, and to what
+ * would take the read just to the end of the buffer and one past it),
  * with what decode made of them:
  *
  *   (dec HEX ok|truncated|malformed|deep|refused ok|truncated|count|malformed|deep|refused)
@@ -32,7 +35,9 @@
 #include <hobbes/reflect.H>
 #include "test.H"
 
+#include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <set>
 #include <string>
@@ -148,8 +153,86 @@ MonoTypes madeTypes() {
   return ts;
 }
 
+// Where the lengths and counts are in the bytes encode wrote for a type:
+// the place of each, and the least bytes one of what it counts takes (1 for
+// the length of a string).
+struct Field {
+  size_t at;
+  size_t unit;
+};
+
+bool u32At(const bytes& bs, size_t* n, uint32_t* v) {
+  if (*n > bs.size() || bs.size() - *n < 4) { return false; }
+  std::memcpy(v, bs.data() + *n, 4);
+  *n += 4;
+  return true;
+}
+
+bool u64At(const bytes& bs, size_t* n, uint64_t* v, size_t unit, std::vector<Field>* fs) {
+  if (*n > bs.size() || bs.size() - *n < 8) { return false; }
+  std::memcpy(v, bs.data() + *n, 8);
+  if (unit != 0) { fs->push_back(Field{*n, unit}); }
+  *n += 8;
+  return true;
+}
+
+bool strAt(const bytes& bs, size_t* n, std::vector<Field>* fs) {
+  uint64_t sz = 0;
+  if (!u64At(bs, n, &sz, 1, fs) || bs.size() - *n < sz) { return false; }
+  *n += sz;
+  return true;
+}
+
+bool typeAt(const bytes& bs, size_t* n, std::vector<Field>* fs) {
+  uint32_t tag = 0, w = 0;
+  uint64_t c = 0;
+  if (!u32At(bs, n, &tag)) { return false; }
+  switch (tag) {
+  case 0:
+    if (!strAt(bs, n, fs) || *n >= bs.size()) { return false; }
+    return bs[(*n)++] == 0 || typeAt(bs, n, fs);
+  case 1:
+    if (!strAt(bs, n, fs) || !u32At(bs, n, &w) || *n >= bs.size()) { return false; }
+    ++*n;
+    return true;
+  case 2: case 10: case 14:
+    return strAt(bs, n, fs);
+  case 3:
+    return u32At(bs, n, &w);
+  case 4: case 8:
+    return typeAt(bs, n, fs) && typeAt(bs, n, fs);
+  case 5:
+    return typeAt(bs, n, fs);
+  case 6: case 7:
+    if (!u64At(bs, n, &c, 16, fs)) { return false; }
+    for (uint64_t i = 0; i < c; ++i) {
+      if (!strAt(bs, n, fs) || !u32At(bs, n, &w) || !typeAt(bs, n, fs)) { return false; }
+    }
+    return true;
+  case 9: case 13:
+    return strAt(bs, n, fs) && typeAt(bs, n, fs);
+  case 11:
+    return u64At(bs, n, &c, 0, fs);
+  case 12:
+    if (!typeAt(bs, n, fs) || !u64At(bs, n, &c, 4, fs)) { return false; }
+    for (uint64_t i = 0; i < c; ++i) {
+      if (!typeAt(bs, n, fs)) { return false; }
+    }
+    return true;
+  case 15:
+    if (!u64At(bs, n, &c, 8, fs)) { return false; }
+    for (uint64_t i = 0; i < c; ++i) {
+      if (!strAt(bs, n, fs)) { return false; }
+    }
+    return typeAt(bs, n, fs);
+  default:
+    return false;
+  }
+}
+
 struct Writer {
   std::ofstream      out;
+  size_t             fieldChanges = 0;
   std::set<std::string> seen;
   unsigned int       rnd = 12345;
 
@@ -228,6 +311,29 @@ struct Writer {
         dec(m);
       }
     }
+
+    // one length or count changed: all of them in a short description, and
+    // some, spread through it, in a long one
+    std::vector<Field> fs;
+    size_t end = 0;
+    if (!typeAt(bs, &end, &fs) || end != bs.size()) {
+      return;
+    }
+    const size_t fstep = fs.size() <= 12 ? 1 : 1 + fs.size() / 12;
+    for (size_t f = next() % fstep; f < fs.size(); f += fstep) {
+      uint64_t v = 0;
+      std::memcpy(&v, bs.data() + fs[f].at, 8);
+      const uint64_t rest = bs.size() - (fs[f].at + 8);
+      std::set<uint64_t> vs = { 0, 1, v - 1, v + 1, v + 3, ~uint64_t(0), uint64_t(1) << 63,
+                                rest / fs[f].unit, rest / fs[f].unit + 1, rest, rest + 1 };
+      vs.erase(v);
+      for (uint64_t nv : vs) {
+        bytes m = bs;
+        std::memcpy(m.data() + fs[f].at, &nv, 8);
+        dec(m);
+        ++this->fieldChanges;
+      }
+    }
   }
 };
 
@@ -260,4 +366,6 @@ TEST(LeanTypeCodec, Written) {
   }
   w.out.flush();
   EXPECT_TRUE(static_cast<bool>(w.out));
+  // (the lengths and counts were found: the walk above reads what encode writes)
+  EXPECT_TRUE(w.fieldChanges > 10000);
 }

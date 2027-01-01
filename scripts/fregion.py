@@ -783,14 +783,21 @@ class FREnvelope:
 
       k = i
       e = o - 8
+      full = True
       while (k < e):
         p = struct.unpack('H', self.m[k:k+2])[0]
         if (p == 0):
+          full = False
           break
         pages.append(p)
         k += 2
       n = struct.unpack('Q', self.m[e:e+8])[0]
       if (n == 0):
+        # a writer that fills a block starts the next one and links to it at
+        # once, so a full block always names a later page: one that links to
+        # page 0 instead is not a table the C++ reader accepts either
+        if (full):
+          raise Exception('Structured data file page table returns to page 0 from a full block at offset ' + str(i) + ': ' + self.p)
         break
       i = n * self.pageSize
       o = (n + 1) * self.pageSize

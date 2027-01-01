@@ -12,6 +12,16 @@
  *   HEX whole LENGTH
  *   HEX invalid
  *
+ * and, for what the cursor of processNetREPLRequest reads from the same
+ * buffer taken as a frame (readRequestFields, which reads the fields and
+ * does nothing with them), a line
+ *
+ *   cursor HEX read CMD EID END AT LENGTH ...
+ *   cursor HEX refused FIELDS
+ *
+ * with where each field that starts with a length is and how long, and where
+ * the cursor stopped; or how many fields it read before one was short.
+ *
  * It then writes what claimedLengthStep (include/hobbes/net.H) says for some
  * sizes of value, counts read and counts claimed:
  *
@@ -24,8 +34,8 @@
  *   frame LIMIT CLAIMED SENT SIZE...
  *   frame LIMIT CLAIMED SENT refused
  *
- * 'difftest --netframe' has the model scan each buffer, take each step and
- * read each frame, and compares.
+ * 'difftest --netframe' has the model scan each buffer, has the model's cursor
+ * read each, take each step and read each frame, and compares.
  */
 #include <hobbes/hobbes.H>
 #include <hobbes/net.H>
@@ -44,6 +54,7 @@
 namespace hobbes {
 // (in lib/hobbes/ipc/net.C, and in no header)
 int scanNetREPLRequestFrame(const char*, size_t, size_t*, size_t*);
+bool readNetREPLRequestFields(const char*, size_t, uint8_t*, uint32_t*, size_t[3], size_t[3], size_t*, size_t*);
 }
 
 namespace {
@@ -63,6 +74,7 @@ std::string hex(const std::string& s) {
 struct Maker {
   unsigned int rnd = 97531;
   size_t       lines = 0;
+  size_t       cursorRead = 0;
 
   unsigned int next() {
     this->rnd = this->rnd * 1103515245u + 12345u;
@@ -100,6 +112,25 @@ struct Maker {
     default: out << "invalid\n"; break;
     }
     ++this->lines;
+
+    uint8_t  cmd = 0;
+    uint32_t eid = 0;
+    size_t   at[3] = {0, 0, 0};
+    size_t   len[3] = {0, 0, 0};
+    size_t   fields = 0;
+    size_t   end = 0;
+    out << "cursor " << hex(b) << " ";
+    if (hobbes::readNetREPLRequestFields(b.data(), b.size(), &cmd, &eid, at, len, &fields, &end)) {
+      out << "read " << static_cast<unsigned int>(cmd) << " " << eid << " " << end;
+      // the fields after the command and the eid
+      for (size_t i = 0; i + 2 < fields && i < 3; ++i) {
+        out << " " << at[i] << " " << len[i];
+      }
+      out << "\n";
+      ++this->cursorRead;
+    } else {
+      out << "refused " << fields << "\n";
+    }
   }
 };
 
@@ -196,7 +227,12 @@ TEST(LeanNetFrame, Written) {
     }
     // a length changed: to a little more or less, and to as much as it can say
     for (size_t at : lengthsAt) {
-      for (size_t len : { size_t(0), size_t(1), size_t(m.next() % 40), size_t(1) << 32, static_cast<size_t>(-1), static_cast<size_t>(-1) - 7, size_t(1) << 63 }) {
+      size_t was = 0;
+      std::memcpy(&was, &b[at], sizeof(was));
+      // what is left of the request after this length, which is as much as
+      // the length can be and the field still be in the buffer
+      const size_t left = b.size() - at - sizeof(size_t);
+      for (size_t len : { was + 1, was - 1, left, left + 1, left - 1, size_t(1) << 31, (size_t(1) << 32) + was, (size_t(1) << 63) + was, static_cast<size_t>(-1) - was, size_t(0), size_t(1), size_t(m.next() % 40), size_t(1) << 32, static_cast<size_t>(-1), static_cast<size_t>(-1) - 7, size_t(1) << 63 }) {
         std::string c = b;
         std::memcpy(&c[at], &len, sizeof(len));
         m.line(out, c);
@@ -250,4 +286,5 @@ TEST(LeanNetFrame, Written) {
   out.flush();
   EXPECT_TRUE(static_cast<bool>(out));
   EXPECT_TRUE(m.lines > 20000);
+  EXPECT_TRUE(m.cursorRead > 4000);
 }
