@@ -232,16 +232,6 @@ theorem addILFn_typed (S Γ : Ctx) :
   unfold addILFn
   repeat' constructor
 
-theorem mulILFn_typed (S Γ : Ctx) :
-    HasType S Γ mulILFn (fnTy [.prim .int, .prim .long] (.prim .long)) := by
-  unfold mulILFn
-  repeat' constructor
-
-theorem subLIFn_typed (S Γ : Ctx) :
-    HasType S Γ subLIFn (fnTy [.prim .long, .prim .int] (.prim .long)) := by
-  unfold subLIFn
-  repeat' constructor
-
 theorem divLIFn_typed (S Γ : Ctx) :
     HasType S Γ divLIFn (fnTy [.prim .long, .prim .int] (.prim .long)) := by
   unfold divLIFn
@@ -255,11 +245,6 @@ theorem remLIFn_typed (S Γ : Ctx) :
 theorem eqLIFn_typed (S Γ : Ctx) :
     HasType S Γ eqLIFn (fnTy [.prim .long, .prim .int] (.prim .bool)) := by
   unfold eqLIFn
-  repeat' constructor
-
-theorem subIBFn_typed (S Γ : Ctx) :
-    HasType S Γ subIBFn (fnTy [.prim .int, .prim .byte] (.prim .int)) := by
-  unfold subIBFn
   repeat' constructor
 
 theorem minL_typed (S Γ : Ctx) :
@@ -877,11 +862,7 @@ theorem byteLit_typed (S Γ : Ctx) : ∀ bs, HasType S Γ (byteLit bs) (.arr (.p
 theorem bvLengthFn_typed (S Γ : Ctx) :
     HasType S Γ bvLengthFn (fnTy [.arr (.prim .byte)] (.prim .long)) := by
   unfold bvLengthFn
-  repeat' first
-    | exact subLIFn_typed _ _
-    | exact mulILFn_typed _ _
-    | exact subIBFn_typed _ _
-    | constructor
+  repeat' constructor
 
 /-- `bvIsSet :: (bitvec, long) -> bool` -/
 theorem bvIsSetFn_typed (S Γ : Ctx) :
