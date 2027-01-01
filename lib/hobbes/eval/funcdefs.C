@@ -733,6 +733,10 @@ void dbglog(const std::string&);
   throw std::runtime_error(ss.str());
 }
 
+[[noreturn]] void failglobalref(const array<char>* vname) {
+  throw std::runtime_error("Variable has no value (its definition failed): " + makeStdString(vname));
+}
+
 void dumpBytes(char* d, long len) {
   for (long i = 0; i < len; ++i) {
     std::cout << str::hex(static_cast<unsigned char>(d[i])) << " ";
@@ -864,6 +868,13 @@ template <typename T>
     return x;
   }
 
+// the value of a bool is the low bit of its byte (as fdWriteBool sends it), and
+// the peer can have set the others, so the byte is read as one and cut to 0 or 1
+template <>
+  bool fdRead<bool>(int fd) {
+    return (fdRead<unsigned char>(fd) & 1) != 0;
+  }
+
 namespace {
 std::atomic<size_t> blockCodecArrayByteLimit{size_t(1) << 31};
 std::atomic<size_t> decompressByteLimit{size_t(256) * 1024 * 1024};
@@ -987,6 +998,12 @@ template <typename T>
   void fdWrite(int fd, T x) {
     writeOrMark(fd, reinterpret_cast<const char*>(&x), sizeof(T));
   }
+
+// a bool arrives from compiled code with just its low bit defined, and a mask
+// on a parameter of type bool gets optimized away, so it is received as a byte
+void fdWriteBool(int fd, unsigned char b) {
+  fdWrite<unsigned char>(fd, b & 1);
+}
 
 void fdWriteChars(int fd, const array<char>* cs) {
   writeOrMark(fd, cs->data, cs->size);
@@ -1403,6 +1420,9 @@ void initStdFuncDefs(cc& ctx) {
   ctx.bind(".failDivideOverflow", &failDivideOverflow);
   ctx.bind(".failShiftDistance", &failShiftDistance);
 
+  // called where code refers to a global variable whose definition failed after that code was compiled
+  ctx.bind(".failglobalref", &failglobalref);
+
   // bounds the length newArray was handed before it becomes an allocation
   ctx.bind(".checkedArrayByteSize", &checkedArrayByteSize);
   // ... and the summed length two arrays being concatenated would have
@@ -1418,7 +1438,7 @@ void initStdFuncDefs(cc& ctx) {
 
   // block codecs for primitives (maybe just emit reasonable code for these?)
   ctx.bind("fdReadBool",    &fdRead<bool>);
-  ctx.bind("fdWriteBool",   &fdWrite<bool>);
+  ctx.bindExternFunction("fdWriteBool", lift<void(int, bool)>::type(ctx), rcast<void*>(&fdWriteBool));
   ctx.bind("fdReadByte",    &fdRead<unsigned char>);
   ctx.bind("fdWriteByte",   &fdWrite<unsigned char>);
   ctx.bind("fdReadChar",    &fdRead<char>);

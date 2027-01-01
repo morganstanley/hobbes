@@ -802,6 +802,25 @@ inline llvm::Value* loadFromGlobal(llvm::IRBuilder<>* b, llvm::GlobalVariable* g
 #endif
 }
 
+// load a value of type 'ty' out of memory that this program may not have written
+//
+// A bool is an i1 here and a byte in memory. LLVM may assume that the byte an i1 is loaded from is 0 or 1, and it
+// widens and indexes with the whole byte, so a stored 3 would be neither true nor false. Files, sockets and
+// C++ callers can all supply such a byte, so load it as a byte and keep the bit that decides it.
+inline llvm::Value* loadValue(llvm::IRBuilder<>* b, llvm::Type* ty, llvm::Value* p) {
+  const bool  isBool = ty->isIntegerTy(1);
+  llvm::Type* memTy  = isBool ? llvm::Type::getInt8Ty(b->getContext()) : ty;
+#if LLVM_VERSION_MAJOR < 18
+  p = b->CreateBitCast(p, llvm::PointerType::getUnqual(memTy));
+#endif
+#if LLVM_VERSION_MAJOR < 16
+  llvm::Value* v = b->CreateLoad(p, false);
+#else
+  llvm::Value* v = b->CreateLoad(memTy, p, false);
+#endif
+  return isBool ? b->CreateTrunc(v, ty) : v;
+}
+
 #if LLVM_VERSION_MAJOR < 18
 // untyped overloads (LLVM < 18 only — element type derived from pointer)
 inline llvm::Value* offset(llvm::IRBuilder<>* b, llvm::Value* p, llvm::Value* o0) {

@@ -578,8 +578,9 @@ middle of them):
   generated had opened (a later expression that used the name of an argument
   of one of them was otherwise compiled to read that argument), switches
   local scopes back on if an expression was being compiled at global scope,
-  and points the instruction builder away from the function that was being
-  generated.
+  points the instruction builder away from the function that was being
+  generated, and leaves a global whose initializer was interrupted undefined
+  (its name is taken back, as it is when an initializer throws).
 * It puts the thread back in the memory region it was in: a global's
   initializer runs in the region that globals are kept in, and interrupted
   there, the thread stayed in it, and the reset that follows every line freed
@@ -595,12 +596,10 @@ leaves:
   module of whatever is compiled next. Its name is still bound to it, in the
   outermost scope if it was a definition and among the global declarations:
   the name counts as defined, cannot be defined again, and an expression that
-  uses it is compiled to call a function that was never finished. A global
-  whose initializer was interrupted has storage, a symbol and a type as far
-  as the code generator knows, and no value. Expressions recorded for inlining
-  stay recorded under those names. The compiler is only known to be good
-  afterwards if the interrupt landed outside code generation, and nothing
-  tells ``hi`` whether it did.
+  uses it is compiled to call a function that was never finished.
+  Expressions recorded for inlining stay recorded under those names. The
+  compiler is only known to be good afterwards if the interrupt landed outside
+  code generation, and nothing tells ``hi`` whether it did.
 * What the abandoned frames held is not released: memory, and locks. The
   locks on the compiler, the parser and the LLVM context are recursive, so
   the interrupted thread can take them again and another thread never can. A
@@ -1082,6 +1081,8 @@ standard applies to the other listeners Hobbes ships:
   with values that can take more than 16 times what they have to be as sent and
   64KB besides, such as a variant with one very large constructor. Within that a
   peer can still have files grow by much more than it sends.
+
+  Of the byte sent for a ``bool`` only the low bit is stored.
 * ``hi -w`` parses HTTP requests and serves files before evaluating
   anything. Request parsing, and mapping a request path to a file under the
   server's document roots, are on the near side of the boundary; the
@@ -1295,6 +1296,11 @@ interchange format for data from arbitrary sources.
   writing is not held to this. A ``carray``'s stored count is held to the
   capacity in its type, and that capacity, like a fixed-length array's
   length, is not bounded by the file.
+* When ``hobbes::fregion::reader`` copies a value out of a file (out of a
+  series, an ordering or with ``definition(name, &x)``), each ``bool`` in it
+  is the low bit of the byte stored for it. A value used in place where the
+  file is mapped (``definition<T>``, ``arrayDefinition``, ``define``,
+  ``slmap``) keeps the bytes that its writer stored.
 
 A type description can hold an expression (a type-level expression, as the
 type of a file reference names its file), and a decoded description is

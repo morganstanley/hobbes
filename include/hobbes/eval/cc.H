@@ -285,6 +285,9 @@ public:
   //    argument of an abandoned function was compiled to read that argument.
   //  * instructions are written where nothing reads them again, and not into
   //    the function that was being generated.
+  //  * a global that was in the middle of its initializer is left undefined,
+  //    just as when the initializer throws: its name is free to be defined
+  //    again, and code compiled meanwhile that refers to it throws when run.
   //
   // Not put back, because only the abandoned frames knew of it (an exception
   // thrown from the same place undoes all of this, from a list that is in the
@@ -300,9 +303,6 @@ public:
   //    that uses it is compiled to call the function that was never finished.
   //  * the expressions of the definitions being compiled stay recorded for
   //    inlining, under those names.
-  //  * a global whose initializer was interrupted has its storage, its symbol
-  //    and its type as far as the code generator knows, and no value; the
-  //    type environment may not have it at all.
   //  * names that the batch had already given types to, and that the abandoned
   //    frame alone knew of, keep their types; whether they have values is as
   //    above.

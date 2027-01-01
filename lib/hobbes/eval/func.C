@@ -529,20 +529,14 @@ class saelem : public op {
       llvm::Type* elemLLTy = toLLVM(rty, isElemPtr);
       llvm::Value* p = offset(c->builder(), elemLLTy, ar, ix);
 #else
-#if LLVM_VERSION_MAJOR >= 16
       llvm::Type* elemLLTy = toLLVM(rty, true);
-#endif
       llvm::Value* p = offset(c->builder(), ar, 0, ix);
 #endif
 
       if (isLargeType(rty)) {
         return p;
       } else {
-#if LLVM_VERSION_MAJOR < 16
-        return c->builder()->CreateLoad(p, false);
-#else
-        return c->builder()->CreateLoad(elemLLTy, p, false);
-#endif
+        return loadValue(c->builder(), elemLLTy, p);
       }
     });
   }
@@ -722,12 +716,7 @@ public:
     } else if (!hasPointerRep(rty)) {
       return withContext([&](auto&) {
         llvm::Type* valTy = toLLVM(rty, true);
-#if LLVM_VERSION_MAJOR < 16
-        return c->builder()->CreateLoad(c->compileAllocStmt(sizeOf(rty), alignment(rty), ptrType(valTy), this->zeroMem));
-#else
-        llvm::Value* tmp = c->compileAllocStmt(sizeOf(rty), alignment(rty), ptrType(valTy), this->zeroMem);
-        return c->builder()->CreateLoad(valTy, tmp);
-#endif
+        return loadValue(c->builder(), valTy, c->compileAllocStmt(sizeOf(rty), alignment(rty), ptrType(valTy), this->zeroMem));
       });
     } else {
       return c->compileAllocStmt(sizeOf(rty), alignment(rty), toLLVM(rty, true), this->zeroMem);
@@ -1024,14 +1013,7 @@ public:
       } else if (isLargeType(mty)) {
         return c->builder()->CreateBitCast(pval, toLLVM(mty, true));
       } else {
-#if LLVM_VERSION_MAJOR >= 18
-        return c->builder()->CreateLoad(toLLVM(mty, true), pval, false);
-#elif LLVM_VERSION_MAJOR >= 16
-        llvm::Value* tmp = c->builder()->CreateBitCast(pval, llvm::PointerType::getUnqual(toLLVM(mty, true)));
-        return c->builder()->CreateLoad(tmp->getType()->getPointerElementType(), tmp, false);
-#else
-        return c->builder()->CreateLoad(c->builder()->CreateBitCast(pval, llvm::PointerType::getUnqual(toLLVM(mty, true))), false);
-#endif
+        return loadValue(c->builder(), toLLVM(mty, true), pval);
       }
     });
   }

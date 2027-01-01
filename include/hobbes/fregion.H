@@ -1464,6 +1464,98 @@ template <typename ... Ts>
 template <typename T, typename ... Ts>
   struct all_memcpyable<T, Ts...> { static const bool value = store<T>::can_memcpy && all_memcpyable<Ts...>::value; };
 
+// The byte stored for a bool can be anything a file says, whereas C++ takes a bool to be 0 or 1 and
+// compiles code that depends on it (a plain if/else can become an index by the byte). A bool's value
+// is the low bit of its byte, in hobbes too, so after a value is copied whole out of a file that bit
+// alone is left in each bool inside of it.
+// (the bools are found by how T is laid out in memory, and a T that has none costs nothing here)
+template <typename T, typename P = void>
+  struct storedBools {
+    static const bool any = false;
+    static void mask(T*) { }
+  };
+template <typename T>
+  inline void maskStoredBools(T* xs, size_t n = 1) {
+    for (size_t i = 0; storedBools<T>::any && i < n; ++i) {
+      storedBools<T>::mask(xs + i);
+    }
+  }
+
+template <typename ... Ts>
+  struct any_storedBools { static const bool value = false; };
+template <typename T, typename ... Ts>
+  struct any_storedBools<T, Ts...> { static const bool value = storedBools<T>::any || any_storedBools<Ts...>::value; };
+
+struct someStoredBools { static const bool any = true; };
+
+template <>
+  struct storedBools<bool> : public someStoredBools {
+    static void mask(bool* x) { *reinterpret_cast<uint8_t*>(x) &= 1; }
+  };
+template <typename T, size_t N>
+  struct storedBools<T[N], typename tbool<storedBools<T>::any>::type> : public someStoredBools {
+    static void mask(T (*x)[N]) { maskStoredBools(*x, N); }
+  };
+template <typename T, size_t N>
+  struct storedBools<std::array<T,N>, typename tbool<storedBools<T>::any>::type> : public someStoredBools {
+    static void mask(std::array<T,N>* x) { maskStoredBools(x->data(), N); }
+  };
+template <typename T, size_t N>
+  struct storedBools<carray<T,N>, typename tbool<storedBools<T>::any>::type> : public someStoredBools {
+    static void mask(carray<T,N>* x) { maskStoredBools(x->data, N); }
+  };
+template <typename U, typename V>
+  struct storedBools<std::pair<U,V>, typename tbool<any_storedBools<U,V>::value>::type> : public someStoredBools {
+    static void mask(std::pair<U,V>* x) { maskStoredBools(&x->first); maskStoredBools(&x->second); }
+  };
+template <typename ... Ts>
+  struct storedBools<tuple<Ts...>, typename tbool<any_storedBools<Ts...>::value>::type> : public someStoredBools {
+    template <size_t ... is>
+      static void maskAt(tuple<Ts...>* x, std::index_sequence<is...>) { (void)std::initializer_list<int>{(maskStoredBools(x->template atP<is>()), 0)...}; }
+    static void mask(tuple<Ts...>* x) { maskAt(x, std::index_sequence_for<Ts...>()); }
+  };
+struct maskFieldF {
+  uint8_t* x;
+  size_t   maxAlign, offset; // (no field is aligned more than its struct is, which may be packed)
+
+  template <typename T>
+    void visit(const char*) {
+      this->offset = align<size_t>(this->offset, std::min<size_t>(alignof(T), this->maxAlign));
+      maskStoredBools(reinterpret_cast<T*>(this->x + this->offset));
+      this->offset += sizeof(T);
+    }
+};
+template <typename T>
+  struct storedBools<T, typename tbool<T::is_hmeta_struct && storedBools<typename T::as_tuple_type>::any>::type> : public someStoredBools {
+    static void mask(T* x) {
+      maskFieldF mfF{reinterpret_cast<uint8_t*>(x), alignof(T), 0};
+      T::meta(mfF);
+    }
+  };
+template <size_t tag, typename T, typename M>
+  struct variantMaskStoredBools {
+    static void fn(T* vd) { maskStoredBools(vd); }
+  };
+template <typename ... Ts>
+  struct storedBools<variant<Ts...>, typename tbool<any_storedBools<Ts...>::value>::type> : public someStoredBools {
+    static void mask(variant<Ts...>* x) {
+      if (x->unsafeTag() < sizeof...(Ts)) {
+        x->template apply<void, variantMaskStoredBools, void>();
+      }
+    }
+  };
+
+template <typename T, typename R>
+  struct storedBoolsAs : public someStoredBools {
+    static void mask(T* x) { maskStoredBools(reinterpret_cast<R*>(x)); }
+  };
+template <typename T>
+  struct storedBools<T, typename tbool<T::is_hmeta_enum && storedBools<typename T::rep_t>::any>::type> : public storedBoolsAs<T, typename T::rep_t> { };
+template <typename T>
+  struct storedBools<T, typename tbool<T::is_hmeta_variant && storedBools<typename T::as_variant_type>::any>::type> : public storedBoolsAs<T, typename T::as_variant_type> { };
+template <typename T>
+  struct storedBools<T, typename tbool<T::is_hmeta_alias && storedBools<typename T::type>::any>::type> : public storedBoolsAs<T, typename T::type> { };
+
 // codecs for built-in types
 #define PRIV_HFREGION_DEFINE_PRIMTYS(T, n) \
   template <> \
@@ -1476,7 +1568,6 @@ template <typename T, typename ... Ts>
       static void        read (imagefile*, const void* p, T* x)       { *x = *(reinterpret_cast<const T*>(p)); } \
     }
 
-PRIV_HFREGION_DEFINE_PRIMTYS(bool,     "bool");
 PRIV_HFREGION_DEFINE_PRIMTYS(uint8_t,  "byte");
 PRIV_HFREGION_DEFINE_PRIMTYS(char,     "char");
 PRIV_HFREGION_DEFINE_PRIMTYS(int16_t,  "short");
@@ -1491,6 +1582,16 @@ PRIV_HFREGION_DEFINE_PRIMTYS(size_t, "long");
 PRIV_HFREGION_DEFINE_PRIMTYS(__int128, "int128");
 PRIV_HFREGION_DEFINE_PRIMTYS(float,    "float");
 PRIV_HFREGION_DEFINE_PRIMTYS(double,   "double");
+
+template <>
+  struct store<bool> {
+    static ty::desc    storeType()                                     { return ty::prim("bool"); }
+    static const bool  can_memcpy = true;
+    static size_t      size()                                          { return sizeof(bool); }
+    static size_t      alignment()                                     { return sizeof(bool); }
+    static void        write(imagefile*, void* p,       const bool& x) { *(reinterpret_cast<bool*>(p)) = x; }
+    static void        read (imagefile*, const void* p, bool* x)       { *x = (*(reinterpret_cast<const uint8_t*>(p)) & 1) != 0; }
+  };
 
 // store unit
 template <>
@@ -1516,7 +1617,7 @@ template <typename T, size_t N>
   struct store<T[N], typename tbool<store<T>::can_memcpy>::type> : public storeFixedArrayDef<T,N> {
     static const bool can_memcpy = true;
     static void write(imagefile*, void* p,       const T (&x)[N]) { memcpy(p, x, N*sizeof(T)); }
-    static void read (imagefile*, const void* p, T       (*x)[N]) { memcpy(reinterpret_cast<void*>(x), p, N*sizeof(T)); }
+    static void read (imagefile*, const void* p, T       (*x)[N]) { memcpy(reinterpret_cast<void*>(x), p, N*sizeof(T)); maskStoredBools(x); }
   };
 
 template <typename T, size_t N>
@@ -1540,7 +1641,7 @@ template <typename T, size_t N>
   struct store<std::array<T, N>, typename tbool<store<T>::can_memcpy>::type> : public storeFixedArrayDef<T,N> {
     static const bool can_memcpy = true;
     static void write(imagefile*, void* p,       const std::array<T, N>& x) { memcpy(p, &x, N*sizeof(T)); }
-    static void read (imagefile*, const void* p, std::array<T, N>*       x) { memcpy(reinterpret_cast<void*>(x),  p, N*sizeof(T)); }
+    static void read (imagefile*, const void* p, std::array<T, N>*       x) { memcpy(reinterpret_cast<void*>(x),  p, N*sizeof(T)); maskStoredBools(x); }
   };
 
 template <typename T, size_t N>
@@ -1582,6 +1683,7 @@ template <typename T, size_t N>
         throw std::runtime_error("Not a valid structured data file: carray length (" + hobbes::string::from(n) + ") exceeds capacity (" + hobbes::string::from(N) + ")");
       }
       memcpy(reinterpret_cast<void*>(x), p, storeCArrayDef<T,N>::alignment()+sizeof(T)*n);
+      maskStoredBools(x->data, n);
     }
   };
 
@@ -1679,6 +1781,7 @@ template <typename T>
       x->resize(n);
       if (n > 0) {
         memcpy(reinterpret_cast<void*>(&(*x)[0]), d, n * sizeof(T));
+        maskStoredBools(&(*x)[0], n);
       }
 
       unmapFileData(f, d, n * sizeof(T));
@@ -1781,7 +1884,7 @@ template <typename U, typename V>
   struct store<std::pair<U,V>, typename tbool<all_memcpyable<U, V>::value>::type> : public storePairDef<U,V> {
     static const bool can_memcpy = true;
     static void write(imagefile*, void* p,       const std::pair<U,V>& x) { memcpy(p, &x, sizeof(x)); }
-    static void read (imagefile*, const void* p, std::pair<U,V>* x)       { memcpy(reinterpret_cast<void*>(x), p, sizeof(*x)); }
+    static void read (imagefile*, const void* p, std::pair<U,V>* x)       { memcpy(reinterpret_cast<void*>(x), p, sizeof(*x)); maskStoredBools(x); }
   };
 template <typename U, typename V>
   struct store<std::pair<U,V>, typename tbool<!all_memcpyable<U, V>::value>::type> : public storePairDef<U,V> {
@@ -1842,7 +1945,7 @@ template <typename ... Ts>
   struct store<tuple<Ts...>, typename tbool<all_memcpyable<Ts...>::value>::type> : public storeTupleDef<0, sizeof...(Ts), Ts...> {
     static const bool can_memcpy = true;
     static void write(imagefile*, void* p,       const tuple<Ts...>& x) { memcpy(p, &x, sizeof( x)); }
-    static void read (imagefile*, const void* p, tuple<Ts...>* x)       { memcpy(reinterpret_cast<void*>(x),  p, sizeof(*x)); }
+    static void read (imagefile*, const void* p, tuple<Ts...>* x)       { memcpy(reinterpret_cast<void*>(x),  p, sizeof(*x)); maskStoredBools(x); }
   };
 template <typename ... Ts>
   struct store<tuple<Ts...>, typename tbool<!all_memcpyable<Ts...>::value>::type> : public storeTupleDef<0, sizeof...(Ts), Ts...> {
@@ -1912,7 +2015,7 @@ template <typename T>
   struct store<T, typename tbool<T::is_hmeta_struct && store<typename T::as_tuple_type>::can_memcpy>::type> : public storeStructDef<T> {
     static const bool can_memcpy = true;
     static void write(imagefile*, void* p,       const T& x) { memcpy(p, &x, sizeof(T)); }
-    static void read (imagefile*, const void* p, T*       x) { memcpy(reinterpret_cast<void*>(x),  p, sizeof(T)); }
+    static void read (imagefile*, const void* p, T*       x) { memcpy(reinterpret_cast<void*>(x),  p, sizeof(T)); maskStoredBools(x); }
   };
 
 struct writeFieldF {
@@ -1979,7 +2082,7 @@ template <typename T>
     static size_t alignment() { return sizeof(typename T::rep_t); }
 
     static void write(imagefile*, void* p,       const T& x) { memcpy(p, &x, sizeof(typename T::rep_t)); }
-    static void read (imagefile*, const void* p, T*       x) { memcpy(reinterpret_cast<void*>(x),  p, sizeof(typename T::rep_t)); }
+    static void read (imagefile*, const void* p, T*       x) { memcpy(reinterpret_cast<void*>(x),  p, sizeof(typename T::rep_t)); maskStoredBools(x); }
   };
 
 // store variants
@@ -1999,8 +2102,10 @@ template <size_t i, size_t n, typename ... Ts>
     static size_t maxAlignment() { return std::max<size_t>(store<H>::alignment(), Recurse::maxAlignment()); }
     static size_t tagOffset()    { return align<size_t>(sizeof(uint32_t), maxAlignment()); }
 
-    static size_t size()      { return align<size_t>(align<size_t>(sizeof(uint32_t), maxAlignment()) + maxSize(), maxAlignment()); }
+    // (padded for the tag's alignment as well as the payloads', as the variant is in memory and as readers of
+    //  the stored type expect: every check of an offset out of a file is made with this size)
     static size_t alignment() { return std::max<size_t>(sizeof(uint32_t), maxAlignment()); }
+    static size_t size()      { return align<size_t>(tagOffset() + maxSize(), alignment()); }
   };
 template <size_t n, typename ... Ts>
   struct storeVariantDef<n, n, Ts...> {
@@ -2014,7 +2119,7 @@ template <typename ... Ts>
   struct store<variant<Ts...>, typename tbool<all_memcpyable<Ts...>::value>::type> : public storeVariantDef<0, sizeof...(Ts), Ts...> {
     static const bool can_memcpy = true;
     static void write(imagefile*, void* p,       const variant<Ts...>& x) { memcpy(p, &x, sizeof( x)); }
-    static void read (imagefile*, const void* p, variant<Ts...>* x)       { memcpy(reinterpret_cast<void*>(x),  p, sizeof(*x)); }
+    static void read (imagefile*, const void* p, variant<Ts...>* x)       { memcpy(reinterpret_cast<void*>(x),  p, sizeof(*x)); maskStoredBools(x); }
   };
 
 template <size_t tag, typename T, typename M>

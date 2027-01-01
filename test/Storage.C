@@ -2553,6 +2553,94 @@ TEST(Storage, FRegionCompatibility) {
   }
 }
 
+// variants whose payloads all have an alignment below the tag's
+using FRCusip = std::array<char, 9>;
+using FRSedol = std::array<char, 7>;
+
+DEFINE_VARIANT(
+  FRSecurityId,
+  (cusip, FRCusip),
+  (sedol, FRSedol)
+);
+
+DEFINE_STRUCT(
+  FROrder,
+  (FRSecurityId, id),
+  (char,         side)
+);
+
+template <typename T>
+static void expectStoreSizeIsMemorySize() {
+  EXPECT_EQ(fregion::store<T>::size(), sizeof(T));
+  EXPECT_EQ(fregion::store<T>::size(), ty::sizeOf(fregion::store<T>::storeType()));
+}
+
+TEST(Storage, FRegionVariantSizeCountsPaddingForItsTag) {
+  // values of these types are copied whole, so what is reserved for one in a file has to be all of it
+  expectStoreSizeIsMemorySize<FRSecurityId>();
+  expectStoreSizeIsMemorySize<FROrder>();
+  expectStoreSizeIsMemorySize<std::array<FRSecurityId, 8>>();
+  expectStoreSizeIsMemorySize<std::pair<FRSecurityId, char>>();
+  expectStoreSizeIsMemorySize<variant<char, short>>();
+  expectStoreSizeIsMemorySize<tuple<char, variant<short, char>, char>>();
+  // (and these had the right size already)
+  expectStoreSizeIsMemorySize<variant<int, char>>();
+  expectStoreSizeIsMemorySize<variant<double, FRSecurityId>>();
+}
+
+TEST(Storage, FRegionVariantsWithSmallAlignmentRoundTrip) {
+  std::string fname = mkFName();
+  try {
+    const size_t n = 3000; // (enough for several batches)
+    auto orderAt = [](size_t i) {
+      FROrder o;
+      if (i % 2 == 0) {
+        FRCusip x;
+        x.fill(static_cast<char>('a' + i % 26));
+        o.id = FRSecurityId::cusip(x);
+      } else {
+        FRSedol x;
+        x.fill(static_cast<char>('A' + i % 26));
+        o.id = FRSecurityId::sedol(x);
+      }
+      o.side = i % 3 == 0 ? 'B' : 'S';
+      return o;
+    };
+
+    {
+      fregion::writer f(fname);
+      auto& s = f.series<FROrder>("orders");
+      for (size_t i = 0; i < n; ++i) {
+        s(orderAt(i));
+      }
+      f.define("last", orderAt(n - 1));
+    }
+
+    fregion::reader rf(fname);
+    auto rs = rf.series<FROrder>("orders");
+    FROrder o;
+    size_t i = 0, wrong = 0;
+    while (rs.next(&o)) {
+      const FROrder x = orderAt(i++);
+      wrong += (o.side == x.side && o.id == x.id) ? 0 : 1;
+    }
+    EXPECT_EQ(i, n);
+    EXPECT_EQ(wrong, size_t(0));
+
+    // hobbes lays the type out for itself, and has to find the same values
+    cc rc;
+    rc.define("f", "inputFile :: (LoadFile \"" + fname + "\" w) => w");
+    EXPECT_EQ(rc.compileFn<size_t()>("size([() | x <- f.orders, x.side == 'B'])")(), size_t(1000));
+    EXPECT_EQ(rc.compileFn<size_t()>("size([() | x <- f.orders, x.id matches |cusip=_|])")(), size_t(1500));
+    EXPECT_EQ(rc.compileFn<char()>("f.last.side")(), orderAt(n - 1).side);
+
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
+}
+
 TEST(Storage, FRegion_FSeq_Write_Resume_After_Restart) {
   std::string fname = mkFName();
   try {
@@ -3007,6 +3095,65 @@ TEST(Storage, CompressedPartialBatchesAreReadInFullAcrossSegments) {
   }
 
   checkPartialBatchesByWriter<TailRow>(100000, from, to, 100);
+}
+
+// A batch of a compressed series can hold no values: the batch a series is
+// made with, until something is put in it, and the batch a writer starts when
+// it fills the one before. A reader that began at such a batch, or skipped to
+// it, gave one value all the same, which nothing had stored.
+TEST(Storage, CompressedSeriesHaveNoElementsPastTheirEnd) {
+  std::string fname = mkFName();
+  try {
+    hobbes::cc c;
+    c.define("cdb", "writeFile(\"" + fname + "\")::(UCModel long sm _)=>(file _ {none:(cseq long sm 10), two:(cseq long sm 10), part:(cseq long sm 10)})");
+    c.compileFn<void()>("do { cdb.none <- initCSeq(cdb); cdb.two <- initCSeq(cdb); cdb.part <- initCSeq(cdb); }")();
+    c.compileFn<void()>("cseqPut(cdb.none, []::[long])")();
+    c.compileFn<void()>("cseqPut(cdb.two, [7L*i+1L | i <- [0L..19L]])")();  // (two batches filled, and a third started)
+    c.compileFn<void()>("cseqPut(cdb.part, [7L*i+1L | i <- [0L..24L]])")(); // (and one with five values in its third)
+
+    // a series with nothing in it
+    EXPECT_EQ(c.compileFn<long()>("size(cdb.none)")(), 0L);
+    EXPECT_EQ(c.compileFn<long()>("length(elements(cdb.none, 0L, 5L))")(), 0L);
+    EXPECT_EQ(c.compileFn<long()>("length(cdb.none[0:])")(), 0L);
+
+    // a series that ends where a batch does
+    EXPECT_EQ(c.compileFn<long()>("size(cdb.two)")(), 20L);
+    EXPECT_EQ(c.compileFn<long()>("length(elements(cdb.two, 20L, 25L))")(), 0L); // (skips to the batch with no values)
+    EXPECT_EQ(c.compileFn<long()>("length(elements(cdb.two, 20L, 21L))")(), 0L);
+    EXPECT_EQ(c.compileFn<long()>("length(elements(cdb.two, 30L, 35L))")(), 0L); // (and past every batch)
+    EXPECT_TRUE(c.compileFn<bool()>("elements(cdb.two, 18L, 25L) == [127L, 134L]")()); // (steps to it)
+    EXPECT_TRUE(c.compileFn<bool()>("elements(cdb.two, 10L, 25L) == [7L*i+1L | i <- [10L..19L]]")());
+    EXPECT_TRUE(c.compileFn<bool()>("elements(cdb.two, 0L, 20L) == [7L*i+1L | i <- [0L..19L]]")());
+    EXPECT_TRUE(c.compileFn<bool()>("elements(cdb.two, 0L, 100L) == [7L*i+1L | i <- [0L..19L]]")());
+    EXPECT_EQ(c.compileFn<long()>("element(cdb.two, 19L)")(), 134L);
+#if !defined(__APPLE__) // (an exception can't pass through compiled code there)
+    EXPECT_EXCEPTION(c.compileFn<long()>("element(cdb.two, 20L)")()); // (there is none to give)
+#endif
+    EXPECT_EQ(c.compileFn<long()>("length(cdb.two[20:25])")(), 0L);
+    EXPECT_TRUE(c.compileFn<bool()>("cdb.two[0:] == [7L*i+1L | i <- [0L..19L]]")());
+
+    // one that ends inside a batch is read as it was
+    EXPECT_EQ(c.compileFn<long()>("size(cdb.part)")(), 25L);
+    EXPECT_TRUE(c.compileFn<bool()>("elements(cdb.part, 20L, 30L) == [7L*i+1L | i <- [20L..24L]]")());
+    EXPECT_TRUE(c.compileFn<bool()>("elements(cdb.part, 24L, 30L) == [169L]")());
+    EXPECT_EQ(c.compileFn<long()>("length(elements(cdb.part, 25L, 30L))")(), 0L);
+    EXPECT_TRUE(c.compileFn<bool()>("elements(cdb.part, 3L, 23L) == [7L*i+1L | i <- [3L..22L]]")());
+    EXPECT_TRUE(c.compileFn<bool()>("cdb.part[0:] == [7L*i+1L | i <- [0L..24L]]")());
+    EXPECT_TRUE(c.compileFn<bool()>("cdb.part[18:22] == [7L*i+1L | i <- [18L..21L]]")());
+
+    // what is put after a batch was filled goes into the batch that was started, and is read from it
+    c.compileFn<void()>("cseqPut(cdb.two, [1000L, 1001L])")();
+    c.compileFn<void()>("cseqPut(cdb.none, [5L])")();
+    EXPECT_EQ(c.compileFn<long()>("size(cdb.two)")(), 22L);
+    EXPECT_TRUE(c.compileFn<bool()>("elements(cdb.two, 20L, 25L) == [1000L, 1001L]")());
+    EXPECT_TRUE(c.compileFn<bool()>("elements(cdb.two, 18L, 25L) == [127L, 134L, 1000L, 1001L]")());
+    EXPECT_TRUE(c.compileFn<bool()>("elements(cdb.none, 0L, 5L) == [5L]")());
+
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
 }
 
 TEST(Storage, CompressedReadersFollowAWriterInTheirBatch) {
@@ -4452,6 +4599,90 @@ TEST(Storage, FRegionCArrayRejectsOversizedLength) {
   catch (const std::exception&) { threw = true; }
   EXPECT_TRUE(!threw);
   EXPECT_EQ(dst.size, size_t(3));
+}
+
+DEFINE_STRUCT(StoredFlagged, (uint8_t, n), (bool, flag), (int64_t, v));
+DEFINE_STRUCT(StoredFlaggedUnit, (uint8_t, n), (bool, flag), (hobbes::unit, u));
+DEFINE_VARIANT(StoredNumOrFlag, (num, uint8_t), (flag, bool));
+DEFINE_TYPE_ALIAS(StoredFlag, bool);
+DEFINE_PACKED_ENUM(StoredBoolEnum, bool, (Only));
+#pragma pack(push, 1)
+DEFINE_STRUCT(StoredPackedFlagged, (uint8_t, n), (int64_t, v), (bool, flag));
+#pragma pack(pop)
+
+// read a T whose stored form is 'image' (followed by zeroes), and return that many bytes of the T read
+template <typename T>
+static std::string readStoredImage(const std::string& image) {
+  std::vector<uint64_t> stored(1 + std::max(sizeof(T), hobbes::fregion::store<T>::size()) / sizeof(uint64_t), 0);
+  memcpy(stored.data(), image.data(), image.size());
+  struct { T x; } dst{};
+  hobbes::fregion::store<T>::read(nullptr, stored.data(), &dst.x);
+  return std::string(reinterpret_cast<const char*>(&dst.x), image.size());
+}
+
+TEST(Storage, FRegionBoolIsReadAsItsLowBit) {
+  // a bool read from a file has to be 0 or 1, since compiled code may use it
+  // as an index, and that's so both for one read on its own and for one that
+  // is copied as a part of something larger
+  const std::string tag0("\0\0\0\0", 4), tag1("\1\0\0\0", 4), tag7("\7\0\0\0", 4);
+  const std::string len1("\1\0\0\0\0\0\0\0", 8), len2("\2\0\0\0\0\0\0\0", 8), word(8, '\x7f');
+
+  for (int i = 0; i < 256; ++i) {
+    const std::string b(1, static_cast<char>(i)), low(1, static_cast<char>(i & 1));
+
+    EXPECT_TRUE(readStoredImage<bool>(b) == low);
+    EXPECT_TRUE(readStoredImage<StoredFlag>(b) == low);
+    EXPECT_TRUE(readStoredImage<StoredBoolEnum>(b) == low);
+    EXPECT_TRUE(readStoredImage<bool[2]>(b + b) == low + low);
+    EXPECT_TRUE(readStoredImage<StoredFlag[2]>(b + b) == low + low);
+    EXPECT_TRUE(readStoredImage<StoredBoolEnum[2]>(b + b) == low + low);
+    EXPECT_TRUE((readStoredImage<std::array<bool, 2>>(b + b) == low + low));
+    EXPECT_TRUE((readStoredImage<hobbes::carray<bool, 2>>(len2 + b + b) == len2 + low + low));
+    EXPECT_TRUE((readStoredImage<hobbes::carray<bool, 2>[1]>(len1 + b + b) == len1 + low + low));
+
+    // (and the bytes that aren't a bool's come through as they are)
+    EXPECT_TRUE(readStoredImage<StoredFlagged>(b + b) == b + low);
+    EXPECT_TRUE(readStoredImage<StoredFlagged[1]>(b + b) == b + low);
+    EXPECT_TRUE(readStoredImage<StoredFlaggedUnit>(b + b) == b + low);
+    EXPECT_TRUE(readStoredImage<StoredPackedFlagged>(b + word + b) == b + word + low);
+    EXPECT_TRUE((readStoredImage<std::pair<uint8_t, bool>>(b + b) == b + low));
+    EXPECT_TRUE((readStoredImage<hobbes::tuple<bool, uint8_t>>(b + b) == low + b));
+    EXPECT_TRUE((readStoredImage<hobbes::variant<uint8_t, bool>>(tag0 + b) == tag0 + b));
+    EXPECT_TRUE((readStoredImage<hobbes::variant<uint8_t, bool>>(tag1 + b) == tag1 + low));
+    EXPECT_TRUE((readStoredImage<hobbes::variant<uint8_t, bool>>(tag7 + b) == tag7 + b));
+    EXPECT_TRUE(readStoredImage<StoredNumOrFlag>(tag1 + b) == tag1 + low);
+    EXPECT_TRUE(readStoredImage<StoredNumOrFlag[1]>(tag1 + b) == tag1 + low);
+  }
+
+  // and likewise through a file, in which such a value can still be defined in place
+  std::string fname = mkFName();
+  try {
+    {
+      hobbes::fregion::writer w(fname);
+      w.define<StoredFlagged>("one")->flag = true;
+      reinterpret_cast<uint8_t&>(w.define<StoredFlagged>("one")->flag) = 5;
+
+      std::vector<StoredFlagged> xs(2, StoredFlagged{});
+      reinterpret_cast<uint8_t&>(xs[1].flag) = 5;
+      w.define("many", xs);
+      w.series<StoredFlagged>("series")(xs[1]);
+    }
+
+    hobbes::fregion::reader r(fname);
+    StoredFlagged one{}, next{};
+    std::vector<StoredFlagged> many;
+    r.definition("one", &one);
+    r.definition("many", &many);
+    EXPECT_TRUE(r.series<StoredFlagged>("series").next(&next));
+    EXPECT_EQ(int(reinterpret_cast<const uint8_t&>(one.flag)), 1);
+    EXPECT_EQ(int(reinterpret_cast<const uint8_t&>(many.at(1).flag)), 1);
+    EXPECT_EQ(int(reinterpret_cast<const uint8_t&>(next.flag)), 1);
+
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
 }
 
 TEST(Storage, CArrayLengthOutsideCapacityIsRejected) {
@@ -7001,6 +7232,40 @@ TEST(Storage, CorruptCompressedSeriesOffsetsAreRejected) {
   }
 }
 
+#if !defined(__APPLE__)
+// (not on macOS, see Arrays/newArrayRefusesALengthItCannotAllocate)
+TEST(Storage, RefusedCompressedSeriesLeavesItsRegion) {
+  // resuming a compressed series loads its stored model into a region that the
+  // series owns; when the model is refused that region dies with the series,
+  // and the thread must not still be allocating from it afterwards
+  auto currentRegion = [] { size_t r = setThreadRegion(0); setThreadRegion(r); return r; };
+
+  std::string fname = mkFName();
+  try {
+    FileUse resume = [](const std::string& f) {
+      writer w(f);
+      series<Point> zs(&c(), &w, "zs", 4, StoredSeries::Compressed);
+    };
+    resume(fname);
+
+    size_t node  = readWord(fname, storedBinding(fname, "zs").offset);
+    size_t batch = readWord(fname, node + sizeof(uint64_t));
+    size_t model = readWord(fname, batch + offsetof(fregion::cbatch, scratchModel));
+
+    // (a byte's model stores its 256 pending counts first, then its active frequencies:
+    // this is the first of those, the one value checked after the region switch)
+    size_t before = currentRegion();
+    EXPECT_TRUE(rejectsWith(fname, model + 256*sizeof(fregion::arithn::freq), ~uint64_t(0), resume));
+    EXPECT_EQ(currentRegion(), before);
+
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
+}
+#endif
+
 TEST(Storage, CyclicCompressedSeriesLinksAreRejected) {
   // the nodes of a compressed series and the bit segments of each batch are
   // linked lists in the file as well: a reader queues every node before it
@@ -7819,6 +8084,30 @@ TEST(Storage, OnlyTypesOfStoredValuesAreLoaded) {
     // and a reference that is made to a type is loaded as that type
     rc.compileFn<void()>("let x = pload(f, unsafeCast(0L) :: [char]@?) in ()");
     EXPECT_EXCEPTION_MSG(rc.compileFn<void()>("let x = pload(f, unsafeCast(0L) :: (int -> int)@?) in ()"), std::exception, "Not a type of stored values");
+
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
+}
+
+// where a file's types say there is a bool, its bytes can be anything
+TEST(Storage, StoredBoolIsItsLowBit) {
+  std::string fname = mkFName();
+  try {
+    {
+      writer w(fname);
+      *reinterpret_cast<uint8_t*>(w.unsafeDefine("top", primty("bool"))) = 0xff;
+      *reinterpret_cast<uint64_t*>(w.unsafeDefine("ref", fileRefTy(primty("bool")))) = w.unsafeLookupOffset("top", primty("bool"));
+    }
+
+    cc rc;
+    rc.define("f", "inputFile :: (LoadFile \"" + fname + "\" w) => w");
+
+    EXPECT_EQ(rc.compileFn<long()>("if f.top then 1L else 0L")(), 1L);
+    EXPECT_EQ(rc.compileFn<long()>("if load(f.ref) then 1L else 0L")(), 1L);
+    EXPECT_EQ(rc.compileFn<long()>("if pload(f, unsafeCast(f.ref)) then 1L else 0L")(), 1L);
 
     unlink(fname.c_str());
   } catch (...) {

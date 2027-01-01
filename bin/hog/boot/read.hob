@@ -45,11 +45,52 @@ instance (r={h*t}, PackedWidth h, PackedWidth t) => PackedWidth r where
 instance (p=(h*t), PackedWidth h, PackedWidth t) => PackedWidth p where
   packedWidth = (packedWidth :: (PackedWidth h) => long) + (packedWidth :: (PackedWidth t) => long)
 
+hstoreKeepLowBits :: ([byte], long) -> ()
+hstoreKeepLowBits bs i =
+  if (i == length(bs)) then
+    ()
+  else
+    do { bs[i] <- band(bs[i], 0X01); hstoreKeepLowBits(bs, i+1L); }
+
+hstoreUnsafeReadBools :: (FixedWidth t) => (<hobbes.storage.Transaction>, long) -> [t]
+hstoreUnsafeReadBools txn n = do {
+  bytes = n * (fixedWidth :: (FixedWidth t) => long);
+  bs    = unsafeCast(hstoreUnsafeReadFixedArray(txn, bytes, bytes)) :: [byte];
+  hstoreKeepLowBits(bs, 0L);
+  unsafeSetLength(bs, n);
+  return unsafeCast(bs)
+}
+
+// the FixedWidth types with a bool somewhere in them (and such a type is made of bools alone)
+class FixedBools t
+instance FixedBools bool
+instance (FixedBools a) => FixedBools [:a|n:]
+instance (r={h*()}, FixedBools h) => FixedBools r
+instance (p=(h*()), FixedBools h) => FixedBools p
+
+// read one FixedWidth value, or n of them, from a transaction already known to hold that many bytes.
+// For all of these types but bool, whatever bytes were sent are a value. A bool has to be 0 or 1 for
+// the compiled code that reads the log later (which may index by it), so of the byte that was sent
+// for one, just the low bit is kept.
+class (FixedWidth t) => HStoreUnsafeReadFixed t where
+  hstoreUnsafeReadValue  :: <hobbes.storage.Transaction> -> t
+  hstoreUnsafeReadValues :: (<hobbes.storage.Transaction>, long) -> [t]
+
+instance HStoreUnsafeReadFixed bool where
+  hstoreUnsafeReadValue  txn = band((unsafeCast(hstoreUnsafeRead(txn, 1L))::{x:byte}).x, 0X01) == 0X01
+  hstoreUnsafeReadValues     = hstoreUnsafeReadBools
+instance (FixedBools t) => HStoreUnsafeReadFixed t where
+  hstoreUnsafeReadValue  txn = (unsafeCast(hstoreUnsafeReadBools(txn, 1L)::[t])::{n:long, x:t}).x
+  hstoreUnsafeReadValues     = hstoreUnsafeReadBools
+instance (FixedWidth t) => HStoreUnsafeReadFixed t where
+  hstoreUnsafeReadValue  txn   = (unsafeCast(hstoreUnsafeRead(txn, fixedWidth :: (FixedWidth t) => long))::{x:t}).x
+  hstoreUnsafeReadValues txn n = unsafeCast(hstoreUnsafeReadFixedArray(txn, n * (fixedWidth :: (FixedWidth t) => long), n))
+
 class HStoreRead a where
   hstoreRead :: <hobbes.storage.Transaction> -> (()+a)
 
-instance (FixedWidth t) => HStoreRead t where
-  hstoreRead txn = let n = (fixedWidth :: (FixedWidth t) => long) in (if (hstoreCanRead(txn, n)) then just((unsafeCast(hstoreUnsafeRead(txn, n))::{x:t}).x) else nothing)
+instance (HStoreUnsafeReadFixed t) => HStoreRead t where
+  hstoreRead txn = if (hstoreCanRead(txn, fixedWidth :: (FixedWidth t) => long)) then just(hstoreUnsafeReadValue(txn)) else nothing
 
 class HStoreReadVariant v where
   hstoreReadVariant :: (<hobbes.storage.Transaction>, int) -> (()+v)
@@ -62,7 +103,7 @@ instance (v=|h+t|, HStoreRead h, HStoreReadVariant t) => HStoreReadVariant v whe
 instance (HStoreReadVariant v) => HStoreRead v where
   hstoreRead txn = let t = hstoreRead(txn)::(()+int) in match t with | |1=n| -> hstoreReadVariant(txn, n) | _ -> nothing
 
-hstoreReadFixedArray :: (FixedWidth t) => <hobbes.storage.Transaction> -> (()+[t])
+hstoreReadFixedArray :: (HStoreUnsafeReadFixed t) => <hobbes.storage.Transaction> -> (()+[t])
 hstoreReadFixedArray txn =
   let
     nn = (fixedWidth :: (FixedWidth long) => long);
@@ -89,9 +130,9 @@ hstoreReadFixedArray txn =
       else if (not(hstoreCanMake(txn, n, tn))) then
         nothing
       else
-        just(unsafeCast(hstoreUnsafeReadFixedArray(txn, n * tn, n))))
+        just(hstoreUnsafeReadValues(txn, n) :: [t]))
 
-instance (FixedWidth t) => HStoreRead [t] where
+instance (HStoreUnsafeReadFixed t) => HStoreRead [t] where
   hstoreRead = hstoreReadFixedArray
 
 // faster reading of structs/tuples when they're stored packed (so here we're just inserting padding)
@@ -99,12 +140,12 @@ class HStoreDefReadInto t where
   hstoreDefReadInto :: (<hobbes.storage.Transaction>, t) -> ()
 instance HStoreDefReadInto () where
   hstoreDefReadInto _ _ = ()
-instance (r={h*t}, FixedWidth h, HStoreDefReadInto t) => HStoreDefReadInto r where
-  hstoreDefReadInto txn r = do { recordHeadValue(r) <- ((unsafeCast(hstoreUnsafeRead(txn, fixedWidth :: (FixedWidth h) => long))::{x:h}).x); hstoreDefReadInto(txn, recordTail(r)); }
+instance (r={h*t}, HStoreUnsafeReadFixed h, HStoreDefReadInto t) => HStoreDefReadInto r where
+  hstoreDefReadInto txn r = do { recordHeadValue(r) <- (hstoreUnsafeReadValue(txn) :: h); hstoreDefReadInto(txn, recordTail(r)); }
 instance (r={h*t}, HStoreDefReadInto h, HStoreDefReadInto t) => HStoreDefReadInto r where
   hstoreDefReadInto txn r = do { hstoreDefReadInto(txn, recordHeadValue(r)); hstoreDefReadInto(txn, recordTail(r)); }
-instance (p=(h*t), FixedWidth h, HStoreDefReadInto t) => HStoreDefReadInto p where
-  hstoreDefReadInto txn p = do { p.0 <- ((unsafeCast(hstoreUnsafeRead(txn, fixedWidth :: (FixedWidth h) => long))::{x:h}).x); hstoreDefReadInto(txn, tupleTail(p)); }
+instance (p=(h*t), HStoreUnsafeReadFixed h, HStoreDefReadInto t) => HStoreDefReadInto p where
+  hstoreDefReadInto txn p = do { p.0 <- (hstoreUnsafeReadValue(txn) :: h); hstoreDefReadInto(txn, tupleTail(p)); }
 instance (p=(h*t), HStoreDefReadInto h, HStoreDefReadInto t) => HStoreDefReadInto p where
   hstoreDefReadInto txn p = do { hstoreDefReadInto(txn, p.0); hstoreDefReadInto(txn, tupleTail(p)); }
 

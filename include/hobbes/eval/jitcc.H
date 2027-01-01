@@ -106,7 +106,8 @@ public:
   // For the thread that was generating code here when it left by longjmp (see
   // cc::abandonInterruptedWork): back to the one scope that there is when
   // nothing is being compiled, to looking names up in it, and to writing
-  // instructions where nothing reads them. What was being generated is not
+  // instructions where nothing reads them; a global that was in the middle of
+  // its initializer loses its name again. What was being generated is not
   // undone -- see there. (Called while a compilation is live on this compiler
   // and carries on, it has closed that compilation's scopes under it: closing
   // them again is harmless, but what it compiles next is looked up without
@@ -150,6 +151,7 @@ public:
   // the registry of global declarations (a failed definition is taken back out of it)
   bool hasGlobalDecl(const std::string& vn) const;
   void forgetGlobalDecl(const std::string& vn);
+  void aliasGlobalDecl(const std::string& vn, const std::string& decl); // 'vn' becomes a second name for the declaration 'decl'
 
   // produce some machine code from a function specification (input names, input types, expression body)
   void* reifyMachineCodeForFn(const MonoTypePtr& reqTy, const str::seq& names, const MonoTypes& tys, const ExprPtr& exp);
@@ -291,6 +293,14 @@ private:
   // keep track of global data (in case we need to dynamically allocate global variables of any type)
   region globalData;
   size_t pushGlobalRegion(); // (gives the region that was current, to be put back)
+
+  // the globals whose initializers haven't finished yet, by name: for each, the symbol and the address of a flag
+  // that is cleared if the initializer fails (code compiled in the meantime tests it at every reference to the global)
+  using UnfinishedGlobal  = std::pair<std::string, bool*>;
+  using UnfinishedGlobals = std::map<std::string, UnfinishedGlobal>;
+  UnfinishedGlobals unfinishedGlobals;
+  void abandonUnfinishedGlobal(const std::string&);
+  void compileUnfinishedGlobalCheck(const std::string&);
 
   // keep track of global constants
 #if LLVM_VERSION_MAJOR >= 11
