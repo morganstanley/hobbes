@@ -1034,6 +1034,8 @@ Two things are checked as a value is decoded from a peer (the reply of a spawned
 * **Array lengths.**  The length in one array header, times the in-memory size of the array's element type, may not exceed `hobbes::maxBlockCodecArrayBytes()` (2 GiB by default).  An embedding process sets it with `hobbes::setMaxBlockCodecArrayBytes(n)`: `0` admits only empty arrays, and `SIZE_MAX` in effect removes the limit.  An element type that occupies no memory (`()`, a record of units) is counted as one byte per element, and the elements of such an array are not read one at a time, since there is nothing to read: the array is its length alone.  (A user-defined `BlockCodec` instance for a type of no size is therefore not called for the elements of an array.)
 * **Tags.**  A variant tag must be the position of one of the type's constructors, and an enumeration tag must be the ID of one.  Any other tag is refused.  This is a change: an out-of-range variant tag used to be decoded as the last constructor, and an enumeration tag was used as it came.
 
+A `bool` is sent as the byte 0 or 1, and its value when read (here, and by the clients in `hobbes/net.H`) is the low bit of the byte received.  No byte is refused for one.
+
 The array limit bounds the one allocation made for one array header (the elements, plus 8 bytes for the length).  It does not bound what a whole message can make a process allocate:
 
 * Each array nested in another has a header of its own, checked on its own.  A message can name up to the limit once for every header it carries, so `[[long]]` with a limit of 2 GiB is not limited to 2 GiB in all.

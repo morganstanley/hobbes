@@ -1487,9 +1487,9 @@ llvm::Value* jitcc::lookupVar(const std::string& vn, const MonoTypePtr& vty) {
 #endif
 
 #if LLVM_VERSION_MAJOR < 16
-    return withContext([this, gv](auto&) { return builder()->CreateLoad(gv); });
+    return withContext([this, gv](auto&) { return loadValue(builder(), gv->getType()->getPointerElementType(), gv); });
 #else
-    return withContext([this, gv](auto&) { return builder()->CreateLoad(gv->getValueType(), gv); });
+    return withContext([this, gv](auto&) { return loadValue(builder(), gv->getValueType(), gv); });
 #endif
   }
 

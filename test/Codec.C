@@ -535,6 +535,32 @@ TEST(Codec, VariantTagMustNameAConstructor) {
   expectDecodeRefused(readVar, negative);
 }
 
+TEST(Codec, BoolIsTheLowBitOfItsByte) {
+  cc compiler;
+
+  // a peer can send any byte for a bool, and its other bits don't count
+  auto readBool  = compiler.compileFn<int(int)>("fd", "if (readFrom(fd) :: bool) then 11 else 10");
+  auto readBools = compiler.compileFn<const array<unsigned char>*(int)>("fd", "unsafeCast(readFrom(fd) :: [bool])");
+  for (int b = 0; b < 256; ++b) {
+    const std::string wire(1, static_cast<char>(b));
+    EXPECT_EQ(decodeFrom(readBool, wire), 10 + (b & 1));
+    EXPECT_EQ(static_cast<int>(decodeFrom(readBools, lengthOnly(1) + wire)->data[0]), b & 1);
+  }
+
+  // and what is sent for one is 0 or 1, whether the bool was computed or was
+  // loaded from memory with something else in its byte
+  auto writeOdd    = compiler.compileFn<void(int, int)>("fd", "n", "writeTo(fd, iand(n, 1) != 0)");
+  auto writeStored = compiler.compileFn<void(int, const array<unsigned char>*)>("fd", "bs", "writeTo(fd, (unsafeCast(bs) :: [bool])[0])");
+  array<unsigned char>* stored = makeArray<unsigned char>(1);
+  for (int b = 0; b < 256; ++b) {
+    ChannelRun d;
+    openChannel(&d, nullptr, 0);
+    stored->data[0] = static_cast<unsigned char>(b);
+    EXPECT_TRUE(runOnChannel(d, [=]() { writeOdd(channelFD, b); writeStored(channelFD, stored); }) == Decoded::Whole);
+    EXPECT_TRUE(d.ch.out == std::string(2, static_cast<char>(b & 1)));
+  }
+}
+
 #if !defined(__APPLE__)
 TEST(Codec, RefusalFromADescriptorThrowsThroughTheDecode) {
   // one length and one tag, to show that the compiled decode reaches the

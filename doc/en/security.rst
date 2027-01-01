@@ -1082,6 +1082,8 @@ standard applies to the other listeners Hobbes ships:
   with values that can take more than 16 times what they have to be as sent and
   64KB besides, such as a variant with one very large constructor. Within that a
   peer can still have files grow by much more than it sends.
+
+  Of the byte sent for a ``bool`` only the low bit is stored.
 * ``hi -w`` parses HTTP requests and serves files before evaluating
   anything. Request parsing, and mapping a request path to a file under the
   server's document roots, are on the near side of the boundary; the
@@ -1295,6 +1297,11 @@ interchange format for data from arbitrary sources.
   writing is not held to this. A ``carray``'s stored count is held to the
   capacity in its type, and that capacity, like a fixed-length array's
   length, is not bounded by the file.
+* When ``hobbes::fregion::reader`` copies a value out of a file (out of a
+  series, an ordering or with ``definition(name, &x)``), each ``bool`` in it
+  is the low bit of the byte stored for it. A value used in place where the
+  file is mapped (``definition<T>``, ``arrayDefinition``, ``define``,
+  ``slmap``) keeps the bytes that its writer stored.
 
 A type description can hold an expression (a type-level expression, as the
 type of a file reference names its file), and a decoded description is

@@ -4347,6 +4347,90 @@ TEST(Storage, FRegionCArrayRejectsOversizedLength) {
   EXPECT_EQ(dst.size, size_t(3));
 }
 
+DEFINE_STRUCT(StoredFlagged, (uint8_t, n), (bool, flag), (int64_t, v));
+DEFINE_STRUCT(StoredFlaggedUnit, (uint8_t, n), (bool, flag), (hobbes::unit, u));
+DEFINE_VARIANT(StoredNumOrFlag, (num, uint8_t), (flag, bool));
+DEFINE_TYPE_ALIAS(StoredFlag, bool);
+DEFINE_PACKED_ENUM(StoredBoolEnum, bool, (Only));
+#pragma pack(push, 1)
+DEFINE_STRUCT(StoredPackedFlagged, (uint8_t, n), (int64_t, v), (bool, flag));
+#pragma pack(pop)
+
+// read a T whose stored form is 'image' (followed by zeroes), and return that many bytes of the T read
+template <typename T>
+static std::string readStoredImage(const std::string& image) {
+  std::vector<uint64_t> stored(1 + std::max(sizeof(T), hobbes::fregion::store<T>::size()) / sizeof(uint64_t), 0);
+  memcpy(stored.data(), image.data(), image.size());
+  struct { T x; } dst{};
+  hobbes::fregion::store<T>::read(nullptr, stored.data(), &dst.x);
+  return std::string(reinterpret_cast<const char*>(&dst.x), image.size());
+}
+
+TEST(Storage, FRegionBoolIsReadAsItsLowBit) {
+  // a bool read from a file has to be 0 or 1, since compiled code may use it
+  // as an index, and that's so both for one read on its own and for one that
+  // is copied as a part of something larger
+  const std::string tag0("\0\0\0\0", 4), tag1("\1\0\0\0", 4), tag7("\7\0\0\0", 4);
+  const std::string len1("\1\0\0\0\0\0\0\0", 8), len2("\2\0\0\0\0\0\0\0", 8), word(8, '\x7f');
+
+  for (int i = 0; i < 256; ++i) {
+    const std::string b(1, static_cast<char>(i)), low(1, static_cast<char>(i & 1));
+
+    EXPECT_TRUE(readStoredImage<bool>(b) == low);
+    EXPECT_TRUE(readStoredImage<StoredFlag>(b) == low);
+    EXPECT_TRUE(readStoredImage<StoredBoolEnum>(b) == low);
+    EXPECT_TRUE(readStoredImage<bool[2]>(b + b) == low + low);
+    EXPECT_TRUE(readStoredImage<StoredFlag[2]>(b + b) == low + low);
+    EXPECT_TRUE(readStoredImage<StoredBoolEnum[2]>(b + b) == low + low);
+    EXPECT_TRUE((readStoredImage<std::array<bool, 2>>(b + b) == low + low));
+    EXPECT_TRUE((readStoredImage<hobbes::carray<bool, 2>>(len2 + b + b) == len2 + low + low));
+    EXPECT_TRUE((readStoredImage<hobbes::carray<bool, 2>[1]>(len1 + b + b) == len1 + low + low));
+
+    // (and the bytes that aren't a bool's come through as they are)
+    EXPECT_TRUE(readStoredImage<StoredFlagged>(b + b) == b + low);
+    EXPECT_TRUE(readStoredImage<StoredFlagged[1]>(b + b) == b + low);
+    EXPECT_TRUE(readStoredImage<StoredFlaggedUnit>(b + b) == b + low);
+    EXPECT_TRUE(readStoredImage<StoredPackedFlagged>(b + word + b) == b + word + low);
+    EXPECT_TRUE((readStoredImage<std::pair<uint8_t, bool>>(b + b) == b + low));
+    EXPECT_TRUE((readStoredImage<hobbes::tuple<bool, uint8_t>>(b + b) == low + b));
+    EXPECT_TRUE((readStoredImage<hobbes::variant<uint8_t, bool>>(tag0 + b) == tag0 + b));
+    EXPECT_TRUE((readStoredImage<hobbes::variant<uint8_t, bool>>(tag1 + b) == tag1 + low));
+    EXPECT_TRUE((readStoredImage<hobbes::variant<uint8_t, bool>>(tag7 + b) == tag7 + b));
+    EXPECT_TRUE(readStoredImage<StoredNumOrFlag>(tag1 + b) == tag1 + low);
+    EXPECT_TRUE(readStoredImage<StoredNumOrFlag[1]>(tag1 + b) == tag1 + low);
+  }
+
+  // and likewise through a file, in which such a value can still be defined in place
+  std::string fname = mkFName();
+  try {
+    {
+      hobbes::fregion::writer w(fname);
+      w.define<StoredFlagged>("one")->flag = true;
+      reinterpret_cast<uint8_t&>(w.define<StoredFlagged>("one")->flag) = 5;
+
+      std::vector<StoredFlagged> xs(2, StoredFlagged{});
+      reinterpret_cast<uint8_t&>(xs[1].flag) = 5;
+      w.define("many", xs);
+      w.series<StoredFlagged>("series")(xs[1]);
+    }
+
+    hobbes::fregion::reader r(fname);
+    StoredFlagged one{}, next{};
+    std::vector<StoredFlagged> many;
+    r.definition("one", &one);
+    r.definition("many", &many);
+    EXPECT_TRUE(r.series<StoredFlagged>("series").next(&next));
+    EXPECT_EQ(int(reinterpret_cast<const uint8_t&>(one.flag)), 1);
+    EXPECT_EQ(int(reinterpret_cast<const uint8_t&>(many.at(1).flag)), 1);
+    EXPECT_EQ(int(reinterpret_cast<const uint8_t&>(next.flag)), 1);
+
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
+}
+
 TEST(Storage, CArrayLengthOutsideCapacityIsRejected) {
   // hobbes reads a carray in place, so the stored length is whatever the file
   // (or the peer that logged it through hog) says: a length outside of the
@@ -7712,6 +7796,30 @@ TEST(Storage, OnlyTypesOfStoredValuesAreLoaded) {
     // and a reference that is made to a type is loaded as that type
     rc.compileFn<void()>("let x = pload(f, unsafeCast(0L) :: [char]@?) in ()");
     EXPECT_EXCEPTION_MSG(rc.compileFn<void()>("let x = pload(f, unsafeCast(0L) :: (int -> int)@?) in ()"), std::exception, "Not a type of stored values");
+
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
+}
+
+// where a file's types say there is a bool, its bytes can be anything
+TEST(Storage, StoredBoolIsItsLowBit) {
+  std::string fname = mkFName();
+  try {
+    {
+      writer w(fname);
+      *reinterpret_cast<uint8_t*>(w.unsafeDefine("top", primty("bool"))) = 0xff;
+      *reinterpret_cast<uint64_t*>(w.unsafeDefine("ref", fileRefTy(primty("bool")))) = w.unsafeLookupOffset("top", primty("bool"));
+    }
+
+    cc rc;
+    rc.define("f", "inputFile :: (LoadFile \"" + fname + "\" w) => w");
+
+    EXPECT_EQ(rc.compileFn<long()>("if f.top then 1L else 0L")(), 1L);
+    EXPECT_EQ(rc.compileFn<long()>("if load(f.ref) then 1L else 0L")(), 1L);
+    EXPECT_EQ(rc.compileFn<long()>("if pload(f, unsafeCast(f.ref)) then 1L else 0L")(), 1L);
 
     unlink(fname.c_str());
   } catch (...) {
