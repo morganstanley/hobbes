@@ -148,7 +148,7 @@ TEST(Safe, safeModeDeniesWhatCompressedSeriesAreMadeOf) {
   expectSafeRejects("ucWriterMake", "ucWriterMake(4096L, 0L, 1L, 1L)");
   expectSafeRejects("ddmMake",      "ddmMake(4096L, true, 0X01)");
   // (and what takes the values they return, by a class's method too)
-  for (const std::string& n : {"ddmInit", "ddmDestroy", "ucReaderDestroy", "ucWriterDestroy", "ucWriterModelData", "ucAllocModel", "ucDeallocModel", "ucRead", "ucWrite"}) {
+  for (const char* n : {"ddmInit", "ddmDestroy", "ucReaderDestroy", "ucWriterDestroy", "ucWriterModelData", "ucAllocModel", "ucDeallocModel", "ucRead", "ucWrite"}) {
     expectSafeRejects(n, n);
   }
   // (nor by a name that a module gives it)
