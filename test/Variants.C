@@ -277,6 +277,113 @@ newpen = unsafeCast(3S)::e347
   EXPECT_TRUE(x.compileFn<bool()>("show(newpen) == \"|e2|\"")());
 }
 
+DEFINE_PACKED_ENUM(PELong, long, (e0), (e1));
+struct PESigned : PEnumBase<short, -1, 1, 2> {};
+DEFINE_STRUCT(SP_C_Wide, (PELong, l), (PESigned, s));
+
+namespace hobbes {
+template<> struct lift<PESigned *, false>
+    : liftEnum<PESigned, PESigned::rep_t> {};
+} // namespace hobbes
+
+// a penum's value is as wide as its number is in LLVM, neither eight bits for each byte (a bool) nor always
+// within 32 bits (a long), and constructors and 'show' have to be made at that width
+TEST(Variants, PEnumsWidth) {
+  cc x;
+  compile(&x, x.readModule(R"(
+type onoff = ((penum bool |off, on|))
+type ablong = ((penum long |AL, BL|))
+)"));
+
+  // a constructor meets a value where an if, a match and a case merge
+  for (const char* e : {"show(if c then (unsafeCast(b)::onoff) else |on|)",
+                        "show(match (if c then 1 else 2) with | 1 -> (unsafeCast(b)::onoff) | 2 -> |on| | _ -> |off|)",
+                        "show(case (if c then (|0=b|::bool+()) else |1=()|) of |0:v=(unsafeCast(v)::onoff), 1:_=|on||)"}) {
+    auto f = x.compileFn<const array<char>*(bool, bool)>("c", "b", e);
+    EXPECT_EQ(makeStdString(f(true, false)), "|off|");
+    EXPECT_EQ(makeStdString(f(true, true)), "|on|");
+    EXPECT_EQ(makeStdString(f(false, false)), "|on|");
+  }
+  EXPECT_EQ(x.verifyCodeForExpr(x.readExpr("\\b.(unsafeCast(b::bool)::onoff) === |on|")), std::string());
+
+  for (const char* t : {"bool", "char", "byte", "short", "int", "long", "int128"}) {
+    EXPECT_EQ(x.verifyCodeForExpr(x.readExpr(std::string("\\e.penumShow(e::((penum ") + t + " |A, B|)))")), std::string());
+  }
+
+  // (a number that has a constructor's number as its low 64 bits is not that constructor)
+  auto wide = x.compileFn<const array<char>*(long)>("n", "show([show(unsafeCast({x=i}.x)::((penum int128 |A, B|))) | i <- [convert(n)::int128, (convert(n)::int128)+18446744073709551616H]])");
+  EXPECT_EQ(makeStdString(wide(1)), "[\"|B|\", \"?\"]");
+
+  // (the number is an argument: a constant is folded before code is generated for it)
+  auto showL = x.compileFn<const array<char>*(long)>("n", "show(unsafeCast(n)::ablong)");
+  EXPECT_EQ(makeStdString(showL(0)), "|AL|");
+  EXPECT_EQ(makeStdString(showL(1)), "|BL|");
+  EXPECT_EQ(makeStdString(showL(2)), "?");
+  EXPECT_EQ(makeStdString(showL((1L << 32) + 1)), "?");
+
+  // a number that isn't whole is refused, for a constructor and for 'show'
+  EXPECT_EXCEPTION_MSG(x.compileFn<void()>("let _ = |AD|::((penum double |AD, BD|)) in ()"), std::exception, "whole number");
+  EXPECT_EXCEPTION_MSG((x.compileFn<const array<char>*(double)>("d", "penumShow(unsafeCast(d)::((penum double |AD, BD|)))")), std::exception, "whole number");
+}
+
+TEST(Variants, PEnumsShowNegativeNumbers) {
+  cc x;
+  static SP_C_Wide w;
+  w.l.value = PELong::Enum::e1;
+  w.s.value = PESigned::Enum::e0;
+  x.bind("w", &w);
+  EXPECT_EQ(makeStdString(x.compileFn<const array<char>*()>("show(w)")()), "{l=|e1|, s=|e0|}");
+}
+
+// a type description can have any number of constructors in it
+TEST(Variants, PEnumsWithManyConstructorsAreShown) {
+  Variant::Members ms;
+  for (unsigned int i = 0; i < 20000; ++i) {
+    ms.push_back(Variant::Member("C" + str::from(i), primty("unit"), i));
+  }
+  // (two names for one number: the first is shown)
+  ms.push_back(Variant::Member("again", primty("unit"), 1));
+
+  for (const char* t : {"short", "int", "long"}) {
+    cc x;
+    x.defineTypeAlias("Many", str::seq(), tapp(primty("penum", tabs(str::strings("r", "v"), tvar("r"))), list(primty(t), Variant::make(ms))));
+    auto f = x.compileFn<const array<char>*(long)>("n", std::string("show(unsafeCast({x=") + (std::string(t) == "long" ? "n" : std::string(t) == "int" ? "tl2i(n)" : "ti2s(tl2i(n))") + "}.x)::Many)");
+    EXPECT_EQ(makeStdString(f(1)), "|C1|");
+    EXPECT_EQ(makeStdString(f(19999)), "|C19999|");
+    EXPECT_EQ(makeStdString(f(20000)), "?");
+  }
+}
+
+// two constructors may have the same ID (which is how an enumeration gets aliases), and a case over them was
+// a switch with that ID in it twice, for which LLVM allocated until there was no memory left
+TEST(Variants, CaseOverConstructorsThatShareAnID) {
+  auto decoded = [](const MonoTypePtr& payload) {
+    bytes enc;
+    encode(Variant::make(Variant::Members{Variant::Member("a", payload, 0), Variant::Member("b", payload, 0), Variant::Member("c", payload, 1), Variant::Member("d", payload, 1)}), &enc);
+    return decode(enc);
+  };
+  cc vc;
+  vc.defineTypeAlias("V", str::seq(), decoded(primty("int")));
+  vc.defineTypeAlias("E", str::seq(), decoded(primty("unit")));
+
+  // an ID goes to the first binding that asks for it, so explicit bindings
+  // come before a default, which is left with whatever IDs nobody named
+  const std::vector<std::pair<std::string, int>> cases = {
+    {"variantApp(|d=1|::V, {a=toClosure(\\x.x+10), b=toClosure(\\x.x+20), c=toClosure(\\x.x+30), d=toClosure(\\x.x+40)})", 31},
+    {"(\\v.(case v of |a=a+10, b=b+20| default 0))(|b=1|::V)", 11},
+    {"(\\v.(case v of |b=b+20| default 0))(|a=1|::V)", 21},
+    {"(\\v.(case v of |b=b+20| default 0))(|c=1|::V)", 0},
+    {"match (|a|::E) with | |b| -> 1 | _ -> 2", 1},
+    {"match (|d|::E) with | |b| -> 1 | _ -> 2", 2},
+    {"match (|a|::E) with | |b| -> 1 | |a| -> 2 | _ -> 3", 1},
+    {"(\\v.(case v of |0:x=x, 0:y=y+1| default 0))(|0=42|::int+int)", 42} // (the same constructor written twice)
+  };
+  for (const auto& e : cases) {
+    EXPECT_EQ(vc.verifyCodeForExpr(vc.readExpr(e.first)), std::string()); // (checked first, so a bad switch is reported and never handed to LLVM's code generator)
+    EXPECT_EQ(vc.compileFn<int()>(e.first)(), e.second);
+  }
+}
+
 // a case whose payload type cannot be lowered (here a type variable the type
 // checker let through) must fail without closing a scope it never opened --
 // it used to pop its caller's, leaving the compiler's scope stack empty
