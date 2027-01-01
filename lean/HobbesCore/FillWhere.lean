@@ -23,6 +23,13 @@ stops with an error where the array is full; and the array is cut to the
 cells that were written. So what comes back has every cell written, whatever
 the bytes of the vector and whatever the table.
 
+`bvLength` refuses a vector whose first byte (how many bits of its last byte
+are in use) does not fit the bytes it has, by a call that stops with an error
+and does nothing else (`invalidBitvec`). The model has no operator that only
+stops, so the export writes that call as a division by zero, which the model
+stops at with an error too. Nothing here needs the comparison either: these
+proofs hold of any length.
+
 The table is a value the boot scripts define once. Here it is written out
 where `bvCount8` reads it, as the differential test's export writes it (see
 `constantTable` in `lean/difftest/export.C`): the model makes the table again
@@ -31,30 +38,6 @@ at each use, where the compiled code reads the one there is.
 import HobbesCore.RegistryShow
 
 namespace HobbesCore
-
-def subLIFn : Term :=
-  (.fixfn (.op2 (.arith .sub .long) (.proj (.var 0) ".f0") (.op1 (.conv .i2l) (.proj (.var 0)
-    ".f1"))))
-
-@[unfolds] theorem subLIFn_subst (σ : Nat → Term) : subLIFn.subst σ = subLIFn := rfl
-
-@[unfolds] theorem subLIFn_rename (ξ : Nat → Nat) : subLIFn.rename ξ = subLIFn := rfl
-
-def mulILFn : Term :=
-  (.fixfn (.op2 (.arith .mul .long) (.op1 (.conv .i2l) (.proj (.var 0) ".f0")) (.proj (.var 0)
-    ".f1")))
-
-@[unfolds] theorem mulILFn_subst (σ : Nat → Term) : mulILFn.subst σ = mulILFn := rfl
-
-@[unfolds] theorem mulILFn_rename (ξ : Nat → Nat) : mulILFn.rename ξ = mulILFn := rfl
-
-def subIBFn : Term :=
-  (.fixfn (.op2 (.arith .sub .int) (.proj (.var 0) ".f0") (.op1 (.conv .b2i) (.proj (.var 0)
-    ".f1"))))
-
-@[unfolds] theorem subIBFn_subst (σ : Nat → Term) : subIBFn.subst σ = subIBFn := rfl
-
-@[unfolds] theorem subIBFn_rename (ξ : Nat → Nat) : subIBFn.rename ξ = subIBFn := rfl
 
 def eqLIFn : Term :=
   (.fixfn (.op2 (.cmp .eq .long) (.proj (.var 0) ".f0") (.op1 (.conv .i2l) (.proj (.var 0)
@@ -77,12 +60,14 @@ def bvIsSetFn : Term :=
 @[unfolds] theorem bvIsSetFn_rename (ξ : Nat → Nat) : bvIsSetFn.rename ξ = bvIsSetFn := rfl
 
 def bvLengthFn : Term :=
-  (.fixfn (.let_ (.proj (.var 0) ".f0") (.app subLIFn (.argCons ".f0" (.app mulILFn (.argCons
-    ".f0" (.lit (.int 8)) (.argCons ".f1" (.app subLIFn (.argCons ".f0" (.alen (.var 0))
-    (.argCons ".f1" (.lit (.int 1)) .recNil))) .recNil))) (.argCons ".f1" (.ite (.op2 (.cmp .eq
-    .byte) (.aidx .checked (.var 0) (.op1 (.conv .i2l) (.lit (.int 0)))) (.lit (.byte 0))) (.lit
-    (.int 0)) (.app subIBFn (.argCons ".f0" (.lit (.int 8)) (.argCons ".f1" (.aidx .checked (.var
-    0) (.op1 (.conv .i2l) (.lit (.int 0)))) .recNil)))) .recNil)))))
+  (.fixfn (.let_ (.proj (.var 0) ".f0") (.let_ (.ite (.op2 (.cmp .gt .long) (.alen (.var 0)) (.lit
+    (.long 0))) (.op1 (.conv .b2l) (.aidx .checked (.var 0) (.lit (.long 0)))) (.lit (.long 0)))
+    (.let_ (.op2 (.arith .sub .long) (.op2 (.arith .mul .long) (.lit (.long 8)) (.op2 (.arith .sub
+    .long) (.alen (.var 1)) (.lit (.long 1)))) (.ite (.op2 (.cmp .eq .long) (.var 0) (.lit (.long
+    0))) (.lit (.long 0)) (.op2 (.arith .sub .long) (.lit (.long 8)) (.var 0)))) (.ite (.op2 (.cmp
+    .lt .long) (.var 0) (.lit (.long 0))) (.op2 (.arith .div .long) (.alen (.var 2)) (.lit (.long
+    0))) (.ite (.op2 (.cmp .gt .long) (.var 1) (.lit (.long 7))) (.op2 (.arith .div .long) (.alen
+    (.var 2)) (.lit (.long 0))) (.var 0)))))))
 
 @[unfolds] theorem bvLengthFn_subst (σ : Nat → Term) : bvLengthFn.subst σ = bvLengthFn := rfl
 
@@ -479,6 +464,33 @@ syntax "grw" : tactic
 macro_rules | `(tactic| grw) => `(tactic| first
   | exact Ext.refl | assumption | (apply Ext.append; grw))
 
+/--
+The rest of a run of `bvLength`, from where it has worked out the length: that
+length, or the error of a vector that is refused, whatever the comparisons
+come to.
+-/
+macro "bvend" : tactic => `(tactic| (
+  adv
+  fop2
+  fo (apply Foc.iteC; val)
+  · bt
+    adv
+    fo (apply Foc.op2Long; val; val)
+    intro n
+    exact Reaches.done (.inl ⟨⟨_, rfl⟩, by trb, by grows⟩)
+  · bt
+    adv
+    first
+    | exact Reaches.done (.inl ⟨⟨_, rfl⟩, by trb, by grows⟩)
+    | (fop2
+       fo (apply Foc.iteC; val)
+       · bt
+         adv
+         fo (apply Foc.op2Long; val; val)
+         intro n
+         exact Reaches.done (.inl ⟨⟨_, rfl⟩, by trb, by grows⟩)
+       · exact Reaches.done (.inl ⟨⟨_, rfl⟩, by trb, by grows⟩))))
+
 set_option maxHeartbeats 4000000 in
 /--
 `bvLength(bv)`: a `long`, an error, or a read of a byte that was not written.
@@ -486,46 +498,33 @@ set_option maxHeartbeats 4000000 in
 theorem bvLength_runs {r : Nat} {μ0 μ : Store} {a bv : Nat} {bcs : Cells} {N : Prop}
     (ha : nth? μ a = some (.record [".f0"] [some (.loc bv)]))
     (hbv : nth? μ bv = some (.array bcs)) (hlit : LitCells bcs) (hN : ¬ Written bcs → N)
-    (h0 : Tr R r μ0 μ) (hr0 : r ≤ μ0.length) :
+    (h0 : Tr R r μ0 μ) (_hr0 : rr ≤ μ0.length) :
     Reaches μ (.app bvLengthFn (.loc a)) (Outc (fun μ' e' =>
       (∃ n, e' = .lit (.long n)) ∧ Tr R r μ0 μ' ∧ Ext μ μ') N) := by
   advcall
   adv
-  advcall
-  adv
-  advcall
-  adv
-  frd
-  · exact hN
-  intro x m hcell hxv
-  bt
   fop2
   fo (apply Foc.iteC; val)
   · bt
-    adv
-    advcall
-    adv
-    exact Reaches.done (.inl ⟨⟨_, rfl⟩, by trb, by grows⟩)
-  · bt
-    adv
     frd
     · exact hN
-    intro x2 m2 hcell2 hxv2
-    obtain ⟨c2, rfl⟩ := hlit _ _ hcell2
+    intro x m hcell hxv
+    obtain ⟨c, rfl⟩ := hlit _ _ hcell
     bt
-    adv
-    advcall
-    adv
     fop1
+    adv
     fop2
-    adv
-    advcall
-    adv
-    fop1
-    fo (apply Foc.op2Long; val; val)
-    intro n
-    bt
-    exact Reaches.done (.inl ⟨⟨_, rfl⟩, by trb, by grows⟩)
+    fo (apply Foc.iteC; val)
+    · bt
+      bvend
+    · bt
+      fop2
+      fo (apply Foc.op2Long; val; val)
+      intro n
+      bt
+      bvend
+  · bt
+    bvend
 
 /-! ## The table of bit counts -/
 

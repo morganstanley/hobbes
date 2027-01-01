@@ -97,6 +97,19 @@ instance UCRead byte (csmodel 256) <hobbes.DynDModel0> where
 instance UCWrite byte (csmodel 256) <hobbes.DynDModel0> where
   ucWrite = ucWriterWrite
 
+// void has no values, so there is nothing to count for it and nothing to keep in memory
+// (its stored model is a 'csmodel' with empty tables, written out in full since 'csmodel 0' parses the '0' as void)
+type cvmodel = {freqs:[:int|0:], activeFreqs:[:int|0:], c:int}
+
+instance UCModel void cvmodel () where
+  ucAllocModel   _ _ = ()
+  ucPrepModel    _ _ = ()
+  ucDeallocModel _   = ()
+instance UCRead void cvmodel () where
+  ucRead _ _ = newPrim()
+instance UCWrite void cvmodel () where
+  ucWrite _ _ _ = ()
+
 class UCMSized t n | t -> n
 instance UCMSized char   1
 instance UCMSized short  2
@@ -234,9 +247,10 @@ ucTakeN r dm n = let count = ucArrayLength(r, n) in ucTakeNStep(r, dm, count, ne
 instance (UCModel t tsm tdm) => UCRead [t] ((pcsmodel 8) * tsm) ((pdmodel 8) * tdm) where
   ucRead r dm = ucTakeN(r, dm.1, (ucRead::(UCRead long _ _)=>(_,_)->_)(r, dm.0))
 
+// there is no shorter form of a fixed-length array to stop at, so every element is decoded (just as every field of a record is)
 ucFTakeNStep :: (UCRead t sm dm) => (<hobbes.UCReader>, dm, long, [:t|n:], long) -> [:t|n:]
 ucFTakeNStep r dm n x i =
-  if (ucReaderEOF(r) or i >= n or i >= salength(x)) then
+  if (i >= n or i >= salength(x)) then
     x
   else
     do {
@@ -282,8 +296,9 @@ class UCMEnumCount t b | t -> b
 instance UCMEnumCount void ()
 instance (t=|()+s|, UCMEnumCount s x, (byte*x)=r) => UCMEnumCount t r
 
+// (an enumeration has a first constructor: void only terminates the count, and a symbol table can't be empty)
 class UCMEnumLen t n | t -> n
-instance (UCMEnumCount t b, SizeOf b n) => UCMEnumLen t n
+instance (t=|()+_|, UCMEnumCount t b, SizeOf b n) => UCMEnumLen t n
 
 instance (UCMEnumLen t n) => UCModel t (csmodel n) <hobbes.DynDModel0> where
   ucAllocModel   f input = ddmMake(unsafeCast(f), input, ti2b(tl2i(lowerLong::(LowerLong n)=>long)-1))
@@ -410,24 +425,19 @@ cseqTakeN f s k = do {
   return x
 }
 
-ucReaderSeek r n =
-  if (n <= 0) then
-    true
-  else
-    (ucReaderSkipPage(r) and ucReaderSeek(r, n-1))
-
 cseqReadFromTo :: (UCRead t sm dm) => ((file () ()), (cseq t sm n), long, long) -> [t]
 cseqReadFromTo f s i e = do {
   n  = ucBatchSize(cseqBatchSize(s));
   r  = ucReaderMake(unsafeCast(f), unsafeCast(s), n);
   dm = (ucAllocModel::(UCModel t sm dm)=>_)(unsafeCast(f),true);
+  k  = ucReaderSeek(r, i);
 
   x =
-    if (not(ucReaderSeek(r, i/n))) then
+    if (ucReaderEOF(r)) then
       []
     else do {
       (ucPrepModelTop::(UCModelTop t sm dm)=>(_,dm)->())(r, dm);
-      ucRootDropN(r, dm, i%n)::[t];
+      ucRootDropN(r, dm, k)::[t];
       return ucRootTakeN(r, dm, e-i)
     };
 
@@ -442,10 +452,11 @@ class CSeqLength t where
 instance CSeqLength (cseq t sm n) where
   cseqLength s = ucSeqLength(unsafeCast(file(s.t)), unsafeCast(s))
 
+// (the count of a batch can be more than the values that its bits hold, so there may be no value to read at an index even below 'size')
 instance (UCRead t sm dm) => Array (cseq t sm n) t where
   size     s     = cseqLength(s)
-  element  s i   = cseqReadFromTo(unsafeCast(file(s.t)), s, i, i+1L)[0]
-  elementM s i = just(cseqReadFromTo(unsafeCast(file(s.t)), s, i, i+1L)[0])
+  element  s i   = storedElement(elementM(s, i), i)
+  elementM s i   = if (i < 0L) then nothing else justFirst(elements(s, i, i+1L))
   elements s i e = cseqReadFromTo(unsafeCast(file(s.t)), s, i, e)
 
 // put a sequence of values

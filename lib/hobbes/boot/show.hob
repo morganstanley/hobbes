@@ -237,8 +237,9 @@ printArray xs i =
     do { putStr(", "); print(xs[i]); printArray(xs, i+1L); }
 {-# UNSAFE printArray #-}
 
+// (a stored sequence can count more values in its size than can be read from it, so what is printed is what was read)
 instance (Array as a, Print a) => Print as where
-  print xs = let n=size(xs) in if (n==0) then putStr("[]") else do { putStr("["); axs=elements(xs, 0L, n); print(axs[0]); printArray(axs, 1L); putStr("]"); }
+  print xs = let n=size(xs); axs=(if (n==0) then [] else elements(xs, 0L, n)) in if (length(axs)==0L) then putStr("[]") else do { putStr("["); print(axs[0]); printArray(axs, 1L); putStr("]"); }
 
 // print lists of things
 instance (Print a) => Print (^x.(()+(a*x))) where

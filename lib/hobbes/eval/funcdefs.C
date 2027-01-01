@@ -731,6 +731,11 @@ const array<char>* penumLabel(long n, const array<long>* numbers, const array<co
   throw std::runtime_error(ss.str());
 }
 
+// refuse a bitvec whose first byte (how many bits of its last byte are in use) doesn't fit the bytes it has
+[[noreturn]] static long invalidBitvec(long bytes, long header) {
+  throw std::runtime_error("Not a valid bitvec: header (" + str::from(header) + ") does not describe its " + str::from(bytes) + " byte(s)");
+}
+
 void dbglog(const std::string&);
 [[noreturn]] void failvarmatch(const array<char>* file, size_t line, const array<char>* txt, char* addr) {
   std::ostringstream ss;
@@ -1437,6 +1442,9 @@ void initStdFuncDefs(cc& ctx) {
   ctx.bind(".checkedArrayByteSize", &checkedArrayByteSize);
   // ... and the summed length two arrays being concatenated would have
   ctx.bind(".checkedArrayConcatByteSize", &checkedArrayConcatByteSize);
+
+  // what bvLength calls for a bit vector whose first byte is out of step with the bytes after it
+  ctx.bind("invalidBitvec", &invalidBitvec);
 
   // string comparisons
   ctx.bind("cstrlen", &cstrlen);
