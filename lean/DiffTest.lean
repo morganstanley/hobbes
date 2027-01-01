@@ -1058,6 +1058,11 @@ def safeSubset (lines : Array String) (verbose : Bool) (accepted : Option (Array
       match recorded[src]? with
       | some old => if rank v > rank old then recorded := recorded.insert src v
       | none => recorded := recorded.insert src v
+  -- the sources that a compiler told not to compare indexes compiled
+  let mut unchecked : Std.HashSet String := {}
+  for line in accepted.getD #[] do
+    if let .ok (.list [.atom "unchecked", .str src], _) := parseSexp line.toList then
+      unchecked := unchecked.insert src
   -- counts, for all the expressions and for each answer of the option:
   -- in the subset, not in it, outside the model
   let mut counts : Std.HashMap String (Nat × Nat × Nat) := {}
@@ -1069,7 +1074,14 @@ def safeSubset (lines : Array String) (verbose : Bool) (accepted : Option (Array
       | .ok (.list (.atom _ :: .str src :: _), _) => src
       | _ => ""
     let answer : String := match recorded[src]? with
-      | some v => if rank v == 2 then "refused" else v
+      | some v =>
+        if rank v == 2 then "refused"
+        -- (the theorem is of indexes that are compared. A source can have been
+        -- compiled both ways, so this is asked of the term as well)
+        else if v == "yes" && unchecked.contains src
+            && (match parseSexp line.toList with | .ok (s, _) => uncompared s | _ => false) then
+          "unchecked"
+        else v
       | none => "unrecorded"
     if answer == "refused" then
       let why := recorded.getD src ""
@@ -1133,6 +1145,8 @@ def safeSubset (lines : Array String) (verbose : Bool) (accepted : Option (Array
     report "yes"
     IO.println s!"{total "retyped"} are accepted under option Safe as another expression than the one compiled (an array index gives an optional value, and an element is assigned with its index compared whatever the compiler was told)"
     report "retyped"
+    IO.println s!"{total "unchecked"} would be accepted under option Safe, and have an index that is not compared, as the test told its compiler (checkArrayBounds(false)): checked_program_memory_safe is not of those"
+    report "unchecked"
     IO.println s!"{total "refused"} are refused under option Safe"
     report "refused"
     IO.println "  the refusals:"

@@ -1028,7 +1028,10 @@ that assigns to an element of an array where its test's compiler was told
 not to compare indexes (`cc::checkArrayBounds(false)`): under the option the
 indexes of the place assigned are compared whatever the compiler was told,
 and the term written for the option's translation has them checked (`aset`,
-`acell`, `aidx`). What the option
+`acell`, `aidx`). The functions of the boot scripts that such a compiler
+compiles are not compared under the option either, so an expression it
+compiled that still has an index with no comparison is counted on its own,
+and is not one the theorem is asked of (`unchecked` in the file). What the option
 makes of such an expression is compiled as well, and run where it is closed and inside the
 model; the last lines of the count are those, typed and run by the model as
 a test's expression is (`safecase`, `safeopen` and `safeskip` in the file).

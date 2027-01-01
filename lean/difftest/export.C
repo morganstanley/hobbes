@@ -79,6 +79,14 @@
  * of the place assigned whatever the compiler was told, so what it accepts
  * is again not what the test compiled.
  *
+ * An expression compiled by a compiler that was told not to compare indexes
+ * is written down as well:
+ *
+ *   (unchecked "expression")
+ *
+ * The functions of the boot scripts that it calls are compiled without the
+ * comparisons too, and the option does not put those back.
+ *
  * The tests compile without the option. For this the expression is put
  * through the option's translation (translateExprWithOpts, which refuses the
  * names on its list and has 'element' checked), and what that gives is typed
@@ -643,6 +651,13 @@ void exportSafe(const cc::CompiledFunction& cf, const std::string& src) {
   std::string line = "(safe " + quote(src) + " " + (why.empty() ? std::string("yes") : why == "retyped" ? why : quote(why)) + ")";
   if (exported().safeWritten.insert(line).second) {
     exported().safe << line << std::endl;
+  }
+  // (compiled without the comparisons: see 'unchecked' above)
+  if (!cf.compiler->checkArrayBounds()) {
+    std::string unchecked = "(unchecked " + quote(src) + ")";
+    if (exported().safeWritten.insert(unchecked).second) {
+      exported().safe << unchecked << std::endl;
+    }
   }
   if (!translated.empty() && exported().safeWritten.insert(translated).second) {
     exported().safe << translated << std::endl;
