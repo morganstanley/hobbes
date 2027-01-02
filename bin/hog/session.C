@@ -788,15 +788,6 @@ ProcessTxnF initStorageSession(const std::shared_ptr<Session>& s, const std::str
   }
 }
 
-// support merging log session data where type structures are identical
-class SessionGroup {
-public:
-  virtual ~SessionGroup() = default;
-  virtual ProcessTxnF appendStorageSession(const std::string& dirPfx, hobbes::storage::PipeQOS qos, hobbes::storage::CommitMethod cm, const hobbes::storage::statements& stmts) = 0;
-  virtual bool hasSessionReadyFor(const hobbes::storage::statements& stmts) = 0;
-  virtual hobbes::StoredSeries::StorageMode storageMode() const = 0;
-};
-
 class ConsolidateGroup : public SessionGroup {
 public:
   ConsolidateGroup(hobbes::StoredSeries::StorageMode sm) : sm(sm) {

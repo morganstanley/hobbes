@@ -4207,6 +4207,115 @@ def dfaFnCheck (path : String) (minAgree : Nat) : IO UInt32 := do
     return 1
   return 0
 
+mutual
+/-- A shape `lean/difftest/hogwire.C` wrote, read back as the model's type. -/
+partial def parseWire : List String → Option (HogWire.WTy × List String)
+  | "u" :: rest => some (.unit, rest)
+  | "(" :: "l" :: n :: ")" :: rest => do some (.lit (← n.toNat?), rest)
+  | "(" :: "a" :: rest => do
+    let (e, rest) ← parseWire rest
+    match rest with
+    | ")" :: rest => some (.arr e, rest)
+    | _ => none
+  | "(" :: "f" :: n :: rest => do
+    let (e, rest) ← parseWire rest
+    match rest with
+    | ")" :: rest => some (.farr e (← n.toNat?), rest)
+    | _ => none
+  | "(" :: "r" :: rest => do
+    let (ms, rest) ← parseWires rest
+    some (.record ms, rest)
+  | "(" :: "v" :: rest => do
+    let (ms, rest) ← parseWires rest
+    some (.variant ms, rest)
+  | p :: rest => do
+    let k ← if p.startsWith "p" then (p.drop 1).toNat? else none
+    if h : k < 9 then some (.prim ⟨k, h⟩, rest) else none
+  | [] => none
+/-- Names and shapes up to the `)` that ends them. -/
+partial def parseWires : List String → Option (HogWire.WTys × List String)
+  | ")" :: rest => some (.nil, rest)
+  | name :: toks => do
+    let name ← match name.splitOn "~" with
+      | [b] => some b
+      | [b, n] => do some (b ++ String.mk (List.replicate ((← n.toNat?) - b.length) 'x'))
+      | _ => none
+    let (t, rest) ← parseWire toks
+    let (ts, rest) ← parseWires rest
+    some (.cons name t ts, rest)
+  | [] => none
+end
+
+/--
+For each type the group `LeanHogWire` wrote (`lean/difftest/hogwire.C`),
+whether the model says what `checkStatementType` and `checkWireType` said of
+it, and gives the size and the two costs the compiler gave; and for each
+session, whether the model accepts it with the same units or refuses the
+same statement at the same step. A type the compiler has no layout for is
+counted and not compared.
+-/
+def hogWireCheck (path : String) (minAgree : Nat) : IO UInt32 := do
+  let lines := (← IO.FS.lines path).filter (fun l => !l.trim.isEmpty)
+  let shape (s : String) : Option HogWire.WTy :=
+    match parseWire (shapeTokens s) with
+    | some (t, []) => some t
+    | _ => none
+  let fresh : HogWire.Sess := { statements := 0, st := { total := 0, memo := [] } }
+  let costOf (t : HogWire.WTy) (compressed : Bool) : String :=
+    match HogWire.addStatement (2 ^ 62) compressed t fresh with
+    | some s => toString s.st.total
+    | none => "-"
+  let mut agree := 0
+  let mut differ := 0
+  let mut unlaid := 0
+  let mut refusedTypes := 0
+  let mut sessions := 0
+  let mut refusedSessions := 0
+  for l in lines do
+    match (l.splitOn " ").filter (· != "") with
+    | ["T", sh, stmt, wire, size, cost, ccost] =>
+      match shape sh with
+      | none => differ := differ + 1; IO.println s!"DIFFER unreadable: {l.take 100}"
+      | some t =>
+        let myStmt := if HogWire.plain t then "ok" else "no"
+        let myWire := match HogWire.checkWire t with
+          | .ok => "ok" | .deep => "deep" | .noValue => "novalue" | .nothing => "nothing" | .large => "large"
+        if wire == "other" then
+          if myStmt == stmt then unlaid := unlaid + 1
+          else differ := differ + 1; IO.println s!"DIFFER {l.take 200}\n  the model's checkStatementType says {myStmt}"
+        else if myStmt == stmt && myWire == wire && (size == "-" || size == toString (HogWire.size t))
+            && (cost == "-" || cost == costOf t false) && (ccost == "-" || ccost == costOf t true) then
+          agree := agree + 1
+          if wire != "ok" || stmt != "ok" then refusedTypes := refusedTypes + 1
+        else
+          differ := differ + 1
+          IO.println s!"DIFFER {l.take 200}\n  the model: {myStmt} {myWire} {HogWire.size t} {costOf t false} {costOf t true}"
+    | "S" :: limit :: comp :: rest =>
+      let stmts := (rest.takeWhile (· != "=")).mapM fun w =>
+        match w.splitOn ":" with
+        | [n, sh] => do some ((← n.toNat?), (← shape sh))
+        | _ => none
+      match limit.toNat?, stmts with
+      | some limit, some stmts =>
+        let mine := match HogWire.session limit (comp == "c") stmts 0 fresh with
+          | .inl s => ["ok", toString s.st.total]
+          | .inr (k, d) => ["refused", toString k, if d then "d" else "t"]
+        if mine == (rest.dropWhile (· != "=")).drop 1 then
+          agree := agree + 1
+          sessions := sessions + 1
+          if mine.head? != some "ok" then refusedSessions := refusedSessions + 1
+        else
+          differ := differ + 1
+          IO.println s!"DIFFER {l.take 200}\n  the model: {mine}"
+      | _, _ => differ := differ + 1; IO.println s!"DIFFER unreadable: {l.take 100}"
+    | _ => differ := differ + 1; IO.println s!"DIFFER unreadable: {l.take 100}"
+  IO.println s!"{lines.size} types and sessions: {agree} agree ({agree - sessions} types, {refusedTypes} of them refused by a check; {sessions} sessions, {refusedSessions} of them refused for their cost), {unlaid} types the compiler has no layout for, {differ} differ"
+  if differ != 0 then return 1
+  if agree < minAgree then
+    IO.eprintln s!"only {agree} agree, fewer than the {minAgree} expected"
+    return 1
+  return 0
+
 /--
 For each string the group `LeanStrLit` wrote (`lean/difftest/strlit.C`),
 whether the model's `unescape`, `trimq` and `escape` give the bytes that
@@ -4711,6 +4820,79 @@ def typesMode (path : String) (lines : Array String) (against : Option String) :
       IO.println s!"  {n} {kind}"
     return if bad == 0 then 0 else 1
 
+/--
+For each frame the group `LeanHogSegment` had `hog`'s receiver read
+(`lean/difftest/hogsegment.C`), whether the model reads the same from what
+zlib inflates the frame to: for a session's description the two settings,
+the number of statements and the statements, and for a segment the lengths
+of the transactions and their bytes, or that the frame is refused. And for
+each name, whether `groupNameOk` and `statementNameOk` say what
+`isValidGroupName` and `checkStatementName` do.
+-/
+def hogSegmentCheck (path : String) (minAgree : Nat) : IO UInt32 := do
+  let lines := (← IO.FS.lines path).filter (fun l => !l.trim.isEmpty)
+  let fnv (bs : List UInt8) : UInt64 :=
+    bs.foldl (fun h b => (h ^^^ b.toUInt64) * 1099511628211) 14695981039346656037
+  -- (hex digits two at a time, in a loop: a buffer can be long)
+  let digit (c : Char) : Nat := if c.isDigit then c.toNat - 48 else c.toNat - 87
+  let hexBytes (t : String) : List UInt8 :=
+    (t.foldl (fun (acc, hi) c => match hi with
+      | none => (acc, some (digit c))
+      | some h => (UInt8.ofNat (h * 16 + digit c) :: acc, none)) (([] : List UInt8), (none : Option Nat))).1.reverse
+  let buffer (s : String) : Option (List UInt8) :=
+    if s == "-" then some []
+    else (s.splitOn ".").foldlM (fun acc t =>
+      if t.startsWith "z" then (t.drop 1).toNat?.map (fun n => acc ++ List.replicate n 0)
+      else if t.startsWith "y" then (t.drop 1).toNat?.map (fun n => acc ++ List.replicate n 255)
+      else some (acc ++ hexBytes t)) []
+  let buffers (s : String) : Option (List (List UInt8)) :=
+    if s == "!" then some [] else (s.splitOn ",").mapM buffer
+  let sizedB (b : List UInt8) : List UInt8 := TypeCodec.toLE 8 b.length ++ b
+  let putStmt (x : HogSegment.Stmt) : List UInt8 :=
+    sizedB x.name ++ TypeCodec.toLE 8 x.flags ++ sizedB x.fmtstr ++ sizedB x.file ++
+      TypeCodec.toLE 4 x.line ++ TypeCodec.toLE 4 x.id ++ sizedB x.type
+  let mut names := 0
+  let mut inits := 0
+  let mut segs := 0
+  let mut refused := 0
+  let mut handed := 0
+  let mut differ := 0
+  for l in lines do
+    -- whether the line agrees, and the transactions handed on
+    let got : Option (Bool × Nat) :=
+      match l.splitOn " " with
+      | ["group", g, r] => do some (HogSegment.groupNameOk (← unhexOrNone g) == (r == "1"), 0)
+      | ["name", n, r] => do some (HogSegment.statementNameOk (← unhexOrNone n) == (r == "1"), 0)
+      | "init" :: limit :: bs :: rest => do
+        match HogSegment.initMessage (← limit.toNat?) (← buffers bs), rest with
+        | none, ["refused"] => some (true, 0)
+        | some (qos, cm, xs), ["ok", q, c, n, h] =>
+          some ((q == "-" || q == toString qos) && (c == "-" || c == toString cm) &&
+            n == toString xs.length && h == toString (fnv (xs.flatMap putStmt)).toNat, 0)
+        | _, _ => some (false, 0)
+      | "seg" :: limit :: bs :: rest => do
+        match (HogSegment.segment (← limit.toNat?) (← buffers bs)).2, rest with
+        | none, ["refused"] => some (true, 0)
+        | some (txn, lens, _), ["ok", h, ls] =>
+          some (h == toString (fnv txn).toNat &&
+            ls == (if lens.isEmpty then "-" else ",".intercalate (lens.map toString)), lens.length)
+        | _, _ => some (false, 0)
+      | _ => none
+    match got with
+    | some (true, n) =>
+      handed := handed + n
+      if l.endsWith " refused" then refused := refused + 1
+      else if l.startsWith "init" then inits := inits + 1
+      else if l.startsWith "seg" then segs := segs + 1
+      else names := names + 1
+    | _ => differ := differ + 1; IO.println s!"DIFFER {l.take 200}"
+  IO.println s!"{names + inits + segs + refused + differ} names and frames read by hog: {names} names, {inits} descriptions and {segs} segments read ({handed} transactions) and {refused} frames refused the same, {differ} differ"
+  if differ != 0 then return 1
+  if names + inits + segs + refused < minAgree then
+    IO.eprintln s!"only {names + inits + segs + refused} agree, fewer than the {minAgree} expected"
+    return 1
+  return 0
+
 def main (args : List String) : IO UInt32 := do
   let verbose := args.contains "--verbose"
   let expectDiffer := args.contains "--expect-differ"
@@ -4801,6 +4983,16 @@ def main (args : List String) : IO UInt32 := do
       | IO.eprintln "usage: difftest --uncompress FILE [--min-agree N]"
         return 2
     return ← uncompressCheck path minAgree
+  if args.head? == some "--hogwire" then
+    let some path := args[1]?
+      | IO.eprintln "usage: difftest --hogwire FILE [--min-agree N]"
+        return 2
+    return ← hogWireCheck path minAgree
+  if args.head? == some "--hogsegment" then
+    let some path := args[1]?
+      | IO.eprintln "usage: difftest --hogsegment FILE [--min-agree N]"
+        return 2
+    return ← hogSegmentCheck path minAgree
   if args.head? == some "--dfafn" then
     let some path := args[1]?
       | IO.eprintln "usage: difftest --dfafn FILE [--min-agree N]"
