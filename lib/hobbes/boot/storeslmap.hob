@@ -4,20 +4,29 @@
 
 data slmap k v = {count:long, root:{next:(carray (^x.{next:(carray x@? 16),key:k,value:v})@? 16),key:k,value:v}}
 
+// whether an entry is the last: it has no link, or a link to nothing
+slmend n = if (size(n.next) <= 0L) then true else element(n.next,0L) == 0L
+{-# UNSAFE slmend #-}
+
+// at most k entries from n on (the links end where the entries do, whatever k is)
 slmtake n k =
-  if (k == 0) then
+  if (k <= 0L) then
     nil()
+  else if (k == 1L) then
+    cons((n.key,n.value), nil())
+  else if (slmend(n)) then
+    cons((n.key,n.value), nil())
   else
-    cons((n.key,n.value), slmtake(unroll(load(element(n.next,0L))), k-1))
+    cons((n.key,n.value), slmtake(unroll(load(element(n.next,0L))), k-1L))
 {-# UNSAFE slmtake #-}
 
 slmselect n i e =
-  if (i == 0) then
+  if (i <= 0L) then
     slmtake(n, e)
-  else if (element(n.next,0L) == 0L) then
+  else if (slmend(n)) then
     nil()
   else
-    slmselect(unroll(load(element(n.next,0L))), i-1, e-1)
+    slmselect(unroll(load(element(n.next,0L))), i-1L, e-1L)
 {-# UNSAFE slmselect #-}
 
 // (the stored count can be more than the entries that the links lead to, so there may be no entry at an index even below 'size')
@@ -25,7 +34,7 @@ instance Array (slmap k v) (k*v) where
   size m = m.t.count
   element m i = storedElement(elementM(m, i), i)
   elementM m i = if (i < 0L or i >= size(m)) then nothing else justFirst(elements(m, i, i+1L))
-  elements m i e = toArray(slmselect(m.t.root,i+1,e+1))
+  elements m i e = if (i < 0L or e <= i) then [] else toArray(slmselect(m.t.root,i+1L,e+1L))
 
 instance SeqDesc (slmap k v) "slmap" (k*v)
 

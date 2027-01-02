@@ -516,3 +516,22 @@ TEST(Safe, safeModeCannotSetHowFloatsAreShown) {
   set("-1");
   EXPECT_EQ(shown("show(1.5)", {}), std::string("1.5"));
 }
+
+// The members of a named type whose values hold addresses or counts (a lifted
+// std::vector, a stored array of a fixed capacity, a legacy stored array) take
+// those as they find them, so such a value has to come from the host or from
+// a file: code under Safe has no conversion that makes one out of its
+// representation. A named type with no such members, as bitvec is, converts.
+TEST(Safe, safeModeHasNoConversionIntoANamedTypeThatHoldsAddresses) {
+  const auto safe = [](const std::string& expr) {
+    return hobbes::translateExprWithOpts(std::vector<std::string>{"Safe"}, c().readExpr(expr));
+  };
+  const std::string zeros = "fmap(\\i.0X00, fixedRange::[:long|24:])";
+
+  EXPECT_EXCEPTION(c().compileFn<long()>(safe("size(convert(" + zeros + ") :: (vector int 4 24))")));
+  EXPECT_EXCEPTION(c().compileFn<long()>(safe("size(cast(" + zeros + ") :: (vector int 4 24))")));
+  EXPECT_EXCEPTION(c().compileFn<long()>(safe("size(convert({avail=2L, buffer=fmap(\\i.7, fixedRange::[:long|4:])}) :: (carray int 4))")));
+  EXPECT_EXCEPTION(c().compileFn<long()>(safe("size(convert([1,2,3]) :: (darray int))")));
+
+  EXPECT_EQ(c().compileFn<long()>(safe("bvLength(convert(0x0305) :: bitvec)"))(), 3L);
+}

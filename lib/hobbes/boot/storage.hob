@@ -185,14 +185,20 @@ instance FilterMap p pc f c a r ("fseq"*g) (^x.(()+([a]@g*x@g)))@g "mrope" (^x.(
 instance FilterMMap f c a r ("fseq"*g) (^x.(()+([a]@g*x@g)))@g "mrope" (^x.(()+([r]*x))) where
   ffilterMMap f xs = lreverse(flFFiltMMapRev(nil(), f, xs))
 
+// the value found by a lookup at index 'i' of a stored sequence, or a refusal if the lookup had nothing to read there
+storedElement :: ((()+a), long) -> a
+storedElement mx i = match mx with | |1=x| -> x | _ -> do { missingStoredElement(i); return newPrim() }
+
 // array comprehension support for sequences stored with compile-time buffer lengths
 // (the count is stored data and may not be within the buffer that the type gives it,
 //  so it's checked here where everything that walks the sequence takes its bound)
+// (the buffer has room for more than the count, and what is past the count was never written or is left over:
+//  every member reads within the count)
 instance Array (carray a n) a where
   size     c     = let n = c.t.avail; cap = salength(c.t.buffer) in if (n < 0L or n > cap) then invalidCArrayLength(n, cap) else n
-  element  c i   = element(c.t.buffer, i)
-  elementM c i  = getElementByIndex(c, \x i.element(x, i), i, size(c))
-  elements c i e = elements(c.t.buffer, i, e)
+  element  c i   = storedElement(elementM(c, i), i)
+  elementM c i  = getElementByIndex(c, \x i.element(x.t.buffer, i), i, size(c))
+  elements c i e = defElementsWith(c, size(c), \x i.element(x.t.buffer, i), i, e)
 
 instance Map f c a r "carray" (carray a n) "array" [r] where
   fmap f xs = fmapArrStep(f, xs, 0L, newArrayZ(size(xs)))
@@ -209,10 +215,6 @@ instance FilterMap p pc f c a r ("cfseq"*g) (^x.(()+((carray a n)@g*x@g)))@g "mr
   ffilterMap p f xs = lreverse(flFFiltMapRev(nil(), p, f, xs))
 instance FilterMMap f c a r ("cfseq"*g) (^x.(()+((carray a n)@g*x@g)))@g "mrope" (^x.(()+([r]*x))) where
   ffilterMMap f xs = lreverse(flFFiltMMapRev(nil(), f, xs))
-
-// the value found by a lookup at index 'i' of a stored sequence, or a refusal if the lookup had nothing to read there
-storedElement :: ((()+a), long) -> a
-storedElement mx i = match mx with | |1=x| -> x | _ -> do { missingStoredElement(i); return newPrim() }
 
 // array comprehension support for legacy stored arrays
 data darray a = [a]
