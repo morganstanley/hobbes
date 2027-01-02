@@ -130,7 +130,7 @@ def shape (ms : List Member) : Members := ms.map (fun m => (m.label, fun t => t)
 The chain. For a member that is a record:
 `\(s, r). do { g(E(s), recordHeadValue(r)); into(s, recordTail(r)); }`.
 -/
-def intoN (tup : Bool) : List Member → Term
+def intoN (tup : Src) : List Member → Term
   | [] => .fixfn (.lit .unit)
   | .val l E :: rest =>
     .fixfn (.let_ (.rset (.proj (.var 0) ".f1") l (E (.proj (.var 0) ".f0")))
@@ -140,11 +140,11 @@ def intoN (tup : Bool) : List Member → Term
         (.argCons ".f1" (.proj (.proj (.var 0) ".f1") l) .recNil)))
       (.let_ (.app (intoN tup rest) (tailArgs tup (shape rest) (.var 1))) (.lit .unit)))
 
-theorem tailArgs_clean (tup : Bool) (rest : Members) (a : Term) (T : Nat → Prop)
+theorem tailArgs_clean (tup : Src) (rest : Members) (a : Term) (T : Nat → Prop)
     (h : a.Clean T) : (tailArgs tup rest a).Clean T := by
   cases tup <;> cases rest <;> simp [tailArgs, srcArg, tailArg, Term.Clean, h]
 
-theorem intoN_fn (tup : Bool) : ∀ (ms : List Member), AllOk ms → Fn (intoN tup ms)
+theorem intoN_fn (tup : Src) : ∀ (ms : List Member), AllOk ms → Fn (intoN tup ms)
   | [], _ => ⟨.fixfn, fun _ => rfl, fun _ => trivial⟩
   | .val l E :: rest, h => by
     have hE : Around E := h (.val l E) List.mem_cons_self
@@ -285,7 +285,7 @@ value to, and those that are records are ready to be filled in place. Every
 run of it that has stopped is done, with each of those members filled, or is
 about to fail in the code for a member's value.
 -/
-theorem intoN_stops {tup : Bool} {r : Nat} {ls : List String} :
+theorem intoN_stops {tup : Src} {r : Nat} {ls : List String} :
     ∀ (ms : List Member) (k : Nat) (T F : Nat → Prop) (μ : Store) (a : Nat) (S : Ctx) (A : Ty)
       (sv zv : Term) (cs : Cells),
       AllOk ms →
@@ -670,7 +670,7 @@ theorem chainFill_local (ls : List String) {ms : List Member} (hall : AllOk ms) 
       Filled.frame ms 0 hall (fun x hx => hF x hx.1) (fun _ _ => rfl) hu⟩
 
 /-- So a chain is a function that fills a record in place. -/
-theorem intoN_fills {tup : Bool} {ls : List String} {ms : List Member} (hall : AllOk ms)
+theorem intoN_fills {tup : Src} {ls : List String} {ms : List Member} (hall : AllOk ms)
     (hheads : HeadsN ls 0 ms) : Fills (intoN tup ms) (chainFill ls ms) := by
   intro T F μ a S A sv b ha hsv hsvT hpre hFT hFa hfr hTa hok ht μ' e' h' hstuck
   obtain ⟨hFb, cs, hr, hl, hu⟩ := hpre
@@ -1107,11 +1107,12 @@ theorem newIntoN_fails_only_in_the_members {tup : Bool} {ls : List String} {ms :
 /--
 The members of a record as the boot scripts fill them: a member that is
 written a value, or a member that is a record with members of its own, filled
-in place by a chain for them (`tup`: in order, as a tuple's are).
+in place by a chain for them (`tup`: by name, in order as a tuple's are, or in
+order from a source with more members than the tuple has).
 -/
 inductive Tree
   | val (l : String) (E : Term → Term)
-  | inl (l : String) (E : Term → Term) (tup : Bool) (ils : List String) (ts : List Tree)
+  | inl (l : String) (E : Term → Term) (tup : Src) (ils : List String) (ts : List Tree)
 
 mutual
 /-- The member, with the chain that fills it and what makes it ready. -/

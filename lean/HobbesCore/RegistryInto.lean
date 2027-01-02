@@ -59,7 +59,7 @@ theorem SoundBut.restore {T0 : Nat → Prop} {μ μv : Store} {r : Nat} (hμ : S
 The arguments handed on are made (`tailArgs_steps`), with the objects that are
 added and what is `Ok R` of them.
 -/
-theorem tailArgs_run {μ : Store} {a : Nat} {sv zv : Term} (tup : Bool) (rest : Members)
+theorem tailArgs_run {μ : Store} {a : Nat} {sv zv : Term} (tup : Src) (rest : Members)
     (ha : nth? μ a = some (.record [".f0", ".f1"] [some sv, some zv]))
     (hsv : Value sv) (hzv : Value zv) :
     ∃ sv' zv', Steps μ (tailArgs tup rest (.loc a))
@@ -74,8 +74,8 @@ theorem tailArgs_run {μ : Store} {a : Nat} {sv zv : Term} (tup : Bool) (rest : 
       (∀ T : Nat → Prop, sv.Clean T → sv'.Clean T) ∧ (sv.Ok R → sv'.Ok R) ∧
       Steps μ (srcArg tup rest (.loc a)) μ sv' := by
     cases tup with
-    | false => exact ⟨sv, hsv, fun _ h => h, fun h => h, .step (.projRead .loc ha i0 rfl) .refl⟩
-    | true =>
+    | byName => exact ⟨sv, hsv, fun _ h => h, fun h => h, .step (.projRead .loc ha i0 rfl) .refl⟩
+    | inOrder =>
       cases rest with
       | nil =>
         exact ⟨.lit .unit, .lit, fun _ _ => trivial, fun _ => trivial,
@@ -83,6 +83,9 @@ theorem tailArgs_run {μ : Store} {a : Nat} {sv zv : Term} (tup : Bool) (rest : 
       | cons p rest =>
         exact ⟨.rtail sv, .rtail hsv, fun _ h => h, fun h => h,
           .step (.rtail (.projRead .loc ha i0 rfl)) .refl⟩
+    | inOrderPast =>
+      exact ⟨.rtail sv, .rtail hsv, fun _ h => h, fun h => h,
+        .step (.rtail (.projRead .loc ha i0 rfl)) .refl⟩
   obtain ⟨zv', hzv', hne, hzo, hz⟩ : ∃ zv', Value zv' ∧ (rest ≠ [] → zv' = .rtail zv) ∧
       (zv.Ok R → zv'.Ok R) ∧ Steps μ (tailArg rest (.loc a)) μ zv' := by
     cases rest with
@@ -570,7 +573,7 @@ theorem wrapMembers_around (hP : ∀ f, P f → Code f) {ws : List (String × Wr
   obtain ⟨q, hq, rfl⟩ := List.mem_map.mp hp
   exact Wrap.around hP q.2 (h q hq)
 
-theorem tailArgs_rename (tup : Bool) (rest : Members) (a : Term) (ξ : Nat → Nat) :
+theorem tailArgs_rename (tup : Src) (rest : Members) (a : Term) (ξ : Nat → Nat) :
     (tailArgs tup rest a).rename ξ = tailArgs tup rest (a.rename ξ) := by
   cases tup <;> cases rest <;> rfl
 
@@ -587,11 +590,11 @@ theorem intoFn_rename (hP : ∀ f, P f → Code f) (tup : Bool) :
     rw [Wrap.fill_rename hP _ _ w (h (l, w) List.mem_cons_self), hr, tailArgs_rename]
     rfl
 
-theorem tailArgs_cutOk (tup : Bool) (rest : Members) (a : Term) (ha : a.cutOk R = true) :
+theorem tailArgs_cutOk (tup : Src) (rest : Members) (a : Term) (ha : a.cutOk R = true) :
     (tailArgs tup rest a).cutOk R = true := by
   cases tup <;> cases rest <;> simp [tailArgs, srcArg, tailArg, Term.cutOk, ha]
 
-theorem tailArgs_idxOk (tup : Bool) (rest : Members) (a : Term) (ha : a.idxOk = true) :
+theorem tailArgs_idxOk (tup : Src) (rest : Members) (a : Term) (ha : a.idxOk = true) :
     (tailArgs tup rest a).idxOk = true := by
   cases tup <;> cases rest <;> simp [tailArgs, srcArg, tailArg, Term.idxOk, ha]
 
