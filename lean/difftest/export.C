@@ -120,7 +120,8 @@
  *   - a case over a variant becomes a chain of single-constructor tests in
  *     the order of the variant type's constructors, with the default branch,
  *     if there is one, at each constructor the case does not name;
- *   - a switch becomes its value bound once and a chain of equality tests;
+ *   - a switch becomes its value bound once and a chain of equality tests
+ *     (over a truth value, tests of the value or of its negation);
  *   - newArray(n) becomes a new array at its element type, whose cells are
  *     unwritten, and newArrayZ(n) is written 'anewz' with its element type:
  *     the model's reader has it be the model's zeroed array at a primitive

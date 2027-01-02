@@ -1104,6 +1104,76 @@ doing other work. Three things come of it:
   writes the answers to the same file (`deny` lines); the count fails unless
   the first six are refused and `element` is written `elementM`.
 
+### The definitions the boot scripts mark SAFE
+
+`option Safe` refuses a function whose definition reaches a name on its
+list, unless the definition is marked `{-# SAFE name #-}`, and it does not
+look inside a definition that has the mark. The count above asks the checker
+about the expressions the tests compile, which call some of the marked
+definitions. `lake exe difftest --safemarks` asks it about every one of
+them, whether a test calls it or not.
+
+`difftest.sh` takes the marks from the boot scripts themselves, and the
+exporter (`difftest/safemarks.C`) writes the names the compiler holds as
+marked, which have to be the same names, and the term of each definition. A
+definition written for any type, or for any instance of a class, is a term
+only at one, so `difftest/safemarks.txt` names each at particular types
+(`all :: (int -> bool, [int]) -> bool`), and at more than one where the
+instances differ: at keys that are `long` and keys that are text, over an
+array and over a fixed-length array. Every marked name has to be there. A
+definition is confirmed at a type where the model gives its term the
+compiler's type and `Term.safeB` accepts it: it is a function of the
+registry, or its indexes are compared and what it allocates is inside
+functions of the registry. `Term.safeB` is what
+`checked_safe_program_memory_safe` asks of a program, and it accepts a call
+whose function and argument it accepts, so a program made of confirmed
+definitions and other accepted terms is one the theorem is of.
+
+```
+66 definitions of the boot scripts are marked SAFE, named at 91 types
+  31 are functions of the registry (Filling)
+  42 are not, and Term.safeB accepts them: their indexes are compared and what they allocate is inside functions of the registry
+  18 are not confirmed
+marked SAFE, not yet confirmed:
+  (each of the eighteen, with what keeps it out)
+49 of the 66 are confirmed at every type they are named at, 5 at none
+the definitions that are not confirmed are the 18 of lean/difftest/safemarks-unconfirmed.txt, and no other
+```
+
+The ones that are not confirmed are kept as a list,
+`difftest/safemarks-unconfirmed.txt`, a line for each with why, and the check fails unless what it
+finds is exactly that list: a definition that is not confirmed and not on
+it fails the check, and so does one on it that is now confirmed, which has
+to come off. It is what is left to do, and nothing on it is known to be
+wrong:
+
+- `defElementsWith`, which fills a new array through a function it is
+  handed. `elements` at an array, which calls it, is in the registry; the
+  definition on its own has no proof.
+- `foldGroups`, `foldGroupsC`, `mergeGroups`, `mergeWith`, `cmergeWith`,
+  `selectKeys` and `selectKeysFrom` at keys compared by a function that
+  reads them, such as text, and `preJoinBy` at such keys, which calls two of
+  them. At keys of a primitive type they are in the registry.
+- `partition` and `partitionC`, which group by a truth value. The prelude
+  orders truth values by a function (`if x then false else y`) and not by
+  an operator, so `foldGroups` at such keys is with the ones above.
+- `zip`, `zipWith` and `selectB` over a fixed-length array, where the
+  registry has them over an array.
+- `slice` over a fixed-length array, `unique` and `whereP`, whose terms the
+  model does not have: they use `saelem` as a value, `unsafeCast`, and the
+  operator `bnot`.
+
+What this does not reach is the members of instances: a definition is
+checked at the types the list names it at, and a member of an instance that
+a Safe program can call at another type (`element`, `elements` and `size`
+at a string or at a stored sequence, `convert`, `fmap`) is not looked at
+here unless one of those terms has it.
+
+A match on a truth value, which `partition` has, is compiled to a switch
+over it. The exporter had no term for that and now writes it as tests of
+the value and of its negation, for every expression it writes; the model
+gives the two definitions the compiler's types with it.
+
 ### Terms the model makes
 
 The test expressions are what people thought to write. `lake exe difftest

@@ -543,6 +543,21 @@ std::string switchChain(const Switch* sw, Scope& s) {
   static const std::map<std::string, std::string> eqs = {{"char", "ceq"}, {"byte", "beq"}, {"short", "seq"}, {"int", "ieq"}, {"long", "leq"}, {"int128", "i16eq"}};
   const Prim* p  = is<Prim>(typeOf(sw->expr()));
   auto        eq = (p == nullptr || p->representation()) ? eqs.end() : eqs.find(p->name());
+  if (p != nullptr && !p->representation() && p->name() == "bool") {
+    // a switch over a truth value tests the value itself, or its negation
+    std::string value = term(sw->expr(), s);
+    Bind        var(s.env, Binder{"", {}});
+    std::string out   = term(sw->defaultExpr(), s);
+    for (size_t i = sw->bindings().size(); i > 0; --i) {
+      const auto& b  = sw->bindings()[i - 1];
+      const Bool* bv = dynamic_cast<const Bool*>(b.value.get());
+      if (bv == nullptr) {
+        throw Outside("a switch over the type bool on something other than a constant");
+      }
+      out = std::string("(if ") + (bv->value() ? "(v 0)" : "(op1 \"not\" (v 0))") + " " + term(b.exp, s) + " " + out + ")";
+    }
+    return "(let " + value + " " + out + ")";
+  }
   if (eq == eqs.end()) {
     throw Outside("a switch over the type " + show(typeOf(sw->expr())));
   }

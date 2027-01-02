@@ -1,0 +1,97 @@
+# The definitions of the boot scripts that are marked SAFE, each named at
+# particular types: NAME EXPRESSION. lean/difftest.sh has the compiler write
+# the term of each (lean/difftest/safemarks.C) and the model's checker of the
+# safe subset answer for it ('difftest --safemarks'). Every name the boot
+# scripts mark has to be here at least once. A definition written for any
+# instance of a class is here at more than one where the instances differ.
+addArrayLengths addArrayLengths :: (long, long) -> long
+alflatten alflatten :: (^x.(() + ([int] * x))) -> [int]
+all all :: (int -> bool, [int]) -> bool
+any any :: (int -> bool, [int]) -> bool
+anyC anyC :: (exists E.(((E, int) -> bool) * E), [int]) -> bool
+bsearch bsearch :: ([int], int -> long, long) -> long
+bsearch bsearch :: ([int], int -> [char], [char]) -> long
+cmergeWith cmergeWith :: (int -> long, [int], char -> long, [char]) -> [(() + int) * (() + char)]
+cmergeWith cmergeWith :: (int -> [char], [int], char -> [char], [char]) -> [(() + int) * (() + char)]
+concat concat :: [[int]] -> [int]
+count count :: (int -> long, [int]) -> long
+countTrue countTrue :: (int -> bool, [int]) -> long
+defElementsWith defElementsWith :: ([int], long, ([int], long) -> int, long, long) -> [int]
+each each :: (int -> (), [int]) -> ()
+each each :: (exists E.(((E, int) -> ()) * E), [int]) -> ()
+each each :: (int -> (), [:int|3:]) -> ()
+eachC eachC :: (exists E.(((E, int) -> ()) * E), [int]) -> ()
+filterMap filterMap :: (int -> (() + long), [int]) -> [long]
+find find :: (int -> bool, [int]) -> (() + int)
+findSubseq findSubseq :: ([int], [int]) -> long
+findSubseq findSubseq :: ([[char]], [[char]]) -> long
+fixedCAStr fixedCAStr :: ([:char|3:], long, long) -> [char]
+flip flip :: [{a:int, b:bool}] -> {a:[int], b:[bool]}
+foldGroups foldGroups :: (int -> long, (int, char) -> char, [int], char) -> [long * char]
+foldGroups foldGroups :: (int -> [char], (int, char) -> char, [int], char) -> [[char] * char]
+foldGroupsC foldGroupsC :: (exists E.(((E, int) -> long) * E), (int, char) -> char, [int], char) -> [long * char]
+foldGroupsC foldGroupsC :: (exists E.(((E, int) -> [char]) * E), (int, char) -> char, [int], char) -> [[char] * char]
+foldl foldl :: ((long, int) -> long, long, [int]) -> long
+foldlCT2 foldlCT2 :: (exists E.(((E, (long * int * bool)) -> long) * E), long, [int * bool]) -> long
+foldlT2 foldlT2 :: ((long, int, bool) -> long, long, [int * bool]) -> long
+foldr foldr :: ((int, long) -> long, long, [int]) -> long
+fstrlen fstrlen :: ([:char|8:], long) -> long
+map map :: (int -> long, [int]) -> [long]
+mapC mapC :: (exists E.(((E, int) -> long) * E), [int]) -> [long]
+mapIdx mapIdx :: (([int], long) -> char, [int]) -> [char]
+mapRange mapRange :: (int -> long, long, long, [int]) -> [long]
+mergeGroups mergeGroups :: ([long * [int]], [long * [char]]) -> [long * [int] * [char]]
+mergeGroups mergeGroups :: ([[char] * [int]], [[char] * [char]]) -> [[char] * [int] * [char]]
+mergeWith mergeWith :: (int -> long, [int], [int]) -> [int]
+mergeWith mergeWith :: (int -> [char], [int], [int]) -> [int]
+newBitvec newBitvec :: long -> bitvec
+packCArrLong packCArrLong :: ([char], long) -> long
+packCArrLong packCArrLong :: ([:char|8:], long) -> long
+partition partition :: (int -> bool, [int]) -> ([int] * [int])
+partitionC partitionC :: (exists E.(((E, int) -> bool) * E), [int]) -> ([int] * [int])
+preJoinBy preJoinBy :: (int -> long, [int], char -> long, [char]) -> [long * [int] * [char]]
+preJoinBy preJoinBy :: (int -> [char], [int], char -> [char], [char]) -> [[char] * [int] * [char]]
+printTableConfig printTableConfig
+range range :: (long, long) -> [long]
+range range :: (int, int) -> [int]
+repeat repeat :: (int, long) -> [int]
+reverse reverse :: [int] -> [int]
+scanl scanl :: ((long, int) -> long, long, [int]) -> [long]
+select select :: ([int], [long]) -> [int]
+selectAssoclRange selectAssoclRange :: ([long * int], long, long) -> [long * int]
+selectAssoclRange selectAssoclRange :: ([[char] * int], [char], [char]) -> [[char] * int]
+selectB selectB :: ([int], bitvec) -> [int]
+selectB selectB :: ([:int|3:], bitvec) -> [int]
+selectKeys selectKeys :: ([long * int], [long]) -> [long * int]
+selectKeys selectKeys :: ([[char] * int], [[char]]) -> [[char] * int]
+selectKeysFrom selectKeysFrom :: ([long * int], [long], long) -> (long * [long * int])
+selectKeysFrom selectKeysFrom :: ([[char] * int], [[char]], long) -> (long * [[char] * int])
+selectRange selectRange :: ([int], long, long) -> [int]
+showSAElems showSAElems :: (int -> [char], [:int|3:], long, long) -> [[char]]
+slice slice :: ([int], long, long) -> [int]
+slice slice :: ([int], int, int) -> [int]
+slice slice :: ([:int|3:], long, long) -> [int]
+some some :: (int -> bool, [int]) -> (() + int)
+someC someC :: (exists E.(((E, int) -> bool) * E), [int]) -> (() + int)
+sortedSubRange sortedSubRange :: (int -> long, long, long, [int]) -> [int]
+sortedSubRange sortedSubRange :: (int -> [char], [char], [char], [int]) -> [int]
+sorti sorti :: [long] -> [long]
+sorti sorti :: [[char]] -> [long]
+sortiBy sortiBy :: ((int, int) -> bool, [int]) -> [long]
+sortiWith sortiWith :: (int -> long, [int]) -> [long]
+sortiWith sortiWith :: (int -> [char], [int]) -> [long]
+splitAssocl splitAssocl :: ([long * int], long) -> ([long * int] * [long * int])
+splitAssocl splitAssocl :: ([[char] * int], [char]) -> ([[char] * int] * [[char] * int])
+takeS takeS :: (int, (stream long)) -> [long]
+takeUntil takeUntil :: (int -> bool, [int]) -> ([int] * [int])
+takeUntilR takeUntilR :: (int -> bool, [int]) -> ([int] * [int])
+toArray toArray :: (^x.(() + (int * x))) -> [int]
+unique unique :: [long] -> [long]
+unique unique :: [[char]] -> [[char]]
+unzip unzip :: [int * long] -> ([int] * [long])
+whereB whereB :: bitvec -> [long]
+whereP whereP :: (int -> bool, [int]) -> bitvec
+zip zip :: ([int], [long]) -> [int * long]
+zip zip :: ([:int|3:], [long]) -> [int * long]
+zipWith zipWith :: ((int, long) -> char, [int], [long]) -> [char]
+zipWith zipWith :: ((int, long) -> char, [:int|3:], [long]) -> [char]
