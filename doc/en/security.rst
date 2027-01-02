@@ -1132,6 +1132,16 @@ file-I/O examples use. An application that embeds Hobbes and wants those
 bindings on a compiler of its own is unaffected; this is ``hi``'s default,
 not a change to the library.
 
+So are the functions that read or write a descriptor by its number
+(``fdReadInt``, ``fdWriteChars`` and the like, and ``readFrom`` and ``writeTo``,
+which are made of them), since the number can be that of anything the process
+has open; those that clear or replace the memory a program's values are in
+(``unsafeClearMemoryPool``, ``unsafeSetRegion``) or hand it out unwritten
+(``malloc``); and the functions that compressed series are read and written
+with (``ucReaderMake``, ``ddmMake``, ``ucSeqLength`` and the others with those
+prefixes), which take a file as a number and use it as an address. Reading and
+writing a compressed series names none of them, and is not affected.
+
 Because the check matches names rather than bindings, it also refuses an
 expression that merely reuses one as a local identifier — ``let readFile = 3
 in readFile + 1`` is rejected under ``Safe``. It fails closed, so this is a
