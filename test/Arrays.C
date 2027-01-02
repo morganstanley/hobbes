@@ -144,6 +144,69 @@ TEST(Arrays, WithStdVector) {
   EXPECT_EQ(((c().compileFn<int(std::vector<int>&)>("xs", "sum(xs[0:])")(xs))), 15);
 }
 
+// A std::vector is seen as the bytes of the vector object, whose size says
+// nothing of how many elements the vector has. Indexing one used to take its
+// bound from that size (24 bytes, so 24 elements whatever the vector held):
+// 'elementM' and 'elements' read past the end of a shorter vector and found
+// nothing past the 24th element of a longer one, and 'element' allowed index
+// 0 alone. Each now takes its bound from the vector's own length, under
+// 'option Safe' as without it.
+TEST(Arrays, StdVectorIsReadWithinItsElements) {
+  using VI = std::vector<int>;
+  auto safe = [](const std::string& e) {
+    return hobbes::translateExprWithOpts(std::vector<std::string>{"Safe"}, c().readExpr(e));
+  };
+  const std::string atM = "match elementM(xs, i) with | |1=x| -> x | _ -> -1";
+  const std::string cut = "length(elements(xs, i, e))";
+
+  auto size  = c().compileFn<long(VI&)>("xs", "size(xs)");
+  auto at    = c().compileFn<int(VI&, long)>("xs", "i", "element(xs, i)");
+  auto atm   = c().compileFn<int(VI&, long)>("xs", "i", atM);
+  auto satm  = c().compileFn<int(VI&, long)>("xs", "i", safe(atM));
+  auto sidx  = c().compileFn<int(VI&, long)>("xs", "i", safe("match element(xs, i) with | |1=x| -> x | _ -> -1"));
+  auto len   = c().compileFn<long(VI&, long, long)>("xs", "i", "e", cut);
+  auto slen  = c().compileFn<long(VI&, long, long)>("xs", "i", "e", safe(cut));
+  auto total = c().compileFn<int(VI&, long, long)>("xs", "i", "e", "sum(elements(xs, i, e))");
+  auto whole = c().compileFn<long(VI&)>("xs", "length(xs[0:])");
+
+  // no elements, fewer than the object has bytes, as many, and more
+  for (long n : {0L, 3L, 24L, 40L}) {
+    VI xs;
+    for (long i = 0; i < n; ++i) { xs.push_back(static_cast<int>(100 + i)); }
+
+    EXPECT_EQ(size(xs), n);
+    EXPECT_EQ(whole(xs), n);
+    for (long i = 0; i < n; ++i) {
+      EXPECT_EQ(at(xs, i), 100 + i);
+      EXPECT_EQ(atm(xs, i), 100 + i);
+      EXPECT_EQ(satm(xs, i), 100 + i);
+      EXPECT_EQ(sidx(xs, i), 100 + i);
+    }
+    for (long i : {-1L, n, n + 1, 23L, 24L, 39L, 40L, 1000L}) {
+      if (i >= 0 && i < n) { continue; }
+      EXPECT_EQ(atm(xs, i), -1);
+      EXPECT_EQ(satm(xs, i), -1);
+      EXPECT_EQ(sidx(xs, i), -1);
+#if !defined(__APPLE__)
+      // (compiled code can't be unwound by an exception on macOS)
+      EXPECT_EXCEPTION_MSG(at(xs, i), std::exception, "Array index out of range");
+#endif
+    }
+
+    EXPECT_EQ(len(xs, 0, n), n);
+    EXPECT_EQ(slen(xs, 0, n), n);
+    EXPECT_EQ(total(xs, 0, n), static_cast<int>(100 * n + n * (n - 1) / 2));
+    if (n > 1) {
+      EXPECT_EQ(len(xs, 1, n), n - 1);
+    }
+    // a range that is not within the vector selects nothing
+    EXPECT_EQ(len(xs, 0, n + 1), 0L);
+    EXPECT_EQ(slen(xs, 0, n + 1), 0L);
+    EXPECT_EQ(len(xs, 0, 24), n >= 24 ? 24L : 0L);
+    EXPECT_EQ(slen(xs, -1, n), 0L);
+  }
+}
+
 TEST(Arrays, CppRAIIConsistency) {
   array<std::string>* xs = makeArray<std::string>(300);
   for (size_t i = 0; i < xs->size; ++i) {
@@ -388,12 +451,13 @@ TEST(Arrays, walksReadTheLengthOnce) {
     {"[fromMaybe(-1L, x) | (x, _) <- cmergeWith(changeLength, xs, id, [1L])]", "[0, 1, 2]"},
     {"[fromMaybe(-1L, y) | (_, y) <- cmergeWith(id, [1L], changeLength, xs)]", "[0, 1, 2]"}
   };
-  // (filter reads its elements with a function that was compiled along with the
-  //  prelude, before the checks were left out)
+  // (the checks are left out of what the host's own expression indexes, which
+  //  here is mapIdx's function alone: the walks are functions of the prelude,
+  //  and those compare their indexes whatever the compiler was told)
   std::string wrong;
   for (const auto& walk : walks) {
     const std::string e = std::string("show(") + walk.first + ")";
-    const bool isFilter = std::string(walk.first).compare(0, 7, "filter(") == 0;
+    const bool indexesItself = std::string(walk.first).compare(0, 7, "mapIdx(") == 0;
     auto f = c().compileFn<const array<char>*(const array<long>*)>("xs", e);
     auto g = u.compileFn<const array<char>*(const array<long>*)>("xs", e);
     for (size_t n : {size_t(1), size_t(6)}) {
@@ -407,7 +471,7 @@ TEST(Arrays, walksReadTheLengthOnce) {
         lastElementVisited  = 0;
 
         // elements that are gone are refused, not left out of the result
-        const bool refused = n < 3 && (checked || isFilter);
+        const bool refused = n < 3 && (checked || !indexesItself);
 #if defined(__APPLE__)
         if (refused) { continue; }
 #endif

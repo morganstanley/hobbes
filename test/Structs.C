@@ -631,3 +631,45 @@ TEST(Structs, ConvertToAShorterRecordInsideOfAShorterRecord) {
   EXPECT_EQ(c().compileFn<long()>("(convert({a='x', b=2L, c=3}) :: {a:char, b:long}).b")(), 2L);
   EXPECT_EQ(c().compileFn<int()>("(convert({c=1, r={a=2, b=3L}, d=4}) :: {c:int, r:{a:int, b:long}}).r.a")(), 2);
 }
+
+// A unit member takes up no space in a record. A record that was written out and given a name was made with
+// a value for each of its unit members all the same, so that each member after one was given the value meant
+// for the one before it, and the record was larger than the memory it was put in or smaller than what was read.
+TEST(Structs, ANamedRecordHasNoSpaceForUnitMembers) {
+  const std::pair<const char*, const char*> reads[] = {
+    {"{u=(), b=20L}",                         "x.b == 20L"},
+    {"{b=20L, u=()}",                         "x.b == 20L"},
+    {"{a=1, u=(), b=20L}",                    "x.a == 1 and x.b == 20L"},
+    {"{a='x', u=(), v=(), b=2S, w=(), c=3.5}", "x.a == 'x' and x.b == 2S and x.c == 3.5"},
+    {"((), 5L)",                              "x.1 == 5L"},
+    {"((), 5L, (), 18446744073709551618H)",   "x.1 == 5L and x.3 == 18446744073709551618H"},
+    {"{u=(), s=\"text\", b=20L}",             "x.s == \"text\" and x.b == 20L"},
+    {"{u=(), xs=[1L, 2L], b=3}",              "x.xs == [1L, 2L] and x.b == 3"},
+    {"{u=(), r={v=(), c=7L}, b=20L}",         "x.r.c == 7L and x.b == 20L"},
+    {"{u=(), f=\\y.y+1L, b=20L}",             "(x.f)(1L) == 2L and x.b == 20L"},
+    {"{r={u=(), v=()}, b=20L}",               "x.b == 20L"},
+    {"{b=20L, r={u=()}, c=3}",                "x.b == 20L and x.c == 3"},
+    {"{u=(), v=()}",                          "x.u == ()"},
+    {"[{u=(), b=20L}, {u=(), b=21L}]",        "map(.b, x) == [20L, 21L]"},
+    {"[((), 5L, 'a'), ((), 6L, 'b')]",        "map(.1, x) == [5L, 6L] and map(.2, x) == \"ab\""},
+    {"[(), ()]",                              "length(x) == 2L"}
+  };
+  size_t n = 0;
+  for (const auto& r : reads) {
+    const std::string name = "unitMembers" + str::from(n++);
+    try {
+      c().define(name, r.first);
+      // (by its name, and where the value is made when the code runs)
+      EXPECT_TRUE(c().compileFn<bool()>("let x = " + name + " in (" + r.second + ")")());
+      EXPECT_TRUE(c().compileFn<bool()>("let x = " + std::string(r.first) + " in (" + r.second + ")")());
+    } catch (const std::exception& ex) {
+      EXPECT_EQ(std::string(r.first) + ": " + ex.what(), "");
+    }
+  }
+
+  // one that is a member of another, and one that is written to
+  c().define("unitMembersIn", "{u=(), r=unitMembers2, c=9L}");
+  EXPECT_TRUE(c().compileFn<bool()>("unitMembersIn.r.b == 20L and unitMembersIn.c == 9L")());
+  c().define("unitMembersSet", "{u=(), b=20L, c=30L}");
+  EXPECT_TRUE(c().compileFn<bool()>("do { unitMembersSet.b <- 21L; return unitMembersSet.b == 21L and unitMembersSet.c == 30L }")());
+}

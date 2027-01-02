@@ -26,9 +26,16 @@ on an index into an array: ``xs[i]`` and ``xs[i] <- v`` compare ``i`` with
 the length of ``xs``, and ``saelem(xs, i)`` and ``saelem(xs, i) <- v`` with
 the length a fixed-length array's type gives, and raise an error for an
 index the array does not have, unless the compiler was told to leave that
-out (``cc::checkArrayBounds(false)``). Under ``Safe`` an index is compared
+out (``cc::checkArrayBounds(false)``). That setting is for the expressions,
+and the definitions of one type, that the host compiles: the functions that
+come with Hobbes, and the functions the compiler writes for each type a
+definition of several types is used at, compare their indexes with either
+setting. Under ``Safe`` an index is compared
 whatever the compiler was told, where it is read and where it is assigned
-to. ``element(x, i)`` compares ``i`` with
+to, and so index comparisons under ``Safe`` do not depend on the compiler's
+setting. A definition of one type that the host compiled with the comparison
+off is the host's own code, as a C++ function it binds is.
+``element(x, i)`` compares ``i`` with
 the length of a ``<std.string>`` or a ``<std.string_view>``, with where a C
 string ends, and with the length a pointer was paired with. The length of a
 ``std::string_view`` is the one C++ gave it. The length in a
@@ -1132,6 +1139,16 @@ file-I/O examples use. An application that embeds Hobbes and wants those
 bindings on a compiler of its own is unaffected; this is ``hi``'s default,
 not a change to the library.
 
+So are the functions that read or write a descriptor by its number
+(``fdReadInt``, ``fdWriteChars`` and the like, and ``readFrom`` and ``writeTo``,
+which are made of them), since the number can be that of anything the process
+has open; those that clear or replace the memory a program's values are in
+(``unsafeClearMemoryPool``, ``unsafeSetRegion``) or hand it out unwritten
+(``malloc``); and the functions that compressed series are read and written
+with (``ucReaderMake``, ``ddmMake``, ``ucSeqLength`` and the others with those
+prefixes), which take a file as a number and use it as an address. Reading and
+writing a compressed series names none of them, and is not affected.
+
 Because the check matches names rather than bindings, it also refuses an
 expression that merely reuses one as a local identifier — ``let readFile = 3
 in readFile + 1`` is rejected under ``Safe``. It fails closed, so this is a
@@ -1445,9 +1462,18 @@ So a crafted series can have a ``size`` larger than the number of values that
 can be read from it. Where there is no value to read at an index, ``elementM``
 (``s[i]`` under ``Safe``) gives ``nothing`` and ``element`` raises an error,
 and ``print`` and ``printCSV`` end at the last value read. The same goes for a
-stored skip list (``slmap``) whose count is more than its links lead to. A
+stored skip list (``slmap``) whose count is more than its links lead to: a
+range of one (``elements``) is the entries its links reach within the range,
+and none where the range is empty or starts below zero. A stored array of a
+fixed capacity (``carray``) is read within its count: an index or a range past
+the count has no value, though the buffer has room there. A
 fixed-length array is always decoded to the length in its type, and one stored
 with any other element count is refused.
+
+A ``std::vector`` an application binds is indexed within the elements it has
+at the time: ``element`` raises an error for any other index, ``elementM``
+(``v[i]`` under ``Safe``) gives ``nothing``, and ``elements`` selects nothing
+for a range that is not within them.
 
 The encoder puts its last few bits in a batch only when the batch is full. A
 reader doesn't need them: it reads every counted value whether or not the

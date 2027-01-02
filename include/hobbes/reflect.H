@@ -1404,13 +1404,13 @@ private:
 inline desc elimFileRefs(const desc& t) {
   reflectDecodeGuard guard;
   const D*         pd   = t.get();
-  const FArr*      pfa  = reinterpret_cast<const FArr*>(pd);
-  const Arr*       pa   = reinterpret_cast<const Arr*>(pd);
-  const auto*   pv   = reinterpret_cast<const Variant*>(pd);
-  const auto*    ps   = reinterpret_cast<const Struct*>(pd);
-  const auto* pr   = reinterpret_cast<const Recursive*>(pd);
-  const Fn*        pfn  = reinterpret_cast<const Fn*>(pd);
-  const App*       papp = reinterpret_cast<const App*>(pd);
+  const FArr*      pfa  = static_cast<const FArr*>(pd);
+  const Arr*       pa   = static_cast<const Arr*>(pd);
+  const auto*   pv   = static_cast<const Variant*>(pd);
+  const auto*    ps   = static_cast<const Struct*>(pd);
+  const auto* pr   = static_cast<const Recursive*>(pd);
+  const Fn*        pfn  = static_cast<const Fn*>(pd);
+  const App*       papp = static_cast<const App*>(pd);
 
   switch (t->tid) {
   default:
@@ -1438,7 +1438,7 @@ inline desc elimFileRefs(const desc& t) {
   case PRIV_HPPF_TYCTOR_TAPP:
     {
       if (papp->f->tid == PRIV_HPPF_TYCTOR_PRIM) {
-        if (reinterpret_cast<const Prim*>(papp->f.get())->n == "fileref") {
+        if (static_cast<const Prim*>(papp->f.get())->n == "fileref") {
           if (!papp->args.empty()) {
             return elimFileRefs(papp->args[0]);
           }
@@ -1481,16 +1481,16 @@ inline void ws(const bytes& x, bytes* out) {
 inline void encode(const desc& t, bytes* o) {
   reflectDecodeGuard guard;
   const D*         pd   = t.get();
-  const Prim*      pt   = reinterpret_cast<const Prim*>(pd);
-  const Var*       pvn  = reinterpret_cast<const Var*>(pd);
-  const FArr*      pfa  = reinterpret_cast<const FArr*>(pd);
-  const Arr*       pa   = reinterpret_cast<const Arr*>(pd);
-  const auto*   pv   = reinterpret_cast<const Variant*>(pd);
-  const auto*    ps   = reinterpret_cast<const Struct*>(pd);
-  const auto* pr   = reinterpret_cast<const Recursive*>(pd);
-  const Fn*        pfn  = reinterpret_cast<const Fn*>(pd);
-  const App*       papp = reinterpret_cast<const App*>(pd);
-  const Nat*       pn   = reinterpret_cast<const Nat*>(pd);
+  const Prim*      pt   = static_cast<const Prim*>(pd);
+  const Var*       pvn  = static_cast<const Var*>(pd);
+  const FArr*      pfa  = static_cast<const FArr*>(pd);
+  const Arr*       pa   = static_cast<const Arr*>(pd);
+  const auto*   pv   = static_cast<const Variant*>(pd);
+  const auto*    ps   = static_cast<const Struct*>(pd);
+  const auto* pr   = static_cast<const Recursive*>(pd);
+  const Fn*        pfn  = static_cast<const Fn*>(pd);
+  const App*       papp = static_cast<const App*>(pd);
+  const Nat*       pn   = static_cast<const Nat*>(pd);
 
   w(t->tid, o);
   switch (t->tid) {
@@ -1714,16 +1714,16 @@ inline void print(std::ostream& o, const bytes& bs) {
 inline void describe(const desc& t, std::ostream& o) {
   reflectDecodeGuard guard;
   const D*         pd   = t.get();
-  const Prim*      pt   = reinterpret_cast<const Prim*>(pd);
-  const Var*       pvn  = reinterpret_cast<const Var*>(pd);
-  const FArr*      pfa  = reinterpret_cast<const FArr*>(pd);
-  const Arr*       pa   = reinterpret_cast<const Arr*>(pd);
-  const auto*   pv   = reinterpret_cast<const Variant*>(pd);
-  const auto*    ps   = reinterpret_cast<const Struct*>(pd);
-  const auto* pr   = reinterpret_cast<const Recursive*>(pd);
-  const Fn*        pfn  = reinterpret_cast<const Fn*>(pd);
-  const App*       papp = reinterpret_cast<const App*>(pd);
-  const Nat*       pn   = reinterpret_cast<const Nat*>(pd);
+  const Prim*      pt   = static_cast<const Prim*>(pd);
+  const Var*       pvn  = static_cast<const Var*>(pd);
+  const FArr*      pfa  = static_cast<const FArr*>(pd);
+  const Arr*       pa   = static_cast<const Arr*>(pd);
+  const auto*   pv   = static_cast<const Variant*>(pd);
+  const auto*    ps   = static_cast<const Struct*>(pd);
+  const auto* pr   = static_cast<const Recursive*>(pd);
+  const Fn*        pfn  = static_cast<const Fn*>(pd);
+  const App*       papp = static_cast<const App*>(pd);
+  const Nat*       pn   = static_cast<const Nat*>(pd);
 
   switch (t->tid) {
   case PRIV_HPPF_TYCTOR_PRIM:
@@ -1800,7 +1800,7 @@ inline void describe(const desc& t, std::ostream& o) {
     o << pn->x;
     break;
   case PRIV_HPPF_TYCTOR_TAPP:
-    if (!papp->args.empty() && papp->f->tid == PRIV_HPPF_TYCTOR_PRIM && reinterpret_cast<const ty::Prim*>(papp->f.get())->n == "fileref") {
+    if (!papp->args.empty() && papp->f->tid == PRIV_HPPF_TYCTOR_PRIM && static_cast<const ty::Prim*>(papp->f.get())->n == "fileref") {
       describe(papp->args[0], o);
       o << "@?";
     } else {
@@ -1855,17 +1855,17 @@ inline bool equivModOffset(const desc& t0, const desc& t1) {
 
   switch (t0->tid) {
   case PRIV_HPPF_TYCTOR_PRIM:
-    return reinterpret_cast<const Prim*>(pd0)->n == reinterpret_cast<const Prim*>(pd1)->n;
+    return static_cast<const Prim*>(pd0)->n == static_cast<const Prim*>(pd1)->n;
   case PRIV_HPPF_TYCTOR_TVAR:
-    return reinterpret_cast<const Var*>(pd0)->n == reinterpret_cast<const Var*>(pd1)->n;
+    return static_cast<const Var*>(pd0)->n == static_cast<const Var*>(pd1)->n;
   case PRIV_HPPF_TYCTOR_FIXEDARR:
-    return equivModOffset(reinterpret_cast<const FArr*>(pd0)->t, reinterpret_cast<const FArr*>(pd1)->t) &&
-           equivModOffset(reinterpret_cast<const FArr*>(pd0)->len, reinterpret_cast<const FArr*>(pd1)->len);
+    return equivModOffset(static_cast<const FArr*>(pd0)->t, static_cast<const FArr*>(pd1)->t) &&
+           equivModOffset(static_cast<const FArr*>(pd0)->len, static_cast<const FArr*>(pd1)->len);
   case PRIV_HPPF_TYCTOR_ARR:
-    return equivModOffset(reinterpret_cast<const Arr*>(pd0)->t, reinterpret_cast<const Arr*>(pd1)->t);
+    return equivModOffset(static_cast<const Arr*>(pd0)->t, static_cast<const Arr*>(pd1)->t);
   case PRIV_HPPF_TYCTOR_VARIANT: {
-      const auto* pv0 = reinterpret_cast<const Variant*>(pd0);
-      const auto* pv1 = reinterpret_cast<const Variant*>(pd1);
+      const auto* pv0 = static_cast<const Variant*>(pd0);
+      const auto* pv1 = static_cast<const Variant*>(pd1);
 
       if (pv0->ctors.size() != pv1->ctors.size()) {
         return false;
@@ -1881,8 +1881,8 @@ inline bool equivModOffset(const desc& t0, const desc& t1) {
       }
     }
   case PRIV_HPPF_TYCTOR_STRUCT: {
-      const auto* pr0 = reinterpret_cast<const Struct*>(pd0);
-      const auto* pr1 = reinterpret_cast<const Struct*>(pd1);
+      const auto* pr0 = static_cast<const Struct*>(pd0);
+      const auto* pr1 = static_cast<const Struct*>(pd1);
 
       if (pr0->fields.size() != pr1->fields.size()) {
         return false;
@@ -1897,10 +1897,10 @@ inline bool equivModOffset(const desc& t0, const desc& t1) {
       }
     }
   case PRIV_HPPF_TYCTOR_SIZE:
-    return reinterpret_cast<const Nat*>(pd0)->x == reinterpret_cast<const Nat*>(pd1)->x;
+    return static_cast<const Nat*>(pd0)->x == static_cast<const Nat*>(pd1)->x;
   case PRIV_HPPF_TYCTOR_TAPP: {
-      const App* papp0 = reinterpret_cast<const App*>(pd0);
-      const App* papp1 = reinterpret_cast<const App*>(pd1);
+      const App* papp0 = static_cast<const App*>(pd0);
+      const App* papp1 = static_cast<const App*>(pd1);
 
       if (!equivModOffset(papp0->f, papp1->f)) {
         return false;
@@ -1916,10 +1916,10 @@ inline bool equivModOffset(const desc& t0, const desc& t1) {
       }
     }
   case PRIV_HPPF_TYCTOR_RECURSIVE:
-    return equivModOffset(reinterpret_cast<const Recursive*>(pd0)->t, reinterpret_cast<const Recursive*>(pd1)->t);
+    return equivModOffset(static_cast<const Recursive*>(pd0)->t, static_cast<const Recursive*>(pd1)->t);
   case PRIV_HPPF_TYCTOR_TABS: {
-      const Fn* fn0 = reinterpret_cast<const Fn*>(pd0);
-      const Fn* fn1 = reinterpret_cast<const Fn*>(pd1);
+      const Fn* fn0 = static_cast<const Fn*>(pd0);
+      const Fn* fn1 = static_cast<const Fn*>(pd1);
       return fn0->args.size() == fn1->args.size() && equivModOffset(fn0->t, fn1->t);
     }
   default:
@@ -1941,11 +1941,11 @@ inline std::string showAt(reflectDecodeGuard* guard, const desc& t) {
 inline size_t alignOf(const desc& t) {
   reflectDecodeGuard guard;
   const D*         pd   = t.get();
-  const Prim*      pt   = reinterpret_cast<const Prim*>(pd);
-  const Var*       pvn  = reinterpret_cast<const Var*>(pd);
-  const FArr*      pfa  = reinterpret_cast<const FArr*>(pd);
-  const auto*   pv   = reinterpret_cast<const Variant*>(pd);
-  const auto*    ps   = reinterpret_cast<const Struct*>(pd);
+  const Prim*      pt   = static_cast<const Prim*>(pd);
+  const Var*       pvn  = static_cast<const Var*>(pd);
+  const FArr*      pfa  = static_cast<const FArr*>(pd);
+  const auto*   pv   = static_cast<const Variant*>(pd);
+  const auto*    ps   = static_cast<const Struct*>(pd);
 
   switch (t->tid) {
   case PRIV_HPPF_TYCTOR_PRIM:
@@ -2016,11 +2016,11 @@ inline size_t alignOf(const desc& t) {
 inline size_t sizeOf(const desc& t) {
   reflectDecodeGuard guard;
   const D*         pd   = t.get();
-  const Prim*      pt   = reinterpret_cast<const Prim*>(pd);
-  const Var*       pvn  = reinterpret_cast<const Var*>(pd);
-  const FArr*      pfa  = reinterpret_cast<const FArr*>(pd);
-  const auto*   pv   = reinterpret_cast<const Variant*>(pd);
-  const auto*    ps   = reinterpret_cast<const Struct*>(pd);
+  const Prim*      pt   = static_cast<const Prim*>(pd);
+  const Var*       pvn  = static_cast<const Var*>(pd);
+  const FArr*      pfa  = static_cast<const FArr*>(pd);
+  const auto*   pv   = static_cast<const Variant*>(pd);
+  const auto*    ps   = static_cast<const Struct*>(pd);
 
   switch (t->tid) {
   case PRIV_HPPF_TYCTOR_PRIM:
@@ -2039,7 +2039,7 @@ inline size_t sizeOf(const desc& t) {
 
   case PRIV_HPPF_TYCTOR_FIXEDARR:
     if (pfa->len->tid == PRIV_HPPF_TYCTOR_SIZE) {
-      return sizeOf(pfa->t) * reinterpret_cast<const Nat*>(pfa->len.get())->x;
+      return sizeOf(pfa->t) * static_cast<const Nat*>(pfa->len.get())->x;
     } else {
       throw std::runtime_error("Can't determine size of fixed array: " + showAt(&guard, t));
     }

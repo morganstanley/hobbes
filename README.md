@@ -270,10 +270,17 @@ under compiled code ends the process and does not reach the caller (the same
 is true of `newArray(-1L)`); the read or write is still not made.
 
 The check is one comparison for each index. `cc::checkArrayBounds(false)`
-leaves it out of what the compiler compiles from then on, for a program that
-has measured the cost and knows its indexes are in range; an index outside
-the array is then undefined behaviour. Code compiled under `Safe` compares
-its indexes anyway, read or assigned to. The check covers `[a]` and the
+leaves it out of the expressions, and the definitions of one type, that the
+host compiles from then on, for a program that has measured the cost and
+knows its indexes are in range; an index outside the array is then undefined
+behaviour there. The functions that come with Hobbes compare their indexes
+with either setting, and so does every function the compiler writes for a
+type that a definition of several types, or a type class instance, is used
+at. Code written under `Safe` compares its indexes anyway, read or assigned
+to, so index comparisons under `Safe` do not depend on the compiler's
+setting. A definition of one type that the host compiled with the comparison
+off is the host's own code, as a C++ function it binds is, and is called as
+it was compiled. The check covers `[a]` and the
 fixed-length array `[:a|n:]`, whose `saelem(xs, i)` and `saelem(xs, i) <- v`
 compare `i` with the length in the type of `xs`. `saacopy(dst, src, n)` compares `n` with the
 length of each array. `element(x, i)` compares `i` with the length of a

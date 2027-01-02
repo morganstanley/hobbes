@@ -196,21 +196,21 @@ template <typename T>
   T switchOf(const ModuleDefPtr& p, const switchMDef<T>& f) {
     switch (p->case_id()) {
     case MImport::type_case_id:
-      return f.with(reinterpret_cast<const MImport*>(p.get()));
+      return f.with(static_cast<const MImport*>(p.get()));
     case MTypeDef::type_case_id:
-      return f.with(reinterpret_cast<const MTypeDef*>(p.get()));
+      return f.with(static_cast<const MTypeDef*>(p.get()));
     case MVarTypeDef::type_case_id:
-      return f.with(reinterpret_cast<const MVarTypeDef*>(p.get()));
+      return f.with(static_cast<const MVarTypeDef*>(p.get()));
     case MVarDef::type_case_id:
-      return f.with(reinterpret_cast<const MVarDef*>(p.get()));
+      return f.with(static_cast<const MVarDef*>(p.get()));
     case ClassDef::type_case_id:
-      return f.with(reinterpret_cast<const ClassDef*>(p.get()));
+      return f.with(static_cast<const ClassDef*>(p.get()));
     case InstanceDef::type_case_id:
-      return f.with(reinterpret_cast<const InstanceDef*>(p.get()));
+      return f.with(static_cast<const InstanceDef*>(p.get()));
     case MUnsafePragmaDef::type_case_id:
-      return f.with(reinterpret_cast<const MUnsafePragmaDef*>(p.get()));
+      return f.with(static_cast<const MUnsafePragmaDef*>(p.get()));
     case MSafePragmaDef::type_case_id:
-      return f.with(reinterpret_cast<const MSafePragmaDef*>(p.get())); 
+      return f.with(static_cast<const MSafePragmaDef*>(p.get())); 
     default:
       {
         std::ostringstream ss;

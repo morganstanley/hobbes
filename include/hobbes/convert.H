@@ -44,7 +44,7 @@ template <typename T>
     struct into<To> { \
       typedef To dest_type_t; \
       static convFn<To>::type from(const ty::desc& t) { \
-        const ty::Prim* pt = reinterpret_cast<const ty::Prim*>(t.get()); \
+        const ty::Prim* pt = static_cast<const ty::Prim*>(t.get()); \
         if (t->tid != PRIV_HPPF_TYCTOR_PRIM) { \
           throw std::runtime_error("Can't convert non-primitive type " + ty::show(t) + " to " + hobbes::string::demangle<To>()); \
         } else if (pt->rep) { \
@@ -67,7 +67,7 @@ template <typename T>
     struct into<To> { \
       typedef To dest_type_t; \
       static convFn<To>::type from(const ty::desc& t) { \
-        const ty::Prim* pt = reinterpret_cast<const ty::Prim*>(t.get()); \
+        const ty::Prim* pt = static_cast<const ty::Prim*>(t.get()); \
         if (t->tid != PRIV_HPPF_TYCTOR_PRIM) { \
           throw std::runtime_error("Can't convert non-primitive type " + ty::show(t) + " to " + hobbes::string::demangle<To>()); \
         } else if (pt->rep) { \
@@ -108,13 +108,13 @@ SCAST_CONVERT("double", double, ("char", char), ("byte", uint8_t), ("short", int
 template <typename T, size_t N>
   struct into<std::array<T, N>> {
     static typename convFn<std::array<T,N>>::type from(const ty::desc& t) {
-      const auto* pfa  = reinterpret_cast<const ty::FArr*>(t.get());
+      const auto* pfa  = static_cast<const ty::FArr*>(t.get());
 
       if (t->tid != PRIV_HPPF_TYCTOR_FIXEDARR) {
         throw std::runtime_error("Can't convert from " + ty::show(t) + " to " + hobbes::string::demangle<std::array<T,N>>());
       } else if (pfa->len->tid != PRIV_HPPF_TYCTOR_SIZE) {
         throw std::runtime_error("Invalid type description due to non-size array length: " + ty::show(t));
-      } else if (reinterpret_cast<const ty::Nat*>(pfa->len.get())->x != N) {
+      } else if (static_cast<const ty::Nat*>(pfa->len.get())->x != N) {
         throw std::runtime_error("Can't convert from " + ty::show(t) + " to " + hobbes::string::demangle<std::array<T,N>>() + " due to length-mismatch");
       } else {
         auto   convElem = into<T>::from(pfa->t);
@@ -165,7 +165,7 @@ inline size_t maxSizeOf(const ty::desc& t) {
 
   switch (t->tid) {
   case PRIV_HPPF_TYCTOR_PRIM: {
-      const auto* pt = reinterpret_cast<const ty::Prim*>(t.get());
+      const auto* pt = static_cast<const ty::Prim*>(t.get());
       if (pt->rep) {
         return maxSizeOf(pt->rep);
       } else if (pt->n == "unit") {
@@ -175,10 +175,10 @@ inline size_t maxSizeOf(const ty::desc& t) {
     }
 
   case PRIV_HPPF_TYCTOR_FIXEDARR: {
-      const auto* pfa = reinterpret_cast<const ty::FArr*>(t.get());
+      const auto* pfa = static_cast<const ty::FArr*>(t.get());
       if (pfa->len->tid == PRIV_HPPF_TYCTOR_SIZE) {
         size_t elemSize = maxSizeOf(pfa->t);
-        size_t len      = reinterpret_cast<const ty::Nat*>(pfa->len.get())->x;
+        size_t len      = static_cast<const ty::Nat*>(pfa->len.get())->x;
         if (len != 0 && elemSize > static_cast<size_t>(-1) / len) {
           throw std::runtime_error("Can't determine size of fixed array: " + ty::show(t));
         }
@@ -188,7 +188,7 @@ inline size_t maxSizeOf(const ty::desc& t) {
     }
 
   case PRIV_HPPF_TYCTOR_VARIANT: {
-      const auto* pv = reinterpret_cast<const ty::Variant*>(t.get());
+      const auto* pv = static_cast<const ty::Variant*>(t.get());
       size_t maxSize  = 4; // the variant tag is an int
       size_t maxAlign = 4;
       for (const auto& ctor : pv->ctors) {
@@ -199,7 +199,7 @@ inline size_t maxSizeOf(const ty::desc& t) {
     }
 
   case PRIV_HPPF_TYCTOR_STRUCT: {
-      const auto* ps = reinterpret_cast<const ty::Struct*>(t.get());
+      const auto* ps = static_cast<const ty::Struct*>(t.get());
       size_t maxAlign = 1;
       size_t offset   = 0;
       for (const auto& field : ps->fields) {
@@ -341,7 +341,7 @@ template <typename ConvFns, size_t i, size_t n, typename ... Ts>
 template <typename T>
   struct into<T, typename tbool<T::is_hmeta_struct>::type> {
     static typename convFn<T>::type from(const ty::desc& t) {
-      const auto* pr = reinterpret_cast<const ty::Struct*>(t.get());
+      const auto* pr = static_cast<const ty::Struct*>(t.get());
 
       if (t->tid != PRIV_HPPF_TYCTOR_STRUCT) {
         throw std::runtime_error("Can't convert from " + ty::show(t) + " due to kind mismatch (not a struct)");
@@ -442,7 +442,7 @@ template <typename DstVariantT, typename VariantConvF, size_t i, size_t n, typen
 template <typename T>
   struct into<T, typename tbool<T::is_hmeta_variant>::type> {
     static typename convFn<T>::type from(const ty::desc& t) {
-      const auto* pv = reinterpret_cast<const ty::Variant*>(t.get());
+      const auto* pv = static_cast<const ty::Variant*>(t.get());
 
       if (t->tid != PRIV_HPPF_TYCTOR_VARIANT) {
         throw std::runtime_error("Can't convert from " + ty::show(t) + " due to kind mismatch (not a variant)");

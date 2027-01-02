@@ -1199,11 +1199,19 @@ public:
 
     Constants rcs;
     for (const auto& f : v->fields()) {
-      if (llvm::Constant* c = switchOf(f.second, compileConstExpF(this->c, this->vname+"."+f.first))) {
-        rcs.push_back(c);
-      } else {
+      llvm::Constant* c = switchOf(f.second, compileConstExpF(this->c, this->vname+"."+f.first));
+      if (c == nullptr) {
         return nullptr;
       }
+      // (a unit field has no place in the record's memory, so a value for it would be taken for the next field's)
+      if (!isUnit(requireMonotype(f.second->type()))) {
+        rcs.push_back(c);
+      }
+    }
+
+    // for the odd case where all fields are unit (as when a record is not a constant)
+    if (rcs.empty()) {
+      return cvalue(true);
     }
     return withContext([&](auto&) { return constantRecord(this->c->module(), rcs, rty); });
   }

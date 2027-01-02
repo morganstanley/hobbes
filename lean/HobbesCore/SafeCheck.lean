@@ -269,14 +269,15 @@ def filling0Fns : List Term :=
    fmapG applyFn elementFn, fmapG applyCFn elementFn, ffilterMMapG applyFn elementFn,
    ffilterMMapG applyCFn elementFn, sliceFn, takeSFn, toArrayFn, selectKeysFn,
    mergeWithFn, cmergeWithFn, mergeGroupsFn, zipFn, selectKeysFromFn, foldGroupsFn,
-   foldGroupsCFn, showSAElemsFn, fixedCAStrFn, whereBFn, selectBFn, rangeIFn]
+   foldGroupsCFn, showSAElemsFn, fixedCAStrFn, whereBFn, selectBFn, rangeIFn, foldGroupsUFn,
+   mergeGroupsUFn]
 
 theorem filling0Fns_sound {F : Term} (h : F ∈ filling0Fns) : Filling0 F := by
   simp only [filling0Fns, List.mem_cons, List.not_mem_nil, or_false] at h
   unfold Filling0
   rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-    rfl | rfl | rfl | rfl | rfl | rfl <;> simp
+    rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> simp
 
 /-- The primitive types. -/
 def allPrims : List Prim :=
@@ -363,7 +364,7 @@ theorem filling0B_sound {F : Term} (h : filling0B F = true) : Filling0 F := by
       exact .inl ⟨n, hn, rfl⟩
     · unfold Filling0
       iterate 42 apply Or.inr
-      exact ⟨n, hn, rfl⟩
+      exact .inl ⟨n, hn, rfl⟩
 
 /-- Whether a function may be in the code for a member's value (`FnOk Filling0`). -/
 def fnOkB (f : Term) : Bool := f.codeB && f.okB filling0B && f.idxOk

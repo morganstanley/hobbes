@@ -84,8 +84,9 @@
  *
  *   (unchecked "expression")
  *
- * The functions of the boot scripts that it calls are compiled without the
- * comparisons too, and the option does not put those back.
+ * The functions of the boot scripts that it calls compare their indexes all
+ * the same (cc::checkArrayBounds), so only what the expression indexes itself
+ * can be without a comparison.
  *
  * The tests compile without the option. For this the expression is put
  * through the option's translation (translateExprWithOpts, which refuses the
@@ -119,7 +120,8 @@
  *   - a case over a variant becomes a chain of single-constructor tests in
  *     the order of the variant type's constructors, with the default branch,
  *     if there is one, at each constructor the case does not name;
- *   - a switch becomes its value bound once and a chain of equality tests;
+ *   - a switch becomes its value bound once and a chain of equality tests
+ *     (over a truth value, tests of the value or of its negation);
  *   - newArray(n) becomes a new array at its element type, whose cells are
  *     unwritten, and newArrayZ(n) is written 'anewz' with its element type:
  *     the model's reader has it be the model's zeroed array at a primitive

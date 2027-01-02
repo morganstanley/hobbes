@@ -130,6 +130,7 @@ in the subset ([below](#zeroed-allocations)).
 | `RecFill`, `RecFill.sound`, `CopyAll.okOut` (`HobbesCore/FillMembers.lean`), `zipLoop_runs`, `zip_reaches`, `zip_FillsOwn` (`HobbesCore/RegistryMembers.lean`) | And `zip(xs, ys)` of two arrays, the twenty-seventh, and the first whose loop does not write a cell whole: its array is one of pairs, and each turn writes `r[i].0` and then `r[i].1`. The first of the two writes is to a cell that nothing was written to, and gives it a record with neither member written (`acell`, [below](#a-member-of-a-cell-that-was-not-written)); so between the two writes a record of the store has a member that is not written, which `SoundM` does not allow of any object. The proof does not change `SoundM`; it says what the store is while the loop runs with a statement of its own, `RecFill`: the store the call began with is as it was, the cells below `i` are written, and whatever else was allocated since is written, but for the record of the cell being written. `CopyAll.okOut` is `CopyAll.ok` for a store that is written everywhere but at a set of addresses that nothing outside it refers to. Nothing in the loop is code `zip` was handed (`element` at an array is a checked read), so there is one run, it is followed to its end, and there every cell is written and `RecFill.sound` gives `SoundM` back. `zip` does not cut its array, so `Keeps` is by `keepsRec_of_body`. |
 | `lowerBound_runs`, `pushDown_runs` (`HobbesCore/FillGroups.lean`), `FgSpec`, `fg_keyed`, `fg_loop`, `foldGroups_FillsOwnRec`, `foldGroups_KeepsRec` (`HobbesCore/RegistryGroups.lean`) | And `foldGroups(gby, f, xs, z)`, the twenty-ninth, at keys of any primitive type that has an order (`foldGroupsG K`; `foldGroupsFn` is the one at `long`, and `foldGroupsCG K` and `foldGroupsCFn` are the same of `foldGroupsC` below). The key's type is in the term twice, where the search compares a key with the one it looks for and where the loop asks whether the group it found has that key, and the proof needs of either comparison only that it has an answer (`cmp_defined`), not which. The loop is the one `countBy`, `groupBy`, `unique` and `partition` fold a sequence into groups with. It keeps the groups in a new array as long as the sequence, sorted by key, and cuts the array to the groups it found. A turn calls `gby` on an element, looks for the key among the groups written (`lowerBoundFi`, a search that reads only cells below the count of groups: `lowerBound_runs`), and then writes a new group at the end, or calls `f` and writes the new value of the group that is there, or moves the groups from that place down a cell (`pushDownFromTo`, `pushDown_runs`) and writes the new group in the room made. It is the first loop that both writes its cells a member at a time and calls code it was handed. A new group's cell is given a record by the first of its two writes (`acell`), so between the two the store is not written everywhere; the value is worked out before either, and no call is made in between (`pair_sound`). So every call of `gby` and `f` is made with each cell of the array written whole or not at all, and that is the store that what is known of a call is about. That the keys there are `long` is not kept as a statement about the store, which the calls could not be shown to keep: each turn has it again from the type of the array (`gkeys_of_typed`). The loop is gone through once, for any account of what a call does (`FgSpec`, as `MwSpec` for `mergeWith`), and the two accounts give `FillsOwnRec` and `KeepsRec`. |
 | `fgc_loop`, `foldGroupsC_FillsOwnRec`, `foldGroupsC_KeepsRec` (`HobbesCore/RegistryGroupsC.lean`) | And `foldGroupsC`, the thirtieth: `foldGroups` where the function that gives the key is a closure, as `countByC`, `groupByC` and `partitionC` call it. A turn differs only in how the key is come by, a call of `apply` with the closure and the element, and what is known of that call is what is known of a call of a function the loop was handed. The rest of a turn is one proof for both loops (`fg_keyed`, from where the key is known). |
+| `lowerBoundU_runs` (`HobbesCore/FillGroupsU.lean`), `fg_keyedU`, `fg_loopU`, `foldGroupsU_FillsOwnRec`, `foldGroupsU_KeepsRec`, `foldGroupsU_InBoundsRec` (`HobbesCore/RegistryGroupsU.lean`), `mergeGroupsStepU_runs` (`HobbesCore/FillMergeGroupsU.lean`), `mergeGroupsU_reaches`, `mergeGroupsU_FillsOwn`, `mergeGroupsU_Keeps`, `mergeGroupsU_InBounds` (`HobbesCore/RegistryMergeGroupsU.lean`) | And `foldGroups` and `mergeGroups` where the keys are compared by functions that do not look at them (`foldGroupsUFn`, `mergeGroupsUFn`). That is what the compiler makes of the two at keys of type `()`, as a join of rows whose key is `()` has them: where the terms above have a comparison of a primitive type, these have a call of a function that answers `false` for `<` and of one that answers `true` for `==` (`constFn`). A term has no types in it, and these two have a type at keys of any type, so the proofs are for keys of any type: a key is a value of whatever kind, and where a key is stored in a new group it is stored as a copy, as a record is. `FgSpec`'s account of a new group (`pair`) is of two copies for that, the key's and then the value's (`pair_sound2`, `pair_cut2`; the ones for a key that is not copied are got from them). With these two functions the search of `foldGroups` always ends at the first group, and the group found always counts as having the key, so a run has at most one group and the turn that moves groups down a cell is not in it; and in `mergeGroups` the turn where neither sequence is at its end is always the one for two groups with the same key. The proofs follow those turns only, which is all a run has. The limits: these are the two terms with exactly those two constant functions in them, not `foldGroups` or `mergeGroups` at a comparison function in general; `foldGroupsC` with such keys is not in the registry; and that the compiler's code for a comparison at `()` is those functions is taken from the terms it exports, not proved here. |
 | `showSARange_fillsOwn`, `showSAElems_FillsOwnRec` (`HobbesCore/RegistryShow.lean`) | And `showSAElems(showf, xs, i, e)`, the thirty-first: the array of what `showf` answers for each element of the fixed-length array `xs` from `i` up to `e`, which is what `showFA(xs, i, e)` is made of at `byte` (with the function that shows a byte as two digits) and at any other type that has a `show` (with `show` at the element type). It is `mapRange` over a fixed-length array, with its own place `j` in the array it fills: the array is `e - i` long, a turn writes cell `j` with `showf(saelem(xs, i))` and goes on to `i + 1` and `j + 1`. The ends are the caller's and are any two numbers. An `e` before `i` is an array of negative length, which `newArray` refuses; an `i` that `xs` does not have is refused by the checked read. `showf` is handed code: what is known of its call is what is known of a call of a function of the set on a shorter run, and `xs`, which it could write to, is read again from the typing each turn. The function has no `unsafeSetLength`. |
 | `fixedCAToStr_runs`, `fixedCAStr_reaches`, `fixedCAStr_FillsOwn`, `fixedCAStr_Keeps` (`HobbesCore/RegistryShow.lean`) | And `fixedCAStr(cs, i, e)`, the thirty-second: `showFA` at `char`, the characters of `cs` from `i` up to `e` or up to the first `'\0'`. It calls nothing it was handed, so it has a run from any store in which it is typed to one of three ends, as `selectKeysFrom` has: a new array with every cell written and every other array as it was; an error (an `e` before `i`, or an `i` that `cs` does not have); or a read of a cell of `cs` that was not written, and that only from a store where not everything the argument reaches is written. At a `'\0'` the array is cut to the cells written (`unsafeSetLength(r, j)`, where `j` is the count of them), so the function is one of those that keep the arrays that were there (`Keeps`) and not one with no `unsafeSetLength`. That the cells of `cs` are `char`s comes from the type the loop has (`fixedCAToStr_arg`, `farr_chars`). |
 | `whereBs_runs`, `whereB_reaches`, `whereBFn_FillsOwn`, `whereBFn_Keeps` (`HobbesCore/FillWhereLoop.lean`, `HobbesCore/RegistryWhere.lean`) | And `whereB(bv)`, the thirty-third: the places of the bits that are set in a bit vector. The array is made with as many cells as `counts` of `bvCount8` over the bytes says, which is a sum of what a table of 128 bytes (`nybBCounts`) holds, and the loop writes the next cell for each bit that is set below the vector's length, then cuts the array to the cells written (`unsafeSetLength(ns, j)`). Nothing in the proof is about what the table holds or what the count comes to: every write is a checked one to the cell after the last one written, the loop stops where a bit is set and the array is full, and the array answered is the cells that were written whatever the count was. It has a run from any store in which it is typed to one of three ends, as `selectKeysFrom` has. The loop stops when its place is equal to the end and not when it is past it, so the measure of the induction is how far the place is below the end around the 64 bits of a `long` (`gap`). The table is a constant of the boot scripts and not a function: the exporter writes it where it is named (`constantTable` in `lean/difftest/export.C`), and the model's term has it there as an array of constants (`byteLit nybBCounts`), which it makes again at each use where the compiled code reads the one table. The theorems of the loops are for any term in that place that runs to an array of constants (`whereBG t`). |
@@ -489,6 +490,8 @@ many as it needs.
 | `HobbesCore/NetHandshake.lean` | What a listener does with a connection before it serves a request: the word, the mechanism's name and the tokens, read as they arrive; apart from the calculus (see [The handshake of a network listener](#the-handshake-of-a-network-listener)) |
 | `HobbesCore/NetRecord.lean` | The reading of the records of a protected session, and that what is sent protected is what is read; apart from the calculus (see [The records of a protected session](#the-records-of-a-protected-session)) |
 | `HobbesCore/NetReply.lean` | A client's reading of the replies a server sends, waiting for them or as they arrive: within the bytes sent, with room made as they arrive, and stopping; apart from the calculus (see [The replies a client reads](#the-replies-a-client-reads)) |
+| `HobbesCore/HogWire.lean` | What hog asks of the type a network session declares for a statement before it reads a value of it: that no value takes more memory than is allowed for its bytes, and that the types of a session cost no more than the limit (see [The types a log session declares](#the-types-a-log-session-declares)) |
+| `HobbesCore/HogSegment.lean` | How hog's receiver reads a frame of gzip data: the count of inflated bytes against the limit, values that begin with their length, the statements of a session and the transactions of a segment, and the names it accepts (see [The segments a log receiver reads](#the-segments-a-log-receiver-reads)) |
 | `HobbesCore/Layout.lean` | The size and alignment of a type and the offsets of a record's members; apart from the calculus (see [Where a value's parts are](#where-a-values-parts-are)) |
 | `HobbesCore/Match.lean` | What a match means and the tests it is compiled to; apart from the calculus (see [Matches](#matches)) |
 | `HobbesCore/MatchShare.lean` | When a state made for one table of patterns can be used for another |
@@ -762,7 +765,11 @@ information.
 
 A test compiled with the comparisons turned off is written with the
 unchecked form of each index and count (`aidxU`, `fsetU`, `fcopyU` and the
-others). The model does not say what such a term does past the end of an
+others), in the expression the test compiled. A definition the expression
+uses is written as it was compiled: the boot scripts' functions, and the
+functions the compiler writes for each type one is used at, compare their
+indexes whatever the compiler was told (`cc::checkArrayBounds`), and are
+written with the checked forms. The model does not say what such a term does past the end of an
 array: it stops there (`Fault .outOfBounds`), where the compiled code reads
 or writes the memory that follows. One test in `test/Arrays.C` is meant to
 do that, a `saacopy` of three elements into an array of two that writes the
@@ -1039,10 +1046,11 @@ that assigns to an element of an array where its test's compiler was told
 not to compare indexes (`cc::checkArrayBounds(false)`): under the option the
 indexes of the place assigned are compared whatever the compiler was told,
 and the term written for the option's translation has them checked (`aset`,
-`acell`, `aidx`). The functions of the boot scripts that such a compiler
-compiles are not compared under the option either, so an expression it
-compiled that still has an index with no comparison is counted on its own,
-and is not one the theorem is asked of (`unchecked` in the file). What the option
+`acell`, `aidx`). The functions of the boot scripts compare their indexes
+whatever such a compiler was told, so only an index in the expression it
+compiled itself can be without a comparison; an expression that still has
+one is counted on its own, and is not one the theorem is asked of
+(`unchecked` in the file). What the option
 makes of such an expression is compiled as well, and run where it is closed and inside the
 model; the last lines of the count are those, typed and run by the model as
 a test's expression is (`safecase`, `safeopen` and `safeskip` in the file).
@@ -1107,6 +1115,76 @@ doing other work. Three things come of it:
   and `element` (and of `salength` and `length`, which it leaves alone), and
   writes the answers to the same file (`deny` lines); the count fails unless
   the first six are refused and `element` is written `elementM`.
+
+### The definitions the boot scripts mark SAFE
+
+`option Safe` refuses a function whose definition reaches a name on its
+list, unless the definition is marked `{-# SAFE name #-}`, and it does not
+look inside a definition that has the mark. The count above asks the checker
+about the expressions the tests compile, which call some of the marked
+definitions. `lake exe difftest --safemarks` asks it about every one of
+them, whether a test calls it or not.
+
+`difftest.sh` takes the marks from the boot scripts themselves, and the
+exporter (`difftest/safemarks.C`) writes the names the compiler holds as
+marked, which have to be the same names, and the term of each definition. A
+definition written for any type, or for any instance of a class, is a term
+only at one, so `difftest/safemarks.txt` names each at particular types
+(`all :: (int -> bool, [int]) -> bool`), and at more than one where the
+instances differ: at keys that are `long` and keys that are text, over an
+array and over a fixed-length array. Every marked name has to be there. A
+definition is confirmed at a type where the model gives its term the
+compiler's type and `Term.safeB` accepts it: it is a function of the
+registry, or its indexes are compared and what it allocates is inside
+functions of the registry. `Term.safeB` is what
+`checked_safe_program_memory_safe` asks of a program, and it accepts a call
+whose function and argument it accepts, so a program made of confirmed
+definitions and other accepted terms is one the theorem is of.
+
+```
+66 definitions of the boot scripts are marked SAFE, named at 91 types
+  31 are functions of the registry (Filling)
+  42 are not, and Term.safeB accepts them: their indexes are compared and what they allocate is inside functions of the registry
+  18 are not confirmed
+marked SAFE, not yet confirmed:
+  (each of the eighteen, with what keeps it out)
+49 of the 66 are confirmed at every type they are named at, 5 at none
+the definitions that are not confirmed are the 18 of lean/difftest/safemarks-unconfirmed.txt, and no other
+```
+
+The ones that are not confirmed are kept as a list,
+`difftest/safemarks-unconfirmed.txt`, a line for each with why, and the check fails unless what it
+finds is exactly that list: a definition that is not confirmed and not on
+it fails the check, and so does one on it that is now confirmed, which has
+to come off. It is what is left to do, and nothing on it is known to be
+wrong:
+
+- `defElementsWith`, which fills a new array through a function it is
+  handed. `elements` at an array, which calls it, is in the registry; the
+  definition on its own has no proof.
+- `foldGroups`, `foldGroupsC`, `mergeGroups`, `mergeWith`, `cmergeWith`,
+  `selectKeys` and `selectKeysFrom` at keys compared by a function that
+  reads them, such as text, and `preJoinBy` at such keys, which calls two of
+  them. At keys of a primitive type they are in the registry.
+- `partition` and `partitionC`, which group by a truth value. The prelude
+  orders truth values by a function (`if x then false else y`) and not by
+  an operator, so `foldGroups` at such keys is with the ones above.
+- `zip`, `zipWith` and `selectB` over a fixed-length array, where the
+  registry has them over an array.
+- `slice` over a fixed-length array, `unique` and `whereP`, whose terms the
+  model does not have: they use `saelem` as a value, `unsafeCast`, and the
+  operator `bnot`.
+
+What this does not reach is the members of instances: a definition is
+checked at the types the list names it at, and a member of an instance that
+a Safe program can call at another type (`element`, `elements` and `size`
+at a string or at a stored sequence, `convert`, `fmap`) is not looked at
+here unless one of those terms has it.
+
+A match on a truth value, which `partition` has, is compiled to a switch
+over it. The exporter had no term for that and now writes it as tests of
+the value and of its negation, for every expression it writes; the model
+gives the two definitions the compiler's types with it.
 
 ### Terms the model makes
 
@@ -2215,6 +2293,137 @@ refused; how many bytes were left in the socket; the size the string or
 array was left with; and the calls of `accum` made. The model has to say
 the same of all 10,604, and does: 2,202 values read, 6,945 replies that end
 early and 1,457 refused.
+
+## The types a log session declares
+
+`HobbesCore/HogWire.lean` is about what hog does with the type that a
+producer on the network declares for a statement, before it reads any value
+of that type (`checkStatementTypes` in `bin/hog/batchrecv.C`). A reader makes
+room for a value before all of it has been read, and a variant takes the
+size of its largest constructor whichever one was sent, so `checkWireType`
+works out the fewest bytes a value of the type has in a transaction and
+refuses a type with a value that can take more memory than `maxMemoryFor`
+of those bytes (`bin/hog/limits.H`): 16 times them and 64K. It also refuses
+an array whose elements have no data, whose length no count of bytes limits.
+Preparing to store a type is work as well, and `CompileCost` adds up an
+estimate of it for a session's statements and refuses the session past a
+limit.
+
+The model is of the types these tell apart: the primitive types, a
+type-level number, arrays, fixed-length arrays, records and variants, with
+the names of their members. A type's size in memory is the size
+`HobbesCore/Layout.lean` gives its shape (see [Where a value's parts
+are](#where-a-values-parts-are)).
+
+| Lean | C++ |
+|---|---|
+| `least`, with `addC` and `mulC` | `WireBytes::least`, with `add` and `mul` (`bin/hog/session.C`) |
+| `bad`, `large`, `noVal`, `nothing` | `tooLargeFor` and where it is asked; `noValues`; `arrayOfNothing` |
+| `checkWire`, `plain` | `checkWireType`; what `checkStatementType` refuses of these types (a member with a hidden name) |
+| `maxMemoryFor`, `size` | `maxMemoryFor` (`bin/hog/limits.H`); `sizeOf` |
+| `wire`, `HasTy` | none: the bytes of a value in a transaction, and the values of a type |
+| `charge`, with `withMemo`, `level`, `add` | `chargeType` (`bin/hog/typecost.C`), with `charge`, `level`, `add` |
+| `modelled` | `ModelledBytes::in` |
+| `addDescription`, `addStatement`, `session` | `CompileCost::addDescription`, `addStatement`; the loop of `checkStatementTypes`, for what it costs |
+
+| Theorem | Statement |
+|---|---|
+| `least_le_wire` | No value of a type has fewer bytes in a transaction than `least` says of the type. |
+| `accepted_memory` | A value of a type that `checkWire` accepts takes no more memory than `maxMemoryFor` of the bytes it has in a transaction, which is what `limits.H` says of `checkWireType`. |
+| `accepted_arr`, `accepted_farr` | The element of an accepted array, of either kind, is accepted too, and has data: the same holds of the room made for each element. |
+| `arr_len_le_wire` | An array whose elements have data has no more elements than it has bytes in a transaction. |
+| `least_le_most`, `add_no_wrap`, `maxMemoryFor_no_wrap` | Every count of bytes is at most 2^40, so the sums `WireBytes::add` makes and `maxMemoryFor` of a count are under 2^64: the 64-bit arithmetic of the check does not wrap. (`mul` asks the compiler whether its product fits.) |
+| `charge_within`, `session_within` | Charging for a type never lowers the total, and a total that was within the limit is still within it if the type is accepted; a session whose statements are all accepted has cost no more than the limit. |
+| `charge_again` | A type that has been charged for is charged nothing more when it is asked again. |
+| `addend_lt` | What a record or a variant adds to the total at one time is under 2^62, if it has fewer than 2^31 members with fewer than 2^31 bytes of names. With `charge_within`, no sum of the cost wraps in 64 bits for a limit under 2^62. |
+
+The checks are functions by recursion on the type, so they end on every
+type. What bounds the recursion of the code is the depth that `WireBytes`
+counts, which it stops at `maxDecodeNesting` (2,000).
+
+Not here: named types and applied type functions, which the code looks at as
+what they stand for, with the budget for reducing them; a type the compiler
+gives no layout to (one of more than 2^32 - 1 bytes, or a record past the
+last offset); and the expressions and type variables `checkStatementType`
+looks for, which these types do not have. `wire` is the form of a value in a
+transaction as `session.C` describes it, and is not compared with a writer.
+`WireBytes` and `chargeType` look at a part of a type once however often it
+appears: `charge` does the same, but `checkWire` takes the depth of a type as
+it is written, which can be more than the code counts for a type with a part
+that appears twice (and is never past the limit for a type the decoder gave).
+`addend_lt` and `charge_within` are not joined into one theorem about 64-bit
+sums, and nothing is proved about how the estimate relates to the time taken.
+
+`lean/difftest/hogwire.C` makes types by hand and at random: variants with
+one large constructor at and either side of what their bytes allow, in
+arrays, records, fixed-length arrays and other variants; arrays of `()`, of
+empty fixed-length arrays and of type-level numbers; fixed-length arrays of
+up to 2^40 elements; members with hidden names; variants of up to 90
+constructors with no payloads, and members with names of some kilobytes;
+and arrays nested 1,990 to 2,040 deep. For each it writes what
+`checkStatementType` and `checkWireType` said, `sizeOf`, and what
+`CompileCost` has for the type as one statement, without and with
+compression models. It then has `CompileCost` add up 603 sessions of those
+types, with limits that few statements pass and with the default, and
+writes the units of each or which statement was refused, and whether for
+its description or its type. The model has to say the same of each, and does:
+of 4,612 lines, 3,897 types (980 of them refused by one of the checks) and
+603 sessions (160 of them refused for their cost) agree; the other 112 are
+types the compiler has no layout for, which are counted and not compared.
+
+## The segments a log receiver reads
+
+`HobbesCore/HogSegment.lean` is about how `hog` reads what a producer's
+`hog` sends it (`bin/hog/batchrecv.C`): a group name, a frame of gzip data
+that describes the session, and frames that are segments of transactions.
+A frame is inflated a megabyte at a time, and the bytes inflated are
+counted against the limit on a segment. zlib is not modelled: a frame is
+taken as the buffers of bytes that `decompressChunk` gets from it in turn,
+one of no bytes where the data ends, and none left where zlib refuses it.
+
+| Lean | C++ |
+|---|---|
+| `counterAdd64`, `counterAdd` | `InflatedByteCounter::add` (`bin/hog/limits.H`), as computed and over numbers that do not wrap |
+| `Rd`, `read` (`readFrom`), `eof` | `gzbuffer`, with `read`, `eof` and what they do with a buffer from `decompressChunk` |
+| `sizedFrom`, `readSized` | the loop that makes room a step at a time (`claimedLengthStep`) and reads it, and `readSized` |
+| `readStmt`, `readStmts`, `initMessage` | `read(gzbuffer*, storage::statements*)`, and the first frame as `runRecvConnection` reads it |
+| `txnStep`, `txnsFrom`, `segment` | the loop in `runRecvConnection` that reads a segment into `txn` and `txnLens` |
+| `groupNameOk`, `statementNameOk` | `isValidGroupName` (`bin/hog/path.H`), `checkStatementName` (`bin/hog/session.C`) |
+
+| Theorem | Says |
+|---|---|
+| `counterAdd64_eq`, `counterAdd_some` | The count does not wrap: with a total within the limit, the subtraction and comparison over 64 bits are the model's, and a total that is taken is within the limit. |
+| `segment_sound` | Whatever a frame inflates to and whatever lengths it claims: a segment that is read has lengths that add up to the size of the buffer; what was read of it, and the count of inflated bytes, are within the limit; and read or not, the buffer is never given room for more than the frame inflates to, or the limit if that is less, and one step of 64K. |
+| `handed_inside` | Each transaction handed on starts and ends inside the buffer. |
+| `readSized_room` | A string or an array is never given room for more than the bytes that can still be read and one step, whatever length is claimed. |
+| `read_moved`, `eof_moved` | A read takes the bytes asked for or fails, and leaves the count the bytes of the buffers inflated. |
+| `readSized_written`, `segment_written` | A string or an array written as its length and its bytes is read back, and the transactions a sender writes are the ones handed on, however zlib cuts them into buffers of a byte or more. |
+| `groupNameOk_sound` | A group name that is accepted is not empty, does not begin with `.` (so is neither `.` nor `..`), and has no `/` and no zero byte. |
+| `statementNameOk_sound` | A statement name that is accepted begins with a letter or `_`, is letters, digits and `_` throughout, and is not `log`, `transactions` or `statements`. |
+
+The loops are defined by recursion that Lean accepts without a count of
+turns: each turn of a loop over a claimed length reads a byte or more, and
+each turn of the loop over a segment reads eight, so they end on every
+input. Not proved: anything of zlib; that the statements a sender writes
+are the ones read (they are compared, below); and what `hog` does with a
+session's types and with a transaction once it is handed on.
+
+`lean/difftest/hogsegment.C` has `runRecvConnection` read sessions from a
+connection of its own, with a session group of its own that notes the
+statements, the settings and each transaction it is handed. The frames are
+gzip and zlib data made with zlib: descriptions of up to three statements
+with names that are and are not accepted, and segments of up to five
+transactions, some of them longer than a step and than the megabyte
+inflated at a time; whole, cut short, of data cut short or with a length
+set to 0, to one more or less, to what is left and one past, and to 2^32,
+2^63 and 2^64-1; with a byte changed; of two gzip members; of data that
+wants a dictionary, data that stops after its header and a frame of
+nothing; and read under a
+limit that is the size they inflate to, one less, or small. For each frame
+it writes what zlib inflates it to, and what the receiver did. The model
+has to say the same of all 15,145 lines, and does: 3,000 names, 3,954
+descriptions read (561 with statements, 971 in all), 2,701 segments read
+(4,601 transactions) and 5,490 frames refused.
 
 ## Where a value's parts are
 

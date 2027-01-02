@@ -86,6 +86,10 @@ import HobbesCore.RegistryMembers
 import HobbesCore.FillGroups
 import HobbesCore.RegistryGroups
 import HobbesCore.RegistryGroupsC
+import HobbesCore.FillGroupsU
+import HobbesCore.RegistryGroupsU
+import HobbesCore.FillMergeGroupsU
+import HobbesCore.RegistryMergeGroupsU
 import HobbesCore.RegistryShow
 import HobbesCore.SafeExamples
 import HobbesCore.FillWhere
@@ -112,5 +116,7 @@ import HobbesCore.ExprCodec
 import HobbesCore.FRegionValues
 import HobbesCore.Uncompress
 import HobbesCore.NetReply
+import HobbesCore.HogWire
+import HobbesCore.HogSegment
 import HobbesCore.Filling
 import HobbesCore.ArithRange

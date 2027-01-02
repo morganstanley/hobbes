@@ -848,7 +848,9 @@ def fillingFns : List Term :=
   [Prim.char, .byte, .short, .int, .int128, .float, .double].flatMap
     (fun p => [foldGroupsG p, foldGroupsCG p, mergeGroupsG p]) ++
   -- (`range` at `int`)
-  [rangeIFn]
+  [rangeIFn] ++
+  -- (`foldGroups` and `mergeGroups` at keys compared by functions that do not look at them)
+  [foldGroupsUFn, mergeGroupsUFn]
 
 /--
 Whether a term is one of the calls of the registry: `fixedRange` at a type
@@ -4126,6 +4128,151 @@ def preludeTypesCheck (path : String) : IO UInt32 := do
   IO.println s!"{preludeSigs.length} functions of the prelude: {agree} have for the compiler the type the model proves, {differ} differ"
   return (if differ == 0 then 0 else 1)
 
+/-! ## The definitions the boot scripts mark SAFE
+
+`option Safe` refuses a name that makes memory with nothing written to it, sets
+a length or indexes without a comparison, and a function whose definition
+reaches one, unless the definition is marked `{-# SAFE name #-}`: the option
+does not look inside a definition that has the mark. `--safe-subset` asks the
+proved checker about the expressions the tests compile, which reach some of
+the marked definitions. `--safemarks` asks it about every one of them, called
+by a test or not.
+
+The file has a line `(boot NAME FILE)` for each mark `lean/difftest.sh` found
+in the boot scripts, a line `(marked NAME)` for each name the compiler holds
+as marked, and for each marked name, at each of the types
+`lean/difftest/safemarks.txt` names it at, the term of its definition as the
+exporter writes it (`lean/difftest/safemarks.C`). A definition is confirmed at
+a type where the model gives its term the compiler's type and `Term.safeB`
+accepts it. `Term.safeB` is what `checked_safe_program_memory_safe` asks of a
+program, and a program is accepted if its parts are (`Term.okB`, `Term.idxOk`),
+so a program made of confirmed definitions and of other accepted terms is one
+the theorem is of.
+
+The definitions that are not confirmed are a list that is kept
+(`lean/difftest/safemarks-unconfirmed.txt`, `--unconfirmed`), each at the type
+it is not confirmed at. The check fails unless the ones it finds are exactly
+that list: a mark that is not confirmed and not on the list fails it, and so
+does one on the list that is now confirmed, which has to come off it. It also
+fails if the three lists of names differ, or a marked name is named at no type.
+-/
+
+/-- What the checker makes of the definition of a marked name at one type. -/
+inductive MarkVerdict where
+  /-- the term is a function of the registry (`Filling`) -/
+  | registry
+  /-- `Term.safeB` accepts the term, which is not itself in the registry -/
+  | checker
+  /-- the model types the term and `Term.safeB` does not accept it, for these reasons -/
+  | gaps (why : List String)
+  /-- the model does not have the term, or does not give it the compiler's type -/
+  | outside (why : String)
+
+def MarkVerdict.confirmed : MarkVerdict → Bool
+  | .registry | .checker => true
+  | _ => false
+
+/-- The verdict for a line the exporter wrote for a definition. -/
+def markVerdict : Sexp → MarkVerdict
+  | .list [.atom "case", .str _, term, type, _] =>
+    match toTerm term, toTy type with
+    | .ok a, .ok t =>
+      if infer [] a != some t then .outside "the model does not give the term the compiler's type"
+      else if a.erase.safeB intoPartsOf then
+        (if fillingB intoPartsOf a.erase then .registry else .checker)
+      else .gaps (safeGapsReg a.erase).eraseDups
+    | .error why, _ => .outside why
+    | _, .error why => .outside why
+  | .list [.atom "skip", .str _, .str why] => .outside why
+  | _ => .outside "a line that cannot be read"
+
+def safeMarksCheck (path : String) (unconfirmedPath : Option String) (verbose : Bool) :
+    IO UInt32 := do
+  let lines := (← IO.FS.lines path).filter (fun l => !l.trim.isEmpty)
+  let mut boot : Array (String × String) := #[]
+  let mut marked : Array String := #[]
+  let mut marks : Array (String × String × MarkVerdict) := #[]
+  for l in lines do
+    match parseSexp l.toList with
+    | .ok (.list [.atom "boot", .str name, .str file], _) => boot := boot.push (name, file)
+    | .ok (.list [.atom "marked", .str name], _) => marked := marked.push name
+    | .ok (.list [.atom "mark", .str name, .str src, line], _) =>
+      marks := marks.push (name, src, markVerdict line)
+    | _ =>
+      IO.eprintln s!"cannot read a line of {path}: {l.take 100}"
+      return 2
+  -- the list that is kept of what is not confirmed: NAME EXPRESSION, as safemarks.txt, and why
+  let mut expected : Array (String × String) := #[]
+  if let some p := unconfirmedPath then
+    for l in (← IO.FS.lines p) do
+      if l.trim.isEmpty || l.startsWith "#" then continue
+      -- (why it is not confirmed follows " # ")
+      match ((l.splitOn " # ").headD l).splitOn " " with
+      | name :: rest => expected := expected.push (name, (" ".intercalate rest).trim)
+      | [] => pure ()
+  let mut failed := false
+  let bootNames := (boot.map (·.1)).toList.eraseDups
+  -- the compiler's marks are the boot scripts'
+  for n in bootNames do
+    if !marked.contains n then
+      failed := true
+      IO.println s!"NOT MARKED  {n} is marked SAFE in a boot script and the compiler does not hold it as marked"
+  for n in marked do
+    if !bootNames.contains n then
+      failed := true
+      IO.println s!"NOT FOUND   {n} is marked SAFE for the compiler, and no boot script that was read marks it"
+  -- every marked name is asked about, and nothing else is
+  for n in bootNames do
+    if !marks.any (·.1 == n) then
+      failed := true
+      IO.println s!"NOT ASKED   {n} is marked SAFE and lean/difftest/safemarks.txt names it at no type"
+  for (n, src, _) in marks do
+    if !bootNames.contains n then
+      failed := true
+      IO.println s!"NOT A MARK  {n} ({src}) is in lean/difftest/safemarks.txt and no boot script marks it"
+  let count (p : MarkVerdict → Bool) := (marks.filter (fun m => p m.2.2)).size
+  let fileOf (n : String) : String := ((boot.find? (·.1 == n)).map (·.2)).getD "?"
+  IO.println s!"{bootNames.length} definitions of the boot scripts are marked SAFE, named at {marks.size} types"
+  IO.println s!"  {count (fun v => match v with | .registry => true | _ => false)} are functions of the registry (Filling)"
+  IO.println s!"  {count (fun v => match v with | .checker => true | _ => false)} are not, and Term.safeB accepts them: their indexes are compared and what they allocate is inside functions of the registry"
+  IO.println s!"  {count (fun v => !v.confirmed)} are not confirmed"
+  if verbose then
+    for (n, src, v) in marks do
+      let what := match v with
+        | .registry => "registry"
+        | .checker => "checker"
+        | .gaps why => s!"NOT CONFIRMED {why}"
+        | .outside why => s!"NOT CONFIRMED outside the model: {why}"
+      IO.println s!"  {n}  ({fileOf n})  {src}\n      {what}"
+  let unconfirmed := marks.filter (fun m => !m.2.2.confirmed)
+  if !unconfirmed.isEmpty then
+    IO.println "marked SAFE, not yet confirmed:"
+  for (n, src, v) in unconfirmed do
+    let why := match v with
+      | .gaps why => "has " ++ "; ".intercalate why
+      | .outside why => "outside the model: " ++ why
+      | _ => ""
+    IO.println s!"  {n}  ({fileOf n})  {src}\n      {why}"
+    if unconfirmedPath.isSome && !expected.contains (n, src) then
+      failed := true
+      IO.println s!"NOT CONFIRMED  {src} is not confirmed and is not on the list of those that are not"
+  for (n, src) in expected do
+    match marks.find? (fun m => m.1 == n && m.2.1 == src) with
+    | some (_, _, v) =>
+      if v.confirmed then
+        failed := true
+        IO.println s!"CONFIRMED   {src} is on the list of those that are not confirmed, and is: take it off the list"
+    | none =>
+      failed := true
+      IO.println s!"NOT ASKED   {src} is on the list of those that are not confirmed, and lean/difftest/safemarks.txt does not have it"
+  let names (p : MarkVerdict → Bool) :=
+    bootNames.filter (fun n => marks.any (·.1 == n) && (marks.filter (·.1 == n)).all (fun m => p m.2.2))
+  IO.println s!"{(names MarkVerdict.confirmed).length} of the {bootNames.length} are confirmed at every type they are named at, {(bootNames.filter (fun n => (marks.filter (·.1 == n)).all (fun m => !m.2.2.confirmed))).length} at none"
+  if failed then return 1
+  if unconfirmedPath.isSome then
+    IO.println s!"the definitions that are not confirmed are the {expected.size} of lean/difftest/safemarks-unconfirmed.txt, and no other"
+  return 0
+
 /--
 For each table and way of making it a function
 (`lean/difftest/dfafn.C`), whether the model's function of that way
@@ -4205,6 +4352,115 @@ def dfaFnCheck (path : String) (minAgree : Nat) : IO UInt32 := do
   if compilerMade == 0 then
     IO.eprintln "no table of the compiler's among them"
     return 1
+  if differ != 0 then return 1
+  if agree < minAgree then
+    IO.eprintln s!"only {agree} agree, fewer than the {minAgree} expected"
+    return 1
+  return 0
+
+mutual
+/-- A shape `lean/difftest/hogwire.C` wrote, read back as the model's type. -/
+partial def parseWire : List String → Option (HogWire.WTy × List String)
+  | "u" :: rest => some (.unit, rest)
+  | "(" :: "l" :: n :: ")" :: rest => do some (.lit (← n.toNat?), rest)
+  | "(" :: "a" :: rest => do
+    let (e, rest) ← parseWire rest
+    match rest with
+    | ")" :: rest => some (.arr e, rest)
+    | _ => none
+  | "(" :: "f" :: n :: rest => do
+    let (e, rest) ← parseWire rest
+    match rest with
+    | ")" :: rest => some (.farr e (← n.toNat?), rest)
+    | _ => none
+  | "(" :: "r" :: rest => do
+    let (ms, rest) ← parseWires rest
+    some (.record ms, rest)
+  | "(" :: "v" :: rest => do
+    let (ms, rest) ← parseWires rest
+    some (.variant ms, rest)
+  | p :: rest => do
+    let k ← if p.startsWith "p" then (p.drop 1).toNat? else none
+    if h : k < 9 then some (.prim ⟨k, h⟩, rest) else none
+  | [] => none
+/-- Names and shapes up to the `)` that ends them. -/
+partial def parseWires : List String → Option (HogWire.WTys × List String)
+  | ")" :: rest => some (.nil, rest)
+  | name :: toks => do
+    let name ← match name.splitOn "~" with
+      | [b] => some b
+      | [b, n] => do some (b ++ String.mk (List.replicate ((← n.toNat?) - b.length) 'x'))
+      | _ => none
+    let (t, rest) ← parseWire toks
+    let (ts, rest) ← parseWires rest
+    some (.cons name t ts, rest)
+  | [] => none
+end
+
+/--
+For each type the group `LeanHogWire` wrote (`lean/difftest/hogwire.C`),
+whether the model says what `checkStatementType` and `checkWireType` said of
+it, and gives the size and the two costs the compiler gave; and for each
+session, whether the model accepts it with the same units or refuses the
+same statement at the same step. A type the compiler has no layout for is
+counted and not compared.
+-/
+def hogWireCheck (path : String) (minAgree : Nat) : IO UInt32 := do
+  let lines := (← IO.FS.lines path).filter (fun l => !l.trim.isEmpty)
+  let shape (s : String) : Option HogWire.WTy :=
+    match parseWire (shapeTokens s) with
+    | some (t, []) => some t
+    | _ => none
+  let fresh : HogWire.Sess := { statements := 0, st := { total := 0, memo := [] } }
+  let costOf (t : HogWire.WTy) (compressed : Bool) : String :=
+    match HogWire.addStatement (2 ^ 62) compressed t fresh with
+    | some s => toString s.st.total
+    | none => "-"
+  let mut agree := 0
+  let mut differ := 0
+  let mut unlaid := 0
+  let mut refusedTypes := 0
+  let mut sessions := 0
+  let mut refusedSessions := 0
+  for l in lines do
+    match (l.splitOn " ").filter (· != "") with
+    | ["T", sh, stmt, wire, size, cost, ccost] =>
+      match shape sh with
+      | none => differ := differ + 1; IO.println s!"DIFFER unreadable: {l.take 100}"
+      | some t =>
+        let myStmt := if HogWire.plain t then "ok" else "no"
+        let myWire := match HogWire.checkWire t with
+          | .ok => "ok" | .deep => "deep" | .noValue => "novalue" | .nothing => "nothing" | .large => "large"
+        if wire == "other" then
+          if myStmt == stmt then unlaid := unlaid + 1
+          else differ := differ + 1; IO.println s!"DIFFER {l.take 200}\n  the model's checkStatementType says {myStmt}"
+        else if myStmt == stmt && myWire == wire && (size == "-" || size == toString (HogWire.size t))
+            && (cost == "-" || cost == costOf t false) && (ccost == "-" || ccost == costOf t true) then
+          agree := agree + 1
+          if wire != "ok" || stmt != "ok" then refusedTypes := refusedTypes + 1
+        else
+          differ := differ + 1
+          IO.println s!"DIFFER {l.take 200}\n  the model: {myStmt} {myWire} {HogWire.size t} {costOf t false} {costOf t true}"
+    | "S" :: limit :: comp :: rest =>
+      let stmts := (rest.takeWhile (· != "=")).mapM fun w =>
+        match w.splitOn ":" with
+        | [n, sh] => do some ((← n.toNat?), (← shape sh))
+        | _ => none
+      match limit.toNat?, stmts with
+      | some limit, some stmts =>
+        let mine := match HogWire.session limit (comp == "c") stmts 0 fresh with
+          | .inl s => ["ok", toString s.st.total]
+          | .inr (k, d) => ["refused", toString k, if d then "d" else "t"]
+        if mine == (rest.dropWhile (· != "=")).drop 1 then
+          agree := agree + 1
+          sessions := sessions + 1
+          if mine.head? != some "ok" then refusedSessions := refusedSessions + 1
+        else
+          differ := differ + 1
+          IO.println s!"DIFFER {l.take 200}\n  the model: {mine}"
+      | _, _ => differ := differ + 1; IO.println s!"DIFFER unreadable: {l.take 100}"
+    | _ => differ := differ + 1; IO.println s!"DIFFER unreadable: {l.take 100}"
+  IO.println s!"{lines.size} types and sessions: {agree} agree ({agree - sessions} types, {refusedTypes} of them refused by a check; {sessions} sessions, {refusedSessions} of them refused for their cost), {unlaid} types the compiler has no layout for, {differ} differ"
   if differ != 0 then return 1
   if agree < minAgree then
     IO.eprintln s!"only {agree} agree, fewer than the {minAgree} expected"
@@ -4715,6 +4971,79 @@ def typesMode (path : String) (lines : Array String) (against : Option String) :
       IO.println s!"  {n} {kind}"
     return if bad == 0 then 0 else 1
 
+/--
+For each frame the group `LeanHogSegment` had `hog`'s receiver read
+(`lean/difftest/hogsegment.C`), whether the model reads the same from what
+zlib inflates the frame to: for a session's description the two settings,
+the number of statements and the statements, and for a segment the lengths
+of the transactions and their bytes, or that the frame is refused. And for
+each name, whether `groupNameOk` and `statementNameOk` say what
+`isValidGroupName` and `checkStatementName` do.
+-/
+def hogSegmentCheck (path : String) (minAgree : Nat) : IO UInt32 := do
+  let lines := (← IO.FS.lines path).filter (fun l => !l.trim.isEmpty)
+  let fnv (bs : List UInt8) : UInt64 :=
+    bs.foldl (fun h b => (h ^^^ b.toUInt64) * 1099511628211) 14695981039346656037
+  -- (hex digits two at a time, in a loop: a buffer can be long)
+  let digit (c : Char) : Nat := if c.isDigit then c.toNat - 48 else c.toNat - 87
+  let hexBytes (t : String) : List UInt8 :=
+    (t.foldl (fun (acc, hi) c => match hi with
+      | none => (acc, some (digit c))
+      | some h => (UInt8.ofNat (h * 16 + digit c) :: acc, none)) (([] : List UInt8), (none : Option Nat))).1.reverse
+  let buffer (s : String) : Option (List UInt8) :=
+    if s == "-" then some []
+    else (s.splitOn ".").foldlM (fun acc t =>
+      if t.startsWith "z" then (t.drop 1).toNat?.map (fun n => acc ++ List.replicate n 0)
+      else if t.startsWith "y" then (t.drop 1).toNat?.map (fun n => acc ++ List.replicate n 255)
+      else some (acc ++ hexBytes t)) []
+  let buffers (s : String) : Option (List (List UInt8)) :=
+    if s == "!" then some [] else (s.splitOn ",").mapM buffer
+  let sizedB (b : List UInt8) : List UInt8 := TypeCodec.toLE 8 b.length ++ b
+  let putStmt (x : HogSegment.Stmt) : List UInt8 :=
+    sizedB x.name ++ TypeCodec.toLE 8 x.flags ++ sizedB x.fmtstr ++ sizedB x.file ++
+      TypeCodec.toLE 4 x.line ++ TypeCodec.toLE 4 x.id ++ sizedB x.type
+  let mut names := 0
+  let mut inits := 0
+  let mut segs := 0
+  let mut refused := 0
+  let mut handed := 0
+  let mut differ := 0
+  for l in lines do
+    -- whether the line agrees, and the transactions handed on
+    let got : Option (Bool × Nat) :=
+      match l.splitOn " " with
+      | ["group", g, r] => do some (HogSegment.groupNameOk (← unhexOrNone g) == (r == "1"), 0)
+      | ["name", n, r] => do some (HogSegment.statementNameOk (← unhexOrNone n) == (r == "1"), 0)
+      | "init" :: limit :: bs :: rest => do
+        match HogSegment.initMessage (← limit.toNat?) (← buffers bs), rest with
+        | none, ["refused"] => some (true, 0)
+        | some (qos, cm, xs), ["ok", q, c, n, h] =>
+          some ((q == "-" || q == toString qos) && (c == "-" || c == toString cm) &&
+            n == toString xs.length && h == toString (fnv (xs.flatMap putStmt)).toNat, 0)
+        | _, _ => some (false, 0)
+      | "seg" :: limit :: bs :: rest => do
+        match (HogSegment.segment (← limit.toNat?) (← buffers bs)).2, rest with
+        | none, ["refused"] => some (true, 0)
+        | some (txn, lens, _), ["ok", h, ls] =>
+          some (h == toString (fnv txn).toNat &&
+            ls == (if lens.isEmpty then "-" else ",".intercalate (lens.map toString)), lens.length)
+        | _, _ => some (false, 0)
+      | _ => none
+    match got with
+    | some (true, n) =>
+      handed := handed + n
+      if l.endsWith " refused" then refused := refused + 1
+      else if l.startsWith "init" then inits := inits + 1
+      else if l.startsWith "seg" then segs := segs + 1
+      else names := names + 1
+    | _ => differ := differ + 1; IO.println s!"DIFFER {l.take 200}"
+  IO.println s!"{names + inits + segs + refused + differ} names and frames read by hog: {names} names, {inits} descriptions and {segs} segments read ({handed} transactions) and {refused} frames refused the same, {differ} differ"
+  if differ != 0 then return 1
+  if names + inits + segs + refused < minAgree then
+    IO.eprintln s!"only {names + inits + segs + refused} agree, fewer than the {minAgree} expected"
+    return 1
+  return 0
+
 def main (args : List String) : IO UInt32 := do
   let verbose := args.contains "--verbose"
   let expectDiffer := args.contains "--expect-differ"
@@ -4790,6 +5119,11 @@ def main (args : List String) : IO UInt32 := do
       | IO.eprintln "usage: difftest --preludetypes FILE"
         return 2
     return ← preludeTypesCheck path
+  if args.head? == some "--safemarks" then
+    let some path := args[1]?
+      | IO.eprintln "usage: difftest --safemarks FILE [--unconfirmed LIST] [--verbose]"
+        return 2
+    return ← safeMarksCheck path (flagString "--unconfirmed" args) verbose
   if args.head? == some "--strlit" then
     let some path := args[1]?
       | IO.eprintln "usage: difftest --strlit FILE [--min-agree N]"
@@ -4805,6 +5139,16 @@ def main (args : List String) : IO UInt32 := do
       | IO.eprintln "usage: difftest --uncompress FILE [--min-agree N]"
         return 2
     return ← uncompressCheck path minAgree
+  if args.head? == some "--hogwire" then
+    let some path := args[1]?
+      | IO.eprintln "usage: difftest --hogwire FILE [--min-agree N]"
+        return 2
+    return ← hogWireCheck path minAgree
+  if args.head? == some "--hogsegment" then
+    let some path := args[1]?
+      | IO.eprintln "usage: difftest --hogsegment FILE [--min-agree N]"
+        return 2
+    return ← hogSegmentCheck path minAgree
   if args.head? == some "--dfafn" then
     let some path := args[1]?
       | IO.eprintln "usage: difftest --dfafn FILE [--min-agree N]"

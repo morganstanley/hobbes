@@ -770,7 +770,96 @@ private:
                                  {"writeFile", {"writeFile", {}}},
                                  {"readFile", {"readFile", {}}},
                                  {".writeFileRT", {".writeFileRT", {}}},
-                                 {".readFileRT", {".readFileRT", {}}}}};
+                                 {".readFileRT", {".readFileRT", {}}},
+                                 // what compressed series are read and written
+                                 // with (db/cbindings.C, boot/zstorage.hob). The
+                                 // makers, and ucSeqLength, take a file as a
+                                 // 'long' that they use as the address of the
+                                 // C++ object for it, so a program that could
+                                 // name one would pick what memory it reads and
+                                 // writes. The rest take what the makers return,
+                                 // and a destroyer given one twice frees it
+                                 // twice. Reading and writing a 'cseq' does not
+                                 // name any of them.
+                                 {"ddmMake", {"ddmMake", {}}},
+                                 {"ddmInit", {"ddmInit", {}}},
+                                 {"ddmDestroy", {"ddmDestroy", {}}},
+                                 {"ucReaderMake", {"ucReaderMake", {}}},
+                                 {"ucReaderStep", {"ucReaderStep", {}}},
+                                 {"ucReaderSeek", {"ucReaderSeek", {}}},
+                                 {"ucReaderEOF", {"ucReaderEOF", {}}},
+                                 {"ucReaderFileRef", {"ucReaderFileRef", {}}},
+                                 {"ucReaderModel", {"ucReaderModel", {}}},
+                                 {"ucReaderRead", {"ucReaderRead", {}}},
+                                 {"ucReaderDestroy", {"ucReaderDestroy", {}}},
+                                 {"ucFixedArrayLength", {"ucFixedArrayLength", {}}},
+                                 {"ucArrayLength", {"ucArrayLength", {}}},
+                                 {"ucArrayCapacity", {"ucArrayCapacity", {}}},
+                                 {"ucSeqLength", {"ucSeqLength", {}}},
+                                 {"ucBatchSize", {"ucBatchSize", {}}},
+                                 {"ucWriterMake", {"ucWriterMake", {}}},
+                                 {"ucWriterStep", {"ucWriterStep", {}}},
+                                 {"ucWriterModel", {"ucWriterModel", {}}},
+                                 {"ucWriterModelData", {"ucWriterModelData", {}}},
+                                 {"ucWriterWrite", {"ucWriterWrite", {}}},
+                                 {"ucWriterWriteTag", {"ucWriterWriteTag", {}}},
+                                 {"ucWriterDestroy", {"ucWriterDestroy", {}}},
+                                 {"ucAllocModel", {"ucAllocModel", {}}},
+                                 {"ucPrepModel", {"ucPrepModel", {}}},
+                                 {"ucPrepModelTop", {"ucPrepModelTop", {}}},
+                                 {"ucDeallocModel", {"ucDeallocModel", {}}},
+                                 {"ucRead", {"ucRead", {}}},
+                                 {"ucWrite", {"ucWrite", {}}},
+                                 {"ucTupAllocModel", {"ucTupAllocModel", {}}},
+                                 {"ucTupPrepModel", {"ucTupPrepModel", {}}},
+                                 {"ucTupDeallocModel", {"ucTupDeallocModel", {}}},
+                                 {"ucTupRead", {"ucTupRead", {}}},
+                                 {"ucTupWrite", {"ucTupWrite", {}}},
+                                 {"ucInitVarAppRF", {"ucInitVarAppRF", {}}},
+                                 {"ucInitVarAppWF", {"ucInitVarAppWF", {}}},
+                                 // these read and write whatever descriptor has
+                                 // the number they are given, which can be
+                                 // another client's connection or a file that the
+                                 // process has open, as with fdReadLine above
+                                 {"fdReadBool", {"fdReadBool", {}}},
+                                 {"fdReadByte", {"fdReadByte", {}}},
+                                 {"fdReadChar", {"fdReadChar", {}}},
+                                 {"fdReadShort", {"fdReadShort", {}}},
+                                 {"fdReadInt", {"fdReadInt", {}}},
+                                 {"fdReadLong", {"fdReadLong", {}}},
+                                 {"fdReadInt128", {"fdReadInt128", {}}},
+                                 {"fdReadFloat", {"fdReadFloat", {}}},
+                                 {"fdReadDouble", {"fdReadDouble", {}}},
+                                 {"fdReadBlockLen", {"fdReadBlockLen", {}}},
+                                 {"fdReadBlockLenOf", {"fdReadBlockLenOf", {}}},
+                                 {"fdRejectBlockTag", {"fdRejectBlockTag", {}}},
+                                 {"fdWriteBool", {"fdWriteBool", {}}},
+                                 {"fdWriteByte", {"fdWriteByte", {}}},
+                                 {"fdWriteChar", {"fdWriteChar", {}}},
+                                 {"fdWriteShort", {"fdWriteShort", {}}},
+                                 {"fdWriteInt", {"fdWriteInt", {}}},
+                                 {"fdWriteLong", {"fdWriteLong", {}}},
+                                 {"fdWriteInt128", {"fdWriteInt128", {}}},
+                                 {"fdWriteFloat", {"fdWriteFloat", {}}},
+                                 {"fdWriteDouble", {"fdWriteDouble", {}}},
+                                 {"fdWriteBytes", {"fdWriteBytes", {}}},
+                                 {"fdWriteChars", {"fdWriteChars", {}}},
+                                 {"readFrom", {"readFrom", {}}},
+                                 {"readFromInto", {"readFromInto", {}}},
+                                 {"writeTo", {"writeTo", {}}},
+                                 {"readEnumByTag", {"readEnumByTag", {}}},
+                                 {"readVarByTag", {"readVarByTag", {}}},
+                                 {"writeVarWithTag", {"writeVarWithTag", {}}},
+                                 // these free, or swap for another, the memory
+                                 // that the values of a running program are in,
+                                 // or hand out memory that nothing was written
+                                 // to
+                                 {"unsafeClearMemoryPool", {"unsafeClearMemoryPool", {}}},
+                                 {"unsafeSetRegion", {"unsafeSetRegion", {}}},
+                                 {"unsafeMakeMemRegion", {"unsafeMakeMemRegion", {}}},
+                                 {"unsafeAbortAtMemUsage", {"unsafeAbortAtMemUsage", {}}},
+                                 {"malloc", {"malloc", {}}},
+                                 {"mallocz", {"mallocz", {}}}}};
     return ms;
   }
 

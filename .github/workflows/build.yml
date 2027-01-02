@@ -125,6 +125,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Install dependencies
         run: |
+          # (from Rocky's own server: the service that the images ask for a list
+          #  of mirrors can be down when the servers that have the packages are up)
+          sed -i -e 's|^mirrorlist=|#mirrorlist=|' -e 's|^#baseurl=http://|baseurl=https://|' /etc/yum.repos.d/rocky*.repo
           dnf update -y
           # Enable CRB (CodeReady Builder) for additional development packages
           dnf install -y epel-release
@@ -348,6 +351,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Install dependencies
         run: |
+          # (from Rocky's own server: the service that the images ask for a list
+          #  of mirrors can be down when the servers that have the packages are up)
+          sed -i -e 's|^mirrorlist=|#mirrorlist=|' -e 's|^#baseurl=http://|baseurl=https://|' /etc/yum.repos.d/rocky*.repo
           dnf update -y
           dnf install -y epel-release
           dnf config-manager --set-enabled crb

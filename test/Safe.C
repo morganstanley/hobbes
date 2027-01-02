@@ -139,6 +139,45 @@ TEST(Safe, safeModeDeniesStructuredFileOpen) {
   }
 }
 
+// What compressed series are read and written with takes a file as a number that
+// is used as the address of a C++ object, so 'ucSeqLength(4096L, 0L)' read
+// memory at 4096.
+TEST(Safe, safeModeDeniesWhatCompressedSeriesAreMadeOf) {
+  expectSafeRejects("ucSeqLength",  "ucSeqLength(4096L, 0L)");
+  expectSafeRejects("ucReaderMake", "ucReaderMake(4096L, 0L, 1L)");
+  expectSafeRejects("ucWriterMake", "ucWriterMake(4096L, 0L, 1L, 1L)");
+  expectSafeRejects("ddmMake",      "ddmMake(4096L, true, 0X01)");
+  // (and what takes the values they return, by a class's method too)
+  for (const char* n : {"ddmInit", "ddmDestroy", "ucReaderDestroy", "ucWriterDestroy", "ucWriterModelData", "ucAllocModel", "ucDeallocModel", "ucRead", "ucWrite"}) {
+    expectSafeRejects(n, n);
+  }
+  // (nor by a name that a module gives it)
+  hobbes::cc lc;
+  hobbes::compile(&lc, lc.readModule("module seqLengthAlias where\nseqLengthAlias x = ucSeqLength(x, 0L)\n"));
+  EXPECT_EXCEPTION_MSG(hobbes::translateExprWithOpts({"Safe"}, lc.readExpr("seqLengthAlias(4096L)")), std::exception, "seqLengthAlias");
+}
+
+// A descriptor is named by its number, so a program can name any the process has open.
+TEST(Safe, safeModeDeniesDescriptorsByNumber) {
+  expectSafeRejects("fdWriteChars", "fdWriteChars(5, \"x\")");
+  expectSafeRejects("fdWriteBytes", "fdWriteBytes(5, 0xff)");
+  expectSafeRejects("fdReadLong",   "fdReadLong(5)");
+  expectSafeRejects("fdReadByte",   "fdReadByte(5)");
+  // the class that they are the instances of reads and writes a descriptor too
+  expectSafeRejects("writeTo",      "writeTo(5, \"x\")");
+  expectSafeRejects("readFrom",     "readFrom(5)::[char]");
+  expectSafeRejects("readFromInto", "readFromInto(5, {x=1})");
+}
+
+TEST(Safe, safeModeDeniesMemoryRegions) {
+  expectSafeRejects("unsafeClearMemoryPool", "unsafeClearMemoryPool()");
+  expectSafeRejects("unsafeSetRegion",       "unsafeSetRegion(0L)");
+  expectSafeRejects("unsafeMakeMemRegion",   "unsafeMakeMemRegion(\"r\")");
+  expectSafeRejects("unsafeAbortAtMemUsage", "unsafeAbortAtMemUsage(1L)");
+  expectSafeRejects("malloc",                "malloc(8L, 8L)");
+  expectSafeRejects("mallocz",               "mallocz(8L, 8L)");
+}
+
 TEST(Safe, safeModeStillAllowsOrdinaryExpressions) {
   // negative control: Safe mode's deny-list is name-specific, not a general
   // lockdown -- an unrelated expression must still translate and compile
@@ -457,6 +496,78 @@ TEST(Safe, AnAssignedElementIsCheckedWhateverTheCompilerWasTold) {
   EXPECT_FALSE(u.checkArrayBounds());
 }
 
+// The functions of the boot scripts compare their indexes whatever the
+// compiler was told: the ones of one type are compiled when the compiler is
+// made, and the ones that are compiled for each type they are used at are
+// compiled with the comparison on. So index comparisons under Safe do not
+// depend on the compiler's setting, in what is written under it or in what
+// that calls.
+TEST(Safe, WhatSafeCodeCallsComparesIndexesWhateverTheCompilerWasTold) {
+  cc u;
+  u.checkArrayBounds(false);
+  auto safe = [&u](const std::string& expr) {
+    return u.compileFn<long()>(hobbes::translateExprWithOpts(std::vector<std::string>{"Safe"}, u.readExpr(expr)));
+  };
+
+  // in range, they answer as they do anywhere
+  EXPECT_EQ(safe("sum(select([10L,20L,30L], [0L,2L]))")(), 40L);
+  EXPECT_EQ(safe("length(selectB([10,20,30], whereP(\\x.true, [1..3])))")(), 3L);
+  EXPECT_EQ(safe("sum(mapRange(\\x.x, 1L, 3L, [10L,20L,30L]))")(), 50L);
+  EXPECT_EQ(safe("bvLength(convert(0x0305) :: bitvec)")(), 3L);
+
+  // a match on a string reads it through functions of the boot scripts, and a
+  // shorter string than the pattern is no match
+  EXPECT_EQ(safe("match \"ab\" with | \"abc\" -> 1L | \"ab\" -> 2L | _ -> 0L")(), 2L);
+  EXPECT_EQ(safe("match \"a\" with | \"abcdefghijklmnopq\" -> 1L | _ -> 0L")(), 0L);
+
+  // (each is compiled first, so that only running it can be what throws)
+  auto selected   = safe("sum(select([10L,20L,30L], [3L]))");
+  auto selectedFar = safe("length(select([10S,20S,30S], [1000L]))");
+  auto selectedNeg = safe("length(select(\"abc\", [0L-1L]))");
+  auto bits       = safe("length(selectB([10,20,30], whereP(\\x.true, [1..40])))");
+  auto bitsShort  = safe("length(selectB([10S,20S,30S], whereP(\\x.true, [1..40])))");
+  auto ranged     = safe("length(mapRange(\\x.x, 0L-5L, 2L, [1.5,2.5,3.5]))");
+
+  // a type that code written without Safe used first, in this compiler and
+  // with the comparison off: it is the same function that both call
+  EXPECT_EQ(u.compileFn<long()>("length(select([1.5f,2.5f], [1L]))")(), 1L);
+  auto usedBefore = safe("length(select([1.5f,2.5f], [2L]))");
+
+  // and one first used while the compiler was set to compare, and then not
+  cc t;
+  EXPECT_EQ(t.compileFn<long()>("length(select([1,2], [1L]))")(), 1L);
+  t.checkArrayBounds(false);
+  EXPECT_EQ(t.compileFn<long()>("length(select([1L,2L], [1L]))")(), 1L);
+  t.checkArrayBounds(true);
+  t.checkArrayBounds(false);
+  auto toggledInt  = t.compileFn<long()>(hobbes::translateExprWithOpts(std::vector<std::string>{"Safe"}, t.readExpr("length(select([1,2], [2L]))")));
+  auto toggledLong = t.compileFn<long()>(hobbes::translateExprWithOpts(std::vector<std::string>{"Safe"}, t.readExpr("length(select([1L,2L], [2L]))")));
+
+#if !defined(__APPLE__)
+  // (not on macOS: the error is thrown through compiled code, see Arrays.C)
+  EXPECT_EXCEPTION_MSG(selected(), std::exception, "Array index out of range");
+  EXPECT_EXCEPTION_MSG(selectedFar(), std::exception, "Array index out of range");
+  EXPECT_EXCEPTION_MSG(selectedNeg(), std::exception, "Array index out of range");
+  EXPECT_EXCEPTION_MSG(bits(), std::exception, "Array index out of range");
+  EXPECT_EXCEPTION_MSG(bitsShort(), std::exception, "Array index out of range");
+  EXPECT_EXCEPTION_MSG(ranged(), std::exception, "Array index out of range");
+  EXPECT_EXCEPTION_MSG(usedBefore(), std::exception, "Array index out of range");
+  EXPECT_EXCEPTION_MSG(toggledInt(), std::exception, "Array index out of range");
+  EXPECT_EXCEPTION_MSG(toggledLong(), std::exception, "Array index out of range");
+
+  // the same functions called from code written without Safe
+  EXPECT_EXCEPTION_MSG(u.compileFn<long()>("sum(select([10L,20L,30L], [3L]))")(), std::exception, "Array index out of range");
+#endif
+
+  // the setting is the host's still, for what it compiles itself
+  EXPECT_FALSE(u.checkArrayBounds());
+  EXPECT_FALSE(t.checkArrayBounds());
+  EXPECT_FALSE(u.definedWithoutIndexChecks("select"));
+  u.define("uncomparedThird", "(\\xs.xs[2L]) :: [long] -> long");
+  EXPECT_TRUE(u.definedWithoutIndexChecks("uncomparedThird"));
+  EXPECT_FALSE(u.definedWithoutIndexChecks("bvLength"));
+}
+
 // How many digits of a float are shown is one setting for the whole process, in
 // a record that can be written to.
 TEST(Safe, safeModeCannotSetHowFloatsAreShown) {
@@ -515,4 +626,23 @@ TEST(Safe, safeModeCannotSetHowFloatsAreShown) {
   }
   set("-1");
   EXPECT_EQ(shown("show(1.5)", {}), std::string("1.5"));
+}
+
+// The members of a named type whose values hold addresses or counts (a lifted
+// std::vector, a stored array of a fixed capacity, a legacy stored array) take
+// those as they find them, so such a value has to come from the host or from
+// a file: code under Safe has no conversion that makes one out of its
+// representation. A named type with no such members, as bitvec is, converts.
+TEST(Safe, safeModeHasNoConversionIntoANamedTypeThatHoldsAddresses) {
+  const auto safe = [](const std::string& expr) {
+    return hobbes::translateExprWithOpts(std::vector<std::string>{"Safe"}, c().readExpr(expr));
+  };
+  const std::string zeros = "fmap(\\i.0X00, fixedRange::[:long|24:])";
+
+  EXPECT_EXCEPTION(c().compileFn<long()>(safe("size(convert(" + zeros + ") :: (vector int 4 24))")));
+  EXPECT_EXCEPTION(c().compileFn<long()>(safe("size(cast(" + zeros + ") :: (vector int 4 24))")));
+  EXPECT_EXCEPTION(c().compileFn<long()>(safe("size(convert({avail=2L, buffer=fmap(\\i.7, fixedRange::[:long|4:])}) :: (carray int 4))")));
+  EXPECT_EXCEPTION(c().compileFn<long()>(safe("size(convert([1,2,3]) :: (darray int))")));
+
+  EXPECT_EQ(c().compileFn<long()>(safe("bvLength(convert(0x0305) :: bitvec)"))(), 3L);
 }

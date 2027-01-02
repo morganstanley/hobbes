@@ -144,12 +144,15 @@ instance (Array a e) => Array a@f e where
   elementM xs i  = elementM(load(xs), i) 
   elements xs i e = elements(load(xs), i, e)
 
+// (n is the size of the vector object, and says nothing of how many elements it has: each
+//  member takes its bound from 'size', and reads an element where 'vectorElement' says it is,
+//  which stops with an error for an index that is not one of the vector's)
 data vector t s n = [:byte|n:]
 instance Array (vector t s n) t where
   size     v     = vectorSize(unsafeCast(v), salength(newPrimZ()::[:char|s:]))
-  element  v i   = element(unsafeCast(vectorData(unsafeCast(v)))::[:t|1:], i)
-  elementM v i  = elementM(unsafeCast(vectorData(unsafeCast(v)))::[:t|n:], i)
-  elements v i e = elements(unsafeCast(vectorData(unsafeCast(v)))::[:t|n:], i, e)
+  element  v i   = saelem(unsafeCast(vectorElement(unsafeCast(v), salength(newPrimZ()::[:char|s:]), i))::[:t|1:], 0L)
+  elementM v i  = getElementByIndex(v, \x j.element(x, j), i, size(v))
+  elements v i e = defElementsWith(v, size(v), \x j.element(x, j), i, e)
 
 reverse :: [a] -> [a]
 reverse xs = let n = size(xs) in selectElementsInto(xs, element, 0L, n, newArray(n), lsub(n,1L), lneg(1L))

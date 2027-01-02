@@ -22,6 +22,8 @@
 # table and bindings read files readFile was given, and checks that they agree.
 # And it has the compiler answer constraints that take a record or variant
 # type apart, and the model's test of such a constraint answer them too.
+# And it has the model's checker of the safe subset answer for each definition
+# the boot scripts mark SAFE, which option Safe does not look inside.
 # Apart from the expressions, it has the model type every function the
 # compiler wrote for a member of a type class instance, and it has every
 # choice of a type class instance
@@ -304,6 +306,22 @@ lake exe difftest --preludetypes-list > "$out/preludetypes.in"
   { tail -5 "$out/preludetypes.log"; exit 1; }
 lake exe difftest --preludetypes "$out/preludetypes.txt"
 
+echo "== definitions marked SAFE"
+# each definition of the boot scripts marked {-# SAFE name #-}, which option
+# Safe does not look inside, whether a test calls it or not: the term of the
+# definition at each type lean/difftest/safemarks.txt names it at, which the
+# model has to type as the compiler does and Term.safeB to accept. The ones
+# that are not confirmed have to be exactly those of
+# lean/difftest/safemarks-unconfirmed.txt, which are printed
+(cd "$out" && HOBBES_LEAN_SAFEMARKS_IN="$root/lean/difftest/safemarks.txt" HOBBES_LEAN_SAFEMARKS="$out/safemarks.sexp" \
+  "$build/hobbes-lean-export" --tests LeanSafeMarks > "$out/safemarks.log" 2>&1) ||
+  { tail -5 "$out/safemarks.log"; exit 1; }
+# (the marks as the boot scripts have them, for the compiler's to be compared with)
+for f in "$root"/lib/hobbes/boot/*.hob "$root"/bin/hog/boot/*.hob; do
+  sed -n 's/^{-# *SAFE  *\([^ ]*\) *#-}.*$/(boot "\1" "'"$(basename "$f")"'")/p' "$f"
+done >> "$out/safemarks.sexp"
+lake exe difftest --safemarks "$out/safemarks.sexp" --unconfirmed "$root/lean/difftest/safemarks-unconfirmed.txt"
+
 echo "== groups of regular expressions"
 # regular expressions with named groups made at random, in the rows of
 # matches run on texts, each compiled so that its table has an automaton of
@@ -381,6 +399,27 @@ echo "== replies read by a client"
 # values that are sent as no bytes: that takes more stack than the default)
 (ulimit -s 1048576 2>/dev/null || true
  lake exe difftest --netreply "$out/netreply.txt" --min-agree 10500)
+
+echo "== hog statement types"
+# types made by hand and at random (variants with one large constructor,
+# arrays of what has no data, fixed-length arrays of great length, arrays
+# nested about as deep as a description can be), each asked of
+# checkStatementType, checkWireType, sizeOf and CompileCost, and sessions of
+# them added up by CompileCost: the model has to say the same of each
+(cd "$out" && HOBBES_LEAN_HOGWIRE="$out/hogwire.txt" \
+  "$build/hobbes-lean-export" --tests LeanHogWire > "$out/hogwire.log" 2>&1) ||
+  { tail -5 "$out/hogwire.log"; exit 1; }
+lake exe difftest --hogwire "$out/hogwire.txt" --min-agree 4400
+
+echo "== hog segments"
+# sessions read by hog's receiver from a peer: descriptions and segments of
+# gzip data, whole, cut short, with lengths changed, of several members and
+# under limits they pass, and names of groups and statements: the model has to
+# read the same statements and transactions from what zlib inflates each to
+(cd "$out" && HOBBES_LEAN_HOGSEGMENT="$out/hogsegment.txt" \
+  "$build/hobbes-lean-export" --tests LeanHogSegment > "$out/hogsegment.log" 2>&1) ||
+  { tail -5 "$out/hogsegment.log"; exit 1; }
+lake exe difftest --hogsegment "$out/hogsegment.txt" --min-agree 15000
 
 echo "== prelude equality"
 # pairs of values of types made at random, compared with ===: the model has
