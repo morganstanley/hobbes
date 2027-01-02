@@ -22,6 +22,8 @@
 # table and bindings read files readFile was given, and checks that they agree.
 # And it has the compiler answer constraints that take a record or variant
 # type apart, and the model's test of such a constraint answer them too.
+# And it has the model's checker of the safe subset answer for each definition
+# the boot scripts mark SAFE, which option Safe does not look inside.
 # Apart from the expressions, it has the model type every function the
 # compiler wrote for a member of a type class instance, and it has every
 # choice of a type class instance
@@ -303,6 +305,22 @@ lake exe difftest --preludetypes-list > "$out/preludetypes.in"
   "$build/hobbes-lean-export" --tests LeanPreludeTypes > "$out/preludetypes.log" 2>&1) ||
   { tail -5 "$out/preludetypes.log"; exit 1; }
 lake exe difftest --preludetypes "$out/preludetypes.txt"
+
+echo "== definitions marked SAFE"
+# each definition of the boot scripts marked {-# SAFE name #-}, which option
+# Safe does not look inside, whether a test calls it or not: the term of the
+# definition at each type lean/difftest/safemarks.txt names it at, which the
+# model has to type as the compiler does and Term.safeB to accept. The ones
+# that are not confirmed have to be exactly those of
+# lean/difftest/safemarks-unconfirmed.txt, which are printed
+(cd "$out" && HOBBES_LEAN_SAFEMARKS_IN="$root/lean/difftest/safemarks.txt" HOBBES_LEAN_SAFEMARKS="$out/safemarks.sexp" \
+  "$build/hobbes-lean-export" --tests LeanSafeMarks > "$out/safemarks.log" 2>&1) ||
+  { tail -5 "$out/safemarks.log"; exit 1; }
+# (the marks as the boot scripts have them, for the compiler's to be compared with)
+for f in "$root"/lib/hobbes/boot/*.hob "$root"/bin/hog/boot/*.hob; do
+  sed -n 's/^{-# *SAFE  *\([^ ]*\) *#-}.*$/(boot "\1" "'"$(basename "$f")"'")/p' "$f"
+done >> "$out/safemarks.sexp"
+lake exe difftest --safemarks "$out/safemarks.sexp" --unconfirmed "$root/lean/difftest/safemarks-unconfirmed.txt"
 
 echo "== groups of regular expressions"
 # regular expressions with named groups made at random, in the rows of

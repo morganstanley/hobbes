@@ -1,0 +1,25 @@
+# Definitions of the boot scripts that are marked SAFE and that the model's
+# checker does not yet confirm, each at the type it is not confirmed at.
+# A line is NAME EXPRESSION, as in safemarks.txt, then " # " and why.
+# 'difftest --safemarks' fails unless the ones it finds are exactly these, so
+# a new one fails it, and so does one of these once it is confirmed: its line
+# is then deleted. This is what is left to do, and it is meant to get
+# shorter. Nothing here is known to be wrong.
+cmergeWith cmergeWith :: (int -> [char], [int], char -> [char], [char]) -> [(() + int) * (() + char)] # keys compared by a function that reads them: in the registry at keys of a primitive type only
+defElementsWith defElementsWith :: ([int], long, ([int], long) -> int, long, long) -> [int] # fills a new array through a function it is handed: the registry has 'elements' at an array, which calls it, and not the definition on its own
+foldGroups foldGroups :: (int -> [char], (int, char) -> char, [int], char) -> [[char] * char] # keys compared by a function that reads them
+foldGroupsC foldGroupsC :: (exists E.(((E, int) -> [char]) * E), (int, char) -> char, [int], char) -> [[char] * char] # keys compared by a function that reads them
+mergeGroups mergeGroups :: ([[char] * [int]], [[char] * [char]]) -> [[char] * [int] * [char]] # keys compared by a function that reads them
+mergeWith mergeWith :: (int -> [char], [int], [int]) -> [int] # keys compared by a function that reads them
+partition partition :: (int -> bool, [int]) -> ([int] * [int]) # calls foldGroups at keys that are truth values, which the prelude orders by a function and not by an operator
+partitionC partitionC :: (exists E.(((E, int) -> bool) * E), [int]) -> ([int] * [int]) # calls foldGroupsC at keys that are truth values
+preJoinBy preJoinBy :: (int -> [char], [int], char -> [char], [char]) -> [[char] * [int] * [char]] # calls foldGroups and mergeGroups at keys compared by a function that reads them
+selectB selectB :: ([:int|3:], bitvec) -> [int] # over a fixed-length array: in the registry over an array only
+selectKeys selectKeys :: ([[char] * int], [[char]]) -> [[char] * int] # keys compared by a function that reads them
+selectKeysFrom selectKeysFrom :: ([[char] * int], [[char]], long) -> (long * [[char] * int]) # keys compared by a function that reads them
+slice slice :: ([:int|3:], long, long) -> [int] # outside the model: saelem handed on as a function
+unique unique :: [long] -> [long] # outside the model: unsafeCast
+unique unique :: [[char]] -> [[char]] # outside the model: unsafeCast
+whereP whereP :: (int -> bool, [int]) -> bitvec # outside the model: the operator bnot
+zip zip :: ([:int|3:], [long]) -> [int * long] # over a fixed-length array: in the registry over an array only
+zipWith zipWith :: ((int, long) -> char, [:int|3:], [long]) -> [char] # over a fixed-length array: in the registry over an array only
