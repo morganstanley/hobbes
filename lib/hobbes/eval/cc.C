@@ -56,6 +56,11 @@ void cc::abandonInterruptedWork() {
     names.insert(names.end(), b.second.begin(), b.second.end());
   }
   this->drainsCompiling.clear();
+  // (and the batch that was compiled with indexes compared has left the setting on)
+  if (this->drainForcesIndexChecks) {
+    this->drainForcesIndexChecks = false;
+    this->jit->checkArrayBounds(this->drainIndexChecksWas);
+  }
   try {
     undoDrainedBatch(typed, names);
   } catch (...) {
@@ -368,7 +373,33 @@ void cc::drainUnqualifyDefs(const Definitions& ds) {
       // abandonInterruptedWork finds it for as long as it is compiled
       this->drainsCompiling.push_back(std::make_pair(typed, names));
       compiling = true;
-      this->jit->compileFunctions(bs);
+      {
+        // these are the functions the compiler writes for itself, and they
+        // compare their indexes whatever the compiler was told (see
+        // checkArrayBounds). A batch compiled inside another finds the
+        // comparison on already, and leaves it on
+        struct Compared {
+          cc*  c;
+          bool outermost;
+          explicit Compared(cc* c) : c(c), outermost(!c->drainForcesIndexChecks) {
+            if (this->outermost) {
+              c->drainForcesIndexChecks = true;
+              c->drainIndexChecksWas    = c->jit->checkArrayBounds();
+              c->jit->checkArrayBounds(true);
+            }
+          }
+          ~Compared() {
+            // (not if an interrupt has put the setting back meanwhile)
+            if (this->outermost && this->c->drainForcesIndexChecks) {
+              this->c->drainForcesIndexChecks = false;
+              this->c->jit->checkArrayBounds(this->c->drainIndexChecksWas);
+            }
+          }
+          Compared(const Compared&) = delete;
+          Compared& operator=(const Compared&) = delete;
+        } compared(this);
+        this->jit->compileFunctions(bs);
+      }
       compiling = false;
       this->drainsCompiling.pop_back();
       if (this->keepGeneratedDefs) {
@@ -1090,6 +1121,7 @@ bool cc::alwaysLowerPrimMatchTables() const { return this->lowerPrimMatchTables;
 
 void cc::checkArrayBounds(bool f) { this->jit->checkArrayBounds(f); }
 bool cc::checkArrayBounds() const { return this->jit->checkArrayBounds(); }
+bool cc::definedWithoutIndexChecks(const std::string& vname) const { return this->jit->definedWithoutIndexChecks(vname); }
 
 void cc::checkArithmetic(bool f) { this->jit->checkArithmetic(f); }
 bool cc::checkArithmetic() const { return this->jit->checkArithmetic(); }

@@ -251,6 +251,11 @@ public:
   // the same two lists for each batch that is being compiled just now (a
   // batch can be interrupted there too: see abandonInterruptedWork)
   std::vector<std::pair<str::seq, str::seq>> drainsCompiling;
+  // A batch is compiled with indexes compared whatever checkArrayBounds was
+  // given (see there). While one is, this is the setting to go back to: kept
+  // here and not in a frame, for a batch that is interrupted (as above)
+  bool drainForcesIndexChecks = false;
+  bool drainIndexChecksWas    = true;
 
   // learn what there is to learn from some constraints (as 'refine' does, to a
   // fixed point), defining the functions of the instances generated for it --
@@ -532,8 +537,21 @@ public:
   // the array's. Setting this changes the code compiled from then on, not
   // code that is already compiled; with it off, an index outside the array
   // is undefined behaviour, as it was before the check existed.
+  //
+  // The setting is for what is compiled through this compiler by name or as
+  // an expression: the expressions and functions it is given to compile, and
+  // the definitions of one type it is given. The functions the compiler
+  // writes for itself, one for each type that a definition of many types or a
+  // type class instance is used at, compare their indexes whatever this is
+  // set to, as the boot scripts' functions of one type do (they are compiled
+  // when the compiler is made). So what the boot scripts define compares its
+  // indexes always, and a program that calls it, written under Safe or not,
+  // has the same comparisons from it with either setting.
   void checkArrayBounds(bool f);
   bool checkArrayBounds() const;
+
+  // whether the named definition was compiled while checkArrayBounds was off
+  bool definedWithoutIndexChecks(const std::string& vname) const;
 
   // Whether an integer division or remainder compares its divisor with zero
   // (and, for a signed type, its dividend with the least number of the type

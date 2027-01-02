@@ -84,8 +84,9 @@
  *
  *   (unchecked "expression")
  *
- * The functions of the boot scripts that it calls are compiled without the
- * comparisons too, and the option does not put those back.
+ * The functions of the boot scripts that it calls compare their indexes all
+ * the same (cc::checkArrayBounds), so only what the expression indexes itself
+ * can be without a comparison.
  *
  * The tests compile without the option. For this the expression is put
  * through the option's translation (translateExprWithOpts, which refuses the

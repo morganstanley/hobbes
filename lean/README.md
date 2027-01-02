@@ -760,7 +760,11 @@ information.
 
 A test compiled with the comparisons turned off is written with the
 unchecked form of each index and count (`aidxU`, `fsetU`, `fcopyU` and the
-others). The model does not say what such a term does past the end of an
+others), in the expression the test compiled. A definition the expression
+uses is written as it was compiled: the boot scripts' functions, and the
+functions the compiler writes for each type one is used at, compare their
+indexes whatever the compiler was told (`cc::checkArrayBounds`), and are
+written with the checked forms. The model does not say what such a term does past the end of an
 array: it stops there (`Fault .outOfBounds`), where the compiled code reads
 or writes the memory that follows. One test in `test/Arrays.C` is meant to
 do that, a `saacopy` of three elements into an array of two that writes the
@@ -1028,10 +1032,11 @@ that assigns to an element of an array where its test's compiler was told
 not to compare indexes (`cc::checkArrayBounds(false)`): under the option the
 indexes of the place assigned are compared whatever the compiler was told,
 and the term written for the option's translation has them checked (`aset`,
-`acell`, `aidx`). The functions of the boot scripts that such a compiler
-compiles are not compared under the option either, so an expression it
-compiled that still has an index with no comparison is counted on its own,
-and is not one the theorem is asked of (`unchecked` in the file). What the option
+`acell`, `aidx`). The functions of the boot scripts compare their indexes
+whatever such a compiler was told, so only an index in the expression it
+compiled itself can be without a comparison; an expression that still has
+one is counted on its own, and is not one the theorem is asked of
+(`unchecked` in the file). What the option
 makes of such an expression is compiled as well, and run where it is closed and inside the
 model; the last lines of the count are those, typed and run by the model as
 a test's expression is (`safecase`, `safeopen` and `safeskip` in the file).

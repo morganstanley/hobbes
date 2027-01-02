@@ -1333,6 +1333,7 @@ void jitcc::defineGlobal(const std::string& vn, const ExprPtr& ue) {
   std::string sname = ".global" + freshName();
   using Thunk = void (*)();
   MonoTypePtr uety = requireMonotype(this->tenv, ue);
+  noteIndexChecks(vname);
 
   if (isUnit(uety)) {
     // no storage necessary for units
@@ -1740,6 +1741,7 @@ void jitcc::compileFunctions(const LetRec::Bindings& bs, std::vector<llvm::Funct
     for (const auto& b : bs) {
       if (this->globalExprs.find(b.first) == this->globalExprs.end()) { newExprs.push_back(b.first); }
       this->globalExprs[b.first] = b.second;
+      noteIndexChecks(b.first);
 
       if (const Fn* f = is<Fn>(stripAssumpHead(b.second))) {
         if (const Func* fty = is<Func>(requireMonotype(this->tenv, b.second))) {

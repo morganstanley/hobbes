@@ -451,12 +451,13 @@ TEST(Arrays, walksReadTheLengthOnce) {
     {"[fromMaybe(-1L, x) | (x, _) <- cmergeWith(changeLength, xs, id, [1L])]", "[0, 1, 2]"},
     {"[fromMaybe(-1L, y) | (_, y) <- cmergeWith(id, [1L], changeLength, xs)]", "[0, 1, 2]"}
   };
-  // (filter reads its elements with a function that was compiled along with the
-  //  prelude, before the checks were left out)
+  // (the checks are left out of what the host's own expression indexes, which
+  //  here is mapIdx's function alone: the walks are functions of the prelude,
+  //  and those compare their indexes whatever the compiler was told)
   std::string wrong;
   for (const auto& walk : walks) {
     const std::string e = std::string("show(") + walk.first + ")";
-    const bool isFilter = std::string(walk.first).compare(0, 7, "filter(") == 0;
+    const bool indexesItself = std::string(walk.first).compare(0, 7, "mapIdx(") == 0;
     auto f = c().compileFn<const array<char>*(const array<long>*)>("xs", e);
     auto g = u.compileFn<const array<char>*(const array<long>*)>("xs", e);
     for (size_t n : {size_t(1), size_t(6)}) {
@@ -470,7 +471,7 @@ TEST(Arrays, walksReadTheLengthOnce) {
         lastElementVisited  = 0;
 
         // elements that are gone are refused, not left out of the result
-        const bool refused = n < 3 && (checked || isFilter);
+        const bool refused = n < 3 && (checked || !indexesItself);
 #if defined(__APPLE__)
         if (refused) { continue; }
 #endif
