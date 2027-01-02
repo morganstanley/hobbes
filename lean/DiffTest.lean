@@ -5099,6 +5099,210 @@ def hogSegmentCheck (path : String) (minAgree : Nat) : IO UInt32 := do
   return 0
 
 /--
+For each batch the group `LeanCSeriesCoder` had the coder of compressed
+series write and read back (`lean/difftest/cseriescoder.C`), whether the
+model's encoder puts the bits that are stored, and leaves the range and the
+count of bits owed that are stored with them, and whether the model's
+decoder takes as many bits and gives the symbols that the reader gave: from
+the bits as they were stored, and with a bit flipped or the bits cut short.
+-/
+def cSeriesCoderCheck (path : String) (minAgree : Nat) : IO UInt32 := do
+  let lines := (← IO.FS.lines path).filter (fun l => !l.trim.isEmpty)
+  let digit (c : Char) : Nat := if c.isDigit then c.toNat - 48 else c.toNat - 87
+  let hexBytes (t : String) : Array Nat :=
+    if t == "-" then #[] else
+    (t.foldl (fun (acc, hi) c => match hi with
+      | none => (acc, some (digit c))
+      | some h => (acc.push (h * 16 + digit c), none)) ((#[] : Array Nat), (none : Option Nat))).1
+  let stream (a : Array Bool) : Nat → Bool := fun i => if h : i < a.size then a[i] else i == a.size
+  -- (some hundreds of symbols at a time: the model's functions are not loops)
+  let encodeAll (nsym : Nat) (syms : Array Nat) : Array Bool × CSeries.Enc := Id.run do
+    let mut e := CSeries.start
+    let mut m := CSeries.blank nsym
+    let mut out : Array Bool := #[]
+    for k in [0:syms.size / 500 + 1] do
+      let (o, e', m') := CSeries.encSyms (CSeries.dmodel0 nsym) m e (syms.extract (k * 500) (k * 500 + 500)).toList
+      out := out ++ o.toArray
+      e := e'
+      m := m'
+    return (out, e)
+  let decodeAll (nsym count : Nat) (a : Array Bool) : Array Nat × Option Nat := Id.run do
+    let bits := stream a
+    let mut d := CSeries.reset bits
+    let mut p := 16
+    let mut m := CSeries.blank nsym
+    let mut out : Array Nat := #[]
+    for k in [0:count / 500 + 1] do
+      match CSeries.decSyms (CSeries.dmodel0 nsym) (min 500 (count - k * 500)) m d bits p with
+      | (cs, some (d', p', m')) => out := out ++ cs.toArray; d := d'; p := p'; m := m'
+      | (cs, none) => return (out ++ cs.toArray, none)
+    return (out, some p)
+  let read (nsym count : Nat) (a : Array Bool) (rest : List String) : Bool :=
+    match decodeAll nsym count a, rest with
+    | (cs, some p), [n, d] => n == toString p && hexBytes d == cs
+    | (cs, none), [_, d, "refused"] => hexBytes d == cs
+    | _, _ => false
+  let mut cur : Nat × Nat × Array Bool := (0, 0, #[])
+  let mut written := 0
+  let mut changed := 0
+  let mut symbols := 0
+  let mut differ := 0
+  for l in lines do
+    let got : Option (Bool × (Nat × Nat × Array Bool)) :=
+      match l.splitOn " " with
+      | "S" :: nsym :: fl :: low :: high :: roll :: nbits :: syms :: bs :: rest => do
+        let nsym ← nsym.toNat?
+        let nbits ← nbits.toNat?
+        let syms := hexBytes syms
+        let bytes := hexBytes bs
+        let stored := (Array.range nbits).map (fun i => (bytes[i / 8]! >>> (i % 8)) % 2 == 1)
+        let (o, e) := encodeAll nsym syms
+        let o := if fl == "1" then o ++ (CSeries.flush e).toArray else o
+        some (o == stored && low == toString e.1.low.toNat && high == toString e.1.high.toNat &&
+          roll == toString (if fl == "1" then 0 else e.2) && read nsym syms.size stored rest,
+          (nsym, syms.size, stored))
+      | "H" :: "F" :: place :: rest => do
+        some (read cur.1 cur.2.1 (cur.2.2.modify (← place.toNat?) (fun b => !b)) rest, cur)
+      | "H" :: "C" :: len :: rest => do
+        some (read cur.1 cur.2.1 (cur.2.2.extract 0 (← len.toNat?)) rest, cur)
+      | _ => none
+    match got with
+    | some (true, c) =>
+      if l.startsWith "S" then written := written + 1; symbols := symbols + c.2.1
+      else changed := changed + 1
+      cur := c
+    | _ => differ := differ + 1; IO.println s!"DIFFER {l.take 200}"
+  IO.println s!"{written + changed + differ} batches of the compressed series coder: {written} written ({symbols} symbols) with the model's bits and state, and read as the model reads them, {changed} read the same with a bit flipped or the bits cut short, {differ} differ"
+  if differ != 0 then return 1
+  if written + changed < minAgree then
+    IO.eprintln s!"only {written + changed} agree, fewer than the {minAgree} expected"
+    return 1
+  return 0
+
+/-- A refusal as `lean/difftest/cseriesbits.C` writes it (the last three are
+the model's own marks, which no reader writes). -/
+def showCSeriesRefused : CSeriesBits.Refused → String
+  | .data off sz => s!"refused data {off} {sz}"
+  | .unaligned off => s!"refused unaligned {off}"
+  | .cycle => "refused cycle"
+  | .position => "refused position"
+  | .encoder => "refused encoder"
+  | .arrayLength n l => s!"refused length {n} {l}"
+  | .notData off => s!"refused notdata {off}"
+  | .node off => s!"refused node {off}"
+  | .outside seg i => s!"model: bit {i} of the segment at {seg}"
+  | .noBatch => "model: no batch"
+  | .fuel => "model: out of steps"
+
+/-- So many bits read by the model's reader, each added to a hash as the
+harness adds it. -/
+def cseriesTake (fb : Array UInt8) : Nat → CSeriesBits.RState → UInt64 →
+    Except CSeriesBits.Refused (CSeriesBits.RState × UInt64)
+  | 0, s, h => .ok (s, h)
+  | k + 1, s, h =>
+    match CSeriesBits.getbit fb s with
+    | .error e => .error e
+    | .ok (bit, s') => cseriesTake fb k s' (h * 1099511628211 + (if bit then 2 else 1))
+
+/-- What the model's bit reader makes of the batch at `ref`, read as far as
+the mode says, written as `lean/difftest/cseriesbits.C` writes it. -/
+def cseriesBits (fb : Array UInt8) (ref mode : Nat) : Except CSeriesBits.Refused String := do
+  let s ← CSeriesBits.reset fb (← CSeriesBits.mapBatch fb ref)
+  let s0 ← CSeriesBits.bitLimit fb s
+  let target := if mode == 0 then 16 else if mode == 2 then s0.limit + 40 else max 16 (s0.bitsPut / 2)
+  let (s1, h) ← cseriesTake fb (target - 16) s0 14695981039346656037
+  let (s1, h) ← if mode == 3 then cseriesTake fb 33000 (CSeriesBits.finish s1) h else pure (s1, h)
+  let head := s!"ok {s.value} {s0.bitsPut} {s0.limit} {s1.bitsRead} {h} {s1.bitIndex} {s1.segEnd}"
+  if mode == 3 then return head
+  let (past, s2) ← CSeriesBits.pastEnd fb s1
+  let (left, s3) ← CSeriesBits.bitsLeft fb false s2
+  let mut taken := ""
+  let mut caps := ""
+  let mut st := s3
+  for n in [0, 1, left, left + 1, left + 2, 1000000, 1000001, (left + 1) * 49152, (left + 1) * 49152 + 1,
+      2 ^ 63, 2 ^ 64 - 1] do
+    match CSeriesBits.checkedArrayLength fb n st with
+    | .ok s' => taken := taken ++ "1"; st := s'
+    | .error (.arrayLength _ _) => taken := taken ++ "0"
+    | .error e => throw e
+    let (c, s') ← CSeriesBits.arrayCapacity fb n st
+    caps := caps ++ s!",{c}"
+    st := s'
+  return s!"{head} {if past then 1 else 0} {left} {taken}{caps}"
+
+/-- The values the model's reader of a series of `unit` gives, up to so
+many, and how it ends. -/
+def cseriesVals (fb : Array UInt8) : Nat → CSeriesBits.CState → Nat → String
+  | 0, _, n => s!"vals {n} more"
+  | k + 1, c, n =>
+    match CSeriesBits.seriesNext fb 4 (c.queue.length + 2) c with
+    | .error e => s!"vals {n} {showCSeriesRefused e}"
+    | .ok (false, _) => s!"vals {n} end"
+    | .ok (true, c') => cseriesVals fb k c' (n + 1)
+
+/--
+Has the model's readers of a compressed series read each file the group
+`LeanCSeriesBits` wrote (`lean/difftest/cseriesbits.C`), cut and with the
+word each case changes: the nodes and counts a reader of the series walks,
+the bits a bit reader takes from a batch with its limit and its answers on
+array lengths, and what a writer that is to go on from the series is left
+with. Each has to be what the reader itself did, refusals included.
+-/
+def cSeriesBitsCheck (path : String) (minAgree : Nat) : IO UInt32 := do
+  let lines := (← IO.FS.lines path).filter (fun l => !l.trim.isEmpty)
+  let mut images : Std.HashMap String (Array UInt8) := {}
+  let mut key := ""
+  let mut fb : Array UInt8 := #[]
+  let mut same : Std.HashMap String Nat := {}
+  let mut refused := 0
+  let mut differ := 0
+  for l in lines do
+    match l.splitOn " = ", (l.splitOn " = ").head!.splitOn " " with
+    | _, ["image", id, hex] =>
+      match unhex hex with
+      | some bs => images := images.insert id bs.toArray
+      | none => IO.println s!"DIFFER unreadable image {id}"; differ := differ + 1
+    | [_, theirs], "case" :: id :: cut :: off :: v :: kind :: args =>
+      if key != s!"{id} {cut} {off} {v}" then
+        let base := images[id]?.getD #[]
+        let at' := off.toNat?.getD 0
+        let v' := v.toNat?.getD 0
+        fb := (base.extract 0 at' ++ (Array.range 8).map (fun i => UInt8.ofNat (v' / 256 ^ i % 256)) ++
+          base.extract (at' + 8) base.size).extract 0 (cut.toNat?.getD 0)
+        key := s!"{id} {cut} {off} {v}"
+      let mine := match kind, args.map (·.toNat?.getD 0) with
+        | "series", [pos, most] =>
+          match CSeriesBits.openSeries fb 4 pos with
+          | .error e => s!"vals 0 {showCSeriesRefused e}"
+          | .ok c => cseriesVals fb most c 0
+        | "bits", [ref, mode] =>
+          match cseriesBits fb ref mode with
+          | .error e => showCSeriesRefused e
+          | .ok s => s
+        | "writer", [pos] =>
+          match CSeriesBits.openWriter fb (TypeCodec.fromLE (fb.extract pos (pos + 8)).toList) with
+          | .error e => showCSeriesRefused e
+          | .ok .fresh => "fresh"
+          | .ok (.found node batch tail scratch fb') =>
+            let h := (fb'.extract tail (tail + 4088)).foldl
+              (fun (h : UInt64) x => h * 1099511628211 + x.toUInt64 + 1) 14695981039346656037
+            s!"ok {node} {batch} {tail} {scratch} {h}"
+        | _, _ => "?"
+      if mine != theirs then
+        differ := differ + 1
+        IO.println s!"DIFFER {l.take 300}\n  the model: {mine.take 300}"
+      else if (mine.splitOn "refused").length > 1 then refused := refused + 1
+      else same := same.insert kind (same.getD kind 0 + 1)
+    | _, _ => IO.println s!"DIFFER unreadable: {l.take 100}"; differ := differ + 1
+  let agree := refused + same.fold (fun n _ k => n + k) 0
+  IO.println s!"{agree + differ} readings of a compressed series: {same.getD "series" 0} series walked, {same.getD "bits" 0} batches' bits read and {same.getD "writer" 0} writers left the same, {refused} refused for the same reason, {differ} differ"
+  if differ != 0 then return 1
+  if agree < minAgree then
+    IO.eprintln s!"only {agree} agree, fewer than the {minAgree} expected"
+    return 1
+  return 0
+
+/--
 For each request the group `LeanHttpRequest` sent the HTTP server
 (`lean/difftest/httprequest.C`), whether the model reads the same from the
 same pieces, and from the bytes in one piece: that the server is still
@@ -5272,6 +5476,16 @@ def main (args : List String) : IO UInt32 := do
       | IO.eprintln "usage: difftest --hogsegment FILE [--min-agree N]"
         return 2
     return ← hogSegmentCheck path minAgree
+  if args.head? == some "--cseriescoder" then
+    let some path := args[1]?
+      | IO.eprintln "usage: difftest --cseriescoder FILE [--min-agree N]"
+        return 2
+    return ← cSeriesCoderCheck path minAgree
+  if args.head? == some "--cseriesbits" then
+    let some path := args[1]?
+      | IO.eprintln "usage: difftest --cseriesbits FILE [--min-agree N]"
+        return 2
+    return ← cSeriesBitsCheck path minAgree
   if args.head? == some "--httprequest" then
     let some path := args[1]?
       | IO.eprintln "usage: difftest --httprequest FILE [--min-agree N]"

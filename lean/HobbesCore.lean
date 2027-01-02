@@ -120,5 +120,7 @@ import HobbesCore.HogWire
 import HobbesCore.HogSegment
 import HobbesCore.WwwText
 import HobbesCore.HttpRequest
+import HobbesCore.CSeriesCoder
+import HobbesCore.CSeriesBits
 import HobbesCore.Filling
 import HobbesCore.ArithRange
