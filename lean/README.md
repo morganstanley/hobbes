@@ -323,10 +323,10 @@ division by zero or of the least number by -1, a shift by a distance its type
 does not have. No run is about to read or write a cell an array does not
 have, to set an array's length past its cells, or to read a cell or a member
 that nothing was written to. The differential test computes both hypotheses
-for every test expression it exports (`difftest --safe-subset`): 1401 of
-the 1469 closed expressions the model types as the compiler does are
-such terms, and of the 1320 of those that `option Safe` accepts as they
-are, all 1320; so are all 16 of the closed, typed expressions the option
+for every test expression it exports (`difftest --safe-subset`): 1430 of
+the 1487 closed expressions the model types as the compiler does are
+such terms, and of the 1346 of those that `option Safe` accepts as they
+are, all 1346; so are all 16 of the closed, typed expressions the option
 accepts at another type, as the option translates them. The differential
 test fails if one is not.
 
@@ -341,8 +341,8 @@ test fails if one is not.
   operators. None of the three is proved. A compiler told to leave the
   comparisons out (`cc::checkArrayBounds(false)`, `cc::checkArithmetic(false)`)
   is not what the model describes.
-- *What the model does not have.* Of the 4057 test expressions,
-  2588 are outside the model or use names their test binds (those are
+- *What the model does not have.* Of the 4107 test expressions,
+  2620 are outside the model or use names their test binds (those are
   typed, and nothing is run). Files and stored values, descriptors,
   processes and sockets, and matching against a regular expression are
   outside.
@@ -358,7 +358,7 @@ test fails if one is not.
   expression of the language makes a `<std.string>` or a `<char>` pointer, so
   every test expression that has one takes it from a name its test binds in
   C++, and the exporter writes such a name with its type and no value. None
-  of the 4057 exported expressions names `stdstrelem` or `cstrelem` in its
+  of the 4107 exported expressions names `stdstrelem` or `cstrelem` in its
   term.
 - *That `option Safe` accepts only terms the theorem is of.* The option is a
   list of names the compiler refuses. What would have to be proved is that
@@ -386,7 +386,7 @@ test fails if one is not.
   with no refused term in it. This is the part with no proof and no list to
   compare: it is checked on the test expressions, where every closed
   expression the option accepts and the model types is a term the theorem is
-  of (1320 as they are and 16 as translated, and the differential test fails
+  of (1346 as they are and 16 as translated, and the differential test fails
   on one that is not), and a function of the boot scripts that no test calls
   is not looked at.
   (4) The exporter writes the term the compiler compiled, which is what the
@@ -948,38 +948,34 @@ are written from; and, in the last part, where what `option Safe` makes of
 an expression is run, if the model and the compiled code differ:
 
 ```
-4057 expressions
-  1401 are in the safe subset with the registry, as checked_program_memory_safe has it
-  68 are not, for having (an expression can have several):
-    25  an unsafeSetLength outside the functions proved to set theirs
+4107 expressions
+  1430 are in the safe subset with the registry, as checked_program_memory_safe has it
+  57 are not, for having (an expression can have several):
+    21  an unsafeSetLength outside the functions proved to set theirs
     15  a new fixed-length array (newPrim) outside the functions proved to fill theirs
-    15  a newArray outside the functions proved to fill theirs
-    12  an unchecked read of an array
+    11  a newArray outside the functions proved to fill theirs
     9  a new record (newPrim) outside the functions proved to fill theirs
-    5  an unchecked write to an array
     2  an unchecked write to a fixed-length array
     1  an unchecked copy to a fixed-length array
     1  an unchecked read of a fixed-length array
-  2588 are outside the model, or use names their test binds
-3005 of them are accepted under option Safe at the type they were compiled at
-  1320 are in the safe subset with the registry, as checked_program_memory_safe has it
-  0 are not
-  1685 are outside the model, or use names their test binds
-546 are accepted under option Safe as another expression than the one compiled (an array index gives an optional value, and an element is assigned with its index compared whatever the compiler was told)
-  20 are in the safe subset with the registry, as checked_program_memory_safe has it
-  5 are not, for having (an expression can have several):
-    4  an unchecked read of an array
+    1  an unchecked read of an array
     1  an unchecked write to an array
-  521 are outside the model, or use names their test binds
-25 would be accepted under option Safe, and have an index that is not compared, as the test told its compiler (checkArrayBounds(false)): checked_program_memory_safe is not of those
+  2620 are outside the model, or use names their test binds
+2399 of them are accepted under option Safe at the type they were compiled at
+  1346 are in the safe subset with the registry, as checked_program_memory_safe has it
+  0 are not
+  1053 are outside the model, or use names their test binds
+548 are accepted under option Safe as another expression than the one compiled (an array index gives an optional value, and an element is assigned with its index compared whatever the compiler was told)
+  23 are in the safe subset with the registry, as checked_program_memory_safe has it
+  2 are not, for having (an expression can have several):
+    1  an unchecked read of an array
+    1  an unchecked write to an array
+  523 are outside the model, or use names their test binds
+0 would be accepted under option Safe, and have an index that is not compared, as the test told its compiler (checkArrayBounds(false)): checked_program_memory_safe is not of those
   0 are in the safe subset with the registry, as checked_program_memory_safe has it
-  8 are not, for having (an expression can have several):
-    8  an unchecked read of an array
-    4  a newArray outside the functions proved to fill theirs
-    4  an unchecked write to an array
-    4  an unsafeSetLength outside the functions proved to set theirs
-  17 are outside the model, or use names their test binds
-481 are refused under option Safe
+  0 are not
+  0 are outside the model, or use names their test binds
+1160 are refused under option Safe
   61 are in the safe subset with the registry, as checked_program_memory_safe has it
   55 are not, for having (an expression can have several):
     21  an unsafeSetLength outside the functions proved to set theirs
@@ -989,43 +985,57 @@ an expression is run, if the model and the compiled code differ:
     2  an unchecked write to a fixed-length array
     1  an unchecked copy to a fixed-length array
     1  an unchecked read of a fixed-length array
-  365 are outside the model, or use names their test binds
+  1044 are outside the model, or use names their test binds
   the refusals:
+    605  names readFrom, writeTo
     96  calls regexCaptureTrace, which reaches a name the option refuses
-    79  names unsafeCast
-    48  names saelem
+    57  names unsafeCast
+    44  names readFrom, saelem, writeTo
     41  calls fgWas, which reaches a name the option refuses
     41  names newPrimZ, saelem
     33  does not type (an array index gives an optional value, and the expression uses or assigns the element)
+    23  names readFrom
     19  names newPrim, unsafeCast
     18  names newArrayZ
+    15  names ucAllocModel
+    15  names ucDeallocModel
+    15  names ucPrepModel, ucWriterModelData, unsafeCast
+    15  names ucWrite
     14  names newPrim
     13  names newPrim, saelem
-    12  names newArray
+    11  names newArray
     10  calls initCSeq, which reaches a name the option refuses
     10  calls newpen, which reaches a name the option refuses
     9  names unsafeSetLength
     5  calls floatFormatConfig, which reaches a name the option refuses
     5  calls regexCaptureChars, which reaches a name the option refuses
+    5  names fdWriteChars
     5  names newPrimZ
+    4  names saelem
     3  calls growing, which reaches a name the option refuses
     3  names bvIsSet
     3  names newPrimZ, saacopy, saelem
+    3  names readFrom, unsafeCast
     2  calls darr, which reaches a name the option refuses
     2  calls ucFTakeNStep, which reaches a name the option refuses
     2  names newPrim, saacopy
     2  names newPrimZ, saacopy
+    2  names unsafeCast, writeTo
     1  calls concatInto, which reaches a name the option refuses
     1  calls copyToSA, which reaches a name the option refuses
+    1  calls ucRootPutN, which reaches a name the option refuses
     1  names newArray, saelem
     1  names newArray, unsafeSetLength
     1  names newPrimZ, unsafeCast
     1  names saelem, unsafeCast
+    1  names ucAllocModel, ucDeallocModel, ucPrepModelTop, ucRead, ucReaderDestroy, ucReaderEOF, ucReaderMake, unsafeCast
+    1  names ucFixedArrayLength
+    1  names writeTo
 option Safe refuses each name the model's unwritten memory, set lengths and unchecked indexes of fixed-length arrays are written from (newArray, newPrim, newPrimZ, unsafeSetLength, saelem, saacopy), has elementM in place of element, and leaves salength and length
-533 translations by option Safe of the expressions it accepts at another type, compiled and run:
+535 translations by option Safe of the expressions it accepts at another type, compiled and run:
   11 agree on type and value
   5 agree on type (the result is not a constant to compare)
-  517 agree on type (uses names its test binds, so nothing to run)
+  519 agree on type (uses names its test binds, so nothing to run)
   0 differ
   0 are outside the model
   of the closed ones the model types, 16 are in the safe subset with the registry, as checked_program_memory_safe has it
