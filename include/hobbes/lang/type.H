@@ -958,37 +958,37 @@ template <typename T, typename Ptr, typename PtrC, typename F>
 
     switch (ty->case_id()) {
     case Prim::type_case_id:
-      return f.with(rcast<PrimT>(ty));
+      return f.with(static_cast<PrimT>(ty));
     case OpaquePtr::type_case_id:
-      return f.with(rcast<OpaquePtrT>(ty));
+      return f.with(static_cast<OpaquePtrT>(ty));
     case TVar::type_case_id:
-      return f.with(rcast<TVarT>(ty));
+      return f.with(static_cast<TVarT>(ty));
     case TGen::type_case_id:
-      return f.with(rcast<TGenT>(ty));
+      return f.with(static_cast<TGenT>(ty));
     case TAbs::type_case_id:
-      return f.with(rcast<TAbsT>(ty));
+      return f.with(static_cast<TAbsT>(ty));
     case TApp::type_case_id:
-      return f.with(rcast<TAppT>(ty));
+      return f.with(static_cast<TAppT>(ty));
     case FixedArray::type_case_id:
-      return f.with(rcast<FixedArrayT>(ty));
+      return f.with(static_cast<FixedArrayT>(ty));
     case Array::type_case_id:
-      return f.with(rcast<ArrayT>(ty));
+      return f.with(static_cast<ArrayT>(ty));
     case Variant::type_case_id:
-      return f.with(rcast<VariantT>(ty));
+      return f.with(static_cast<VariantT>(ty));
     case Record::type_case_id:
-      return f.with(rcast<RecordT>(ty));
+      return f.with(static_cast<RecordT>(ty));
     case Func::type_case_id:
-      return f.with(rcast<FuncT>(ty));
+      return f.with(static_cast<FuncT>(ty));
     case Exists::type_case_id:
-      return f.with(rcast<ExistsT>(ty));
+      return f.with(static_cast<ExistsT>(ty));
     case Recursive::type_case_id:
-      return f.with(rcast<RecursiveT>(ty));
+      return f.with(static_cast<RecursiveT>(ty));
     case TString::type_case_id:
-      return f.with(rcast<TStringT>(ty));
+      return f.with(static_cast<TStringT>(ty));
     case TLong::type_case_id:
-      return f.with(rcast<TLongT>(ty));
+      return f.with(static_cast<TLongT>(ty));
     case TExpr::type_case_id:
-      return f.with(rcast<TExprT>(ty));
+      return f.with(static_cast<TExprT>(ty));
     default:
       throw std::runtime_error("Internal error, cannot switch on unknown type: " + show(ty));
     }
