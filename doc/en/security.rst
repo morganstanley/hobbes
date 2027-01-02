@@ -1445,9 +1445,18 @@ So a crafted series can have a ``size`` larger than the number of values that
 can be read from it. Where there is no value to read at an index, ``elementM``
 (``s[i]`` under ``Safe``) gives ``nothing`` and ``element`` raises an error,
 and ``print`` and ``printCSV`` end at the last value read. The same goes for a
-stored skip list (``slmap``) whose count is more than its links lead to. A
+stored skip list (``slmap``) whose count is more than its links lead to: a
+range of one (``elements``) is the entries its links reach within the range,
+and none where the range is empty or starts below zero. A stored array of a
+fixed capacity (``carray``) is read within its count: an index or a range past
+the count has no value, though the buffer has room there. A
 fixed-length array is always decoded to the length in its type, and one stored
 with any other element count is refused.
+
+A ``std::vector`` an application binds is indexed within the elements it has
+at the time: ``element`` raises an error for any other index, ``elementM``
+(``v[i]`` under ``Safe``) gives ``nothing``, and ``elements`` selects nothing
+for a range that is not within them.
 
 The encoder puts its last few bits in a batch only when the batch is full. A
 reader doesn't need them: it reads every counted value whether or not the

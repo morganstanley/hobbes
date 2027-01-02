@@ -4752,6 +4752,95 @@ TEST(Storage, SkipListHasNoElementPastItsLinks) {
   }
 }
 
+// a range of a skip list is walked along its links, which end where the entries do: a range
+// that goes on past them gives the entries there are, and one that is empty or starts below
+// zero gives none (it used to follow the link out of the last entry, and to count down from a
+// negative number of entries without reaching zero)
+TEST(Storage, SkipListRangeStaysWithinItsEntries) {
+  std::string fname = mkFName();
+  try {
+    {
+      fregion::writer w(fname);
+      slmap<int64_t, int64_t> m("m", w);
+      m.insert(5, 50);
+      m.insert(7, 70);
+      m.insert(9, 90);
+    }
+
+    hobbes::cc rc;
+    rc.define("db", "inputFile :: (LoadFile \"" + fname + "\" w) => w");
+    auto range = rc.compileFn<long(long, long)>("i", "e", "length(elements(db.m, i, e))");
+    auto sum   = rc.compileFn<long(long, long)>("i", "e", "sum(map(.1, elements(db.m, i, e)))");
+    EXPECT_EQ(range(0, 3), 3L);
+    EXPECT_EQ(sum(0, 3), 210L);
+    EXPECT_EQ(sum(1, 2), 70L);
+    EXPECT_EQ(sum(1, 3), 160L);
+    EXPECT_EQ(range(0, 10), 3L);
+    EXPECT_EQ(sum(2, 10), 90L);
+    EXPECT_EQ(range(3, 10), 0L);
+    EXPECT_EQ(range(7, 10), 0L);
+    EXPECT_EQ(range(2, 2), 0L);
+    EXPECT_EQ(range(2, 0), 0L);
+    EXPECT_EQ(range(-1, 2), 0L);
+    EXPECT_TRUE(rc.compileFn<bool()>("[v | (_, v) <- db.m] == [50L, 70L, 90L]")());
+
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
+}
+
+// a stored array with a fixed capacity has a count of the elements written to it, and room
+// past the count that was never written or holds what was there before: a range and an index
+// are within the count (they used to be within the capacity)
+TEST(Storage, CArrayIsReadWithinItsCount) {
+  std::string fname = mkFName();
+  try {
+    {
+      fregion::writer w(fname);
+      using XS = hobbes::carray<int, 20>;
+      auto& xs = *w.define<XS>("xs");
+      for (size_t i = 0; i < 10; ++i) {
+        xs[i] = 100 + static_cast<int>(i);
+      }
+      xs.size = 3;
+    }
+
+    hobbes::cc rc;
+    rc.define("db", "inputFile :: (LoadFile \"" + fname + "\" w) => w");
+    EXPECT_EQ(rc.compileFn<long()>("size(db.xs)")(), 3L);
+    EXPECT_TRUE(rc.compileFn<bool()>("db.xs[0:] == [100, 101, 102]")());
+
+    auto range = rc.compileFn<long(long, long)>("i", "e", "length(elements(db.xs, i, e))");
+    EXPECT_EQ(range(0, 3), 3L);
+    EXPECT_EQ(range(1, 3), 2L);
+    EXPECT_EQ(range(0, 4), 0L);
+    EXPECT_EQ(range(0, 10), 0L);
+    EXPECT_EQ(range(3, 10), 0L);
+    EXPECT_EQ(range(-1, 2), 0L);
+
+    auto lookup = rc.compileFn<int(long)>("i", "match elementM(db.xs, i) with | |1=x| -> x | _ -> -1");
+    EXPECT_EQ(lookup(2), 102);
+    EXPECT_EQ(lookup(3), -1);
+    EXPECT_EQ(lookup(-1), -1);
+
+    auto at = rc.compileFn<int(long)>("i", "element(db.xs, i)");
+    EXPECT_EQ(at(0), 100);
+    EXPECT_EQ(at(2), 102);
+#if !defined(__APPLE__)
+    // (compiled code can't be unwound by an exception on macOS)
+    EXPECT_EXCEPTION_MSG(at(3), std::exception, "no value to read at index 3");
+    EXPECT_EXCEPTION_MSG(at(-1), std::exception, "no value to read at index -1");
+#endif
+
+    unlink(fname.c_str());
+  } catch (...) {
+    unlink(fname.c_str());
+    throw;
+  }
+}
+
 // a key that isn't ordered with itself (a NaN) has no place in a skip list:
 // the search for it stops wherever it first compares, so it used to overwrite
 // the value of whichever entry the search stopped at

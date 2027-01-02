@@ -1153,8 +1153,22 @@ void runEvery(timespanT dt, bool (*pf)()) {
 }
 
 // bindings for all std::vectors
-size_t      vectorSize(const std::vector<uint8_t>& xs, size_t esize) { return xs.size()/esize; }
-const char* vectorData(const std::vector<uint8_t>& xs) { return reinterpret_cast<const char*>(&xs[0]); }
+//  (a vector is read as its bytes, so its length in elements is its length in bytes over the size of an element)
+size_t      vectorSize(const std::vector<uint8_t>& xs, size_t esize) { return esize == 0 ? 0 : xs.size()/esize; }
+const char* vectorData(const std::vector<uint8_t>& xs) { return reinterpret_cast<const char*>(xs.data()); }
+
+// where element i of a vector is, which is compared here with the number of
+// elements the vector has: the Array instance for a vector (boot/amapping.hob)
+// reads through this and nothing else
+const char* vectorElement(const std::vector<uint8_t>& xs, size_t esize, long i) {
+  const size_t n = vectorSize(xs, esize);
+  if (i < 0 || static_cast<size_t>(i) >= n) {
+    std::ostringstream ss;
+    ss << "Array index out of range: " << i << " in a vector of length " << n;
+    throw std::runtime_error(ss.str());
+  }
+  return reinterpret_cast<const char*>(xs.data()) + static_cast<size_t>(i) * esize;
+}
 
 // where the capture groups of a regex are, in a string that matched it: the
 // second of two passes (lang/pat/regex.C says what they are, and regex.H how
@@ -1488,6 +1502,7 @@ void initStdFuncDefs(cc& ctx) {
 
   ctx.bind("vectorSize", &vectorSize);
   ctx.bind("vectorData", &vectorData);
+  ctx.bind("vectorElement", &vectorElement);
 }
 
 }
