@@ -421,6 +421,29 @@ echo "== hog segments"
   { tail -5 "$out/hogsegment.log"; exit 1; }
 lake exe difftest --hogsegment "$out/hogsegment.txt" --min-agree 15000
 
+echo "== web text"
+# texts made by hand and at random (every byte, '%' at every place, long runs,
+# paths of "..", "." and empty segments, names in every case of ".hxp") given
+# to the text functions of hi's web server: urlDecode, htmlEncode, jsEscape,
+# the split of a document, isWebEvalRequest, the path that is looked for,
+# isHxpPath, the extension of a name and the expression a page is made
+# into: the model has to give the same
+(cd "$out" && HOBBES_LEAN_WWWTEXT="$out/wwwtext.txt" \
+  "$build/hobbes-lean-export" --tests LeanWwwText > "$out/wwwtext.log" 2>&1) ||
+  { tail -5 "$out/wwwtext.log"; exit 1; }
+lake exe difftest --wwwtext "$out/wwwtext.txt" --min-agree 21000
+
+echo "== http requests"
+# requests sent to the HTTP server over loopback, a piece at a time: plain
+# ones, and ones cut short, with names repeated and in mixed case, whitespace,
+# bare line feeds, a Content-Length in many forms, bytes changed, and lines,
+# headers and bodies at their limits: the model has to read the same pieces
+# to the same end, and the same request where the handler got one
+(cd "$out" && HOBBES_LEAN_HTTPREQUEST="$out/httprequest.txt" \
+  "$build/hobbes-lean-export" --tests LeanHttpRequest > "$out/httprequest.log" 2>&1) ||
+  { tail -5 "$out/httprequest.log"; exit 1; }
+lake exe difftest --httprequest "$out/httprequest.txt" --min-agree 4400
+
 echo "== prelude equality"
 # pairs of values of types made at random, compared with ===: the model has
 # to call the same pairs equal
