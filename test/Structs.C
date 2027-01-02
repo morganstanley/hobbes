@@ -618,6 +618,20 @@ TEST(Structs, TailsAcrossPaddingAndRecordsMadeFromTails) {
   EXPECT_EQ(makeStdString(c().compileFn<const array<char>*()>("show(map(\\p.p.b, [{a='x', b=2, c=3L}, {a='y', b=5, c=6L}]))")()), "[2, 5]");
 }
 
+// The member that a shorter record ends with can itself be a shorter record. That
+// can be aligned to less than the one it was, and so be somewhere else in the
+// record, where the source has padding.
+TEST(Structs, ConvertToAShorterRecordInsideOfAShorterRecord) {
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char>*()>("show(convert({c=1, r={a=2, b=3L}}) :: {c:int, r:{a:int}})")()), "{c=1, r={a=2}}");
+  EXPECT_EQ(makeStdString(c().compileFn<const array<char>*()>("show(convert({a=1L, r={s=\"x\", z=5H}}) :: {a:long, r:{s:[char]}})")()), "{a=1, r={s=\"x\"}}");
+  EXPECT_EQ(c().compileFn<char()>("(convert({c='x', d={e='y', r={a='z', b=3.5}}}) :: {c:char, d:{e:char, r:{a:char}}}).d.r.a")(), 'z');
+  EXPECT_EQ(c().compileFn<int()>("(convert((1, (2, 3, 4L))) :: (int*(int*int))).1.1")(), 3);
+  // (where the two are aligned alike, and where the member is not a record)
+  EXPECT_EQ(c().compileFn<int()>("(convert({c=1, r={a=2, b=3}}) :: {c:int, r:{a:int}}).r.a")(), 2);
+  EXPECT_EQ(c().compileFn<long()>("(convert({a='x', b=2L, c=3}) :: {a:char, b:long}).b")(), 2L);
+  EXPECT_EQ(c().compileFn<int()>("(convert({c=1, r={a=2, b=3L}, d=4}) :: {c:int, r:{a:int, b:long}}).r.a")(), 2);
+}
+
 // A unit member takes up no space in a record. A record that was written out and given a name was made with
 // a value for each of its unit members all the same, so that each member after one was given the value meant
 // for the one before it, and the record was larger than the memory it was put in or smaller than what was read.

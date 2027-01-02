@@ -226,7 +226,7 @@ use it for the loops of the boot scripts that fill a new array:
 | `newInto_fails_only_in_the_members` | So nothing reads a member of the record that was not written. |
 | `flipMembers_around` | `flip`'s chain is one of these: the code for a member is `map` over the array of records, with the function that takes the member of that name. |
 | `intoN_stops` | The same of a chain where a member is itself a record or a tuple. The chain does not make that record and store it: the member is part of the new record, and the chain hands a reference to it to the chain for its own members, `\(s, r). do { g(E(s), recordHeadValue(r)); into(s, recordTail(r)); }`. So it reads a member of the new record before anything was stored in it. `g` is any function that fills a record in place (`Fills`): one that, handed a record that is ready, leaves it filled and writes to nothing else that the code for the members' values cannot reach. Every run of the chain that has stopped is done, with each member filled, or is about to fail in the code for a member's value. |
-| `intoN_fills` | A chain is such a function, so the records can be inside each other to any depth. |
+| `intoN_fills` | A chain is such a function, so the records can be inside each other to any depth. A chain hands its source on in one of three ways (`Src`, `srcArg` in `HobbesCore/FillTail.lean`): the source itself, where members are converted by name; its tail, and `()` after the last member, where they are converted in order, as a tuple's are; or its tail after the last member too, which is what `convert` makes for a tuple that is shorter than its source, as the tuple inside `convert((1, (2, 3, 4L))) :: (int*(int*int))` is. These theorems and `intoN_runs` are of all three; the tail of the source is a value whatever the source has left, and the function it is handed to does nothing with it. |
 | `initN_stops` | What makes a new record ready, with the records inside it there to be written to and nothing written to anything else, has only runs that end with it so. |
 | `newIntoN_stops`, `newIntoN_tree_stops` | So of `\s. do { z = newPrim(); into(s, z); return z }` at a record with records inside it, which is `convert` there, and `readFrom` on a connection: every run that has stopped is at the new record, with every member written and every member of each record inside it, or is about to fail in the code for a member's value, which could not reach any of them. The second is for the members written out as a tree, with nothing assumed of the functions that fill the records inside. |
 | `newIntoN_fails_only_in_the_members` | So nothing reads a member of the record, or of a record inside it, that was not written. |
@@ -298,7 +298,7 @@ only `newArray`, `newPrim` and `unsafeSetLength` are inside the functions of
 | `filling_inBounds` (`HobbesCore/Filling.lean`) | Every function of `Filling` is `InBounds`: those ten (`selectKeys` and `selectKeysFrom` at each type of key), and the other 25 and `range` at `int` by the first way, having no `unsafeSetLength`. Every index in all of them is a checked one (`filling_idxOk`). `Filling` is the 35 functions, with `selectKeys`, `selectKeysFrom`, `foldGroups`, `foldGroupsC` and `mergeGroups` at every primitive key type (`∃ P, F = selectKeysG P`, `∃ P, F = selectKeysFromG P`, `∃ K, F = foldGroupsG K`, `∃ K, F = foldGroupsCG K`, `∃ K, F = mergeGroupsG K`; a key type with no order has no typed call) and `range` at `int` as well as at `long`, `fmap` over a fixed-length array at each length and both instances of `apply` (`∃ n, n < 2 ^ 63 ∧ F = fixedFmapG applyFn n`, and the same with `applyCFn`), and one call, `fixedRange`'s (`Filling0`), and the family of `newInto` (`IntoFam (FnOk Filling0)`), which has no `unsafeSetLength` either (`filling_runsOwn`; `filling_closedFns` is the registry as `ClosedFns` asks). |
 | `filling_programs_never_outOfBounds` | A closed, well-typed program whose indexes are all checked and whose `unsafeSetLength` are all inside the functions of `Filling` is never about to read or write outside an array, nor to set an array's length past what the array holds, however long it runs. |
 | `filling_safe_type_safety` | **A closed, well-typed program of `Term.SafeWith Filling` is a value, or takes another step, or Hobbes stops it with an error. It never reads or writes outside an array and never reads what was not written.** This is `safe_type_safety` for programs that allocate through the functions proved to fill what they allocate, with `filling_programs_never_unwritten` for the other half. |
-| `Term.eqB_sound`, `Term.okB_sound`, `fillingB_sound`, `Term.safeB_sound`, `checked_safe_program_memory_safe`, `Term.cutB_sound`, `WTree.allOkB_sound`, `checked_program_memory_safe` (`HobbesCore/SafeCheck.lean`) | **The same theorem, with nothing assumed but what a program computes.** `Term.SafeWith Filling` is a proposition, and the differential test used to count the terms it holds of with a function of its own that nothing was proved about. `Term.safeB` is that function in the model: it goes through the term, wants every index checked, and at each `newArray`, `newPrim` and `unsafeSetLength` wants a function around it (or, for `fixedRange`, a call) that is the same term as one of the registry's. `Term.safeB_sound` says that a term it accepts is `Term.SafeWith Filling`. Two terms are the same where neither has a `float` or a `double` constant and they have the same shape, a tree with a decided equality (`Term.eqB_sound`; a term has none, a constant being able to be a `Float`). For the family of `newInto` the caller says what the function is made of (`IntoParts`), and what it says is checked, so the theorem holds whatever it says. `checked_safe_program_memory_safe` is then of a term `a` with two hypotheses, `infer [] a = some T` and `a.erase.safeB parts = true`, both of which the differential test computes for each exported term: however long `a.erase` runs from an empty store, it is a value, or takes another step, or Hobbes stops it with an error, and it is never about to read or write outside an array or to read what was not written. `checked_program_memory_safe` is the same of a term `Term.safeNB` accepts: one `Term.safeB` accepts, or `convert(s).p` at a record with records inside it (`Term.nestedB`, for `nested_never_unwritten`), where the caller says what the program is made of (`NestedParts`: the record's members as a tree, the members read, the source) and what it says is checked: the term is compared with the one those parts make, the members read are looked up in the tree, and the source and the code for each member's value are put through `Term.okB`. That such a term never goes outside an array is `filling_programs_never_outOfBounds` as it was, which asks nothing of `newPrim` (`Term.cutB` is its hypothesis, computed). |
+| `Term.eqB_sound`, `Term.okB_sound`, `fillingB_sound`, `Term.safeB_sound`, `checked_safe_program_memory_safe`, `Term.cutB_sound`, `WTree.allOkB_sound`, `Term.peel_eq`, `Term.call1_eq`, `checked_program_memory_safe` (`HobbesCore/SafeCheck.lean`) | **The same theorem, with nothing assumed but what a program computes.** `Term.SafeWith Filling` is a proposition, and the differential test used to count the terms it holds of with a function of its own that nothing was proved about. `Term.safeB` is that function in the model: it goes through the term, wants every index checked, and at each `newArray`, `newPrim` and `unsafeSetLength` wants a function around it (or, for `fixedRange`, a call) that is the same term as one of the registry's. `Term.safeB_sound` says that a term it accepts is `Term.SafeWith Filling`. Two terms are the same where neither has a `float` or a `double` constant and they have the same shape, a tree with a decided equality (`Term.eqB_sound`; a term has none, a constant being able to be a `Float`). For the family of `newInto` the caller says what the function is made of (`IntoParts`), and what it says is checked, so the theorem holds whatever it says. `checked_safe_program_memory_safe` is then of a term `a` with two hypotheses, `infer [] a = some T` and `a.erase.safeB parts = true`, both of which the differential test computes for each exported term: however long `a.erase` runs from an empty store, it is a value, or takes another step, or Hobbes stops it with an error, and it is never about to read or write outside an array or to read what was not written. `checked_program_memory_safe` is the same of a term `Term.safeNB` accepts: one `Term.safeB` accepts, or `convert(s).p` at a record with records inside it (`Term.nestedB`, for `nested_never_unwritten`), where the caller says what the function is made of (`NestedParts`, of which the record's members as a tree are what is used) and what it says is checked: the term has to be members read of a call of a function (`Term.peel`, `Term.call1`; `Term.peel_eq` and `Term.call1_eq` say it is then that term), the function is compared with the one those parts make, the members read are looked up in the tree, and the source and the code for each member's value are put through `Term.okB`. The source is the term's own and is compared with nothing, so it can have a `float` or a `double` constant in it, as in `convert({c = 'x', d = {e = 'y', r = {a = 'z', b = 3.5}}})`. That such a term never goes outside an array is `filling_programs_never_outOfBounds` as it was, which asks nothing of `newPrim` (`Term.cutB` is its hypothesis, computed). |
 | `zeroedEx_safe`, `zeroedEx_runs`, `zeroedEx_value` (`HobbesCore/SafeExamples.lean`) | A program that allocates in its own code: `do { xs = newArrayZ(3L)::[int]; xs[1] <- 7; return xs[0] + xs[1] + xs[2] }` is in the safe subset as it stands (`Term.safe`, with no function of the registry, and `Term.SafeWith Filling` too), and runs to 7: the two cells it did not write read as zero. |
 | `repeatEx_runs`, `selectKeysEx_runs`, `mergeWithEx_runs` (`HobbesCore/SafeExamples.lean`) | Three programs the theorem is about, so that it is not about nothing: `size(repeat(7L, 5L))`, whose function has no `unsafeSetLength`; `size(selectKeys([(1L, 10L), (3L, 30L), (5L, 50L)], [3L, 4L, 5L]))`, whose function sets a length; and `size(mergeWith(\x.x+1, [1L, 3L, 5L], [2L, 3L, 6L, 7L]))`, whose function sets a length and calls the function it was handed. Each is the whole term the compiler compiles the test expression to (the differential test holds the exported term to it, `pinnedSafe`), typed by the model's checker (`infer_sound`) and shown to be in the subset. |
 | `elementMFn_typed`, `elementMFn_safe`, `elementM_none`, `elementM_to_read`, `elementM_reaches` (`HobbesCore/SafeIndex.lean`) | **The index of `option Safe`.** Under the option the compiler writes `elementM(xs, i)` for `xs[i]`, and at an array that is `getElementByIndex(x, \x i.x[i], i, size(x))`: the place is compared with the length first, and the answer is an optional value. Both are code of the boot scripts made of terms the calculus has, so `elementMFn` is the term the exporter writes for them and nothing is added to the calculus. It has the type `([a], long) -> (() + a)` at every `a`; it is in the safe subset with any registry; and a call of it on an array and a place, from a store that is what a typing says, runs to the variant with nothing in it where the place is not one the array has, and to the variant with a copy of the element where it is. The only other end is a read of a cell nothing was written to, and only where the cell at that place is one. There is no end at an error: the read inside is a checked one whose check never fails. |
@@ -323,10 +323,10 @@ division by zero or of the least number by -1, a shift by a distance its type
 does not have. No run is about to read or write a cell an array does not
 have, to set an array's length past its cells, or to read a cell or a member
 that nothing was written to. The differential test computes both hypotheses
-for every test expression it exports (`difftest --safe-subset`): 1345 of
-the 1395 closed expressions the model types as the compiler does are
-such terms, and of the 1236 of those that `option Safe` accepts as they
-are, all 1236; so are all 12 of the closed, typed expressions the option
+for every test expression it exports (`difftest --safe-subset`): 1430 of
+the 1487 closed expressions the model types as the compiler does are
+such terms, and of the 1346 of those that `option Safe` accepts as they
+are, all 1346; so are all 16 of the closed, typed expressions the option
 accepts at another type, as the option translates them. The differential
 test fails if one is not.
 
@@ -341,8 +341,8 @@ test fails if one is not.
   operators. None of the three is proved. A compiler told to leave the
   comparisons out (`cc::checkArrayBounds(false)`, `cc::checkArithmetic(false)`)
   is not what the model describes.
-- *What the model does not have.* Of the 3665 test expressions,
-  2270 are outside the model or use names their test binds (those are
+- *What the model does not have.* Of the 4107 test expressions,
+  2620 are outside the model or use names their test binds (those are
   typed, and nothing is run). Files and stored values, descriptors,
   processes and sockets, and matching against a regular expression are
   outside.
@@ -358,7 +358,7 @@ test fails if one is not.
   expression of the language makes a `<std.string>` or a `<char>` pointer, so
   every test expression that has one takes it from a name its test binds in
   C++, and the exporter writes such a name with its type and no value. None
-  of the 3665 exported expressions names `stdstrelem` or `cstrelem` in its
+  of the 4107 exported expressions names `stdstrelem` or `cstrelem` in its
   term.
 - *That `option Safe` accepts only terms the theorem is of.* The option is a
   list of names the compiler refuses. What would have to be proved is that
@@ -386,7 +386,7 @@ test fails if one is not.
   with no refused term in it. This is the part with no proof and no list to
   compare: it is checked on the test expressions, where every closed
   expression the option accepts and the model types is a term the theorem is
-  of (1236 as they are and 12 as translated, and the differential test fails
+  of (1346 as they are and 16 as translated, and the differential test fails
   on one that is not), and a function of the boot scripts that no test calls
   is not looked at.
   (4) The exporter writes the term the compiler compiled, which is what the
@@ -400,6 +400,8 @@ test fails if one is not.
 - *A function with a `float` or `double` constant in it* is never taken to
   be one of the registry's, since no equality of such constants is decided.
   None of the registry's has one, so this refuses nothing that is there.
+  (The source `convert` is called with is not compared with anything, and
+  can have one.)
 - *That a run ends*, how much memory or stack it takes, and more than one
   thread.
 
@@ -946,80 +948,99 @@ are written from; and, in the last part, where what `option Safe` makes of
 an expression is run, if the model and the compiled code differ:
 
 ```
-3665 expressions
-  1345 are in the safe subset with the registry, as checked_program_memory_safe has it
-  50 are not, for having (an expression can have several):
+4107 expressions
+  1430 are in the safe subset with the registry, as checked_program_memory_safe has it
+  57 are not, for having (an expression can have several):
     21  an unsafeSetLength outside the functions proved to set theirs
-    12  a new fixed-length array (newPrim) outside the functions proved to fill theirs
+    15  a new fixed-length array (newPrim) outside the functions proved to fill theirs
+    11  a newArray outside the functions proved to fill theirs
     9  a new record (newPrim) outside the functions proved to fill theirs
-    6  a newArray outside the functions proved to fill theirs
     2  an unchecked write to a fixed-length array
     1  an unchecked copy to a fixed-length array
     1  an unchecked read of a fixed-length array
     1  an unchecked read of an array
     1  an unchecked write to an array
-  2270 are outside the model, or use names their test binds
-2687 of them are accepted under option Safe at the type they were compiled at
-  1236 are in the safe subset with the registry, as checked_program_memory_safe has it
+  2620 are outside the model, or use names their test binds
+2399 of them are accepted under option Safe at the type they were compiled at
+  1346 are in the safe subset with the registry, as checked_program_memory_safe has it
   0 are not
-  1451 are outside the model, or use names their test binds
-527 are accepted under option Safe as another expression than the one compiled (an array index gives an optional value, and an element is assigned with its index compared whatever the compiler was told)
-  16 are in the safe subset with the registry, as checked_program_memory_safe has it
-  1 are not, for having (an expression can have several):
+  1053 are outside the model, or use names their test binds
+548 are accepted under option Safe as another expression than the one compiled (an array index gives an optional value, and an element is assigned with its index compared whatever the compiler was told)
+  23 are in the safe subset with the registry, as checked_program_memory_safe has it
+  2 are not, for having (an expression can have several):
     1  an unchecked read of an array
-  510 are outside the model, or use names their test binds
-451 are refused under option Safe
-  93 are in the safe subset with the registry, as checked_program_memory_safe has it
-  49 are not, for having (an expression can have several):
+    1  an unchecked write to an array
+  523 are outside the model, or use names their test binds
+0 would be accepted under option Safe, and have an index that is not compared, as the test told its compiler (checkArrayBounds(false)): checked_program_memory_safe is not of those
+  0 are in the safe subset with the registry, as checked_program_memory_safe has it
+  0 are not
+  0 are outside the model, or use names their test binds
+1160 are refused under option Safe
+  61 are in the safe subset with the registry, as checked_program_memory_safe has it
+  55 are not, for having (an expression can have several):
     21  an unsafeSetLength outside the functions proved to set theirs
-    12  a new fixed-length array (newPrim) outside the functions proved to fill theirs
+    15  a new fixed-length array (newPrim) outside the functions proved to fill theirs
+    11  a newArray outside the functions proved to fill theirs
     9  a new record (newPrim) outside the functions proved to fill theirs
-    6  a newArray outside the functions proved to fill theirs
     2  an unchecked write to a fixed-length array
     1  an unchecked copy to a fixed-length array
     1  an unchecked read of a fixed-length array
-    1  an unchecked write to an array
-  309 are outside the model, or use names their test binds
+  1044 are outside the model, or use names their test binds
   the refusals:
+    605  names readFrom, writeTo
     96  calls regexCaptureTrace, which reaches a name the option refuses
-    56  names unsafeCast
-    47  names saelem
+    57  names unsafeCast
+    44  names readFrom, saelem, writeTo
     41  calls fgWas, which reaches a name the option refuses
     41  names newPrimZ, saelem
-    37  does not type (an array index gives an optional value, and the expression uses or assigns the element)
+    33  does not type (an array index gives an optional value, and the expression uses or assigns the element)
+    23  names readFrom
+    19  names newPrim, unsafeCast
     18  names newArrayZ
-    12  names newPrim
-    12  names newPrim, saelem
-    11  calls newBitvec, which reaches a name the option refuses
+    15  names ucAllocModel
+    15  names ucDeallocModel
+    15  names ucPrepModel, ucWriterModelData, unsafeCast
+    15  names ucWrite
+    14  names newPrim
+    13  names newPrim, saelem
+    11  names newArray
+    10  calls initCSeq, which reaches a name the option refuses
     10  calls newpen, which reaches a name the option refuses
-    10  calls selectKeysFrom, which reaches a name the option refuses
     9  names unsafeSetLength
-    7  calls initCSeq, which reaches a name the option refuses
-    7  names newArray
-    6  calls mapRange, which reaches a name the option refuses
-    6  calls takeS, which reaches a name the option refuses
-    5  calls selectRange, which reaches a name the option refuses
+    5  calls floatFormatConfig, which reaches a name the option refuses
+    5  calls regexCaptureChars, which reaches a name the option refuses
+    5  names fdWriteChars
     5  names newPrimZ
+    4  names saelem
+    3  calls growing, which reaches a name the option refuses
+    3  names bvIsSet
     3  names newPrimZ, saacopy, saelem
+    3  names readFrom, unsafeCast
     2  calls darr, which reaches a name the option refuses
+    2  calls ucFTakeNStep, which reaches a name the option refuses
     2  names newPrim, saacopy
     2  names newPrimZ, saacopy
+    2  names unsafeCast, writeTo
+    1  calls concatInto, which reaches a name the option refuses
     1  calls copyToSA, which reaches a name the option refuses
-    1  calls regexCaptureChars, which reaches a name the option refuses
-    1  calls ucFTakeNStep, which reaches a name the option refuses
+    1  calls ucRootPutN, which reaches a name the option refuses
     1  names newArray, saelem
     1  names newArray, unsafeSetLength
     1  names newPrimZ, unsafeCast
+    1  names saelem, unsafeCast
+    1  names ucAllocModel, ucDeallocModel, ucPrepModelTop, ucRead, ucReaderDestroy, ucReaderEOF, ucReaderMake, unsafeCast
+    1  names ucFixedArrayLength
+    1  names writeTo
 option Safe refuses each name the model's unwritten memory, set lengths and unchecked indexes of fixed-length arrays are written from (newArray, newPrim, newPrimZ, unsafeSetLength, saelem, saacopy), has elementM in place of element, and leaves salength and length
-517 translations by option Safe of the expressions it accepts at another type, compiled and run:
-  8 agree on type and value
-  4 agree on type (the result is not a constant to compare)
-  504 agree on type (uses names its test binds, so nothing to run)
+535 translations by option Safe of the expressions it accepts at another type, compiled and run:
+  11 agree on type and value
+  5 agree on type (the result is not a constant to compare)
+  519 agree on type (uses names its test binds, so nothing to run)
   0 differ
-  1 are outside the model
-  of the closed ones the model types, 12 are in the safe subset with the registry, as checked_program_memory_safe has it
+  0 are outside the model
+  of the closed ones the model types, 16 are in the safe subset with the registry, as checked_program_memory_safe has it
   0 are not
-  12 of the closed ones the model types index an array through elementM as the model has it (elementMFn)
+  15 of the closed ones the model types index an array through elementM as the model has it (elementMFn)
   ([1, 2, 3])[arrayIndexFrom(3)] is translated to the term safeIndexEx
 every term counted in the safe subset is one Term.safeNB accepts (checked_program_memory_safe), and no other is
 every closed expression option Safe accepts that the model types, as it is or as the option translates it, is one checked_program_memory_safe is of
@@ -1060,11 +1081,12 @@ doing other work. Three things come of it:
   and an expression that uses the element, or assigns to it, has another
   type or none. The model's checked index is the one the compiler makes
   without the option, which stops with an error. The index the option makes
-  is `elementMFn` (`HobbesCore/SafeIndex.lean`), which does not: the 12
-  translations that are closed and that the model types all index through
-  that term, the 8 with a value to compare return what the model computes,
-  and the 504 that use names their tests bind have the compiler's type in
-  the model. Before, the option's answer for those 527 expressions was set
+  is `elementMFn` (`HobbesCore/SafeIndex.lean`), which does not: the 15
+  translations that are closed and that the model types and that index an
+  array all index through that term, the 11 with a value to compare return
+  what the model computes, and the 517 that use names their tests bind have
+  the compiler's type in the model. Before, the option's answer for those
+  expressions was set
   beside the term compiled without it, and 17 of those were typed.
 - An assignment to an array element does not type under the option. The
   translation rewrites the left side of an assignment as it does any other

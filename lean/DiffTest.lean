@@ -953,7 +953,13 @@ partial def treesOf : Term → Term → Option (List WTree)
     let w ← wrapOf (.proj (.var 0) ".f0") v
     let inner ← treesOf g i
     let rest ← treesOf next init
-    let tup := sameTerm g (intoN true (Tree.members (WTree.trees inner)))
+    -- (in order, as a tuple's are, and from a tuple with more members where the
+    --  chain hands on the source's tail after the last)
+    let ms := Tree.members (WTree.trees inner)
+    let tup : Src :=
+      if sameTerm g (intoN .inOrder ms) then .inOrder
+      else if sameTerm g (intoN .inOrderPast ms) then .inOrderPast
+      else .byName
     pure (.inl l w tup ils inner :: rest)
   | _, _ => none
 

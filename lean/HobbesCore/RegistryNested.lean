@@ -77,7 +77,7 @@ what it allocates on the runs of fewer than `NN` steps, a run of fewer than
 `NN` steps is never about to read what was not written, and where it has come
 to a value it wrote to nothing marked but `r` and the records inside it.
 -/
-theorem intoN_runs (hR : ClosedFns R) {tup : Bool} {r : Nat} {ls : List String} {NN : Nat}
+theorem intoN_runs (hR : ClosedFns R) {tup : Src} {r : Nat} {ls : List String} {NN : Nat}
     (hrec : ∀ m, m < NN → ∀ G, R G → FillsOwnN R m G) :
     ∀ (ms : List Member) (k : Nat) (T F : Nat → Prop) (μ : Store) (a : Nat) (S : Ctx) (A : Ty)
       (sv zv : Term) (cs : Cells),
@@ -493,7 +493,7 @@ theorem intoN_runs (hR : ClosedFns R) {tup : Bool} {r : Nat} {ls : List String} 
 /-- So a chain is a function that fills a record in place without reading what was not
 written. -/
 theorem intoN_fillsR (hR : ClosedFns R) {NN : Nat}
-    (hrec : ∀ m, m < NN → ∀ G, R G → FillsOwnN R m G) {tup : Bool} {ls : List String}
+    (hrec : ∀ m, m < NN → ∀ G, R G → FillsOwnN R m G) {tup : Src} {ls : List String}
     {ms : List Member} (hall : AllOk ms) (hallR : MembersOkR R NN ms) (hheads : HeadsN ls 0 ms) :
     FillsR R NN (intoN tup ms) (chainFill ls ms) := by
   intro T F μ a S A sv b ha hsv hsvT hsvok hpre hFT hFa hfr hTa hout hok ht m μ' e' hm h'

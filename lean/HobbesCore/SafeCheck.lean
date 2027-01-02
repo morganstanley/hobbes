@@ -503,7 +503,7 @@ for each value given by what it puts around the source (`Wrap`).
 -/
 inductive WTree
   | val (l : String) (w : Wrap)
-  | inl (l : String) (w : Wrap) (tup : Bool) (ils : List String) (ts : List WTree)
+  | inl (l : String) (w : Wrap) (tup : Src) (ils : List String) (ts : List WTree)
 
 def WTree.label : WTree → String
   | .val l _ => l
@@ -592,16 +592,56 @@ def NestedParts.term (g : NestedParts) : Term :=
   projs g.2.2.2.1 (.app (newIntoN g.1 g.2.1 (Tree.members (WTree.trees g.2.2.1)))
     (.argCons ".f0" g.2.2.2.2 .recNil))
 
+/-- The members read of a term, and what they are read of: `t.a.y` is `(["a", "y"], t)`. -/
+def Term.peel : Term → List String × Term
+  | .proj t l => (t.peel.1 ++ [l], t.peel.2)
+  | t => ([], t)
+
+theorem projs_append : ∀ (ps : List String) (l : String) (t : Term),
+    projs (ps ++ [l]) t = .proj (projs ps t) l
+  | [], _, _ => rfl
+  | p :: ps, l, t => by simp only [List.cons_append, projs, projs_append ps l]
+
+/-- A term is the members `Term.peel` finds, read of what it finds them read of. -/
+theorem Term.peel_eq (e : Term) : projs e.peel.1 e.peel.2 = e := by
+  induction e with
+  | proj t l ih => simp only [Term.peel, projs_append, ih]
+  | _ => rfl
+
+/-- The function and what it is called with, where a term is a call `f(s)`. -/
+def Term.call1 : Term → Option (Term × Term)
+  | .app f (.argCons l s .recNil) => if l = ".f0" then some (f, s) else none
+  | _ => none
+
+theorem Term.call1_eq {e f s : Term} (h : e.call1 = some (f, s)) :
+    e = .app f (.argCons ".f0" s .recNil) := by
+  unfold Term.call1 at h
+  split at h
+  · split at h
+    · rename_i hl
+      simp only [Option.some.injEq, Prod.mk.injEq] at h
+      rw [hl, h.1, h.2]
+    · cases h
+  · cases h
+
 /--
-Whether a term is the program with these parts, and one
-`nested_never_unwritten` is of: the code for each member's value and the
-source allocate only through the registry, the members read are in the tree,
-every index is checked and the only `unsafeSetLength` are the registry's.
+Whether a term is a program of the form these parts say, and one
+`nested_never_unwritten` is of: it is members read of a call of the function
+the parts make, the code for each member's value and the source allocate only
+through the registry, the members read are in the tree, every index is
+checked and the only `unsafeSetLength` are the registry's. The members read
+and the source are the term's own (`Term.peel`, `Term.call1`), so nothing is
+compared with the source, which can have a `float` or a `double` constant in
+it; the function is compared with the one the parts make.
 -/
 def Term.nestedB (parts : Term → Option IntoParts) (g : NestedParts) (e : Term) : Bool :=
-  WTree.allOkB g.2.2.1 && headsLB g.2.1 0 (g.2.2.1.map WTree.label) &&
-    decide (g.2.1.length = g.2.2.1.length) && Tree.pathB g.2.1 (WTree.trees g.2.2.1) g.2.2.2.1 &&
-    g.2.2.2.2.okB (fillingB parts) && e.idxOk && e.cutB (fillingB parts) && e.eqB g.term
+  match e.peel.2.call1 with
+  | some (f, s) =>
+    WTree.allOkB g.2.2.1 && headsLB g.2.1 0 (g.2.2.1.map WTree.label) &&
+      decide (g.2.1.length = g.2.2.1.length) && Tree.pathB g.2.1 (WTree.trees g.2.2.1) e.peel.1 &&
+      s.okB (fillingB parts) && e.idxOk && e.cutB (fillingB parts) &&
+      f.eqB (newIntoN g.1 g.2.1 (Tree.members (WTree.trees g.2.2.1)))
+  | none => false
 
 /-! ## The safe subset with the registry, and its theorem -/
 
@@ -668,14 +708,22 @@ theorem checked_program_memory_safe {parts : Term → Option IntoParts}
   split at hn
   case h_2 => cases hn
   rename_i g _
-  simp only [Term.nestedB, Bool.and_eq_true, decide_eq_true_eq] at hn
+  simp only [Term.nestedB] at hn
+  split at hn
+  case h_2 => cases hn
+  rename_i f s hcall
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at hn
   obtain ⟨⟨⟨⟨⟨⟨⟨hall, hheads⟩, hlen⟩, hpath⟩, hsok⟩, hidx⟩, hcut⟩, heq⟩ := hn
   have hty := infer_sound a [] T ht
-  have he := Term.eqB_sound heq
+  have he : a.erase = projs a.erase.peel.1
+      (.app (newIntoN g.1 g.2.1 (Tree.members (WTree.trees g.2.2.1)))
+        (.argCons ".f0" s .recNil)) := by
+    rw [← Term.eqB_sound heq, ← Term.call1_eq hcall, Term.peel_eq]
   have hts := WTree.allOkB_sound _ hall
   have hb := filling_programs_never_outOfBounds hs hty hidx
     (Term.cutB_sound (fun _ => fillingB_sound) _ hcut)
   have hu : ¬ Fault .unwritten μ' e' := by
+    generalize a.erase.peel.1 = ps at he hpath
     rw [he] at hs hty
     exact nested_never_unwritten filling_closedFns filling_fillsOwn hts.1 hts.2
       (headsLB_sound _ _ 0 hheads) (by rw [WTree.trees_length]; exact hlen) hpath

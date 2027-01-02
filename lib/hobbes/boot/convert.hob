@@ -55,37 +55,6 @@ instance Convert a@f a where
 instance (Convert a b) => Convert a@f b where
   convert x = convert(load(x))
 
-// convert to a prefix record by plain casting
-class Castable a b where
-  cast :: a -> b
-
-instance Castable a () where
-  cast _ = ()
-
-instance (ar={lbl:h*at}, br={lbl:h*bt}, Castable at bt) => Castable ar br where
-  cast = unsafeCast
-
-instance (ar={lbl:ah*at}, br={lbl:bh*()}, Castable ah bh) => Castable ar br where
-  cast = unsafeCast
-
-instance (ap=(h*at), bp=(h*bt), Castable at bt) => Castable ap bp where
-  cast = unsafeCast
-
-instance (ap=(ah*at), bp=(bh*()), Castable ah bh) => Castable ap bp where
-  cast = unsafeCast
-
-instance Castable a@f long where
-  cast = unsafeCast
-
-instance Castable a@? long where
-  cast = unsafeCast
-
-instance Castable a@f a@? where
-  cast = unsafeCast
-
-instance (Castable a b, b != ()) => Convert a b where
-  convert = cast
-
 class MemIdentical a b where
   micast :: a -> b
 
@@ -103,6 +72,49 @@ instance (p=(h*pt), q=(h*qt), MemIdentical pt qt) => MemIdentical p q where
 
 instance (p=(()*pt), MemIdentical pt q) => MemIdentical p q where
   micast = unsafeCast
+
+// whether a member can be cast where it is, inside of a record or a tuple: the
+// two types have the same size and alignment (or there is nothing to read).
+// A record and a shorter one that it begins with need not: without its last
+// members the shorter one can be aligned to less, and then it is somewhere else
+// in what it's a member of. That is left to ConvertInto, which copies.
+class CastableMember a b
+instance CastableMember a ()
+instance CastableMember a@f long
+instance CastableMember a@? long
+instance CastableMember a@f a@?
+instance (MemIdentical p q) => CastableMember [p] [q]
+
+// convert to a prefix record by plain casting
+class Castable a b where
+  cast :: a -> b
+
+instance Castable a () where
+  cast _ = ()
+
+instance (ar={lbl:h*at}, br={lbl:h*bt}, Castable at bt) => Castable ar br where
+  cast = unsafeCast
+
+instance (ar={lbl:ah*at}, br={lbl:bh*()}, CastableMember ah bh) => Castable ar br where
+  cast = unsafeCast
+
+instance (ap=(h*at), bp=(h*bt), Castable at bt) => Castable ap bp where
+  cast = unsafeCast
+
+instance (ap=(ah*at), bp=(bh*()), CastableMember ah bh) => Castable ap bp where
+  cast = unsafeCast
+
+instance Castable a@f long where
+  cast = unsafeCast
+
+instance Castable a@? long where
+  cast = unsafeCast
+
+instance Castable a@f a@? where
+  cast = unsafeCast
+
+instance (Castable a b, b != ()) => Convert a b where
+  convert = cast
 
 instance (MemIdentical p q) => Castable [p] [q] where
   cast = unsafeCast

@@ -88,17 +88,37 @@ def tailArg (rest : Members) (a : Term) : Term :=
   | _ :: _ => .rtail (.proj a ".f1")
 
 /--
+How a chain hands its source on: the source itself, where the members are
+converted by name; its tail, where they are converted in order, as a tuple's
+are, and `()` after the last; or its tail after the last as well, which is
+the chain for a tuple that is shorter than its source, where the source has
+members left when the last is written.
+-/
+inductive Src
+  | byName
+  | inOrder
+  | inOrderPast
+
+/-- `false` is by name and `true` in order, the source as long as what is filled. -/
+def Src.ofBool : Bool → Src
+  | false => .byName
+  | true => .inOrder
+
+instance : Coe Bool Src := ⟨Src.ofBool⟩
+
+/--
 The source handed on: the source itself where the members are converted by
 name, and its tail where they are converted in order (`tup`), as a tuple's are.
 -/
-def srcArg (tup : Bool) (rest : Members) (a : Term) : Term :=
+def srcArg (tup : Src) (rest : Members) (a : Term) : Term :=
   match tup, rest with
-  | false, _ => .proj a ".f0"
-  | true, [] => .let_ (.proj a ".f0") (.lit .unit)
-  | true, _ :: _ => .rtail (.proj a ".f0")
+  | .byName, _ => .proj a ".f0"
+  | .inOrder, [] => .let_ (.proj a ".f0") (.lit .unit)
+  | .inOrder, _ :: _ => .rtail (.proj a ".f0")
+  | .inOrderPast, _ => .rtail (.proj a ".f0")
 
 /-- The arguments handed on: the source, and the tail of the record. -/
-def tailArgs (tup : Bool) (rest : Members) (a : Term) : Term :=
+def tailArgs (tup : Src) (rest : Members) (a : Term) : Term :=
   .argCons ".f0" (srcArg tup rest a) (.argCons ".f1" (tailArg rest a) .recNil)
 
 /--
@@ -111,7 +131,7 @@ def intoFn (tup : Bool) : Members → Term
     .fixfn (.let_ (.rset (.proj (.var 0) ".f1") l (E (.proj (.var 0) ".f0")))
       (.let_ (.app (intoFn tup rest) (tailArgs tup rest (.var 1))) (.lit .unit)))
 
-theorem tailArgs_subst (tup : Bool) (rest : Members) (a : Term) (σ : Nat → Term) :
+theorem tailArgs_subst (tup : Src) (rest : Members) (a : Term) (σ : Nat → Term) :
     (tailArgs tup rest a).subst σ = tailArgs tup rest (a.subst σ) := by
   cases tup <;> cases rest <;> rfl
 
@@ -166,7 +186,7 @@ theorem StoreOk.cell_closed {S : Ctx} {μ : Store} {a : Nat} {ls : List String} 
 The arguments handed on are made: the source as it was, and the tail of the
 record, in a record of arguments that is new.
 -/
-theorem tailArgs_steps {μ : Store} {a : Nat} {sv zv : Term} (tup : Bool) (rest : Members)
+theorem tailArgs_steps {μ : Store} {a : Nat} {sv zv : Term} (tup : Src) (rest : Members)
     (ha : nth? μ a = some (.record [".f0", ".f1"] [some sv, some zv]))
     (hsv : Value sv) (hzv : Value zv) :
     ∃ μ4 a' sv' zv', Steps μ (tailArgs tup rest (.loc a)) μ4 (.loc a') ∧ Ext μ μ4 ∧
@@ -178,8 +198,8 @@ theorem tailArgs_steps {μ : Store} {a : Nat} {sv zv : Term} (tup : Bool) (rest 
   obtain ⟨sv', hsv', hsc, hs⟩ : ∃ sv', Value sv' ∧ (∀ T : Nat → Prop, sv.Clean T → sv'.Clean T) ∧
       Steps μ (srcArg tup rest (.loc a)) μ sv' := by
     cases tup with
-    | false => exact ⟨sv, hsv, fun _ h => h, .step (.projRead .loc ha i0 rfl) .refl⟩
-    | true =>
+    | byName => exact ⟨sv, hsv, fun _ h => h, .step (.projRead .loc ha i0 rfl) .refl⟩
+    | inOrder =>
       cases rest with
       | nil =>
         exact ⟨.lit .unit, .lit, fun _ _ => trivial,
@@ -187,6 +207,9 @@ theorem tailArgs_steps {μ : Store} {a : Nat} {sv zv : Term} (tup : Bool) (rest 
       | cons p rest =>
         exact ⟨.rtail sv, .rtail hsv, fun _ h => h,
           .step (.rtail (.projRead .loc ha i0 rfl)) .refl⟩
+    | inOrderPast =>
+      exact ⟨.rtail sv, .rtail hsv, fun _ h => h,
+        .step (.rtail (.projRead .loc ha i0 rfl)) .refl⟩
   obtain ⟨zv', hzv', hne, hz⟩ : ∃ zv', Value zv' ∧ (rest ≠ [] → zv' = .rtail zv) ∧
       Steps μ (tailArg rest (.loc a)) μ zv' := by
     cases rest with
