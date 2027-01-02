@@ -1126,9 +1126,26 @@ Defects in any of these are in scope for security reports.
 to compile expressions that name certain primitives — unchecked casts, raw
 array construction, the raw static-array accessors, and ``hi``'s process and
 filesystem helpers such as ``pexec`` and ``readfile`` — and definitions built
-from them. It is a deny-list over names, applied before type-checking. It
-exists to keep well-meaning code away from the sharpest tools, and it narrows
-what an expression reaching ``hi -p`` or ``hi -w`` can do by accident.
+from them. It is a deny-list over names, applied before type-checking.
+
+It was added in 2020 after
+`CVE-2020-13656 <https://www.cve.org/CVERecord?id=CVE-2020-13656>`_: arrays
+were indexed without comparing the index with the length, so an expression,
+one sent to ``hi`` by a remote client included, could read and write outside
+an array, and from there run code of its author's choosing. The aim of
+``Safe`` is that an expression it accepts gives no such way in, and nearly
+all of what it refuses is of two kinds:
+
+* **What can break memory safety.** An expression that reads or writes outside
+  its own objects, or uses a value as another type than its own, can end in
+  running code that no one compiled. Most of the list is of this kind: unchecked
+  casts, raw allocation, raw accessors, and functions that take an address as
+  a number. An index is compared with the array's length, read or assigned.
+* **What runs a program or reaches the host directly**, with no memory error
+  needed: ``pexec``, and the functions that open, read, write or remove a file,
+  or use a descriptor by its number.
+
+How far each is true today is a different matter, and is below.
 
 The structured-storage entry points ``writeFile`` and ``readFile`` are on
 that list too, because they open a path the caller names. That is worth
@@ -1193,9 +1210,25 @@ any other assignment (the variant case above). An array that code under
 of a record it can name; that includes arrays and records bound globally in
 the compiler it runs in, which every session of that compiler shares.
 
-It is **not** a security boundary. The language gives many routes to raw
-memory, files and the network that are not on the list, and modules can
-adjust the list with ``{-# SAFE name #-}``/``{-# UNSAFE name #-}`` pragmas.
+It is **not** a security boundary, for these reasons:
+
+* Memory safety under ``Safe`` is a goal that is partly proved. A model of the
+  core language in Lean has a theorem that a program of its safe subset never
+  reads or writes outside an array, and never reads memory that was not
+  written. CI fails if a test expression that ``Safe`` accepts, and that the
+  model covers, is not in that subset. That every expression ``Safe`` accepts
+  is in it is not proved, and files, stored values, descriptors, sockets and
+  regular expressions are outside the model. That the compiled code does what
+  the model says is tested and not proved. ``lean/README.md`` says what is
+  covered and what is not.
+* The refusals of the second kind are a list of names and nothing more. They
+  are not a complete account of how an expression can reach a file or the
+  network, and nothing is proved about them.
+* Modules can adjust the list with ``{-# SAFE name #-}``/
+  ``{-# UNSAFE name #-}`` pragmas, and a C++ function that the host binds is
+  accepted unless it is on the list.
+* Nothing limits the time, memory or stack an expression uses.
+
 Code that can be compiled with ``Safe`` on must still be trusted. A way to
 reach a primitive that ``Safe`` meant to deny is worth reporting as a
 hardening issue, but it is not a vulnerability in its own right.

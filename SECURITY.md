@@ -46,8 +46,9 @@ design choices here. The full threat model is documented in
 
 * Hobbes code having full access to the host process. Hobbes source code is
   trusted code, equivalent to C++ compiled into the process. There is no
-  sandboxed runtime, no array bounds checking in generated code, and direct
-  memory access is a feature.
+  sandboxed runtime, and direct memory access is a feature. Generated code
+  compares an array index with the array's length unless the host turns that
+  off, but nothing checks a raw pointer or `unsafeCast`.
 * Side effects of *type-checking* Hobbes source. Some type-class constraints
   (`Connect`, `Invoke`, `LoadFile`, `Ls`, `Process`) consult files, the
   network or other programs while an expression's type is inferred, so
@@ -60,8 +61,10 @@ design choices here. The full threat model is documented in
   can only be installed on IPv4 loopback or on a unix socket whose file is
   for the owning account; it cannot be put on a network (see the threat
   model for what that does and does not keep out).
-* Getting around `option Safe`. It is a name-based guard rail against
-  accidents, not a sandbox; code compiled under it is still trusted.
+* Getting around `option Safe`. It refuses names that can break memory
+  safety, run a program or open a file, and it was added after
+  CVE-2020-13656, but it is a name-based guard rail and not a sandbox; code
+  compiled under it is still trusted.
 * Denial of service through legitimately compiled Hobbes code (e.g. a
   nonterminating expression).
 
